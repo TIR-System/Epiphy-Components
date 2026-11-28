@@ -327,9 +327,10 @@ side = "BOTH"
    - **原版时序 / 逻辑缺陷源头修复（如 `EpiphyBugfix`）**：原版 `LivingEntity.readAdditionalSaveData` 因先调 `setHealth`（按默认 `20.0f` 截断）后读 `Attributes` 导致高生命上限重进丢失。用 `@Share` 暂存 NBT 原始 `Health` 并在 `Attributes` 读取后恢复，即可免去外置文件快照与进服延迟补血等待；
    - **补齐原版缺失的底层观察钩子（如 `EpiphyBlockTracker`）**：在 `LevelChunk.setBlockState` 尾部挂载观察钩子（前置空集布尔判断快速返回），统一感知玩家、活塞、流体、爆炸与第三方模组机器触发的方块变更，减少后台定时轮询需求；
    - **接口注入（Duck Interface）内联状态挂载**：通过 `MixinBooster` 支持的接口注入在 `ServerPlayer` / `LevelChunk` 上直接挂载私有瞬态引用，免去高频热路径上的 `Map<UUID, ...>` 哈希查找。
-2. **「允许动态挟持行为，禁止静态写死字节码」边界**：
-   - **非底层常规业务优先走标准事件与显式 API**：普通上层逻辑不滥用隐式 Mixin，保持调用链直观可维护；
-   - **用动态让权原语实现强力侵入效果**：当渲染器或底层机制确需**挟持、吞掉或替换**原版/他模组行为时，使用 `@WrapMethod` / `@WrapOperation` / `@WrapWithCondition` 或带规则开关的 `cancellable = true` `@Inject`（命中规则时接管替换，未命中或配置关闭时调用 `original.call` 无缝回退），取代一刀切写死且启动即与其他模组撞车的 `@Overwrite` / 硬 `@Redirect`。
+2. **Mixin 选型三原则（Forge 钩子优先 ➔ `MixinExtras` 优先 ➔ 高危语法极度克制）**：
+   - **可用 Forge 钩子则不用 Mixin**：凡可通过 Forge 原生事件或扩展接口直接实现、性能无区别且写法同样优雅的场景，直接使用 Forge 钩子；
+   - **善用 `MixinExtras` 语法**：确需 Mixin 时，优先使用 `MixinExtras` 提供的 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local` 等可链式叠加语法；
+   - **严控危险语法**：尽可能保证与其他 Mod 的兼容性；只有确认**修改的部分绝大多数 Mod 不会触碰**、且**技术上必须如此**的不情愿情况下，才使用高冲突风险的排他语法（如 `@Overwrite`、硬 `@Redirect`），并在注释中记录原因与边界。
 
 ---
 

@@ -352,4 +352,42 @@ class EngineeringCharterGuardTest {
             "Version drift detected: gradle.properties mod_version='$expectedModVersion' vs EpiphyMod.VERSION='${EpiphyMod.VERSION}'"
         )
     }
+
+    @Test
+    fun `mixin compatibility guard requires explicit justification for high-risk exclusive annotations`() {
+        val root = locateRepoRoot()
+        val mixinDir = root.resolve("epiphy-core/src/main/java/dev/epiphy/mixin")
+        assertTrue(Files.isDirectory(mixinDir), "Mixin source directory must exist: $mixinDir")
+
+        val destructiveAnnotRegex = Regex("""@(?:org\.spongepowered\.asm\.mixin\.(?:injection\.)?)?(Overwrite|Redirect)\b""")
+        val violations = ArrayList<String>()
+
+        Files.walk(mixinDir).use { stream ->
+            for (file in stream) {
+                if (!Files.isRegularFile(file) || !file.fileName.toString().endsWith(".java")) continue
+                val relPath = root.relativize(file).toString().replace('\\', '/')
+                val content = Files.readString(file, StandardCharsets.UTF_8)
+                val hasExplicitJustification = content.contains("charter-approved-exclusive-mixin:")
+                val lines = content.lines()
+                for ((idx, rawLine) in lines.withIndex()) {
+                    val trimmed = rawLine.trim()
+                    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue
+                    val m = destructiveAnnotRegex.find(trimmed)
+                    if (m != null && !hasExplicitJustification) {
+                        violations.add(
+                            "$relPath:${idx + 1} uses exclusive '@${m.groupValues[1]}' without 'charter-approved-exclusive-mixin:' justification. " +
+                                "Prefer Forge hooks or MixinExtras (@WrapOperation / @WrapWithCondition / @ModifyExpressionValue)."
+                        )
+                    }
+                }
+            }
+        }
+
+        if (violations.isNotEmpty()) {
+            fail<Unit>(
+                "Violation of Mixin Compatibility Charter (.agent/rules/epiphy-engineering-charter.md §5)!\n  - " +
+                    violations.joinToString("\n  - ")
+            )
+        }
+    }
 }

@@ -34,6 +34,7 @@
    - 运行时复用 KFF `4.12.0` 提供的 `Kotlin 2.2.21`、`kotlinx-coroutines-core 1.10.2` 与 `kotlinx-serialization-json 1.9.0`，构建产物严禁自行打包 `kotlin/` 或 `kotlinx/` 字节码（由 `verifyNoBundledKotlin` 门禁检查）。
    - `runForDist` 为 `inline` 函数，`EpiphyMod` 与 `dev.epiphy.core.*` 严禁在字节码中直接引用 `net.minecraft.client.*`、`com.mojang.blaze3d.*` 或客户端专属事件类，统一通过无客户端参数类型的 `EpiphyClientBootstrap.init(MOD_BUS, FORGE_BUS)` 跳板转发（由 `BytecodeSafetyGuardTest` 检查）。
    - 矩阵栈推弹须使用带 `try / finally` 的 `PoseStack.withPose`（避免使用 `kfflib` 中无异常表的 `PoseStack.use`）。
+   - **Mixin 使用三原则**：① 凡可用 Forge 钩子直接实现、性能无区别且写法同样优雅的场景，不使用 Mixin；② 可以使用并推荐善用 `MixinExtras` 语法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@Share` 等），其链式兼容能力优于传统拦截；③ 尽可能保证兼容性，只有确认修改部位绝大多数 Mod 不会动、且技术上必须如此的不情愿情况下，才使用高风险排他语法。
 3. **开源依赖查阅准则**：
    - 调研开源第三方 Mod（如 KFF、MixinBooster、MixinExtras、KubeJS、ModernUI、Curios 等）时，优先查阅其官方开源源码或编译期签名以确认准确契约；反编译手段仅用于无公开源码的闭源 Mod 或核对最终打包产物元数据。
 

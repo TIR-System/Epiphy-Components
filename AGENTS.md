@@ -20,6 +20,7 @@
 4. **严守编译边界、数据边界与单一版本源**
    - `epiphy-core` 的 `main` SourceSet 保持无第三方业务 Mod 编译依赖；`EpiphyMod` 与 `dev.epiphy.core.*` 严禁直接引用客户端专属类（Dedicated Server 安全）；严禁将 `kotlin-stdlib` / `kotlinx-*` 打入模组 Jar。
    - 权限配置与全局设置严禁落入 `saves/<world>/` 内部。
+   - **Mixin 选型三原则**：① 可用 Forge 原生钩子直接实现、性能无差异且写法同样优雅时，不使用 Mixin；② 确需 Mixin 时优先采用 `MixinExtras` 链式非排他语法；③ 尽可能保证兼容性，仅在确认目标部位绝大多数 Mod 不会触碰且技术上必须如此的不情愿情况下，才使用高冲突风险语法。
    - 存量 `.js` 脚本须遵守 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)（使用 `var`，禁用 `let`/`const`、`??` 及 `Math.PI` 等 8 个 Rhino 缺失常量）。
 
 ## 2. 必跑验证门禁
@@ -33,5 +34,6 @@
 确保以下自动化门禁通过：
 - `epiphy-api:test`：`PROTO v6` Schema 与官方别名上限校验；
 - `epiphy-core:test` (`EngineeringCharterGuardTest`)：动态反向案例隔离、平实注释反自夸词表拦截、核心类边界说明检查；
+- `epiphy-core:test` (`ClientSubsystemsRegressionTest` & `DualPathEquivalenceTest`)：客户端渲染/音频回归与 JS/Native 双路径对等性校验；
 - `epiphy-core:test` (`BytecodeSafetyGuardTest` & `CoreInfrastructureRobustnessTest`)：服务端字节码隔离与存储/日志故障注入测试；
-- `epiphy-core:verifyNoBundledKotlin`：构建产物无 Kotlin 运行时重复打包校验。
+- `epiphy-core:verifyNoBundledKotlin`：构建产物无 Kotlin 运行时重复打包、Mixin refmap 完整性及文本资源 UTF-8 编码校验。
