@@ -1,0 +1,265 @@
+// 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+package dev.epiphy.fx3d.client
+
+import com.mojang.blaze3d.vertex.PoseStack
+import com.mojang.blaze3d.vertex.VertexConsumer
+import com.mojang.logging.LogUtils
+import dev.epiphy.api.perf.PerfSubsystemProvider
+import dev.epiphy.api.perf.SubsystemLatencySnapshot
+import dev.epiphy.client.config.EpiphyConfigScreen
+import dev.epiphy.client.config.EpiphyConfigSectionBuilder
+import dev.epiphy.client.config.EpiphyConfigSectionContributor
+import dev.epiphy.client.config.EpiphyConfigSectionRegistry
+import dev.epiphy.client.debug.EpiphyRenderPerfReporter
+import dev.epiphy.core.bridge.EpiphyBridgeRegistry
+import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.debug.RollingNanoSampler
+import dev.epiphy.fx3d.EpiphyFx3DMod
+import dev.epiphy.fx3d.config.Fx3DConfig
+import dev.epiphy.fx3d.item.Item3DRenderHooks
+import dev.epiphy.fx3d.item.NativeItem3DBridge
+import dev.epiphy.fx3d.item.NativeItem3DEngine
+import dev.epiphy.fx3d.item.ProceduralItemMeshBuilder
+import dev.epiphy.fx3d.world.NativeWorld3DBatchRenderer
+import net.minecraft.client.renderer.MultiBufferSource
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener
+import net.minecraftforge.client.ConfigScreenHandler
+import net.minecraftforge.client.event.RegisterClientReloadListenersEvent
+import net.minecraftforge.event.TickEvent
+import net.minecraftforge.eventbus.api.IEventBus
+import net.minecraftforge.fml.ModLoadingContext
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent
+import java.util.Locale
+
+/**
+ * `epiphy-fx3d` 客户端初始化入口。
+ *
+ * 负责向 `epiphy-core` 注册 3D 配置分区、五元组遥测提供者与 KubeJS 桥接门面，并在客户端就绪与资源重载阶段绑定待处理物品三维图层。
+ */
+object EpiphyFx3DClientBootstrap {
+    private val LOGGER = LogUtils.getLogger()
+
+    /**
+     * 面向原生调用方与脚本层暴露的世界 3D 批渲染网关实例。
+     */
+    object World3DBridge {
+        fun isEnabled(): Boolean = Fx3DConfig.world3DEnabled
+
+        fun acquireEmissiveBuffer(bs: MultiBufferSource?) =
+            NativeWorld3DBatchRenderer.acquireEmissiveBuffer(bs)
+
+        fun acquireWorldBuffer(bs: MultiBufferSource?, texturePath: String?, blendMode: String?, seeThrough: Boolean) =
+            NativeWorld3DBatchRenderer.acquireWorldBuffer(bs, texturePath, blendMode, seeThrough)
+
+        fun flushEmissiveBuffer(bs: MultiBufferSource?) =
+            NativeWorld3DBatchRenderer.flushEmissiveBuffer(bs)
+
+        fun flushWorldBuffer(bs: MultiBufferSource?, texturePath: String?, blendMode: String?, seeThrough: Boolean) =
+            NativeWorld3DBatchRenderer.flushWorldBuffer(bs, texturePath, blendMode, seeThrough)
+
+        fun resolveEntityPos(uuidStr: String?, partialTick: Float): DoubleArray? {
+            if (uuidStr.isNullOrBlank()) return null
+            val out = DoubleArray(3)
+            return if (NativeWorld3DBatchRenderer.resolveEntityInterpolatedPos(uuidStr, partialTick, out)) out else null
+        }
+
+        fun emitRing(
+            poseStack: PoseStack?, vc: VertexConsumer?,
+            ox: Float, oy: Float, oz: Float,
+            tiltX: Float, rotY: Float, tiltZ: Float,
+            radius: Float, width: Float, segments: Int,
+            rgbHex: Int, alpha: Float
+        ) = NativeWorld3DBatchRenderer.emitRing(poseStack, vc, ox, oy, oz, tiltX, rotY, tiltZ, radius, width, segments, rgbHex, alpha)
+
+        fun emitBeam(
+            poseStack: PoseStack?, vc: VertexConsumer?,
+            ox: Float, oy: Float, oz: Float,
+            tiltX: Float, rotY: Float, tiltZ: Float,
+            height: Float, width: Float,
+            rgbHex: Int, alpha: Float
+        ) = NativeWorld3DBatchRenderer.emitBeam(poseStack, vc, ox, oy, oz, tiltX, rotY, tiltZ, height, width, rgbHex, alpha)
+
+        fun emitHelix(
+            poseStack: PoseStack?, vc: VertexConsumer?,
+            ox: Float, oy: Float, oz: Float,
+            tiltX: Float, rotY: Float, tiltZ: Float,
+            radius: Float, height: Float, width: Float, segments: Int, turns: Float,
+            rgbHex: Int, alpha: Float
+        ) = NativeWorld3DBatchRenderer.emitHelix(poseStack, vc, ox, oy, oz, tiltX, rotY, tiltZ, radius, height, width, segments, turns, rgbHex, alpha)
+
+        fun emitSphere(
+            poseStack: PoseStack?, vc: VertexConsumer?,
+            ox: Float, oy: Float, oz: Float,
+            tiltX: Float, rotY: Float, tiltZ: Float,
+            radius: Float, segments: Int,
+            rgbHex: Int, alpha: Float
+        ) = NativeWorld3DBatchRenderer.emitSphere(poseStack, vc, ox, oy, oz, tiltX, rotY, tiltZ, radius, segments, rgbHex, alpha)
+    }
+
+    private object Fx3DConfigContributor : EpiphyConfigSectionContributor {
+        override val sectionId: String = "fx3d"
+        override val sortOrder: Int = 200
+        override val categoryTitleKey: String = "epiphy.config.category.fx3d"
+
+        private var draftItem3D: Boolean = true
+        private var draftItem3DOverlays: Boolean = true
+        private var draftItem3DGeometry: Boolean = true
+        private var draftItem3DGuiScale: Double = 1.0
+        private var draftWorld3D: Boolean = true
+
+        override fun loadDrafts() {
+            draftItem3D = Fx3DConfig.item3DEnabled
+            draftItem3DOverlays = Fx3DConfig.item3DOverlaysEnabled
+            draftItem3DGeometry = Fx3DConfig.item3DGeometryEnabled
+            draftItem3DGuiScale = Fx3DConfig.item3DGuiScale.toDouble()
+            draftWorld3D = Fx3DConfig.world3DEnabled
+        }
+
+        override fun resetDraftsToDefault() {
+            draftItem3D = true
+            draftItem3DOverlays = true
+            draftItem3DGeometry = true
+            draftItem3DGuiScale = 1.0
+            draftWorld3D = true
+        }
+
+        override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
+            builder.addBoolean("epiphy.config.client.enableItem3D", { draftItem3D }) { draftItem3D = it }
+            builder.addBoolean("epiphy.config.client.enableItem3DOverlays", { draftItem3DOverlays }) { draftItem3DOverlays = it }
+            builder.addBoolean("epiphy.config.client.enableItem3DGeometry", { draftItem3DGeometry }) { draftItem3DGeometry = it }
+            builder.addRangeSlider(
+                translationKey = "epiphy.config.client.item3DGuiScale",
+                minVal = 0.25,
+                maxVal = 2.0,
+                step = 0.05,
+                initial = draftItem3DGuiScale,
+                formatter = { v -> String.format(Locale.ROOT, "%.2fx", v) },
+                onChange = { draftItem3DGuiScale = it }
+            )
+            builder.addBoolean("epiphy.config.client.enableWorld3D", { draftWorld3D }) { draftWorld3D = it }
+        }
+
+        override fun commitAndSave() {
+            runCatching {
+                if (Fx3DConfig.CLIENT_SPEC.isLoaded) {
+                    Fx3DConfig.CLIENT.enableItem3D.set(draftItem3D)
+                    Fx3DConfig.CLIENT.enableItem3DOverlays.set(draftItem3DOverlays)
+                    Fx3DConfig.CLIENT.enableItem3DGeometry.set(draftItem3DGeometry)
+                    Fx3DConfig.CLIENT.item3DGuiScale.set(draftItem3DGuiScale.coerceIn(0.25, 2.0))
+                    Fx3DConfig.CLIENT.enableWorld3D.set(draftWorld3D)
+                }
+            }
+            Fx3DConfig.item3DEnabled = draftItem3D
+            Fx3DConfig.item3DOverlaysEnabled = draftItem3DOverlays
+            Fx3DConfig.item3DGeometryEnabled = draftItem3DGeometry
+            Fx3DConfig.item3DGuiScale = draftItem3DGuiScale.toFloat().coerceIn(0.25f, 2.0f)
+            Fx3DConfig.world3DEnabled = draftWorld3D
+            Fx3DConfig.saveAndSync()
+            EpiphyConfig.notifySyncListeners()
+        }
+    }
+
+    private object Fx3DPerfProvider : PerfSubsystemProvider {
+        override val subsystemId: String = "fx3d.item3d"
+        override val displayLabel: String = "NativeItem3DEngine (CPU Submit)"
+        override val sortOrder: Int = 20
+
+        private val sampler = RollingNanoSampler(512)
+        private var prevCalls: Long = 0L
+
+        override fun resetBaseline() {
+            val rt = NativeItem3DEngine.collectStats()["runtime"] as? Map<*, *>
+            prevCalls = (rt?.get("renderCalls") as? Number)?.toLong() ?: 0L
+        }
+
+        override fun onRenderFrameEnd() {
+            val rt = NativeItem3DEngine.collectStats()["runtime"] as? Map<*, *> ?: return
+            val curCalls = (rt["renderCalls"] as? Number)?.toLong() ?: 0L
+            val lastUs = (rt["lastRenderUs"] as? Number)?.toLong() ?: 0L
+            if (curCalls > prevCalls) {
+                val deltaCalls = curCalls - prevCalls
+                prevCalls = curCalls
+                sampler.recordNanos((lastUs * 1_000L * deltaCalls).coerceAtLeast(0L))
+            }
+        }
+
+        override fun captureSnapshot(): SubsystemLatencySnapshot {
+            val snap = sampler.snapshot()
+            val rt = NativeItem3DEngine.collectStats()["runtime"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+            val counters = linkedMapOf<String, Any?>(
+                "renderCalls" to rt["renderCalls"],
+                "handCalls" to rt["handCalls"],
+                "guiCalls" to rt["guiCalls"],
+                "isolatedFlushes" to rt["isolatedFlushes"]
+            )
+            return SubsystemLatencySnapshot(
+                subsystemId = subsystemId,
+                displayLabel = displayLabel,
+                windowSamples = snap.windowSamples,
+                totalCalls = snap.totalCalls,
+                avgMs = snap.avgMs,
+                p50Ms = snap.p50Ms,
+                p95Ms = snap.p95Ms,
+                p99Ms = snap.p99Ms,
+                maxMs = snap.maxMs,
+                workloadCounters = counters
+            )
+        }
+    }
+
+    fun init(modBus: IEventBus, forgeBus: IEventBus) {
+        modBus.addListener(::onClientSetup)
+        modBus.addListener(::onRegisterReloadListeners)
+        forgeBus.addListener(::onRenderTick)
+
+        EpiphyConfigSectionRegistry.register(Fx3DConfigContributor)
+        EpiphyRenderPerfReporter.registerSubsystem(Fx3DPerfProvider)
+
+        ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
+            ConfigScreenHandler.ConfigScreenFactory { _, parent -> EpiphyConfigScreen(parent, focusSectionId = "fx3d") }
+        }
+
+        Fx3DConfig.addSyncListener(::applyConfigNow)
+        applyConfigNow()
+
+        EpiphyBridgeRegistry.registerAccelerator("fx3d.worldBatch", World3DBridge)
+        EpiphyBridgeRegistry.registerAccelerator("fx3d.itemHooks", Item3DRenderHooks)
+        EpiphyBridgeRegistry.registerAccelerator("fx3d.itemBridge", NativeItem3DBridge)
+        EpiphyBridgeRegistry.registerAccelerator("fx3d.meshBuilder", ProceduralItemMeshBuilder)
+    }
+
+    private fun applyConfigNow() {
+        NativeItem3DEngine.enabled = Fx3DConfig.item3DEnabled
+        NativeItem3DEngine.overlaysEnabled = Fx3DConfig.item3DOverlaysEnabled
+        NativeItem3DEngine.geometryEnabled = Fx3DConfig.item3DGeometryEnabled
+        NativeItem3DEngine.guiGlobalScale = Fx3DConfig.item3DGuiScale
+    }
+
+    private fun onClientSetup(event: FMLClientSetupEvent) {
+        event.enqueueWork {
+            Fx3DConfig.syncFromSpec()
+            val bound = NativeItem3DEngine.rebindAllPending()
+            val unresolved = NativeItem3DEngine.auditUnresolvedPendingItems()
+            LOGGER.info(
+                "[EpiphyFx3D] Initialized standalone 3DFX module v{} (bound3dItems={}, unresolved3dItems={}).",
+                EpiphyFx3DMod.VERSION,
+                bound,
+                unresolved.size
+            )
+        }
+    }
+
+    private fun onRegisterReloadListeners(event: RegisterClientReloadListenersEvent) {
+        event.registerReloadListener(ResourceManagerReloadListener {
+            NativeItem3DEngine.clearRenderTypeCache()
+            Item3DRenderHooks.resetCircuitBreaker()
+            NativeItem3DEngine.rebindAllPending()
+        })
+    }
+
+    private fun onRenderTick(event: TickEvent.RenderTickEvent) {
+        if (event.phase == TickEvent.Phase.END) {
+            NativeItem3DEngine.onRenderFrameEnd()
+        }
+    }
+}

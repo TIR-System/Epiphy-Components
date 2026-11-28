@@ -11,9 +11,14 @@ import net.minecraftforge.client.event.RegisterShadersEvent
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 原版 `ShaderInstance` 注册与 `Uniform` 引用预缓存中心（通过 Forge `RegisterShadersEvent` 加载核心着色器，替代脚本期借用的 `CCShaderInstance`）。
+ * 客户端通用 `ShaderInstance` 注册与 `Uniform` 引用预缓存中心（通过 Forge `RegisterShadersEvent` 统一加载并缓存）。
  *
- * 已知边界：`RegisterShadersEvent` 在客户端启动及资源包重载时触发；晚于该时机动态注册的着色器需等待下一次资源重载后方会实例化生效。
+ * 模块边界说明：
+ * - `epiphy-core` 仅提供跨模块共享的着色器注册、资源重载实例化与诊断查询基础设施，不包含任何特定 2D 或 3D 业务着色器；
+ * - 各同级渲染模块（如 `epiphy-surface2d` 的 `epiphy:ui_masked_fill`、`epiphy-fx3d` 的自定义材质着色器）在各自初始化阶段调用 [registerShaderSpec] 注册。
+ *
+ * 已知边界：
+ * - `RegisterShadersEvent` 在客户端启动及资源包重载时触发；若脚本或模块晚于首次着色器编译阶段调用动态注册，需等待下一次资源重载后方会实例化生效。
  */
 object EpiphyCoreShaders {
     private val LOGGER = LogUtils.getLogger()
@@ -34,20 +39,6 @@ object EpiphyCoreShaders {
 
     private val specs = ConcurrentHashMap<ResourceLocation, ShaderSpec>()
     private val loadedShaders = ConcurrentHashMap<ResourceLocation, CompiledShaderHandle>()
-
-    val UI_MASKED_FILL_ID: ResourceLocation = ResourceLocation.tryParse("epiphy:ui_masked_fill")!!
-
-    @Volatile
-    var uiMaskedFillShader: CompiledShaderHandle? = null
-        private set
-
-    init {
-        registerShaderSpec(
-            UI_MASKED_FILL_ID,
-            DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP,
-            listOf("MaskThreshold")
-        )
-    }
 
     @JvmStatic
     fun registerShaderSpec(id: ResourceLocation, format: VertexFormat, uniformNames: List<String> = emptyList()) {
@@ -107,9 +98,6 @@ object EpiphyCoreShaders {
                     }
                     val handle = CompiledShaderHandle(id, loaded, uMap)
                     loadedShaders[id] = handle
-                    if (id == UI_MASKED_FILL_ID) {
-                        uiMaskedFillShader = handle
-                    }
                     LOGGER.debug("[EpiphyShaders] Loaded core shader '{}' (cachedUniforms={})", id, uMap.keys)
                 }
             }.onFailure { err ->

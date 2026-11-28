@@ -1,0 +1,57 @@
+modLoader = "kotlinforforge"
+loaderVersion = "[4,5)"
+license = "RAL-1.6"
+issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
+
+[[mods]]
+modId = "epiphy_surface2d"
+version = "${file.jarVersion}"
+displayName = "Epiphy Surface2D (Epiphy 2D 平面合成与富文本模块)"
+displayURL = "https://github.com/TIR-System/Epiphy-Components"
+authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
+credits = "Mascot: DeepSeek"
+description = '''
+Epiphy 2D 平面合成、富文本批处理与界面介入独立模块（依赖于 Epiphy Core）。
+
+提供能力：
+• 字体纹理图集分桶的逐字富文本合批引擎与可选 ModernUI SDF 字形捕获适配；
+• 按 32px 分桶的预乘 Alpha 离屏 FBO 子树合成缓存与抗锯齿双采样器蒙版着色器；
+• 容器与普通界面背景/前景夹心、单槽位图标底/顶叠加、按界面实例隔离的 GUI 纹理重映射，以及世界 2D 平面视线求交。
+
+点击左侧【配置 (Config)】可直达 2D 平面渲染参数分区。
+'''
+
+[[dependencies.epiphy_surface2d]]
+modId = "epiphy"
+mandatory = true
+versionRange = "[${mod_version},)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_surface2d]]
+modId = "forge"
+mandatory = true
+versionRange = "[47.2,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_surface2d]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1,1.20.2)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_surface2d]]
+modId = "kotlinforforge"
+mandatory = true
+versionRange = "[4.12.0,5)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_surface2d]]
+modId = "mixinbooster"
+mandatory = true
+versionRange = "[0.1.3,)"
+ordering = "NONE"
+side = "BOTH"

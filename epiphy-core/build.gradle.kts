@@ -291,7 +291,7 @@ val verifyNoBundledKotlin by tasks.registering {
                 if (!modsTomlText.contains("modId = \"mixinbooster\"")) {
                     throw GradleException("META-INF/mods.toml in ${jarFile.name} must declare mandatory 'mixinbooster' dependency!")
                 }
-                if (!modsTomlText.contains("声明式 2D 平面合成与富文本渲染") || !modsTomlText.contains("【配置 (Config)】")) {
+                if (!modsTomlText.contains("模块化体系共享基础设施底座") || !modsTomlText.contains("【配置 (Config)】")) {
                     throw GradleException("META-INF/mods.toml in ${jarFile.name} suffered CJK character mangling during resource filtering!")
                 }
 
@@ -320,9 +320,6 @@ val verifyNoBundledKotlin by tasks.registering {
                     ?: throw GradleException("Missing epiphy.refmap.json in ${jarFile.name}; Mixins would silently fail in production!")
                 val refmapText = jf.getInputStream(refmapEntry).bufferedReader(Charsets.UTF_8).readText()
                 val requiredMixinKeys = listOf(
-                    "dev/epiphy/mixin/client/AbstractContainerScreenMixin",
-                    "dev/epiphy/mixin/client/GuiGraphicsMixin",
-                    "dev/epiphy/mixin/client/ItemRendererMixin",
                     "dev/epiphy/mixin/client/PoseStackAccessor",
                     "dev/epiphy/mixin/client/SoundEngineAccessor"
                 )

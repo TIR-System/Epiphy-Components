@@ -1,7 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core
 
-import dev.epiphy.client.surface2d.fbo.FboCachePool
 import dev.epiphy.core.debug.EpiphyDebugHub
 import dev.epiphy.core.debug.EpiphyDebugProvider
 import dev.epiphy.core.debug.RollingNanoSampler
@@ -168,11 +167,9 @@ class CoreInfrastructureRobustnessTest {
         assertEquals(100, snap.windowSamples)
         assertEquals(100L, snap.totalCalls)
         assertEquals(100.0, snap.maxMs, 0.001)
+        assertTrue(snap.p50Ms in 49.0..51.0, "Expected p50 ~50ms, got ${snap.p50Ms}")
         assertTrue(snap.p95Ms in 94.0..96.0, "Expected p95 ~95ms, got ${snap.p95Ms}")
-
-        assertEquals(32, FboCachePool.alignBucketDim(1))
-        assertEquals(64, FboCachePool.alignBucketDim(45))
-        assertEquals(2048, FboCachePool.alignBucketDim(9999))
+        assertTrue(snap.p99Ms in 98.0..100.0, "Expected p99 ~99ms, got ${snap.p99Ms}")
     }
 
     @Test

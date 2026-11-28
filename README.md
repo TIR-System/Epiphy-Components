@@ -18,17 +18,18 @@
 
 ```text
 .
-├── AGENTS.md                 # AI 协作入口宪章（强制前置机制拆解、平实注释规范与测量协议）
-├── epiphy-api/               # 公共契约层（不依赖 Minecraft/Forge 类库，独立运行契约单测）
-│   └── dev.epiphy.api.*      #   PROTO v6 契约、官方双别名单点归一化、BoundedCache (FIFO/LRU)、PresetRegistry、SemVer
-├── epiphy-core/              # 原生核心主模组（双 SourceSet 编译隔离，产出重映射发行 Jar）
-│   ├── src/main/             #   [核心层：编译类路径不含第三方业务 Mod]
-│   │   ├── dev.epiphy.core.* #     AtomicJsonStore (fsync/.bak自愈/损坏锁)、EpiphyDataManager (复制档分叉)、异步限频日志、环形纳秒采样
-│   │   ├── dev.epiphy.client.*#    FboCachePool (预乘Alpha离屏池)、NativeTextBatchEngine (图集分桶合批)、GuiInterceptionHooks、配置界面
-│   │   └── dev.epiphy.mixin.*#     Java 17 Mixin（MixinBooster探测、容器四相位钩子、innerBlit贴图重定向、ItemRenderer钩子、Sound*Accessor）
-│   └── src/compat/           #   [软兼容层：compileOnly(KubeJS / ModernUI / Curios)，按需动态启用]
-│       ├── compat.kubejs.*   #     EpiphyKubeJSPlugin：暴露顶层入口 EpiphyNative，供脚本绑定原生算子
-│       └── compat.modernui.* #     ModernUiGlyphCaptureBackend：自适应多版本签名的可选 SDF 字形捕获后端
+├── AGENTS.md                 # AI 协作入口宪章（强制前置机制拆解、平实注释规范、测量协议与 Mixin 选型三原则）
+├── epiphy-api/               # 公共契约与纯算法层（零 Minecraft/Forge 依赖，独立运行毫秒级单测）
+│   └── dev.epiphy.api.*      #   PROTO v6 契约、双别名单点归一化、BoundedCache、PresetRegistry、TrackInterpolator、PlaneRayProjector、遥测与模块描述符 SPI
+├── epiphy-core/              # 共享基础设施核心底座（modId: epiphy，产出独立核心包）
+│   ├── src/main/             #   AtomicJsonStore、EpiphyDataManager、异步限频日志、可插拔配置中心、五元组遥测聚合、通用着色器注册服务、音频访问器
+│   └── src/compat/           #   EpiphyKubeJSPlugin：暴露顶层入口 EpiphyNative，动态转发各在场子模块门面
+├── epiphy-surface2d/         # 同级独立模块（modId: epiphy_surface2d，单向依赖 api + core）
+│   ├── src/main/             #   NativeTextBatchEngine、FboCachePool & SurfaceFboCompositor、Forge 界面事件 + 单槽位 Mixin、抗锯齿蒙版填充、世界平面视线求交
+│   └── src/compat/           #   ModernUiGlyphCaptureBackend：可选 ModernUI SDF 字形捕获适配
+├── epiphy-fx3d/              # 同级独立模块（modId: epiphy_fx3d，单向依赖 api + core）
+│   └── src/main/             #   NativeItem3DEngine（4 槽可重入局部缓冲）、ProceduralItemMeshBuilder、NativeWorld3DBatchRenderer（单位圆周/球壳模板缓存）
+├── epiphy-bundle/            # 单文件聚合发行包工程（通过 Forge 原生 Jar-in-Jar 组装 epiphy-<ver>-bundle.jar，支持单包安装与分散安装双形态）
 └── docs/                     # PROTO v6 Schema (proto_v6_schema.json)、渲染路线图、迁移计划书与历史归档
 ```
 

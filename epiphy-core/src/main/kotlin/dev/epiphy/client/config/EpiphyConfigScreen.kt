@@ -1,34 +1,36 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.client.config
 
-import dev.epiphy.client.debug.EpiphyRenderPerfReporter
-import dev.epiphy.core.config.EpiphyConfig
-import dev.epiphy.core.config.EpiphyConfig.TextOutlineQuality
 import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.GuiGraphics
-import net.minecraft.client.gui.components.AbstractSliderButton
 import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.CommonComponents
 import net.minecraft.network.chat.Component
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Epiphy Core 游戏内可视化配置中心界面（从 Forge 模组列表点击「配置 / Config」直接进入）。
+ * Epiphy 模块化统一可视化配置界面（从 Forge 模组列表点击 Core 或任意已安装子模块的「配置 / Config」进入）。
  *
- * - 支持分类浏览、鼠标滚轮平滑滚动、悬停详细说明提示、「恢复默认」与「保存并立即热生效」；
- * - 所有配置均保存于 `<gameDir>/config/epiphy-*.toml`，严格独立于世界存档目录。
+ * 工作机制：
+ * - 打开时按序枚举 [EpiphyConfigSectionRegistry] 中已安装模块注册的 [EpiphyConfigSectionContributor]；
+ * - 若传入 [focusSectionId]（例如从子模块的模组列表配置按钮打开），初始化完成后自动将视口滚动至对应分区标题处；
+ * - 所有配置均保存于 `<gameDir>/config/epiphy-*.toml`，独立于世界存档目录。
+ *
+ * 已知边界：
+ * - 界面草稿状态与当前打开的 `EpiphyConfigScreen` 会话绑定，点击取消或按 ESC 关闭界面时丢弃未保存的草稿变更。
  */
-class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.translatable("epiphy.config.title")) {
+class EpiphyConfigScreen @JvmOverloads constructor(
+    private val parent: Screen?,
+    private val focusSectionId: String? = null
+) : Screen(Component.translatable("epiphy.config.title")) {
 
     private sealed interface ListRow {
         val height: Int
     }
 
-    private class CategoryRow(val title: Component) : ListRow {
+    private class CategoryRow(val sectionId: String, val title: Component) : ListRow {
         override val height: Int = 24
     }
 
@@ -40,29 +42,10 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
         override val height: Int = 24
     }
 
-    // 界面编辑期草稿值（点击「保存」时统一写回 ForgeConfigSpec 并即时触发客户端引擎热同步）
-    private var draftSurface2D: Boolean = EpiphyConfig.surface2DEnabled
-    private var draftNativeTextBatcher: Boolean = EpiphyConfig.nativeTextBatcherEnabled
-    private var draftOutlineQuality: TextOutlineQuality =
-        runCatching { EpiphyConfig.CLIENT.textOutlineQuality.get() }.getOrDefault(TextOutlineQuality.HIGH)
-    private var draftFboCache: Boolean = EpiphyConfig.fboCacheEnabled
-    private var draftGuiTextureRemap: Boolean = EpiphyConfig.guiTextureRemapEnabled
-    private var draftFrameBudgetMs: Double = EpiphyConfig.surface2DFrameBudgetMs
-
-    private var draftItem3D: Boolean = EpiphyConfig.item3DEnabled
-    private var draftItem3DOverlays: Boolean = EpiphyConfig.item3DOverlaysEnabled
-    private var draftItem3DGeometry: Boolean = EpiphyConfig.item3DGeometryEnabled
-    private var draftItem3DGuiScale: Double = EpiphyConfig.item3DGuiScale.toDouble()
-    private var draftWorld3D: Boolean = EpiphyConfig.world3DEnabled
-
-    private var draftSpatialAudio: Boolean = EpiphyConfig.spatialAudioEnabled
-    private var draftMusicDucking: Boolean = EpiphyConfig.vanillaMusicDuckingEnabled
-    private var draftDebugPerf: Boolean = EpiphyConfig.debugPerfSamplingEnabled
-    private var draftAsyncLog: Boolean = EpiphyConfig.asyncFileLogging
-    private var draftDeprecationWarn: Boolean = EpiphyConfig.deprecationWarnings
-
-    private val rows = ArrayList<ListRow>(20)
+    private var activeContributors: List<EpiphyConfigSectionContributor> = emptyList()
+    private val rows = ArrayList<ListRow>(24)
     private var scrollOffset: Double = 0.0
+    private var appliedInitialFocus: Boolean = false
     private var contentHeight: Int = 0
     private var activeDraggingWidget: AbstractWidget? = null
 
@@ -72,7 +55,18 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
 
     override fun init() {
         super.init()
+        if (activeContributors.isEmpty()) {
+            activeContributors = EpiphyConfigSectionRegistry.snapshotSorted()
+            for (c in activeContributors) {
+                runCatching { c.loadDrafts() }
+            }
+        }
         rebuildRows()
+
+        if (!appliedInitialFocus && !focusSectionId.isNullOrBlank()) {
+            appliedInitialFocus = true
+            scrollToSection(focusSectionId)
+        }
 
         val btnY = this.height - 27
         val btnW = 104
@@ -82,7 +76,9 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
 
         addRenderableWidget(
             Button.builder(Component.translatable("epiphy.config.button.reset")) {
-                resetDraftsToDefault()
+                for (c in activeContributors) {
+                    runCatching { c.resetDraftsToDefault() }
+                }
                 rebuildRows()
             }.bounds(startX, btnY, btnW, 20).build()
         )
@@ -97,7 +93,9 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
             Button.builder(
                 Component.translatable("epiphy.config.button.save").withStyle(ChatFormatting.AQUA)
             ) {
-                commitDraftsAndSave()
+                for (c in activeContributors) {
+                    runCatching { c.commitAndSave() }
+                }
                 onClose()
             }.bounds(startX + (btnW + gap) * 2, btnY, btnW, 20).build()
         )
@@ -105,211 +103,28 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
 
     private fun rebuildRows() {
         rows.clear()
-
-        // 分类一：2D 平面合成与富文本引擎
-        rows.add(CategoryRow(Component.translatable("epiphy.config.category.surface2d")))
-        rows.add(boolOption("epiphy.config.client.enableSurface2D", { draftSurface2D }) { draftSurface2D = it })
-        rows.add(boolOption("epiphy.config.client.enableNativeTextBatcher", { draftNativeTextBatcher }) { draftNativeTextBatcher = it })
-        rows.add(
-            OptionRow(
-                Component.translatable("epiphy.config.client.textOutlineQuality"),
-                Component.translatable("epiphy.config.client.textOutlineQuality.tooltip"),
-                Button.builder(formatOutlineQualityLabel(draftOutlineQuality)) { btn ->
-                    draftOutlineQuality = draftOutlineQuality.next()
-                    btn.message = formatOutlineQualityLabel(draftOutlineQuality)
-                }.bounds(0, 0, controlWidth, 20).build()
-            )
-        )
-        rows.add(boolOption("epiphy.config.client.enableFboCache", { draftFboCache }) { draftFboCache = it })
-        rows.add(boolOption("epiphy.config.client.enableGuiTextureRemap", { draftGuiTextureRemap }) { draftGuiTextureRemap = it })
-        rows.add(
-            rangeSliderOption(
-                key = "epiphy.config.client.surface2DFrameBudgetMs",
-                minVal = 0.5,
-                maxVal = 16.0,
-                step = 0.25,
-                initial = draftFrameBudgetMs,
-                formatter = { v -> String.format(Locale.ROOT, "%.2f ms", v) },
-                onChange = { draftFrameBudgetMs = it }
-            )
-        )
-
-        // 分类二：3D 物品与空间特效管线
-        rows.add(CategoryRow(Component.translatable("epiphy.config.category.fx3d")))
-        rows.add(boolOption("epiphy.config.client.enableItem3D", { draftItem3D }) { draftItem3D = it })
-        rows.add(boolOption("epiphy.config.client.enableItem3DOverlays", { draftItem3DOverlays }) { draftItem3DOverlays = it })
-        rows.add(boolOption("epiphy.config.client.enableItem3DGeometry", { draftItem3DGeometry }) { draftItem3DGeometry = it })
-        rows.add(
-            rangeSliderOption(
-                key = "epiphy.config.client.item3DGuiScale",
-                minVal = 0.25,
-                maxVal = 2.0,
-                step = 0.05,
-                initial = draftItem3DGuiScale,
-                formatter = { v -> String.format(Locale.ROOT, "%.2fx", v) },
-                onChange = { draftItem3DGuiScale = it }
-            )
-        )
-        rows.add(boolOption("epiphy.config.client.enableWorld3D", { draftWorld3D }) { draftWorld3D = it })
-
-        // 分类三：空间音频、日志与遥测
-        rows.add(CategoryRow(Component.translatable("epiphy.config.category.audio_debug")))
-        rows.add(boolOption("epiphy.config.client.enableSpatialAudio", { draftSpatialAudio }) { draftSpatialAudio = it })
-        rows.add(boolOption("epiphy.config.client.enableVanillaMusicDucking", { draftMusicDucking }) { draftMusicDucking = it })
-        rows.add(boolOption("epiphy.config.client.debugPerfSampling", { draftDebugPerf }) { draftDebugPerf = it })
-        rows.add(
-            OptionRow(
-                Component.translatable("epiphy.config.client.exportPerfReport"),
-                Component.translatable("epiphy.config.client.exportPerfReport.tooltip"),
-                Button.builder(Component.translatable("epiphy.config.button.exportReport").withStyle(ChatFormatting.GOLD)) { btn ->
-                    val ok = runCatching { EpiphyRenderPerfReporter.exportMarkdownReport() }.isSuccess
-                    btn.message = Component.translatable(
-                        if (ok) "epiphy.config.button.exportedOk" else "epiphy.config.button.exportFailed"
-                    ).withStyle(if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
-                }.bounds(0, 0, controlWidth, 20).build()
-            )
-        )
-        rows.add(boolOption("epiphy.config.common.enableAsyncFileLogging", { draftAsyncLog }) { draftAsyncLog = it })
-        rows.add(boolOption("epiphy.config.common.logDeprecationWarnings", { draftDeprecationWarn }) { draftDeprecationWarn = it })
-
+        for (contributor in activeContributors) {
+            rows.add(CategoryRow(contributor.sectionId, Component.translatable(contributor.categoryTitleKey)))
+            val builder = EpiphyConfigSectionBuilder(controlWidth)
+            runCatching { contributor.buildOptions(builder) }
+            for (opt in builder.entries) {
+                rows.add(OptionRow(opt.label, opt.tooltip, opt.widget))
+            }
+        }
         contentHeight = rows.sumOf { it.height } + 12
         clampScroll()
     }
 
-    private fun boolOption(key: String, getter: () -> Boolean, setter: (Boolean) -> Unit): OptionRow {
-        val btn = Button.builder(formatBoolLabel(getter())) { b ->
-            val next = !getter()
-            setter(next)
-            b.message = formatBoolLabel(next)
-        }.bounds(0, 0, controlWidth, 20).build()
-        return OptionRow(
-            Component.translatable(key),
-            Component.translatable("$key.tooltip"),
-            btn
-        )
-    }
-
-    private fun rangeSliderOption(
-        key: String,
-        minVal: Double,
-        maxVal: Double,
-        step: Double,
-        initial: Double,
-        formatter: (Double) -> String,
-        onChange: (Double) -> Unit
-    ): OptionRow {
-        val span = (maxVal - minVal).coerceAtLeast(1e-6)
-        val norm0 = ((initial - minVal) / span).coerceIn(0.0, 1.0)
-        val slider = object : AbstractSliderButton(0, 0, controlWidth, 20, CommonComponents.EMPTY, norm0) {
-            private fun currentQuantized(): Double {
-                val raw = minVal + this.value * span
-                val snapped = (raw / step).roundToInt() * step
-                return snapped.coerceIn(minVal, maxVal)
+    private fun scrollToSection(targetId: String) {
+        var accY = 0
+        for (row in rows) {
+            if (row is CategoryRow && row.sectionId.equals(targetId, ignoreCase = true)) {
+                scrollOffset = accY.toDouble()
+                clampScroll()
+                return
             }
-
-            init {
-                updateMessage()
-            }
-
-            override fun updateMessage() {
-                this.message = Component.literal(formatter(currentQuantized())).withStyle(ChatFormatting.YELLOW)
-            }
-
-            override fun applyValue() {
-                onChange(currentQuantized())
-            }
+            accY += row.height
         }
-        return OptionRow(
-            Component.translatable(key),
-            Component.translatable("$key.tooltip"),
-            slider
-        )
-    }
-
-    private fun formatBoolLabel(v: Boolean): Component =
-        if (v) {
-            Component.translatable("epiphy.config.value.on").withStyle(ChatFormatting.GREEN)
-        } else {
-            Component.translatable("epiphy.config.value.off").withStyle(ChatFormatting.GRAY)
-        }
-
-    private fun formatOutlineQualityLabel(q: TextOutlineQuality): Component {
-        val color = when (q) {
-            TextOutlineQuality.HIGH -> ChatFormatting.AQUA
-            TextOutlineQuality.BALANCED -> ChatFormatting.GREEN
-            TextOutlineQuality.PERFORMANCE -> ChatFormatting.YELLOW
-            TextOutlineQuality.OFF -> ChatFormatting.GRAY
-        }
-        return Component.translatable(q.translationKey).withStyle(color)
-    }
-
-    private fun resetDraftsToDefault() {
-        draftSurface2D = true
-        draftNativeTextBatcher = true
-        draftOutlineQuality = TextOutlineQuality.HIGH
-        draftFboCache = true
-        draftGuiTextureRemap = true
-        draftFrameBudgetMs = 4.0
-
-        draftItem3D = true
-        draftItem3DOverlays = true
-        draftItem3DGeometry = true
-        draftItem3DGuiScale = 1.0
-        draftWorld3D = true
-
-        draftSpatialAudio = true
-        draftMusicDucking = true
-        draftDebugPerf = false
-        draftAsyncLog = true
-        draftDeprecationWarn = false
-    }
-
-    private fun commitDraftsAndSave() {
-        runCatching {
-            if (EpiphyConfig.CLIENT_SPEC.isLoaded) {
-                EpiphyConfig.CLIENT.enableSurface2D.set(draftSurface2D)
-                EpiphyConfig.CLIENT.enableNativeTextBatcher.set(draftNativeTextBatcher)
-                EpiphyConfig.CLIENT.textOutlineQuality.set(draftOutlineQuality)
-                EpiphyConfig.CLIENT.enableFboCache.set(draftFboCache)
-                EpiphyConfig.CLIENT.enableGuiTextureRemap.set(draftGuiTextureRemap)
-                EpiphyConfig.CLIENT.surface2DFrameBudgetMs.set(draftFrameBudgetMs.coerceIn(0.5, 16.0))
-
-                EpiphyConfig.CLIENT.enableItem3D.set(draftItem3D)
-                EpiphyConfig.CLIENT.enableItem3DOverlays.set(draftItem3DOverlays)
-                EpiphyConfig.CLIENT.enableItem3DGeometry.set(draftItem3DGeometry)
-                EpiphyConfig.CLIENT.item3DGuiScale.set(draftItem3DGuiScale.coerceIn(0.25, 2.0))
-                EpiphyConfig.CLIENT.enableWorld3D.set(draftWorld3D)
-
-                EpiphyConfig.CLIENT.enableSpatialAudio.set(draftSpatialAudio)
-                EpiphyConfig.CLIENT.enableVanillaMusicDucking.set(draftMusicDucking)
-                EpiphyConfig.CLIENT.debugPerfSampling.set(draftDebugPerf)
-            }
-            if (EpiphyConfig.COMMON_SPEC.isLoaded) {
-                EpiphyConfig.COMMON.enableAsyncFileLogging.set(draftAsyncLog)
-                EpiphyConfig.COMMON.logDeprecationWarnings.set(draftDeprecationWarn)
-            }
-        }
-        // 即时更新内存快照（即使极端环境下 spec 尚未挂载，镜像字段亦立即对本会话生效）
-        EpiphyConfig.surface2DEnabled = draftSurface2D
-        EpiphyConfig.nativeTextBatcherEnabled = draftNativeTextBatcher
-        EpiphyConfig.outlineQualityLevel = draftOutlineQuality.levelCode
-        EpiphyConfig.fboCacheEnabled = draftFboCache
-        EpiphyConfig.guiTextureRemapEnabled = draftGuiTextureRemap
-        EpiphyConfig.surface2DFrameBudgetMs = draftFrameBudgetMs.coerceIn(0.5, 16.0)
-
-        EpiphyConfig.item3DEnabled = draftItem3D
-        EpiphyConfig.item3DOverlaysEnabled = draftItem3DOverlays
-        EpiphyConfig.item3DGeometryEnabled = draftItem3DGeometry
-        EpiphyConfig.item3DGuiScale = draftItem3DGuiScale.toFloat().coerceIn(0.25f, 2.0f)
-        EpiphyConfig.world3DEnabled = draftWorld3D
-
-        EpiphyConfig.spatialAudioEnabled = draftSpatialAudio
-        EpiphyConfig.vanillaMusicDuckingEnabled = draftMusicDucking
-        EpiphyConfig.debugPerfSamplingEnabled = draftDebugPerf
-        EpiphyConfig.asyncFileLogging = draftAsyncLog
-        EpiphyConfig.deprecationWarnings = draftDeprecationWarn
-
-        EpiphyConfig.saveClientAndSync()
     }
 
     private fun viewportTop(): Int = headerHeight
@@ -329,7 +144,6 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
         val rowLeft = (this.width - rowWidth) / 2
         val inViewport = mouseY in vTop until vBottom
 
-        // 列表深色内衬背景
         guiGraphics.fill(0, vTop, this.width, vBottom, 0x68080C12)
 
         var hoveredTooltip: Component? = null
@@ -390,7 +204,6 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
             guiGraphics.disableScissor()
         }
 
-        // 右侧轻量滚动条指示器
         val maxScr = maxScroll()
         if (maxScr > 0.5) {
             val viewH = (vBottom - vTop).coerceAtLeast(16)
@@ -401,7 +214,6 @@ class EpiphyConfigScreen(private val parent: Screen?) : Screen(Component.transla
             guiGraphics.fill(barX, barY, barX + 3, barY + barH, 0xAA66CCEE.toInt())
         }
 
-        // 顶栏与底栏装饰分割线
         guiGraphics.fill(0, 0, this.width, vTop, 0xB80A0E16.toInt())
         guiGraphics.fill(0, vTop - 1, this.width, vTop, 0x884FD2FF.toInt())
         guiGraphics.fill(0, vBottom, this.width, this.height, 0xB80A0E16.toInt())

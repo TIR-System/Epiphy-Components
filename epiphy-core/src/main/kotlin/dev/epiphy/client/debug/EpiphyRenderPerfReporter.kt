@@ -3,12 +3,11 @@ package dev.epiphy.client.debug
 
 import com.mojang.blaze3d.platform.GlUtil
 import com.mojang.blaze3d.systems.RenderSystem
-import dev.epiphy.client.fx3d.item.NativeItem3DEngine
-import dev.epiphy.client.surface2d.text.NativeTextBatchEngine
+import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.EpiphyDebugProvider
-import dev.epiphy.core.debug.RollingNanoSampler
 import dev.epiphy.core.storage.AtomicJsonStore
 import net.minecraft.client.Minecraft
 import net.minecraftforge.fml.ModList
@@ -16,40 +15,42 @@ import java.nio.file.Path
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 客户端渲染提交段帧耗时遥测采样与五元组基准报告导出器（对齐迁移计划书 §7.2 测量协议）。
+ * 客户端渲染提交段帧耗时遥测聚合与五元组基准报告导出器（对齐迁移计划书 §7.2 测量协议）。
  *
  * 工作机制：
- * 1. 当启用 `EpiphyConfig.debugPerfSamplingEnabled` 时，在每帧 `RenderTickEvent.Phase.END` 计算本帧新增的文字合批与物品 3D 提交段耗时（纳秒），写入 512 帧滑动窗口 [RollingNanoSampler]；
- * 2. 导出报告时一并采集测量五元组：
- *    - 计时口径：CPU 提交段 `System.nanoTime()`（512 帧滑动窗口 P50 / P95 / Max）；
- *    - 分辨率与缩放：当前窗口帧缓冲宽高与 `guiScale`；
- *    - 光影管线状态：探测 `oculus` / `iris` 是否加载；
- *    - 负载规模：窗口活跃帧数、累计提交字形 Quad 数、图集分桶刷新次数、3D 物品手持/GUI 绘制次数与局部缓冲冲洗次数；
- *    - 硬件与驱动基线：OpenGL Renderer、OpenGL Version、CPU 描述与 JVM 版本。
+ * 1. 各独立渲染子模块（如 `epiphy-surface2d`、`epiphy-fx3d`）在加载时通过 [registerSubsystem] 注册各自的 [PerfSubsystemProvider]，
+ *    核心底座无需反向引用任何具体渲染引擎类；
+ * 2. 当启用 `EpiphyConfig.debugPerfSamplingEnabled` 时，在每帧 `RenderTickEvent.Phase.END` 驱动已注册提供者采集本帧耗时；
+ * 3. 导出报告时一并记录测量五元组（计时口径、分辨率与 GUI 缩放、光影及渲染模组在场状态、各子系统负载规模计数、GPU/GL/CPU/JVM 硬件基线）。
  *
  * 已知边界：
- * - 采样值为 CPU 侧顶点构建与缓冲提交段耗时，不包含驱动异步命令队列在 GPU 侧的光栅化执行耗时；若单帧未发生某子系统绘制（新增调用数为 0），该空闲帧不计入对应子系统的有效负载分位数窗口。
+ * - 采样值为 CPU 侧顶点变换与缓冲提交段耗时，不包含驱动异步命令队列在 GPU 侧的光栅化执行耗时；未发生新增绘制的空闲帧不计入对应子系统的分位数窗口。
  */
 object EpiphyRenderPerfReporter : EpiphyDebugProvider {
-
-    override val id: String = "client_render_perf"
-    override val label: String = "Epiphy Client Render Telemetry (5-Tuple)"
-    override val order: Int = 40
-
-    private val textFrameSampler = RollingNanoSampler(capacity = 512)
-    private val item3DFrameSampler = RollingNanoSampler(capacity = 512)
-    private val sampledFramesTotal = AtomicLong(0L)
-
-    private var prevTextFrames: Long = 0L
-    private var prevTextNanos: Long = 0L
-    private var prevItemCalls: Long = 0L
-    private var prevItemNanos: Long = 0L
-    private var autoExportCounter: Int = 0
+    override val id: String = "client.render_perf"
+    override val label: String = "Client Render 5-Tuple Telemetry"
+    override val order: Int = 30
 
     private val TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val providers = CopyOnWriteArrayList<PerfSubsystemProvider>()
+    private val sampledFramesTotal = AtomicLong(0L)
+
+    @Volatile
+    private var lastSamplingActive: Boolean = false
+    private var autoExportCounter: Int = 0
+
+    fun registerSubsystem(provider: PerfSubsystemProvider) {
+        providers.removeIf { it.subsystemId.equals(provider.subsystemId, ignoreCase = true) }
+        providers.add(provider)
+    }
+
+    fun snapshotProvidersSorted(): List<PerfSubsystemProvider> =
+        providers.sortedWith(compareBy<PerfSubsystemProvider> { it.sortOrder }.thenBy { it.subsystemId })
 
     fun registerToDebugHub() {
         runCatching {
@@ -58,40 +59,24 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
         }
     }
 
-    fun resetSamplers() {
-        textFrameSampler.reset()
-        item3DFrameSampler.reset()
-        sampledFramesTotal.set(0L)
-        prevTextFrames = (NativeTextBatchEngine.INSTANCE.collectStats()["framesRendered"] as? Number)?.toLong() ?: 0L
-        prevTextNanos = 0L
-        prevItemCalls = ((NativeItem3DEngine.collectStats()["runtime"] as? Map<*, *>)?.get("renderCalls") as? Number)?.toLong() ?: 0L
-        prevItemNanos = 0L
-    }
-
     fun onRenderFrameEnd() {
-        if (!EpiphyConfig.debugPerfSamplingEnabled) return
-        sampledFramesTotal.incrementAndGet()
-
-        val textStats = NativeTextBatchEngine.INSTANCE.collectStats()
-        val curTextFrames = (textStats["framesRendered"] as? Number)?.toLong() ?: 0L
-        val curTextLastUs = (textStats["lastRenderUs"] as? Number)?.toLong() ?: 0L
-        if (curTextFrames > prevTextFrames) {
-            val deltaCalls = curTextFrames - prevTextFrames
-            prevTextFrames = curTextFrames
-            // 若当帧渲染了 N 条逐字文本，记录单帧内估算提交段耗时
-            val estFrameNanos = (curTextLastUs * 1_000L * deltaCalls).coerceAtLeast(0L)
-            textFrameSampler.recordNanos(estFrameNanos)
+        val active = EpiphyConfig.debugPerfSamplingEnabled
+        if (!active) {
+            lastSamplingActive = false
+            return
+        }
+        if (!lastSamplingActive) {
+            lastSamplingActive = true
+            for (p in providers) {
+                runCatching { p.resetBaseline() }
+            }
+            autoExportCounter = 0
+            return
         }
 
-        val itemStats = NativeItem3DEngine.collectStats()
-        val itemRt = itemStats["runtime"] as? Map<*, *>
-        val curItemCalls = (itemRt?.get("renderCalls") as? Number)?.toLong() ?: 0L
-        val curItemLastUs = (itemRt?.get("lastRenderUs") as? Number)?.toLong() ?: 0L
-        if (curItemCalls > prevItemCalls) {
-            val deltaItemCalls = curItemCalls - prevItemCalls
-            prevItemCalls = curItemCalls
-            val estItemFrameNanos = (curItemLastUs * 1_000L * deltaItemCalls).coerceAtLeast(0L)
-            item3DFrameSampler.recordNanos(estItemFrameNanos)
+        sampledFramesTotal.incrementAndGet()
+        for (p in providers) {
+            runCatching { p.onRenderFrameEnd() }
         }
 
         autoExportCounter++
@@ -102,35 +87,35 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
     }
 
     override fun summary(): String {
-        val txt = textFrameSampler.snapshot()
-        val i3d = item3DFrameSampler.snapshot()
-        return "sampling=${EpiphyConfig.debugPerfSamplingEnabled} | textSubmit(p50=${fmtMs(txt.p50Ms)}ms, p95=${fmtMs(txt.p95Ms)}ms, n=${txt.windowSamples}) | item3dSubmit(p50=${fmtMs(i3d.p50Ms)}ms, p95=${fmtMs(i3d.p95Ms)}ms, n=${i3d.windowSamples})"
+        val parts = snapshotProvidersSorted().map { p ->
+            val s = p.captureSnapshot()
+            "${s.subsystemId}(p50=${fmtMs(s.p50Ms)}ms, p95=${fmtMs(s.p95Ms)}ms, n=${s.windowSamples})"
+        }
+        val joined = if (parts.isEmpty()) "no-subsystems" else parts.joinToString(" | ")
+        return "sampling=${EpiphyConfig.debugPerfSamplingEnabled} | $joined"
     }
 
     override fun metrics(): Map<String, Any?> {
         val env = collectEnvironmentTuple()
-        val txt = textFrameSampler.snapshot()
-        val i3d = item3DFrameSampler.snapshot()
+        val subsystemMap = LinkedHashMap<String, Any?>()
+        for (p in snapshotProvidersSorted()) {
+            val s = p.captureSnapshot()
+            subsystemMap[s.subsystemId] = mapOf(
+                "label" to s.displayLabel,
+                "windowSamples" to s.windowSamples,
+                "totalCalls" to s.totalCalls,
+                "avgMs" to s.avgMs,
+                "p50Ms" to s.p50Ms,
+                "p95Ms" to s.p95Ms,
+                "p99Ms" to s.p99Ms,
+                "maxMs" to s.maxMs,
+                "workloadCounters" to s.workloadCounters
+            )
+        }
         return linkedMapOf(
             "fiveTupleEnvironment" to env,
-            "textBatchSubmitMs" to mapOf(
-                "windowSamples" to txt.windowSamples,
-                "p50Ms" to txt.p50Ms,
-                "p95Ms" to txt.p95Ms,
-                "p99Ms" to txt.p99Ms,
-                "maxMs" to txt.maxMs,
-                "avgMs" to txt.avgMs
-            ),
-            "item3DSubmitMs" to mapOf(
-                "windowSamples" to i3d.windowSamples,
-                "p50Ms" to i3d.p50Ms,
-                "p95Ms" to i3d.p95Ms,
-                "p99Ms" to i3d.p99Ms,
-                "maxMs" to i3d.maxMs,
-                "avgMs" to i3d.avgMs
-            ),
-            "textEngineCounters" to NativeTextBatchEngine.INSTANCE.collectStats(),
-            "item3DCounters" to NativeItem3DEngine.collectStats()
+            "loadedModules" to EpiphyModuleRegistry.snapshotAll().map { "${it.moduleId}@${it.version}" },
+            "subsystems" to subsystemMap
         )
     }
 
@@ -174,17 +159,15 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
     fun exportMarkdownReport(): Path {
         EpiphyRuntime.ensureInitialized()
         val env = collectEnvironmentTuple()
-        val txtSnap = textFrameSampler.snapshot()
-        val i3dSnap = item3DFrameSampler.snapshot()
-        val txtCounters = NativeTextBatchEngine.INSTANCE.collectStats()
-        val i3dCounters = NativeItem3DEngine.collectStats()
-        val i3dRt = i3dCounters["runtime"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+        val snaps = snapshotProvidersSorted().map { it.captureSnapshot() }
+        val modulesStr = EpiphyModuleRegistry.snapshotAll().joinToString(", ") { "${it.moduleId}@${it.version}" }
         val nowStr = TIME_FMT.format(Instant.now().atZone(ZoneId.systemDefault()))
 
         val md = buildString {
             appendLine("# Epiphy Client Render Performance Report (5-Tuple Protocol)")
             appendLine()
             appendLine("- **Generated At**: `$nowStr`")
+            appendLine("- **Active Modules**: `${modulesStr.ifEmpty { "epiphy-core" }}`")
             appendLine("- **Sampling Active**: `${EpiphyConfig.debugPerfSamplingEnabled}` (Total sampled frames: `${sampledFramesTotal.get()}`)")
             appendLine()
             appendLine("## 1. Measurement 5-Tuple Context")
@@ -193,14 +176,23 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
             appendLine("| **1. Timing Scope** | `${env["timingMethod"]}` |")
             appendLine("| **2. Resolution & GUI Scale** | `${env["resolutionAndGuiScale"]}` |")
             appendLine("| **3. Shader / Render Mods** | `${env["shaderAndRenderMods"]}` |")
-            appendLine("| **4. Workload Counters** | `textFrames=${txtCounters["framesRendered"]}, quads=${txtCounters["quadsSubmitted"]}, bucketFlushes=${txtCounters["bucketFlushes"]}; item3dCalls=${i3dRt["renderCalls"]} (hand=${i3dRt["handCalls"]}, gui=${i3dRt["guiCalls"]}, isoFlushes=${i3dRt["isolatedFlushes"]})` |")
+            val workloadDesc = if (snaps.isEmpty()) {
+                "none"
+            } else {
+                snaps.joinToString("; ") { s ->
+                    val kvs = s.workloadCounters.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                    "${s.subsystemId}: [$kvs]"
+                }
+            }
+            appendLine("| **4. Workload Counters** | `$workloadDesc` |")
             appendLine("| **5. Hardware & Driver** | `GPU=${env["gpuRenderer"]} | GL=${env["openGlVersion"]} | CPU=${env["cpuInfo"]} | JVM=${env["jvmVersion"]}` |")
             appendLine()
             appendLine("## 2. Rolling Window Latency Distribution (Active Frames Only)")
             appendLine("| Subsystem | Window Samples | Avg (ms) | P50 (ms) | P95 (ms) | P99 (ms) | Max (ms) |")
             appendLine("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
-            appendLine("| `NativeTextBatchEngine` (CPU Submit) | ${txtSnap.windowSamples} | ${fmtMs(txtSnap.avgMs)} | ${fmtMs(txtSnap.p50Ms)} | ${fmtMs(txtSnap.p95Ms)} | ${fmtMs(txtSnap.p99Ms)} | ${fmtMs(txtSnap.maxMs)} |")
-            appendLine("| `NativeItem3DEngine` (CPU Submit) | ${i3dSnap.windowSamples} | ${fmtMs(i3dSnap.avgMs)} | ${fmtMs(i3dSnap.p50Ms)} | ${fmtMs(i3dSnap.p95Ms)} | ${fmtMs(i3dSnap.p99Ms)} | ${fmtMs(i3dSnap.maxMs)} |")
+            for (s in snaps) {
+                appendLine("| `${s.displayLabel}` | ${s.windowSamples} | ${fmtMs(s.avgMs)} | ${fmtMs(s.p50Ms)} | ${fmtMs(s.p95Ms)} | ${fmtMs(s.p99Ms)} | ${fmtMs(s.maxMs)} |")
+            }
         }
 
         val outDir = EpiphyRuntime.dataManager.activeWorldContext?.worldLogsDir ?: EpiphyRuntime.dataManager.rootLogsDir
@@ -209,5 +201,5 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
         return outPath
     }
 
-    private fun fmtMs(v: Double): String = String.format(java.util.Locale.ROOT, "%.3f", v)
+    private fun fmtMs(v: Double): String = String.format(Locale.ROOT, "%.3f", v)
 }

@@ -28,5 +28,8 @@ rootProject.name = "epiphy-mod"
 
 include(
     "epiphy-api",
-    "epiphy-core"
+    "epiphy-core",
+    "epiphy-surface2d",
+    "epiphy-fx3d",
+    "epiphy-bundle"
 )

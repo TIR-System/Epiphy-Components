@@ -7,11 +7,8 @@
   "refmap": "epiphy.refmap.json",
   "mixins": [],
   "client": [
-    "client.AbstractContainerScreenMixin",
     "client.AbstractSoundInstanceAccessor",
     "client.GuiAccessor",
-    "client.GuiGraphicsMixin",
-    "client.ItemRendererMixin",
     "client.PoseStackAccessor",
     "client.SoundEngineAccessor",
     "client.SoundManagerAccessor"

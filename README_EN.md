@@ -18,17 +18,18 @@ Provides a declarative 2D/3D presentation pipeline, off-screen FBO cache pools, 
 
 ```text
 .
-├── AGENTS.md                 # AI collaboration charter (mechanism-first workflow, neutral comment & telemetry rules)
-├── epiphy-api/               # Public contracts (no Minecraft/Forge compile dependencies)
-│   └── dev.epiphy.api.*      #   PROTO v6 contracts, <=2 official alias normalizer, BoundedCache (FIFO/LRU), PresetRegistry, SemVer
-├── epiphy-core/              # Primary native mod (isolated main vs compat SourceSets, single reobfJar output)
-│   ├── src/main/             #   [Core SourceSet: free of third-party gameplay mod dependencies]
-│   │   ├── dev.epiphy.core.* #     AtomicJsonStore (fsync/.bak recovery/corrupt lock), EpiphyDataManager (save fork), Async Log, RollingNanoSampler
-│   │   ├── dev.epiphy.client.*#    FboCachePool (premultiplied alpha), NativeTextBatchEngine (atlas-bucketed text), GuiInterceptionHooks, Config UI
-│   │   └── dev.epiphy.mixin.*#     Java 17 Mixins (MixinBooster check, container 4-phase hooks, innerBlit remap, ItemRenderer, Sound*Accessor)
-│   └── src/compat/           #   [Optional soft-compat SourceSet: compileOnly(KubeJS / ModernUI / Curios)]
-│       ├── compat.kubejs.*   #     EpiphyKubeJSPlugin exposing the root gateway `EpiphyNative`
-│       └── compat.modernui.* #     ModernUiGlyphCaptureBackend for version-adaptive optional SDF glyph capture
+├── AGENTS.md                 # AI collaboration charter (mechanism-first workflow, neutral comment, telemetry & Mixin rules)
+├── epiphy-api/               # Public contracts & pure math/interpolation primitives (zero Minecraft/Forge dependencies)
+│   └── dev.epiphy.api.*      #   PROTO v6 contracts, <=2 alias normalizer, BoundedCache, PresetRegistry, TrackInterpolator, PlaneRayProjector, SPIs
+├── epiphy-core/              # Shared infrastructure core mod (modId: epiphy)
+│   ├── src/main/             #   AtomicJsonStore, EpiphyDataManager, Async Log, Pluggable Config Hub, 5-Tuple Telemetry Aggregator, Shader Registry, Audio Accessors
+│   └── src/compat/           #   EpiphyKubeJSPlugin exposing the root gateway `EpiphyNative`
+├── epiphy-surface2d/         # Standalone peer module (modId: epiphy_surface2d, depends on api + core)
+│   ├── src/main/             #   NativeTextBatchEngine, FboCachePool & SurfaceFboCompositor, Forge GUI/Screen hooks + Slot Mixin, Masked Fill, World-Plane Raycast
+│   └── src/compat/           #   ModernUiGlyphCaptureBackend for optional ModernUI SDF glyph capture
+├── epiphy-fx3d/              # Standalone peer module (modId: epiphy_fx3d, depends on api + core)
+│   └── src/main/             #   NativeItem3DEngine (4-slot reentrant buffer), ProceduralItemMeshBuilder, NativeWorld3DBatchRenderer (cached unit circle/sphere templates)
+├── epiphy-bundle/            # Optional single-JAR bundle artifact (packs core + surface2d + fx3d + mixinextras via native Forge Jar-in-Jar)
 └── docs/                     # PROTO v6 Schema (proto_v6_schema.json), roadmaps, migration plan & historical archives
 ```
 

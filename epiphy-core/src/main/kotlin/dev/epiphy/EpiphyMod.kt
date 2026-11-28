@@ -2,6 +2,8 @@
 package dev.epiphy
 
 import com.mojang.logging.LogUtils
+import dev.epiphy.api.module.EpiphyModuleDescriptor
+import dev.epiphy.api.module.EpiphyModuleRegistry
 import dev.epiphy.client.EpiphyClientBootstrap
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
@@ -31,6 +33,14 @@ object EpiphyMod {
     init {
         EpiphyRuntime.ensureInitialized()
         EpiphyBridgeRegistry.markCoreBootstrapped(VERSION, EpiphyMixinPlugin.isMixinBoosterActive())
+        EpiphyModuleRegistry.register(
+            EpiphyModuleDescriptor(
+                moduleId = ID,
+                displayName = "Epiphy Core",
+                version = VERSION,
+                capabilities = setOf("core.storage", "core.log", "core.debug", "core.shaders", "audio.client")
+            )
+        )
 
         LOGGER.info(
             "[Epiphy] Bootstrapping native core v{} (Kotlin {}, MixinBoosterActive={})",
@@ -49,7 +59,6 @@ object EpiphyMod {
         FORGE_BUS.addListener(::onServerAboutToStart)
         FORGE_BUS.addListener(::onServerStopped)
 
-        // 严格遵循迁移计划书 §2.3 第 1 条：
         // runForDist 为 inline 函数，clientTarget 内仅调用无客户端专属参数类型的静态跳板入口，
         // 严禁在此闭包中直接引用任何 @OnlyIn(Dist.CLIENT) 事件类，防止 Dedicated Server 类验证崩溃。
         runForDist(
@@ -66,10 +75,11 @@ object EpiphyMod {
         event.enqueueWork {
             EpiphyNetwork.register()
             val modList = ModList.get()
+            val loadedModules = EpiphyModuleRegistry.snapshotAll().map { it.moduleId }
             EpiphyRuntime.logEngine.info(
                 "EpiphyCore",
                 "CommonSetup",
-                "Network ready; optional compat loaded: kubejs=${modList.isLoaded("kubejs")}, modernui=${modList.isLoaded("modernui")}, curios=${modList.isLoaded("curios")}"
+                "Network ready; active modules=$loadedModules; optional compat: kubejs=${modList.isLoaded("kubejs")}, modernui=${modList.isLoaded("modernui")}, curios=${modList.isLoaded("curios")}"
             )
         }
     }

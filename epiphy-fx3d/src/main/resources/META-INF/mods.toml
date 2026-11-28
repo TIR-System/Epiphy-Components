@@ -1,0 +1,57 @@
+modLoader = "kotlinforforge"
+loaderVersion = "[4,5)"
+license = "RAL-1.6"
+issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
+
+[[mods]]
+modId = "epiphy_fx3d"
+version = "${file.jarVersion}"
+displayName = "Epiphy 3DFX (Epiphy 三维物品与空间特效模块)"
+displayURL = "https://github.com/TIR-System/Epiphy-Components"
+authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
+credits = "Mascot: DeepSeek"
+description = '''
+Epiphy 三维物品多层渲染与世界空间特效独立模块（依赖于 Epiphy Core，无需 CodeChickenLib）。
+
+提供能力：
+• 基于原版 ShaderInstance 与 4 槽位可重入局部缓冲池的声明式物品 3D 覆层与环绕几何渲染；
+• 原生程序化物品三维网格构建器（贴合覆层、丝带环、多股螺旋、立体精灵簇）；
+• 带单位几何模板缓存（圆周与球壳预烘焙）及多混合材质支持的世界空间三维图元批发射管线。
+
+点击左侧【配置 (Config)】可直达 3D 渲染参数分区。
+'''
+
+[[dependencies.epiphy_fx3d]]
+modId = "epiphy"
+mandatory = true
+versionRange = "[${mod_version},)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_fx3d]]
+modId = "forge"
+mandatory = true
+versionRange = "[47.2,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_fx3d]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1,1.20.2)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_fx3d]]
+modId = "kotlinforforge"
+mandatory = true
+versionRange = "[4.12.0,5)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_fx3d]]
+modId = "mixinbooster"
+mandatory = true
+versionRange = "[0.1.3,)"
+ordering = "NONE"
+side = "BOTH"
