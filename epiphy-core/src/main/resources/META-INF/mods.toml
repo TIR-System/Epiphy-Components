@@ -6,12 +6,12 @@ issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
 [[mods]]
 modId = "epiphy"
 version = "${file.jarVersion}"
-displayName = "Epiphy Core (Epiphy 核心组件底座)"
+displayName = "Epiphy Core"
 displayURL = "https://github.com/TIR-System/Epiphy-Components"
 authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
 credits = "Mascot: DeepSeek"
 description = '''
-Epiphy 模块化体系共享基础设施底座（Minecraft 1.20.1 · Forge · Kotlin for Forge）。
+Epiphy 核心组件底座 — Epiphy 模块化体系共享基础设施底座（Minecraft 1.20.1 · Forge · Kotlin for Forge）。
 
 核心职责：
 • 外置数据与日志底座：带备份恢复、损坏拒写锁与复制存档分叉检测的外置 epiphy-data/ 存储管理与异步限频日志；

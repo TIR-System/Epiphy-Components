@@ -290,4 +290,55 @@ class CoreInfrastructureRobustnessTest {
             }
         }
     }
+
+    @Test
+    fun `EpiphyBridgeRegistry requireAccelerator throws actionable diagnostics for missing mod and server dist`() {
+        val domain = dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL
+        try {
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.unregisterAcceleratorForTest(domain.domainId)
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { true }
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.modLoadedProbeForTest = { id -> id == "epiphy" }
+
+            val exMissingMod = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.requireAccelerator(domain)
+            }
+            assertTrue(exMissingMod.message.orEmpty().contains("epiphy_surface2d"))
+            assertTrue(exMissingMod.message.orEmpty().contains("NOT installed"))
+
+            val diag = dev.epiphy.core.bridge.EpiphyBridgeRegistry.getModuleDiagnostics()
+            assertEquals("CLIENT", diag["dist"])
+            @Suppress("UNCHECKED_CAST")
+            val loaded = diag["loadedEpiphyModules"] as List<String>
+            assertEquals(listOf("epiphy"), loaded)
+
+            // 模拟 Dedicated Server 环境请求客户端域
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { false }
+            val exServer = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.requireAccelerator(domain)
+            }
+            assertTrue(exServer.message.orEmpty().contains("client-only"))
+            assertTrue(exServer.message.orEmpty().contains("Dedicated Server"))
+
+            // 注册后 requireAccelerator 应正常返回
+            val stub = Any()
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.registerAccelerator(domain, stub)
+            assertEquals(stub, dev.epiphy.core.bridge.EpiphyBridgeRegistry.requireAccelerator(domain))
+
+            // 联动 EpiphyModuleRegistry 的统一能力可用性三态校验
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { true }
+            assertEquals(
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.AVAILABLE,
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability(domain.domainId, 1)
+            )
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { false }
+            assertEquals(
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.CLIENT_ONLY_ON_SERVER,
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability(domain.domainId, 1)
+            )
+        } finally {
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.unregisterAcceleratorForTest(domain.domainId)
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = null
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.modLoadedProbeForTest = null
+        }
+    }
 }

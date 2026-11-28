@@ -222,10 +222,10 @@ object EpiphyFx3DClientBootstrap {
         Fx3DConfig.addSyncListener(::applyConfigNow)
         applyConfigNow()
 
-        EpiphyBridgeRegistry.registerAccelerator("fx3d.worldBatch", World3DBridge)
-        EpiphyBridgeRegistry.registerAccelerator("fx3d.itemHooks", Item3DRenderHooks)
-        EpiphyBridgeRegistry.registerAccelerator("fx3d.itemBridge", NativeItem3DBridge)
-        EpiphyBridgeRegistry.registerAccelerator("fx3d.meshBuilder", ProceduralItemMeshBuilder)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH, World3DBridge)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_HOOKS, Item3DRenderHooks)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE, NativeItem3DBridge)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_MESH_BUILDER, ProceduralItemMeshBuilder)
     }
 
     private fun applyConfigNow() {

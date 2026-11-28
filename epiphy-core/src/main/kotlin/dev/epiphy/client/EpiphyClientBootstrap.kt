@@ -114,9 +114,9 @@ object EpiphyClientBootstrap {
         applyCoreClientConfigNow()
         EpiphyRenderPerfReporter.registerToDebugHub()
 
-        EpiphyBridgeRegistry.registerAccelerator("audio.clientAccess", NativeAudioClientAccess)
-        EpiphyBridgeRegistry.registerAccelerator("shader.registry", EpiphyCoreShaders)
-        EpiphyBridgeRegistry.registerAccelerator("debug.renderPerf", EpiphyRenderPerfReporter)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SHADER_REGISTRY, EpiphyCoreShaders)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.DEBUG_RENDER_PERF, EpiphyRenderPerfReporter)
     }
 
     private fun applyCoreClientConfigNow() {

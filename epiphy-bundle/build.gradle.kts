@@ -36,13 +36,21 @@ val assembleBundleJar by tasks.registering {
         fx3dProject.tasks.named("reobfJar")
     )
 
+    val coreAllJarProvider = coreProject.tasks.named<Jar>("jarJar").flatMap { it.archiveFile }
+    val s2dJarProvider = surface2dProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
+    val fx3dJarProvider = fx3dProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
+
+    inputs.files(coreAllJarProvider, s2dJarProvider, fx3dJarProvider)
+    inputs.property("modVersion", modVersion)
+    inputs.property("mixinExtrasVersion", mixinExtrasVersion)
+
     val outJarFile = layout.buildDirectory.file("libs/epiphy-$modVersion-bundle.jar")
     outputs.file(outJarFile)
 
     doLast {
-        val coreAllJar = coreProject.tasks.named<Jar>("jarJar").get().archiveFile.get().asFile
-        val s2dJar = surface2dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
-        val fx3dJar = fx3dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        val coreAllJar = coreAllJarProvider.get().asFile
+        val s2dJar = s2dJarProvider.get().asFile
+        val fx3dJar = fx3dJarProvider.get().asFile
 
         for (f in listOf(coreAllJar, s2dJar, fx3dJar)) {
             if (!f.isFile) throw GradleException("Required input JAR missing for bundle assembly: ${f.absolutePath}")

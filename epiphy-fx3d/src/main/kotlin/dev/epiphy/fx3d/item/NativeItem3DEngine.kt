@@ -8,6 +8,8 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexFormat
 import com.mojang.math.Axis
+import dev.epiphy.api.cache.BoundedCache
+import dev.epiphy.api.cache.EvictionPolicy
 import dev.epiphy.client.shader.EpiphyCoreShaders
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import dev.epiphy.core.EpiphyRuntime
@@ -147,6 +149,23 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         }
     )
 
+    enum class MaterialVertexFormat(val wireName: String, val mcFormat: VertexFormat) {
+        POSITION_COLOR_TEX("position_color_tex", DefaultVertexFormat.POSITION_COLOR_TEX),
+        NEW_ENTITY("new_entity", DefaultVertexFormat.NEW_ENTITY);
+
+        companion object {
+            @JvmStatic
+            fun parseOrDefault(raw: String?, defaultFormat: MaterialVertexFormat = POSITION_COLOR_TEX): MaterialVertexFormat {
+                if (raw.isNullOrBlank()) return defaultFormat
+                return when (raw.trim().lowercase()) {
+                    "position_color_tex", "pos_col_tex", "pct" -> POSITION_COLOR_TEX
+                    "new_entity", "entity" -> NEW_ENTITY
+                    else -> defaultFormat
+                }
+            }
+        }
+    }
+
     data class MaterialKey(
         val shaderId: String?,
         val texture: ResourceLocation,
@@ -154,7 +173,20 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         val blur: Boolean,
         val cull: Boolean,
         val depthTest: Boolean,
-        val depthWrite: Boolean
+        val depthWrite: Boolean,
+        val vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
+    )
+
+    data class MaterialSpec(
+        val id: String,
+        val shaderId: String?,
+        val texture: String,
+        val blendMode: BlendMode,
+        val blur: Boolean,
+        val cull: Boolean,
+        val depthTest: Boolean,
+        val depthWrite: Boolean,
+        val vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
     )
 
     sealed interface UniformBinding {
@@ -222,8 +254,12 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     }
 
     private const val MAX_ISOLATION_SLOTS = 4
+    internal const val MAX_RENDER_TYPE_CACHE_SIZE = 256
+    internal const val MAX_REGISTERED_MATERIALS = 128
 
-    private val renderTypeCache = ConcurrentHashMap<MaterialKey, RenderType>()
+    private val renderTypeCacheLock = Any()
+    private val renderTypeCache = BoundedCache<MaterialKey, RenderType>(MAX_RENDER_TYPE_CACHE_SIZE, EvictionPolicy.LRU)
+    private val registeredMaterials = ConcurrentHashMap<String, MaterialSpec>()
     private val pendingSpecs = ConcurrentHashMap<String, CompiledItemModel>()
     private val activeModels = ConcurrentHashMap<String, CompiledItemModel>()
 
@@ -429,8 +465,78 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     }
 
     fun clearRenderTypeCache() {
-        renderTypeCache.clear()
+        synchronized(renderTypeCacheLock) {
+            renderTypeCache.clear()
+        }
         passCircuitBreaker.reset()
+    }
+
+    internal fun renderTypeCacheSize(): Int = synchronized(renderTypeCacheLock) { renderTypeCache.size }
+
+    /**
+     * 受控声明式材质预设注册（替代直接暴露原生 `RenderType` / `RenderStateShard` 构造）。
+     *
+     * 所有混合模式、顶点格式与纹理路径均经过白名单解析；上限 [MAX_REGISTERED_MATERIALS] 防止脚本动态拼接泄漏。
+     */
+    @JvmOverloads
+    fun registerMaterial(
+        id: String,
+        shaderId: String? = null,
+        texture: String = "epiphy:textures/effect/white_pixel.png",
+        blendMode: BlendMode = BlendMode.ADDITIVE,
+        blur: Boolean = true,
+        cull: Boolean = false,
+        depthTest: Boolean = true,
+        depthWrite: Boolean = false,
+        vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
+    ): Boolean {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return false
+        if (!registeredMaterials.containsKey(cleanId) && registeredMaterials.size >= MAX_REGISTERED_MATERIALS) {
+            runCatching {
+                EpiphyRuntime.ensureInitialized()
+                EpiphyRuntime.logEngine.warnOnce(
+                    "EpiphyItem3D",
+                    "material_registry_full",
+                    "Declarative material registry reached cap ($MAX_REGISTERED_MATERIALS); rejecting '$cleanId'."
+                )
+            }
+            return false
+        }
+        val cleanTex = texture.trim().ifEmpty { "epiphy:textures/effect/white_pixel.png" }
+        val cleanShader = shaderId?.trim()?.takeIf { it.isNotEmpty() }
+        registeredMaterials[cleanId] = MaterialSpec(
+            id = cleanId,
+            shaderId = cleanShader,
+            texture = cleanTex,
+            blendMode = blendMode,
+            blur = blur,
+            cull = cull,
+            depthTest = depthTest,
+            depthWrite = depthWrite,
+            vertexFormat = vertexFormat
+        )
+        return true
+    }
+
+    fun unregisterMaterial(id: String): Boolean = registeredMaterials.remove(id.trim()) != null
+
+    fun getMaterialSpec(id: String?): MaterialSpec? = id?.trim()?.takeIf { it.isNotEmpty() }?.let { registeredMaterials[it] }
+
+    fun listRegisteredMaterials(): List<String> = registeredMaterials.keys.sorted()
+
+    fun resolveMaterialRenderType(id: String): RenderType? {
+        val spec = getMaterialSpec(id) ?: return null
+        return getOrCreateRenderType(
+            shaderId = spec.shaderId,
+            textureStr = spec.texture,
+            blendMode = spec.blendMode,
+            blur = spec.blur,
+            cull = spec.cull,
+            depthWrite = spec.depthWrite,
+            depthTest = spec.depthTest,
+            vertexFormat = spec.vertexFormat
+        )
     }
 
     private fun tryBindToRegistryItem(model: CompiledItemModel): Boolean {
@@ -448,6 +554,7 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         return true
     }
 
+    @JvmOverloads
     @Suppress("INFERRED_INVISIBLE_RETURN_TYPE_WARNING")
     fun getOrCreateRenderType(
         shaderId: String?,
@@ -456,51 +563,82 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         blur: Boolean,
         cull: Boolean,
         depthWrite: Boolean,
-        depthTest: Boolean = true
+        depthTest: Boolean = true,
+        vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
     ): RenderType {
         val texRl = ResourceLocation.tryParse(
             if (':' in textureStr) textureStr.trim() else "epiphy:${textureStr.trim()}"
         ) ?: ResourceLocation("epiphy", "textures/effect/white_pixel.png")
 
-        val key = MaterialKey(shaderId?.takeIf { it.isNotBlank() }, texRl, blendMode, blur, cull, depthTest, depthWrite)
-        return renderTypeCache.computeIfAbsent(key) { k ->
-            val shaderShard = if (k.shaderId != null) {
-                ShaderStateShard {
-                    EpiphyCoreShaders.getShaderByString(k.shaderId)?.instance
-                        ?: GameRenderer.getPositionColorTexShader()
-                }
-            } else {
-                POSITION_COLOR_TEX_SHADER
-            }
-            val transparencyShard = when (k.blendMode) {
-                BlendMode.ADDITIVE -> LIGHTNING_TRANSPARENCY
-                BlendMode.TRANSLUCENT -> TRANSLUCENT_TRANSPARENCY
-                BlendMode.PREMULTIPLIED -> PREMULTIPLIED_TRANSPARENCY
-                BlendMode.MULTIPLY -> MULTIPLY_TRANSPARENCY
-                BlendMode.SCREEN -> SCREEN_TRANSPARENCY
-                BlendMode.OPAQUE -> NO_TRANSPARENCY
-            }
-            val state = RenderType.CompositeState.builder()
-                .setShaderState(shaderShard)
-                .setTextureState(TextureStateShard(k.texture, k.blur, false))
-                .setTransparencyState(transparencyShard)
-                .setDepthTestState(if (k.depthTest) LEQUAL_DEPTH_TEST else NO_DEPTH_TEST)
-                .setCullState(if (k.cull) CULL else NO_CULL)
-                .setWriteMaskState(if (k.depthWrite) COLOR_DEPTH_WRITE else COLOR_WRITE)
-                .createCompositeState(false)
-
-            val safeName = "epiphy_item3d_${k.hashCode().toUInt().toString(16)}"
-            val created: RenderType = RenderType.create(
-                safeName,
-                DefaultVertexFormat.POSITION_COLOR_TEX,
-                VertexFormat.Mode.QUADS,
-                1024,
-                false,
-                false,
-                state
-            )
-            created
+        val key = MaterialKey(
+            shaderId = shaderId?.takeIf { it.isNotBlank() },
+            texture = texRl,
+            blendMode = blendMode,
+            blur = blur,
+            cull = cull,
+            depthTest = depthTest,
+            depthWrite = depthWrite,
+            vertexFormat = vertexFormat
+        )
+        synchronized(renderTypeCacheLock) {
+            renderTypeCache.get(key)?.let { return it }
         }
+
+        val created = buildRenderTypeForKey(key)
+        synchronized(renderTypeCacheLock) {
+            renderTypeCache.get(key)?.let { return it }
+            renderTypeCache.set(key, created)
+        }
+        return created
+    }
+
+    @Suppress("INFERRED_INVISIBLE_RETURN_TYPE_WARNING")
+    private fun buildRenderTypeForKey(k: MaterialKey): RenderType {
+        val fallbackShader: () -> net.minecraft.client.renderer.ShaderInstance? = when (k.vertexFormat) {
+            MaterialVertexFormat.NEW_ENTITY -> { { GameRenderer.getRendertypeEntityTranslucentEmissiveShader() } }
+            MaterialVertexFormat.POSITION_COLOR_TEX -> { { GameRenderer.getPositionColorTexShader() } }
+        }
+        val shaderShard = if (k.shaderId != null) {
+            ShaderStateShard {
+                EpiphyCoreShaders.getShaderByString(k.shaderId)?.instance ?: fallbackShader()
+            }
+        } else {
+            when (k.vertexFormat) {
+                MaterialVertexFormat.NEW_ENTITY -> RENDERTYPE_ENTITY_TRANSLUCENT_EMISSIVE_SHADER
+                MaterialVertexFormat.POSITION_COLOR_TEX -> POSITION_COLOR_TEX_SHADER
+            }
+        }
+        val transparencyShard = when (k.blendMode) {
+            BlendMode.ADDITIVE -> LIGHTNING_TRANSPARENCY
+            BlendMode.TRANSLUCENT -> TRANSLUCENT_TRANSPARENCY
+            BlendMode.PREMULTIPLIED -> PREMULTIPLIED_TRANSPARENCY
+            BlendMode.MULTIPLY -> MULTIPLY_TRANSPARENCY
+            BlendMode.SCREEN -> SCREEN_TRANSPARENCY
+            BlendMode.OPAQUE -> NO_TRANSPARENCY
+        }
+        val stateBuilder = RenderType.CompositeState.builder()
+            .setShaderState(shaderShard)
+            .setTextureState(TextureStateShard(k.texture, k.blur, false))
+            .setTransparencyState(transparencyShard)
+            .setDepthTestState(if (k.depthTest) LEQUAL_DEPTH_TEST else NO_DEPTH_TEST)
+            .setCullState(if (k.cull) CULL else NO_CULL)
+            .setWriteMaskState(if (k.depthWrite) COLOR_DEPTH_WRITE else COLOR_WRITE)
+        if (k.vertexFormat == MaterialVertexFormat.NEW_ENTITY) {
+            stateBuilder.setOverlayState(OVERLAY)
+            stateBuilder.setLightmapState(LIGHTMAP)
+        }
+        val state = stateBuilder.createCompositeState(false)
+
+        val safeName = "epiphy_fx3d_${k.vertexFormat.wireName}_${k.hashCode().toUInt().toString(16)}"
+        return RenderType.create(
+            safeName,
+            k.vertexFormat.mcFormat,
+            VertexFormat.Mode.QUADS,
+            1024,
+            false,
+            false,
+            state
+        )
     }
 
     /**

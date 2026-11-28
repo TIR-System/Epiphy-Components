@@ -101,7 +101,8 @@ object EpiphyCoreShaders {
                     LOGGER.debug("[EpiphyShaders] Loaded core shader '{}' (cachedUniforms={})", id, uMap.keys)
                 }
             }.onFailure { err ->
-                LOGGER.warn("[EpiphyShaders] Failed to register core shader '{}', fallback will apply: {}", id, err.toString())
+                loadedShaders.remove(id)
+                LOGGER.warn("[EpiphyShaders] Failed to register core shader '{}', stale handle cleared and fallback will apply: {}", id, err.toString())
             }
         }
     }

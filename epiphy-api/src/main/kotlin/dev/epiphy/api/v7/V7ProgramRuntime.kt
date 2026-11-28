@@ -1,0 +1,718 @@
+// 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+package dev.epiphy.api.v7
+
+import dev.epiphy.api.module.EpiphyModuleRegistry
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 全局定义表中的已冻结导出条目（记录所有者与来源清单，支持跨所有者防覆写与整批原子撤销）。
+ */
+data class V7DefinedEntry(
+    val id: String,
+    val kind: V7DefineKind,
+    val owner: String,
+    val sourceProgramId: String,
+    val body: Map<String, Any?>
+)
+
+enum class V7DefineKind {
+    SHADER,
+    MATERIAL,
+    PRESET
+}
+
+/**
+ * 经过 Phase 2 展开 `$locals.*` / `$vars.*`、解析最终主版本、校验量纲并合并 `defaults` 后的已解析执行指令。
+ */
+data class V7ResolvedStep(
+    val programId: String,
+    val owner: String,
+    val on: V7CapabilityRef,
+    val resolvedMajor: Int,
+    val op: String,
+    val phase: V7LifecyclePhase,
+    val target: String?,
+    val common: V7CommonDefaults,
+    val runtimeMeta: Map<String, Any?>,
+    val params: Map<String, Any?>
+)
+
+/**
+ * 能力执行器 SPI：各功能模块（`epiphy-fx3d` / `epiphy-surface2d` 等）向 [V7ProgramRuntime] 注册对应能力的执行与撤销回调。
+ *
+ * 生命周期分流契约（由 [V7ProgramRuntime] 强制保证，无需执行器自行判断）：
+ * - [applyStatic]：仅针对 `STATIC_LOAD` 操作，在 `loadBatch` / `reloadAll` 加载期立即执行（在内部状态锁之外调用）；
+ * - [registerRuntimeTemplate]：仅针对 `RUNTIME_DISPATCH` 操作，在加载期仅登记触发模板，不会在加载时直接弹 HUD 或播特效；
+ * - [triggerRuntime]：仅当外部事件或脚本显式调用 [V7ProgramRuntime.triggerRuntimeSteps] 时执行；
+ * - [onProgramRevoked]：卸载、重载或 Phase 2 中途抛异常补偿回滚时调用（在内部状态锁之外调用）。
+ */
+interface V7CapabilityExecutor {
+    fun applyStatic(step: V7ResolvedStep) {}
+    fun registerRuntimeTemplate(step: V7ResolvedStep) {}
+    fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?> = emptyMap()) {}
+    fun onProgramRevoked(programId: String) {}
+}
+
+/**
+ * V7 能力提供查询接口（默认绑定 [EpiphyModuleRegistry]，单元测试可注入隔离桩）。
+ */
+interface V7CapabilityCatalog {
+    fun supportedMajors(capabilityId: String): Set<Int>
+    fun providerModuleId(capabilityId: String): String?
+
+    object FromModuleRegistry : V7CapabilityCatalog {
+        override fun supportedMajors(capabilityId: String): Set<Int> =
+            EpiphyModuleRegistry.supportedMajors(capabilityId)
+
+        override fun providerModuleId(capabilityId: String): String? =
+            EpiphyModuleRegistry.findProviderModule(capabilityId)?.moduleId
+    }
+}
+
+data class V7ValidationReport(
+    val valid: Boolean,
+    val errors: List<String>,
+    val inferredCapabilities: Set<V7CapabilityRef>,
+    val stagedDefines: Int,
+    val staticStepCount: Int,
+    val runtimeTemplateCount: Int
+) {
+    val stepCount: Int get() = staticStepCount + runtimeTemplateCount
+}
+
+/**
+ * V7 两阶段加载、命名空间隔离、量纲/配额/词表校验、锁外分流派发与异常补偿回滚运行时基座（纯 JVM，零游戏类依赖）。
+ *
+ * 工作机制与并发边界：
+ * 1. **Phase 1（Collect & Define — 锁内影子预演）**：
+ *    - 从 `run[].on` 与 `define.presets[].capability` 自动推导能力依赖，查询 [V7CapabilityCatalog] 解析并精确匹配主版本；
+ *    - 在 `loadBatch` / `reloadAll` 实际加载路径下，强制交叉校验每条执行步骤对应的 [V7CapabilityExecutor] 已注册，避免能力声明存在却静默丢弃步骤；
+ *    - 强制校验 `define` 命名空间隔离、禁止 `$locals.*` 逃逸、`$locals.*` 环检测、`on × op` 矩阵、词表（`tier`/`lifeMode`）与 `cost` 单步/单清单总量配额；
+ * 2. **锁外 Phase 2 分流派发与异常补偿**：
+ *    - 状态提交在 `synchronized(lock)` 内完成，所有外部 `executor` 回调（`applyStatic` / `registerRuntimeTemplate` / `onProgramRevoked`）一律在释放内部锁后执行，避免与渲染线程或嵌套查询死锁；
+ *    - `STATIC_LOAD` 立即调 `applyStatic`，`RUNTIME_DISPATCH` 仅登记为运行期模板（调 `registerRuntimeTemplate`），不在加载瞬间误触发；
+ *    - 若 Phase 2 中任意外部执行器抛出异常，自动恢复锁内状态快照并在锁外对受影响程序触发 `onProgramRevoked` 补偿清理，返回 `valid = false` 报告。
+ */
+class V7ProgramRuntime(
+    private val catalog: V7CapabilityCatalog = V7CapabilityCatalog.FromModuleRegistry
+) {
+    private val lock = Any()
+    private val shaders = LinkedHashMap<String, V7DefinedEntry>()
+    private val materials = LinkedHashMap<String, V7DefinedEntry>()
+    private val presets = LinkedHashMap<String, V7DefinedEntry>()
+    private val activePrograms = LinkedHashMap<String, V7ProgramManifest>()
+    private val runtimeTemplatesByProgram = LinkedHashMap<String, List<V7ResolvedStep>>()
+    private val executors = ConcurrentHashMap<String, V7CapabilityExecutor>()
+
+    fun registerExecutor(capabilityId: String, executor: V7CapabilityExecutor) {
+        require(capabilityId.isNotBlank()) { "capabilityId must not be blank" }
+        executors[capabilityId.trim()] = executor
+    }
+
+    fun unregisterExecutor(capabilityId: String): Boolean = executors.remove(capabilityId.trim()) != null
+
+    fun getDefined(kind: V7DefineKind, id: String): V7DefinedEntry? = synchronized(lock) {
+        storeFor(kind)[id.trim()]
+    }
+
+    fun listDefinedIds(kind: V7DefineKind): List<String> = synchronized(lock) {
+        storeFor(kind).keys.sorted()
+    }
+
+    fun activeProgramIds(): List<String> = synchronized(lock) {
+        activePrograms.keys.sorted()
+    }
+
+    fun getRuntimeTemplates(programId: String): List<V7ResolvedStep> = synchronized(lock) {
+        runtimeTemplatesByProgram[programId.trim()]?.toList() ?: emptyList()
+    }
+
+    /**
+     * 仅做两阶段静态预演校验（不修改全局状态、不要求已注册执行器、不执行回调）。
+     */
+    fun validateBatch(programs: List<V7ProgramManifest>): V7ValidationReport = synchronized(lock) {
+        val result = dryRunPhase1And2(programs, replaceExistingPrograms = false, requireRegisteredExecutors = false)
+        V7ValidationReport(
+            valid = result.errors.isEmpty(),
+            errors = result.errors,
+            inferredCapabilities = result.inferredCapabilities,
+            stagedDefines = result.stagedDefineCount,
+            staticStepCount = result.staticSteps.size,
+            runtimeTemplateCount = result.runtimeTemplates.size
+        )
+    }
+
+    /**
+     * 执行完整两阶段加载：
+     * - 锁内完成影子预演（强制校验执行器已注册）与状态提交；
+     * - 锁外分流派发 `STATIC_LOAD` -> `applyStatic` 与 `RUNTIME_DISPATCH` -> `registerRuntimeTemplate`；
+     * - 若锁外派发中途抛异常，自动回滚本次提交的状态并对新程序触发 `onProgramRevoked` 补偿。
+     */
+    fun loadBatch(programs: List<V7ProgramManifest>): V7ValidationReport {
+        val snapshotBefore: StateSnapshot
+        val dryRun: DryRunResult
+        synchronized(lock) {
+            dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = false, requireRegisteredExecutors = true)
+            if (dryRun.errors.isNotEmpty()) {
+                return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+            }
+            snapshotBefore = captureSnapshotLocked()
+            commitStagedStateLocked(dryRun, programs)
+        }
+
+        val dispatchErr = dispatchPhase2Unlocked(dryRun)
+        if (dispatchErr != null) {
+            synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
+            val failedIds = programs.map { it.programId }
+            notifyRevokedUnlocked(failedIds)
+            return V7ValidationReport(false, listOf(dispatchErr), dryRun.inferredCapabilities, 0, 0, 0)
+        }
+        return V7ValidationReport(
+            valid = true,
+            errors = emptyList(),
+            inferredCapabilities = dryRun.inferredCapabilities,
+            stagedDefines = dryRun.stagedDefineCount,
+            staticStepCount = dryRun.staticSteps.size,
+            runtimeTemplateCount = dryRun.runtimeTemplates.size
+        )
+    }
+
+    /**
+     * 原子重载：锁内影子预演通过后替换状态，锁外先通知旧程序撤销再派发新程序；若新程序派发抛异常，自动恢复旧状态快照。
+     */
+    fun reloadAll(programs: List<V7ProgramManifest>): V7ValidationReport {
+        val snapshotBefore: StateSnapshot
+        val oldIds: List<String>
+        val dryRun: DryRunResult
+        synchronized(lock) {
+            dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = true, requireRegisteredExecutors = true)
+            if (dryRun.errors.isNotEmpty()) {
+                return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+            }
+            snapshotBefore = captureSnapshotLocked()
+            oldIds = activePrograms.keys.toList()
+            shaders.clear()
+            materials.clear()
+            presets.clear()
+            activePrograms.clear()
+            runtimeTemplatesByProgram.clear()
+            commitStagedStateLocked(dryRun, programs)
+        }
+
+        notifyRevokedUnlocked(oldIds)
+        val dispatchErr = dispatchPhase2Unlocked(dryRun)
+        if (dispatchErr != null) {
+            synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
+            notifyRevokedUnlocked(programs.map { it.programId })
+            return V7ValidationReport(false, listOf(dispatchErr), dryRun.inferredCapabilities, 0, 0, 0)
+        }
+        return V7ValidationReport(
+            valid = true,
+            errors = emptyList(),
+            inferredCapabilities = dryRun.inferredCapabilities,
+            stagedDefines = dryRun.stagedDefineCount,
+            staticStepCount = dryRun.staticSteps.size,
+            runtimeTemplateCount = dryRun.runtimeTemplates.size
+        )
+    }
+
+    /**
+     * 显式触发已加载程序的运行期模板步骤（`RUNTIME_DISPATCH`），在内部锁外调用执行器。
+     */
+    @JvmOverloads
+    fun triggerRuntimeSteps(
+        programId: String,
+        runtimeContext: Map<String, Any?> = emptyMap(),
+        capabilityFilter: String? = null
+    ): Int {
+        val templates = synchronized(lock) {
+            runtimeTemplatesByProgram[programId.trim()]?.toList() ?: emptyList()
+        }
+        var count = 0
+        val capNorm = capabilityFilter?.trim()?.takeIf { it.isNotEmpty() }
+        for (step in templates) {
+            if (capNorm != null && !step.on.capabilityId.equals(capNorm, ignoreCase = true)) continue
+            val exec = executors[step.on.capabilityId]
+                ?: throw IllegalStateException("Executor for runtime capability '${step.on.capabilityId}' is no longer registered")
+            exec.triggerRuntime(step, runtimeContext)
+            count++
+        }
+        return count
+    }
+
+    /**
+     * 按 `programId` 原子撤销某清单注册的全部全局定义与运行期模板，并在锁外通知执行器清理。
+     */
+    fun revokeProgram(programId: String): Boolean {
+        val clean = programId.trim()
+        val changed = synchronized(lock) {
+            val existed = activePrograms.remove(clean) != null
+            val removedTemplates = runtimeTemplatesByProgram.remove(clean) != null
+            val removedShaders = shaders.entries.removeIf { it.value.sourceProgramId == clean }
+            val removedMaterials = materials.entries.removeIf { it.value.sourceProgramId == clean }
+            val removedPresets = presets.entries.removeIf { it.value.sourceProgramId == clean }
+            existed || removedTemplates || removedShaders || removedMaterials || removedPresets
+        }
+        if (changed) {
+            notifyRevokedUnlocked(listOf(clean))
+        }
+        return changed
+    }
+
+    fun diagnosticsSnapshot(): Map<String, Any> = synchronized(lock) {
+        linkedMapOf(
+            "activePrograms" to activePrograms.keys.sorted(),
+            "definedShaders" to shaders.keys.sorted(),
+            "definedMaterials" to materials.keys.sorted(),
+            "definedPresets" to presets.keys.sorted(),
+            "runtimeTemplateCounts" to runtimeTemplatesByProgram.mapValues { it.value.size },
+            "registeredExecutors" to executors.keys.sorted()
+        )
+    }
+
+    private class StateSnapshot(
+        val shaders: LinkedHashMap<String, V7DefinedEntry>,
+        val materials: LinkedHashMap<String, V7DefinedEntry>,
+        val presets: LinkedHashMap<String, V7DefinedEntry>,
+        val activePrograms: LinkedHashMap<String, V7ProgramManifest>,
+        val runtimeTemplates: LinkedHashMap<String, List<V7ResolvedStep>>
+    )
+
+    private fun captureSnapshotLocked(): StateSnapshot = StateSnapshot(
+        shaders = LinkedHashMap(shaders),
+        materials = LinkedHashMap(materials),
+        presets = LinkedHashMap(presets),
+        activePrograms = LinkedHashMap(activePrograms),
+        runtimeTemplates = LinkedHashMap(runtimeTemplatesByProgram)
+    )
+
+    private fun restoreSnapshotLocked(snap: StateSnapshot) {
+        shaders.clear(); shaders.putAll(snap.shaders)
+        materials.clear(); materials.putAll(snap.materials)
+        presets.clear(); presets.putAll(snap.presets)
+        activePrograms.clear(); activePrograms.putAll(snap.activePrograms)
+        runtimeTemplatesByProgram.clear(); runtimeTemplatesByProgram.putAll(snap.runtimeTemplates)
+    }
+
+    private class DryRunResult(
+        val errors: MutableList<String> = ArrayList(),
+        val inferredCapabilities: LinkedHashSet<V7CapabilityRef> = LinkedHashSet(),
+        val stagedShaders: LinkedHashMap<String, V7DefinedEntry>,
+        val stagedMaterials: LinkedHashMap<String, V7DefinedEntry>,
+        val stagedPresets: LinkedHashMap<String, V7DefinedEntry>,
+        val staticSteps: MutableList<V7ResolvedStep> = ArrayList(),
+        val runtimeTemplates: MutableList<V7ResolvedStep> = ArrayList(),
+        var stagedDefineCount: Int = 0
+    )
+
+    private fun dryRunPhase1And2(
+        programs: List<V7ProgramManifest>,
+        replaceExistingPrograms: Boolean,
+        requireRegisteredExecutors: Boolean
+    ): DryRunResult {
+        val stagedShaders = if (replaceExistingPrograms) LinkedHashMap() else LinkedHashMap(shaders)
+        val stagedMaterials = if (replaceExistingPrograms) LinkedHashMap() else LinkedHashMap(materials)
+        val stagedPresets = if (replaceExistingPrograms) LinkedHashMap() else LinkedHashMap(presets)
+        val res = DryRunResult(
+            stagedShaders = stagedShaders,
+            stagedMaterials = stagedMaterials,
+            stagedPresets = stagedPresets
+        )
+
+        // 记录每个 (programId, capRef) 解析出的精确主版本
+        val resolvedMajors = HashMap<V7CapabilityRef, Int>()
+
+        // ==================== Phase 1: Collect & Define ====================
+        val seenProgramIds = HashSet<String>()
+        for (prog in programs) {
+            if (!V7Format.OWNER_REGEX.matches(prog.owner)) {
+                res.errors.add("Program '${prog.programId}' has invalid owner '${prog.owner}'")
+                continue
+            }
+            if (!seenProgramIds.add(prog.programId)) {
+                res.errors.add("Duplicate programId '${prog.programId}' in batch")
+                continue
+            }
+            if (!replaceExistingPrograms && activePrograms.containsKey(prog.programId)) {
+                res.errors.add("Program '${prog.programId}' is already loaded; call revokeProgram() or reloadAll() first")
+                continue
+            }
+            if (prog.format != V7Format.CURRENT_FORMAT) {
+                res.errors.add("Program '${prog.programId}' declares unsupported format ${prog.format}")
+                continue
+            }
+
+            // 1.0 校验 defaults.runtime 词表与配额边界
+            validateRuntimeVocab(prog.defaults.runtime.tier, prog.defaults.runtime.lifeMode, prog.defaults.runtime.cost, "${prog.programId}.defaults.runtime", res.errors)
+
+            // 1.1 自动推导能力依赖，按 catalog 解析唯一主版本或执行显式主版本精确匹配
+            val caps = prog.inferRequiredCapabilities()
+            res.inferredCapabilities.addAll(caps)
+            for (capRef in caps) {
+                val resolved = resolveMajorAgainstCatalog(prog.programId, capRef, res.errors)
+                if (resolved != null) {
+                    resolvedMajors[capRef] = resolved
+                }
+            }
+
+            // 1.2 收集与校验 define（强制 owner 命名空间、严禁引用 $locals.*、严格冲突检测）
+            stageDefineMap(prog, V7DefineKind.SHADER, prog.define.shaders, stagedShaders, res)
+            stageDefineMap(prog, V7DefineKind.MATERIAL, prog.define.materials, stagedMaterials, res)
+            stageDefineMap(prog, V7DefineKind.PRESET, prog.define.presets, stagedPresets, res)
+        }
+
+        if (res.errors.isNotEmpty()) {
+            return res
+        }
+
+        // ==================== Phase 2: Compile & Validate Steps ====================
+        for (prog in programs) {
+            var totalProgramRuntimeCost = 0
+            for ((idx, step) in prog.run.withIndex()) {
+                val rule = V7OperationMatrix.resolve(step.on.capabilityId, step.op)
+                if (rule == null) {
+                    val allowed = V7OperationMatrix.allowedOpsFor(step.on.capabilityId)
+                    res.errors.add(
+                        "Program '${prog.programId}' run[$idx]: illegal (on='${step.on.capabilityId}', op='${step.op}'); allowed ops=$allowed"
+                    )
+                    continue
+                }
+                if (requireRegisteredExecutors && !executors.containsKey(step.on.capabilityId)) {
+                    val provider = catalog.providerModuleId(step.on.capabilityId) ?: "unknown"
+                    res.errors.add(
+                        "Program '${prog.programId}' run[$idx]: capability '${step.on.capabilityId}' is declared by module '$provider', " +
+                            "but no V7CapabilityExecutor is registered (refusing to drop step silently)"
+                    )
+                    continue
+                }
+                if (rule.requiresTarget && step.target.isNullOrBlank()) {
+                    res.errors.add("Program '${prog.programId}' run[$idx]: op '${step.op}' on '${step.on.capabilityId}' requires 'target'")
+                    continue
+                }
+                if (!rule.usesRuntimeMeta && step.meta.isNotEmpty()) {
+                    res.errors.add(
+                        "Program '${prog.programId}' run[$idx]: static op '${step.op}' on '${step.on.capabilityId}' does not accept runtime 'meta' overrides"
+                    )
+                    continue
+                }
+
+                // 展开 params 中的 $locals.* 与 $vars.* 引用；登记的字段强制校验量纲，未登记字段保留解析后的带量纲对象
+                val resolvedParams = LinkedHashMap<String, Any?>()
+                for ((pk, pv) in step.params) {
+                    val expectedDim = rule.paramDimensions[pk]
+                    try {
+                        resolvedParams[pk] = resolveValue(pv, prog, expectedDim, "${prog.programId}.run[$idx].params.$pk", LinkedHashSet())
+                    } catch (ex: IllegalArgumentException) {
+                        res.errors.add(ex.message ?: ex.toString())
+                    }
+                }
+
+                // 合并并校验运行期信封词表与单步/累计 cost 配额
+                val mergedMeta = LinkedHashMap<String, Any?>()
+                if (rule.usesRuntimeMeta) {
+                    val rt = prog.defaults.runtime
+                    mergedMeta["tier"] = rt.tier
+                    mergedMeta["lifeMode"] = rt.lifeMode
+                    mergedMeta["priority"] = rt.priority
+                    mergedMeta["renderPriority"] = rt.renderPriority
+                    mergedMeta["includeOnce"] = rt.includeOnce
+                    mergedMeta["restart"] = rt.restart
+                    mergedMeta["cost"] = rt.cost
+                    mergedMeta.putAll(step.meta)
+
+                    val stepTier = mergedMeta["tier"]?.toString()?.trim().orEmpty()
+                    val stepLifeMode = mergedMeta["lifeMode"]?.toString()?.trim().orEmpty()
+                    val stepCost = (mergedMeta["cost"] as? Number)?.toInt() ?: -1
+                    validateRuntimeVocab(stepTier, stepLifeMode, stepCost, "${prog.programId}.run[$idx].meta", res.errors)
+                    if (stepCost >= 0) {
+                        totalProgramRuntimeCost += stepCost
+                    }
+                }
+
+                val resolvedMajor = resolvedMajors[step.on] ?: step.on.requiredMajor ?: 1
+                val resolvedStep = V7ResolvedStep(
+                    programId = prog.programId,
+                    owner = prog.owner,
+                    on = step.on,
+                    resolvedMajor = resolvedMajor,
+                    op = step.op,
+                    phase = rule.phase,
+                    target = step.target,
+                    common = prog.defaults.common,
+                    runtimeMeta = mergedMeta,
+                    params = resolvedParams
+                )
+                when (rule.phase) {
+                    V7LifecyclePhase.STATIC_LOAD -> res.staticSteps.add(resolvedStep)
+                    V7LifecyclePhase.RUNTIME_DISPATCH -> res.runtimeTemplates.add(resolvedStep)
+                }
+            }
+
+            if (totalProgramRuntimeCost > V7Format.PROGRAM_TOTAL_RUNTIME_MAX_COST) {
+                res.errors.add(
+                    "Program '${prog.programId}' total runtime cost $totalProgramRuntimeCost exceeds cap ${V7Format.PROGRAM_TOTAL_RUNTIME_MAX_COST}"
+                )
+            }
+        }
+        return res
+    }
+
+    private fun resolveMajorAgainstCatalog(
+        programId: String,
+        capRef: V7CapabilityRef,
+        errors: MutableList<String>
+    ): Int? {
+        val supported = catalog.supportedMajors(capRef.capabilityId)
+        if (supported.isEmpty()) {
+            errors.add(
+                "Program '$programId' requires capability '$capRef', but no loaded module provides '${capRef.capabilityId}'"
+            )
+            return null
+        }
+        val explicit = capRef.requiredMajor
+        if (explicit != null) {
+            if (explicit !in supported) {
+                val modId = catalog.providerModuleId(capRef.capabilityId) ?: "unknown"
+                errors.add(
+                    "Program '$programId' requires capability '$capRef', but provider module '$modId' only supports majors $supported"
+                )
+                return null
+            }
+            return explicit
+        }
+        if (supported.size == 1) {
+            return supported.first()
+        }
+        val modId = catalog.providerModuleId(capRef.capabilityId) ?: "unknown"
+        errors.add(
+            "Program '$programId' references capability '${capRef.capabilityId}' without explicit '@major', " +
+                "but provider module '$modId' supports multiple majors ${supported.sorted()}; specify '${capRef.capabilityId}@<major>' explicitly"
+        )
+        return null
+    }
+
+    private fun validateRuntimeVocab(
+        tier: String,
+        lifeMode: String,
+        cost: Int,
+        fieldPath: String,
+        errors: MutableList<String>
+    ) {
+        if (tier.lowercase() !in V7Format.VALID_TIERS) {
+            errors.add("Invalid runtime tier '$tier' at '$fieldPath' (allowed: ${V7Format.VALID_TIERS})")
+        }
+        if (lifeMode.lowercase() !in V7Format.VALID_LIFE_MODES) {
+            errors.add("Invalid runtime lifeMode '$lifeMode' at '$fieldPath' (allowed: ${V7Format.VALID_LIFE_MODES})")
+        }
+        if (cost < 0 || cost > V7Format.SINGLE_STEP_MAX_COST) {
+            errors.add("Runtime cost $cost out of range [0..${V7Format.SINGLE_STEP_MAX_COST}] at '$fieldPath'")
+        }
+    }
+
+    private fun stageDefineMap(
+        prog: V7ProgramManifest,
+        kind: V7DefineKind,
+        entries: Map<String, Map<String, Any?>>,
+        targetStore: LinkedHashMap<String, V7DefinedEntry>,
+        res: DryRunResult
+    ) {
+        for ((rawId, body) in entries) {
+            val match = V7Format.NAMESPACED_ID_REGEX.matchEntire(rawId)
+            if (match == null) {
+                res.errors.add(
+                    "Program '${prog.programId}' define.${kind.name.lowercase()} '$rawId' must be namespaced as '<owner>:<id>' (bare names are forbidden)"
+                )
+                continue
+            }
+            val ns = match.groupValues[1]
+            if (ns != prog.owner) {
+                res.errors.add(
+                    "Program '${prog.programId}' (owner='${prog.owner}') cannot define foreign namespace id '$rawId'"
+                )
+                continue
+            }
+            if (containsLocalRef(body)) {
+                res.errors.add(
+                    "Program '${prog.programId}' define.${kind.name.lowercase()} '$rawId' must not reference private '\$locals.*' entries"
+                )
+                continue
+            }
+            val existing = targetStore[rawId]
+            if (existing != null) {
+                if (existing.owner != prog.owner) {
+                    res.errors.add(
+                        "Cross-owner conflict on '$rawId': owned by '${existing.owner}', rejected overwrite from '${prog.owner}'"
+                    )
+                    continue
+                }
+                if (prog.define.onConflict != V7ConflictPolicy.REPLACE) {
+                    res.errors.add(
+                        "Duplicate define '$rawId' within owner '${prog.owner}' (set define.onConflict='replace' to allow replacement)"
+                    )
+                    continue
+                }
+            }
+            targetStore[rawId] = V7DefinedEntry(
+                id = rawId,
+                kind = kind,
+                owner = prog.owner,
+                sourceProgramId = prog.programId,
+                body = body
+            )
+            res.stagedDefineCount++
+        }
+    }
+
+    private fun containsLocalRef(node: Any?): Boolean = when (node) {
+        is String -> node.trim().startsWith("\$locals.")
+        is Map<*, *> -> node.values.any { containsLocalRef(it) }
+        is List<*> -> node.any { containsLocalRef(it) }
+        else -> false
+    }
+
+    private fun resolveValue(
+        raw: Any?,
+        prog: V7ProgramManifest,
+        expectedDimension: QuantityDimension?,
+        fieldPath: String,
+        visitingLocals: MutableSet<String>
+    ): Any? {
+        if (raw is String) {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("\$locals.")) {
+                val keyPath = trimmed.removePrefix("\$locals.")
+                if (!visitingLocals.add(keyPath)) {
+                    throw IllegalArgumentException("Cyclic local reference detected on '$trimmed' at '$fieldPath'")
+                }
+                try {
+                    val found = lookupNested(prog.locals, keyPath)
+                        ?: throw IllegalArgumentException("Unresolved local reference '$trimmed' at '$fieldPath'")
+                    return resolveValue(found, prog, expectedDimension, fieldPath, visitingLocals)
+                } finally {
+                    visitingLocals.remove(keyPath)
+                }
+            }
+            if (trimmed.startsWith("\$vars.")) {
+                val varName = trimmed.removePrefix("\$vars.")
+                val typed = prog.defaults.vars[varName]
+                    ?: throw IllegalArgumentException("Unresolved variable reference '$trimmed' at '$fieldPath'")
+                if (expectedDimension != null) {
+                    V7Values.requireDimension(typed, expectedDimension, fieldPath)
+                }
+                return typed
+            }
+            if (expectedDimension != null) {
+                val parsed = V7Values.parseUntrustedVar(trimmed, fieldPath)
+                return V7Values.requireDimension(parsed, expectedDimension, fieldPath)
+            }
+            // 未在白名单登记的字段若显式传入了带量纲字面量（如 "10 block" / "#FF8800"），保留为 V7TypedValue 防止量纲丢失
+            val maybeTyped = runCatching { V7Values.parseUntrustedVar(trimmed, fieldPath) }.getOrNull()
+            if (maybeTyped != null && maybeTyped !is V7TypedValue.Text) {
+                return maybeTyped
+            }
+            return raw
+        }
+        if (raw is V7TypedValue) {
+            if (expectedDimension != null) {
+                V7Values.requireDimension(raw, expectedDimension, fieldPath)
+            }
+            return raw
+        }
+        if (raw is Number && expectedDimension != null) {
+            val d = raw.toDouble()
+            val u = prog.defaults.common.units
+            return when (expectedDimension) {
+                QuantityDimension.ITEM_LENGTH -> V7Values.itemPx(d, u.itemLengthUnit)
+                QuantityDimension.WORLD_LENGTH -> V7Values.blocks(d)
+                QuantityDimension.ANGLE -> if (u.angleUnit == V7UnitContext.AngleUnit.DEG) V7Values.deg(d) else V7Values.rad(d)
+                QuantityDimension.DURATION -> when (u.durationUnit) {
+                    V7UnitContext.DurationUnit.MS -> V7Values.ms(d)
+                    V7UnitContext.DurationUnit.TICK -> V7Values.ticks(d)
+                    V7UnitContext.DurationUnit.SECOND -> V7Values.seconds(d)
+                }
+                QuantityDimension.ANGULAR_RATE ->
+                    if (u.angleUnit == V7UnitContext.AngleUnit.DEG) V7Values.degPerSec(d) else V7Values.radPerSec(d)
+                QuantityDimension.SCALAR -> V7Values.scalar(d)
+                QuantityDimension.COLOR -> V7Values.colorRgb(raw.toInt())
+                else -> throw IllegalArgumentException("Numeric literal cannot satisfy $expectedDimension at '$fieldPath'")
+            }
+        }
+        if (raw is Map<*, *>) {
+            val out = LinkedHashMap<String, Any?>(raw.size)
+            for ((k, v) in raw) {
+                val ks = k?.toString() ?: continue
+                out[ks] = resolveValue(v, prog, null, "$fieldPath.$ks", visitingLocals)
+            }
+            return out
+        }
+        if (raw is List<*>) {
+            return raw.mapIndexed { idx, elem -> resolveValue(elem, prog, null, "$fieldPath[$idx]", visitingLocals) }
+        }
+        return raw
+    }
+
+    private fun lookupNested(root: Map<String, Any?>, dottedPath: String): Any? {
+        val parts = dottedPath.split('.')
+        var cur: Any? = root
+        for (p in parts) {
+            val m = cur as? Map<*, *> ?: return null
+            cur = m[p] ?: return null
+        }
+        return cur
+    }
+
+    private fun commitStagedStateLocked(res: DryRunResult, programs: List<V7ProgramManifest>) {
+        shaders.clear(); shaders.putAll(res.stagedShaders)
+        materials.clear(); materials.putAll(res.stagedMaterials)
+        presets.clear(); presets.putAll(res.stagedPresets)
+        for (prog in programs) {
+            activePrograms[prog.programId] = prog
+        }
+        val groupedRuntime = res.runtimeTemplates.groupBy { it.programId }
+        for (prog in programs) {
+            val list = groupedRuntime[prog.programId]
+            if (!list.isNullOrEmpty()) {
+                runtimeTemplatesByProgram[prog.programId] = list
+            }
+        }
+    }
+
+    /**
+     * 在释放内部状态锁后按阶段分流派发：
+     * - `STATIC_LOAD` 立即执行 `applyStatic`；
+     * - `RUNTIME_DISPATCH` 仅登记 `registerRuntimeTemplate`（不在加载期误触发运行期展示/播放）。
+     */
+    private fun dispatchPhase2Unlocked(res: DryRunResult): String? {
+        try {
+            for (step in res.staticSteps) {
+                val exec = executors[step.on.capabilityId]
+                    ?: return "Executor for static capability '${step.on.capabilityId}' disappeared during Phase 2 dispatch"
+                exec.applyStatic(step)
+            }
+            for (tmpl in res.runtimeTemplates) {
+                val exec = executors[tmpl.on.capabilityId]
+                    ?: return "Executor for runtime capability '${tmpl.on.capabilityId}' disappeared during Phase 2 template registration"
+                exec.registerRuntimeTemplate(tmpl)
+            }
+            return null
+        } catch (ex: Throwable) {
+            return "Phase 2 executor failure (rolled back): ${ex.message ?: ex::class.java.simpleName}"
+        }
+    }
+
+    private fun notifyRevokedUnlocked(programIds: List<String>) {
+        if (programIds.isEmpty()) return
+        val snapshotExecutors = executors.values.toList()
+        for (pid in programIds) {
+            for (exec in snapshotExecutors) {
+                runCatching { exec.onProgramRevoked(pid) }
+            }
+        }
+    }
+
+    private fun storeFor(kind: V7DefineKind): LinkedHashMap<String, V7DefinedEntry> = when (kind) {
+        V7DefineKind.SHADER -> shaders
+        V7DefineKind.MATERIAL -> materials
+        V7DefineKind.PRESET -> presets
+    }
+}

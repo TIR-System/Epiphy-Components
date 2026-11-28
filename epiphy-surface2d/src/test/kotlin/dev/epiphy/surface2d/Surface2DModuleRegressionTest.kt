@@ -100,6 +100,7 @@ class Surface2DModuleRegressionTest {
         GuiInterceptionHooks.resetCircuitBreaker()
         NativeTextBatchEngine.INSTANCE.optionalBackend = null
         NativeTextBatchEngine.INSTANCE.clearCache()
+        dev.epiphy.surface2d.config.Surface2DConfig.outlineQualityLevel = 3
     }
 
     @Test
@@ -416,5 +417,305 @@ class Surface2DModuleRegressionTest {
                 }
             }
         }
+    }
+
+    private data class EmittedQuadRecord(
+        val x0: Float,
+        val y0: Float,
+        val z0: Float,
+        val r: Int,
+        val g: Int,
+        val b: Int,
+        val a: Int
+    )
+
+    private fun installUnitGlyphBackend(atlas: RenderType, capturedTexts: MutableList<String>? = null) {
+        NativeTextBatchEngine.INSTANCE.optionalBackend = object : GlyphCaptureBackend {
+            override fun currentEpoch(): Int = 1
+            override fun captureGlyphs(
+                font: Font?, rawText: String, seeThrough: Boolean, preferSdf: Boolean,
+                capturer: MultiBufferSource, sentinelR: Int, sentinelG: Int, sentinelB: Int
+            ): Boolean {
+                capturedTexts?.add(rawText)
+                val vc = capturer.getBuffer(atlas)
+                vc.vertex(0.0, 0.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(0f, 0f).endVertex()
+                vc.vertex(0.0, 8.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(0f, 1f).endVertex()
+                vc.vertex(6.0, 8.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(1f, 1f).endVertex()
+                vc.vertex(6.0, 0.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(1f, 0f).endVertex()
+                return true
+            }
+        }
+    }
+
+    private fun createQuadRecorder(out: MutableList<EmittedQuadRecord>): MultiBufferSource {
+        var vIdx = 0
+        return MultiBufferSource {
+            object : VertexConsumer {
+                private var lx = 0f; private var ly = 0f; private var lz = 0f
+                private var cr = 0; private var cg = 0; private var cb = 0; private var ca = 0
+                override fun vertex(x: Double, y: Double, z: Double): VertexConsumer {
+                    lx = x.toFloat(); ly = y.toFloat(); lz = z.toFloat(); return this
+                }
+                override fun color(r: Int, g: Int, b: Int, a: Int): VertexConsumer {
+                    cr = r; cg = g; cb = b; ca = a; return this
+                }
+                override fun uv(u: Float, v: Float): VertexConsumer = this
+                override fun overlayCoords(u: Int, v: Int): VertexConsumer = this
+                override fun uv2(u: Int, v: Int): VertexConsumer = this
+                override fun normal(x: Float, y: Float, z: Float): VertexConsumer = this
+                override fun defaultColor(r: Int, g: Int, b: Int, a: Int) {}
+                override fun unsetDefaultColor() {}
+                override fun endVertex() {
+                    if ((vIdx and 3) == 0) {
+                        out.add(EmittedQuadRecord(lx, ly, lz, cr, cg, cb, ca))
+                    }
+                    vIdx++
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Surface2D typewriter slicing matches expected visibility window across merged subFrags and single-char nodes`() {
+        val atlas = DummyRenderType("eq_typewriter_atlas")
+        val captured = ArrayList<String>()
+        installUnitGlyphBackend(atlas, captured)
+
+        // 构造混合场景：[0..3) 合并长句 "你好!"（带 subFrags）、[3..4) 空白字符、[4..6) 两个单字节点 "A","B"
+        val subFrags = listOf(
+            mapOf("rawText" to "你", "isBlank" to false, "visIndex" to 0, "baseX" to 0.0f, "baseY" to 10.0f, "w" to 8.0f, "charScale" to 1.0f, "color" to 0xFFFFFF, "outlineMode" to "inherit", "outlineColor" to -1),
+            mapOf("rawText" to "好", "isBlank" to false, "visIndex" to 1, "baseX" to 8.0f, "baseY" to 10.0f, "w" to 8.0f, "charScale" to 1.0f, "color" to 0xFFFFFF, "outlineMode" to "inherit", "outlineColor" to -1),
+            mapOf("rawText" to "!", "isBlank" to false, "visIndex" to 2, "baseX" to 16.0f, "baseY" to 10.0f, "w" to 4.0f, "charScale" to 1.0f, "color" to 0xFFFFFF, "outlineMode" to "inherit", "outlineColor" to -1)
+        )
+        val units = listOf(
+            mapOf(
+                "rawText" to "你好!", "isMerged" to true, "isBlank" to false,
+                "visIndex" to 0, "visStart" to 0, "visEnd" to 3,
+                "baseX" to 0.0f, "baseY" to 10.0f, "w" to 20.0f, "charScale" to 1.0f,
+                "color" to 0xFFFFFF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1,
+                "subFrags" to subFrags
+            ),
+            mapOf(
+                "rawText" to " ", "isMerged" to false, "isBlank" to true,
+                "visIndex" to 3, "visStart" to 3, "visEnd" to 4,
+                "baseX" to 20.0f, "baseY" to 10.0f, "w" to 4.0f, "charScale" to 1.0f,
+                "color" to 0xFFFFFF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            ),
+            mapOf(
+                "rawText" to "A", "isMerged" to false, "isBlank" to false,
+                "visIndex" to 4, "visStart" to 4, "visEnd" to 5,
+                "baseX" to 24.0f, "baseY" to 10.0f, "w" to 6.0f, "charScale" to 1.0f,
+                "color" to 0x44CCFF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            ),
+            mapOf(
+                "rawText" to "B", "isMerged" to false, "isBlank" to false,
+                "visIndex" to 5, "visStart" to 5, "visEnd" to 6,
+                "baseX" to 30.0f, "baseY" to 10.0f, "w" to 6.0f, "charScale" to 1.0f,
+                "color" to 0x44CCFF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            )
+        )
+        val scene = NativeTextBatchEngine.INSTANCE.compileScene(
+            units, false, 800.0, 0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.25, false, 0.12, 0.35, 0.0, 0.0
+        )
+
+        // 窗口 [0, 0)：完全不可见
+        val quadsEmpty = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(quadsEmpty), null, false,
+                0, 0, 100.0, 0.0, false, false, "none", -1, 0.0f,
+                false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(0, quadsEmpty.size)
+
+        // 窗口 [0, 2)：命中合并节点内部，拆分为 subFrags ["你", "好"]，共 2 个 Quad（x=0, x=8）
+        captured.clear()
+        val quadsMid = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(quadsMid), null, false,
+                0, 2, 100.0, 0.0, false, false, "none", -1, 0.0f,
+                false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(listOf("你", "好"), captured)
+        assertEquals(2, quadsMid.size)
+        assertEquals(0.0f, quadsMid[0].x0, 1e-3f)
+        assertEquals(8.0f, quadsMid[1].x0, 1e-3f)
+
+        // 窗口 [1, 5)：char_first 裁头 + 跳过空白节点 3 + 保留单字 "A" -> ["好", "!", "A"]
+        captured.clear()
+        val quadsHeadTrim = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(quadsHeadTrim), null, false,
+                1, 5, 100.0, 0.0, false, false, "none", -1, 0.0f,
+                false, "char_first", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(listOf("好", "!", "A"), captured)
+        assertEquals(3, quadsHeadTrim.size)
+        assertEquals(24.0f, quadsHeadTrim[2].x0, 1e-3f)
+
+        // 窗口 [0, 6)：整段合并节点命中快速路径，发射 ["你好!", "A", "B"]（空白 3 跳过）
+        captured.clear()
+        val quadsFull = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(quadsFull), null, false,
+                0, 6, 100.0, 0.0, false, false, "none", -1, 0.0f,
+                false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(listOf("你好!", "A", "B"), captured)
+        assertEquals(3, quadsFull.size)
+    }
+
+    @Test
+    fun `Surface2D outline matrix matches quad counts and color inheritance across quality tiers and modes`() {
+        val atlas = DummyRenderType("eq_outline_atlas")
+        installUnitGlyphBackend(atlas)
+
+        val units = listOf(
+            mapOf(
+                "rawText" to "X", "isMerged" to false, "isBlank" to false,
+                "visIndex" to 0, "visStart" to 0, "visEnd" to 1,
+                "baseX" to 50.0f, "baseY" to 30.0f, "w" to 6.0f, "charScale" to 1.0f,
+                "color" to 0x33AAFF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            )
+        )
+        val scene = NativeTextBatchEngine.INSTANCE.compileScene(
+            units, false, 800.0, 0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.25, false, 0.12, 0.35, 0.0, 0.0
+        )
+
+        fun runOutlineCase(quality: Int, mode: String, outlineColor: Int, outlineWidth: Float, shadow: Boolean): List<EmittedQuadRecord> {
+            dev.epiphy.surface2d.config.Surface2DConfig.outlineQualityLevel = quality
+            val out = ArrayList<EmittedQuadRecord>()
+            NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+            assertTrue(
+                NativeTextBatchEngine.INSTANCE.renderScene(
+                    scene, Matrix4f(), createQuadRecorder(out), null, false,
+                    0, 1, 100.0, 0.0, false, shadow, mode, outlineColor, outlineWidth,
+                    false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+                )
+            )
+            return out
+        }
+
+        // quality=0 (OFF): 描边关闭，shadow=true 时输出 1 阴影 + 1 前景 = 2 Quads
+        assertEquals(2, runOutlineCase(0, "stroke", -1, 1.2f, shadow = true).size)
+
+        // glow: 4 向柔光 + 1 前景 = 5 Quads（有描边抑制阴影）；outlineColor=-1 时继承前景色 0x33AAFF
+        val glowQuads = runOutlineCase(3, "glow", -1, 1.0f, shadow = true)
+        assertEquals(5, glowQuads.size)
+        assertEquals(0x33, glowQuads[0].r)
+        assertEquals(0xAA, glowQuads[0].g)
+        assertEquals(0xFF, glowQuads[0].b)
+
+        // stroke quality=1 (PERFORMANCE): 4 向轮廓 + 1 前景 = 5 Quads；outlineColor=-1 时回退深色 0x050A10
+        val strokeQ1 = runOutlineCase(1, "stroke", -1, 1.2f, shadow = true)
+        assertEquals(5, strokeQ1.size)
+        assertEquals(0x05, strokeQ1[0].r)
+        assertEquals(0x0A, strokeQ1[0].g)
+        assertEquals(0x10, strokeQ1[0].b)
+
+        // stroke quality=2 (BALANCED): 8 向轮廓 + 1 前景 = 9 Quads
+        assertEquals(9, runOutlineCase(2, "stroke", 0xFF2200, 1.4f, shadow = true).size)
+
+        // stroke quality=3 (HIGH) 且 outlineWidth=1.4f > midThresh(1.15f): 8 外圈 + 4 内圈 + 1 前景 = 13 Quads
+        val strokeQ3 = runOutlineCase(3, "mui_stroke", 0xFF2200, 1.4f, shadow = true)
+        assertEquals(13, strokeQ3.size)
+        assertEquals(0xFF, strokeQ3[0].r)
+        assertEquals(0x22, strokeQ3[0].g)
+        assertEquals(0x00, strokeQ3[0].b)
+    }
+
+    @Test
+    fun `Surface2D fade modes split and blur match alpha, spread, halo, and shadow cutoffs`() {
+        val atlas = DummyRenderType("eq_fade_atlas")
+        installUnitGlyphBackend(atlas)
+
+        val units = listOf(
+            mapOf(
+                "rawText" to "F", "isMerged" to false, "isBlank" to false,
+                "visIndex" to 0, "visStart" to 0, "visEnd" to 1,
+                "baseX" to 100.0f, "baseY" to 40.0f, "w" to 6.0f, "charScale" to 1.0f,
+                "color" to 0xCCEEFF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            )
+        )
+        val scene = NativeTextBatchEngine.INSTANCE.compileScene(
+            units, false, 800.0, 0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.25, false, 0.12, 0.35, 0.0, 0.0
+        )
+
+        // 1. split fade @ 0.20 (shadow=true < 0.42): 4 光晕 + 1 核阴影 + 1 核心 = 6 Quads
+        val splitEarly = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(splitEarly), null, false,
+                0, 1, 100.0, 0.0, false, true, "none", -1, 0.0f,
+                true, "split", 0.20f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(6, splitEarly.size)
+        val expectedSpread = 0.65f + 0.20f * 2.85f
+        assertEquals(100.0f - expectedSpread, splitEarly[0].x0, 1e-3f)
+        assertEquals(100.0f + expectedSpread, splitEarly[1].x0, 1e-3f)
+
+        // 2. split fade @ 0.65 (>= 0.42 无核阴影): 4 光晕 + 1 核心 = 5 Quads
+        val splitLate = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(splitLate), null, false,
+                0, 1, 100.0, 0.0, false, true, "none", -1, 0.0f,
+                true, "split", 0.65f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(5, splitLate.size)
+
+        // 3. blur fade @ 0.20 (glow + shadow=true): 4 柔光 + 2 迷雾 + 1 核心 = 7 Quads（有 glow 抑制常规阴影）
+        val blurEarly = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(blurEarly), null, false,
+                0, 1, 100.0, 0.0, false, true, "glow", -1, 0.9f,
+                true, "blur", 0.20f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(7, blurEarly.size)
+
+        // 4. blur fade @ 0.55 (>= 0.42 柔光归零，>= 0.35 阴影关闭): 仅 2 迷雾 + 1 核心 = 3 Quads
+        val blurLate = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(blurLate), null, false,
+                0, 1, 100.0, 0.0, false, true, "glow", -1, 0.9f,
+                true, "blur", 0.55f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(3, blurLate.size)
+        val expectedBlurRad = 0.35f + 0.55f * 0.48f
+        assertEquals(100.0f - expectedBlurRad, blurLate[0].x0, 1e-3f)
+        assertEquals(100.0f + expectedBlurRad, blurLate[1].x0, 1e-3f)
+
+        // 5. split / blur fade >= 0.97 早退：0 Quads
+        val fadeDone = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(fadeDone), null, false,
+                0, 1, 100.0, 0.0, false, true, "none", -1, 0.0f,
+                true, "split", 0.98f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+            )
+        )
+        assertEquals(0, fadeDone.size)
     }
 }

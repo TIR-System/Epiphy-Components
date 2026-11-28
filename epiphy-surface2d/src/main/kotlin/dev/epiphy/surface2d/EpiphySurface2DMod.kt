@@ -2,6 +2,7 @@
 package dev.epiphy.surface2d
 
 import com.mojang.logging.LogUtils
+import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
 import dev.epiphy.core.EpiphyRuntime
@@ -30,14 +31,15 @@ object EpiphySurface2DMod {
                 moduleId = ID,
                 displayName = "Epiphy Surface2D",
                 version = VERSION,
-                capabilities = setOf(
-                    "surface2d.accel",
-                    "surface2d.text_batch",
-                    "surface2d.fbo",
-                    "surface2d.gui_hooks",
-                    "surface2d.screen_hooks",
-                    "surface2d.masked_fill",
-                    "surface2d.world_plane_raycast"
+                capabilities = setOf("surface2d.masked_fill"),
+                capabilityContracts = mapOf(
+                    AcceleratorDomain.SURFACE2D_ACCEL.domainId to setOf(AcceleratorDomain.SURFACE2D_ACCEL.contractMajor),
+                    AcceleratorDomain.SURFACE2D_FBO.domainId to setOf(AcceleratorDomain.SURFACE2D_FBO.contractMajor),
+                    AcceleratorDomain.SURFACE2D_FBO_COMPOSITOR.domainId to setOf(AcceleratorDomain.SURFACE2D_FBO_COMPOSITOR.contractMajor),
+                    AcceleratorDomain.SURFACE2D_GUI_HOOKS.domainId to setOf(AcceleratorDomain.SURFACE2D_GUI_HOOKS.contractMajor),
+                    AcceleratorDomain.SURFACE2D_WORLD_RAYCAST.domainId to setOf(AcceleratorDomain.SURFACE2D_WORLD_RAYCAST.contractMajor),
+                    "surface2d.hud" to setOf(1),
+                    "surface2d.block" to setOf(1)
                 )
             )
         )

@@ -2,6 +2,7 @@
 package dev.epiphy.fx3d
 
 import com.mojang.logging.LogUtils
+import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
 import dev.epiphy.core.EpiphyRuntime
@@ -30,11 +31,15 @@ object EpiphyFx3DMod {
                 moduleId = ID,
                 displayName = "Epiphy 3DFX",
                 version = VERSION,
-                capabilities = setOf(
-                    "fx3d.item_layers",
-                    "fx3d.procedural_mesh",
-                    "fx3d.reentrant_item_buffer",
-                    "fx3d.world_batch_templates"
+                capabilities = setOf("fx3d.reentrant_item_buffer"),
+                capabilityContracts = mapOf(
+                    AcceleratorDomain.FX3D_WORLD_BATCH.domainId to setOf(AcceleratorDomain.FX3D_WORLD_BATCH.contractMajor),
+                    AcceleratorDomain.FX3D_ITEM_HOOKS.domainId to setOf(AcceleratorDomain.FX3D_ITEM_HOOKS.contractMajor),
+                    AcceleratorDomain.FX3D_ITEM_BRIDGE.domainId to setOf(AcceleratorDomain.FX3D_ITEM_BRIDGE.contractMajor),
+                    AcceleratorDomain.FX3D_MESH_BUILDER.domainId to setOf(AcceleratorDomain.FX3D_MESH_BUILDER.contractMajor),
+                    "fx3d.item" to setOf(2),
+                    "fx3d.world" to setOf(1),
+                    "fx3d.point_instance" to setOf(1)
                 )
             )
         )

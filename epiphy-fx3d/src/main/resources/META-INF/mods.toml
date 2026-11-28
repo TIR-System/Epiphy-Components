@@ -6,12 +6,12 @@ issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
 [[mods]]
 modId = "epiphy_fx3d"
 version = "${file.jarVersion}"
-displayName = "Epiphy 3DFX (Epiphy 三维物品与空间特效模块)"
+displayName = "Epiphy 3DFX"
 displayURL = "https://github.com/TIR-System/Epiphy-Components"
 authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
 credits = "Mascot: DeepSeek"
 description = '''
-Epiphy 三维物品多层渲染与世界空间特效独立模块（依赖于 Epiphy Core，无需 CodeChickenLib）。
+Epiphy 三维物品与空间特效模块 — 三维物品多层渲染与世界空间特效独立模块（依赖于 Epiphy Core，无需 CodeChickenLib）。
 
 提供能力：
 • 基于原版 ShaderInstance 与 4 槽位可重入局部缓冲池的声明式物品 3D 覆层与环绕几何渲染；

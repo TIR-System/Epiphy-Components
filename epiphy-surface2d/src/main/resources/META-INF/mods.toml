@@ -6,12 +6,12 @@ issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
 [[mods]]
 modId = "epiphy_surface2d"
 version = "${file.jarVersion}"
-displayName = "Epiphy Surface2D (Epiphy 2D 平面合成与富文本模块)"
+displayName = "Epiphy Surface2D"
 displayURL = "https://github.com/TIR-System/Epiphy-Components"
 authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
 credits = "Mascot: DeepSeek"
 description = '''
-Epiphy 2D 平面合成、富文本批处理与界面介入独立模块（依赖于 Epiphy Core）。
+Epiphy 2D 平面合成与富文本模块 — 2D 平面合成、富文本批处理与界面介入独立模块（依赖于 Epiphy Core）。
 
 提供能力：
 • 字体纹理图集分桶的逐字富文本合批引擎与可选 ModernUI SDF 字形捕获适配；

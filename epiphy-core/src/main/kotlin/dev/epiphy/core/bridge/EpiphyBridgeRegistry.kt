@@ -1,6 +1,12 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.bridge
 
+import dev.epiphy.api.bridge.AcceleratorDomain
+import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.core.EpiphyRuntime
+import net.minecraftforge.api.distmarker.Dist
+import net.minecraftforge.fml.ModList
+import net.minecraftforge.fml.loading.FMLEnvironment
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -9,7 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
  * - M1 基础设施底座 (`EpiphySpec` / `EpiphyServerCore` / `EpiphyLog` / `EpiphyDebug`)
  *   与 M2 视听高消耗热路径原生加速后端（`Item3D` / `World3D` / `Surface2D` / `AudioClient`）
  *   在初始化时向本中心注册门面对象；
- * - 当环境中安装了 KubeJS 时，`EpiphyKubeJSPlugin` 自动将此处注册的门面同步注入顶层绑定与 `global.*`。
+ * - 已知加速域由 [AcceleratorDomain] 统一描述其所属 `ownerModId` 与运行端约束：
+ *   - 强依赖调用方应使用 [requireAccelerator]，在缺失对应模块或误在专用服务端调用时直接抛出可读诊断异常；
+ *   - 需要优雅降级的过渡脚本仍可使用 [getAccelerator]（返回 `null`），并在首次命中已知缺失域时输出一次性 `warnOnce` 提示。
  */
 object EpiphyBridgeRegistry {
     @Volatile
@@ -22,6 +30,14 @@ object EpiphyBridgeRegistry {
 
     private val globalExports = ConcurrentHashMap<String, Any>()
     private val accelerators = ConcurrentHashMap<String, Any>()
+
+    /** 供无头单元测试覆盖模组安装探测；生产环境下保持为 null，默认查询 Forge `ModList`。 */
+    @Volatile
+    internal var modLoadedProbeForTest: ((String) -> Boolean)? = null
+
+    /** 供无头单元测试覆盖当前运行端（true = 客户端）；生产环境下保持为 null，默认查询 `FMLEnvironment.dist`。 */
+    @Volatile
+    internal var isClientDistForTest: (() -> Boolean)? = null
 
     fun markCoreBootstrapped(version: String, boosterActive: Boolean) {
         coreVersion = version
@@ -44,18 +60,160 @@ object EpiphyBridgeRegistry {
     }
 
     /**
-     * 注册供 KubeJS 视听脚本按需调用的原生高性能加速算子后端（类 CCL 模式）。
+     * 使用强类型 [AcceleratorDomain] 注册原生加速算子后端。
+     */
+    fun registerAccelerator(domain: AcceleratorDomain, backend: Any) {
+        accelerators[domain.domainId] = backend
+    }
+
+    /**
+     * 注册供 KubeJS 视听脚本按需调用的原生高性能加速算子后端（兼容外部扩展自定义域名）。
      */
     fun registerAccelerator(domain: String, backend: Any) {
         require(domain.isNotBlank()) { "Accelerator domain must not be blank" }
         accelerators[domain.trim()] = backend
     }
 
-    fun getAccelerator(domain: String): Any? = accelerators[domain.trim()]
+    /**
+     * 供单元测试清理临时注册域；生产代码不应随意注销已初始化域。
+     */
+    internal fun unregisterAcceleratorForTest(domain: String) {
+        accelerators.remove(domain.trim())
+    }
+
+    fun isClientDist(): Boolean {
+        val override = isClientDistForTest
+        if (override != null) return override.invoke()
+        return runCatching { FMLEnvironment.dist == Dist.CLIENT }.getOrDefault(false)
+    }
+
+    enum class CapabilityAvailability {
+        AVAILABLE,
+        MODULE_MISSING,
+        CLIENT_ONLY_ON_SERVER,
+        NOT_BOOTSTRAPPED,
+        VERSION_MISMATCH
+    }
+
+    fun isModLoaded(modId: String): Boolean {
+        val clean = modId.trim()
+        if (clean.isEmpty()) return false
+        val override = modLoadedProbeForTest
+        if (override != null) return override.invoke(clean)
+        if (EpiphyModuleRegistry.isLoaded(clean)) return true
+        return runCatching { ModList.get()?.isLoaded(clean) == true }.getOrDefault(false)
+    }
+
+    /**
+     * 联动 [EpiphyModuleRegistry]（静态能力声明）与 [EpiphyBridgeRegistry]（运行期实现绑定），
+     * 返回统一的能力可用状态，消除两张表脱节。
+     */
+    @JvmOverloads
+    fun checkCapabilityAvailability(domainId: String, requiredMajor: Int? = null): CapabilityAvailability {
+        val clean = domainId.trim()
+        val known = AcceleratorDomain.findById(clean)
+        if (known != null && known.clientOnly && !isClientDist()) {
+            return CapabilityAvailability.CLIENT_ONLY_ON_SERVER
+        }
+        if (requiredMajor != null) {
+            val supported = EpiphyModuleRegistry.supportedMajors(clean)
+            if (supported.isNotEmpty() && requiredMajor !in supported) {
+                return CapabilityAvailability.VERSION_MISMATCH
+            }
+        }
+        if (accelerators.containsKey(clean)) {
+            return CapabilityAvailability.AVAILABLE
+        }
+        val provider = EpiphyModuleRegistry.findProviderModule(clean)
+        if (provider != null || (known != null && isModLoaded(known.ownerModId))) {
+            return CapabilityAvailability.NOT_BOOTSTRAPPED
+        }
+        return CapabilityAvailability.MODULE_MISSING
+    }
+
+    fun getAccelerator(domain: AcceleratorDomain): Any? = getAccelerator(domain.domainId)
+
+    fun getAccelerator(domain: String): Any? {
+        val clean = domain.trim()
+        val found = accelerators[clean]
+        if (found != null) return found
+        val known = AcceleratorDomain.findById(clean)
+        if (known != null && (!known.clientOnly || isClientDist())) {
+            runCatching {
+                EpiphyRuntime.ensureInitialized()
+                EpiphyRuntime.logEngine.warnOnce(
+                    "EpiphyBridge",
+                    "missing_accel:$clean",
+                    buildMissingAcceleratorMessage(clean, known)
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * 强依赖获取指定域；缺失时抛出包含所属 `modId`、运行端与当前已注册域清单的诊断异常。
+     */
+    fun requireAccelerator(domain: AcceleratorDomain): Any = requireAccelerator(domain.domainId)
+
+    fun requireAccelerator(domain: String): Any {
+        val clean = domain.trim()
+        accelerators[clean]?.let { return it }
+        val known = AcceleratorDomain.findById(clean)
+        throw IllegalStateException(buildMissingAcceleratorMessage(clean, known))
+    }
+
+    fun hasAccelerator(domain: AcceleratorDomain): Boolean = hasAccelerator(domain.domainId)
 
     fun hasAccelerator(domain: String): Boolean = accelerators.containsKey(domain.trim())
 
     fun listAccelerators(): Set<String> = accelerators.keys.toSortedSet()
+
+    fun getModuleDiagnostics(): Map<String, Any> {
+        val clientDist = isClientDist()
+        val loadedModules = AcceleratorDomain.allKnownOwnerModIds()
+            .filter { isModLoaded(it) }
+            .sorted()
+        val missingDomains = AcceleratorDomain.entries
+            .filter { !accelerators.containsKey(it.domainId) }
+            .map { d ->
+                linkedMapOf<String, Any>(
+                    "domain" to d.domainId,
+                    "ownerModId" to d.ownerModId,
+                    "ownerModLoaded" to isModLoaded(d.ownerModId),
+                    "clientOnly" to d.clientOnly,
+                    "summary" to d.summary
+                )
+            }
+        return linkedMapOf(
+            "coreVersion" to coreVersion,
+            "dist" to if (clientDist) "CLIENT" else "DEDICATED_SERVER",
+            "loadedEpiphyModules" to loadedModules,
+            "activeAccelerators" to listAccelerators().toList(),
+            "missingKnownDomains" to missingDomains
+        )
+    }
+
+    fun buildMissingAcceleratorMessage(domainId: String, known: AcceleratorDomain? = AcceleratorDomain.findById(domainId)): String {
+        val active = listAccelerators()
+        val clientDist = isClientDist()
+        if (known == null) {
+            return "[EpiphyNative] Accelerator domain '$domainId' is not registered (unknown domain). " +
+                "Check spelling or install the provider module. Active accelerators: $active"
+        }
+        if (known.clientOnly && !clientDist) {
+            return "[EpiphyNative] Accelerator '${known.domainId}' (${known.summary}) is client-only " +
+                "and cannot be accessed on Dedicated Server. Guard your script with client-side checks."
+        }
+        val modLoaded = isModLoaded(known.ownerModId)
+        val reason = if (!modLoaded) {
+            "required mod '${known.ownerModId}' is NOT installed"
+        } else {
+            "mod '${known.ownerModId}' is loaded, but its client bootstrap has not registered '${known.domainId}' yet"
+        }
+        return "[EpiphyNative] Accelerator '${known.domainId}' (${known.summary}) is unavailable: $reason. " +
+            "Active accelerators: $active"
+    }
 
     fun snapshotGlobalComponents(): Map<String, Any> = HashMap(globalExports)
 }

@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core
 
+import dev.epiphy.api.v7.V7ProgramRuntime
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.EpiphyDebugHub
 import dev.epiphy.core.debug.EpiphyDebugProvider
@@ -27,6 +28,8 @@ object EpiphyRuntime {
         private set
 
     val debugHub: EpiphyDebugHub = EpiphyDebugHub()
+
+    val v7Runtime: V7ProgramRuntime = V7ProgramRuntime()
 
     @Synchronized
     fun ensureInitialized(customGameDir: Path? = null) {

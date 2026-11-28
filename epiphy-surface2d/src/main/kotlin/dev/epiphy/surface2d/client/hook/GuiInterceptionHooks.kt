@@ -21,8 +21,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * 钩子选型与工作机制：
  * 1. **容器背景后与前景层（零 Mixin，采用 Forge 原生事件）**：
- *    - 通过 `ContainerScreenEvent.Render.Background` 在 `renderBg` 之后、槽位绘制之前分发背景夹心层；
+ *    - 通过 `ContainerScreenEvent.Render.Background` 在 `renderBg` 之后、槽位绘制之前分发背景夹心层（屏幕绝对坐标系）；
  *    - 通过 `ContainerScreenEvent.Render.Foreground` 在槽位与容器标题标签绘制之后、鼠标拖拽物品与悬浮提示绘制之前分发前景层；
+ *      由于 Forge 触发 `Foreground` 时已执行 `pose.translate(guiLeft, guiTop, 0)`，分发器会在包裹的 `pushPose / popPose` 内先平移 `(-guiLeft, -guiTop, 0)`，
+ *      使 `onAfterForeground` 与 `onAfterBackground` 保持一致的**屏幕绝对坐标系 `(0, 0)`**；
  * 2. **非容器类普通界面夹心（零 Mixin，解锁路线图 P2-1）**：
  *    - 通过 `ScreenEvent.BackgroundRendered` 在普通 `Screen` 背景渲染完成后、按钮等小部件绘制前分发背景夹心层；
  *    - 通过 `ScreenEvent.Render.Post` 在普通 `Screen` 控件绘制完成后分发前景层；
@@ -182,8 +184,19 @@ object GuiInterceptionHooks {
 
     private fun onContainerRenderForeground(event: ContainerScreenEvent.Render.Foreground) {
         if (!hasContainerListeners || circuitBreaker.isTripped) return
+        val screen = event.containerScreen
+        val graphics = event.guiGraphics
+        val pose = graphics.pose()
         val partialTick = runCatching { Minecraft.getInstance().frameTime }.getOrDefault(0f)
-        dispatchAfterForeground(event.containerScreen, event.guiGraphics, event.mouseX, event.mouseY, partialTick)
+        // Forge 触发 ContainerScreenEvent.Render.Foreground 时矩阵已偏移至 (guiLeft, guiTop)，
+        // 在独立压栈内归一化回屏幕绝对坐标系，与 onAfterBackground 保持坐标语义一致。
+        pose.pushPose()
+        try {
+            pose.translate(-screen.guiLeft.toFloat(), -screen.guiTop.toFloat(), 0f)
+            dispatchAfterForeground(screen, graphics, event.mouseX, event.mouseY, partialTick)
+        } finally {
+            pose.popPose()
+        }
     }
 
     private fun onGeneralScreenBackgroundRendered(event: ScreenEvent.BackgroundRendered) {

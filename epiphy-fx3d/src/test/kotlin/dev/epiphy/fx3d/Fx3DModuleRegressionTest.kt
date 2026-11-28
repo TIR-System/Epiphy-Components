@@ -376,4 +376,137 @@ class Fx3DModuleRegressionTest {
             assertEquals(jp["trMode"]?.toString(), np.transform.mode)
         }
     }
+
+    @Test
+    fun `NativeItem3DEngine declarative material registry, bounded renderTypeCache, and World3D NEW_ENTITY format alignment`() {
+        try {
+            // 1. 声明式材质预设注册与按名引用 / preset 覆盖
+            assertTrue(
+                NativeItem3DBridge.registerMaterial(
+                    "test_glow_preset",
+                    mapOf(
+                        "texture" to "epiphy:textures/effect/white_pixel.png",
+                        "blend" to "screen",
+                        "blur" to false,
+                        "cull" to true,
+                        "depthTest" to true,
+                        "depthWrite" to false
+                    )
+                )
+            )
+            assertTrue(NativeItem3DBridge.listMaterials().contains("test_glow_preset"))
+
+            val seenSigs = ArrayList<String>()
+            NativeItem3DBridge.renderTypeFactoryOverrideForTest = { shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest ->
+                seenSigs.add("${shaderId ?: "builtin"}|$texStr|${blendMode.wireName}|$blur|$cull|$depthWrite|$depthTest")
+                DummyRenderType("preset_${blendMode.wireName}")
+            }
+            val model = NativeItem3DBridge.parseCompiledItemModel(
+                cleanId = "minecraft:diamond_sword",
+                speedMul = 1.0,
+                attackExpand = 0.0,
+                guiScale = 1.0,
+                rawPasses = listOf(
+                    mapOf("id" to "p1", "proceduralType" to "surface_overlay", "material" to "test_glow_preset"),
+                    mapOf(
+                        "id" to "p2",
+                        "proceduralType" to "ribbon_ring",
+                        "material" to mapOf("preset" to "test_glow_preset", "blend" to "multiply")
+                    )
+                ),
+                flushBase = true,
+                renderBase = true
+            )
+            assertEquals(2, model.passes.size)
+            assertEquals("builtin|epiphy:textures/effect/white_pixel.png|screen|false|true|false|true", seenSigs[0])
+            assertEquals("builtin|epiphy:textures/effect/white_pixel.png|multiply|false|true|false|true", seenSigs[1])
+
+            // 2. NativeWorld3DBatchRenderer.acquireWorldBuffer 必须返回 NEW_ENTITY 格式，与 emitVert 6 元素完全匹配
+            var capturedWorldRt: RenderType? = null
+            val captureBs = net.minecraft.client.renderer.MultiBufferSource { rt ->
+                capturedWorldRt = rt
+                object : VertexConsumer {
+                    override fun vertex(x: Double, y: Double, z: Double): VertexConsumer = this
+                    override fun color(r: Int, g: Int, b: Int, a: Int): VertexConsumer = this
+                    override fun uv(u: Float, v: Float): VertexConsumer = this
+                    override fun overlayCoords(u: Int, v: Int): VertexConsumer = this
+                    override fun uv2(u: Int, v: Int): VertexConsumer = this
+                    override fun normal(x: Float, y: Float, z: Float): VertexConsumer = this
+                    override fun defaultColor(r: Int, g: Int, b: Int, a: Int) {}
+                    override fun unsetDefaultColor() {}
+                    override fun endVertex() {}
+                }
+            }
+            val vc = NativeWorld3DBatchRenderer.acquireWorldBuffer(captureBs, null, "additive", false)
+            assertNotNull(vc)
+            assertNotNull(capturedWorldRt)
+            assertEquals(DefaultVertexFormat.NEW_ENTITY, capturedWorldRt!!.format())
+
+            // 3. renderTypeCache 受 LRU 容量上限（256）约束，不会随动态贴图路径无限增长
+            NativeItem3DEngine.clearRenderTypeCache()
+            for (i in 0 until 320) {
+                NativeItem3DEngine.getOrCreateRenderType(
+                    shaderId = null,
+                    textureStr = "epiphy:textures/effect/dyn_$i.png",
+                    blendMode = NativeItem3DEngine.BlendMode.ADDITIVE,
+                    blur = true,
+                    cull = false,
+                    depthWrite = false,
+                    depthTest = true
+                )
+            }
+            assertTrue(
+                NativeItem3DEngine.renderTypeCacheSize() <= NativeItem3DEngine.MAX_RENDER_TYPE_CACHE_SIZE,
+                "renderTypeCache must stay bounded at <= ${NativeItem3DEngine.MAX_RENDER_TYPE_CACHE_SIZE}"
+            )
+        } finally {
+            NativeItem3DBridge.unregisterMaterial("test_glow_preset")
+            NativeItem3DEngine.clearRenderTypeCache()
+        }
+    }
+
+    @Test
+    fun `NativeWorld3DBatchRenderer emitHelix interpolates 64-entry LUT smoothly without angular stepping degeneracy`() {
+        val verts = ArrayList<Triple<Float, Float, Float>>()
+        val collector = object : VertexConsumer {
+            private var vx = 0f
+            private var vy = 0f
+            private var vz = 0f
+            override fun vertex(x: Double, y: Double, z: Double): VertexConsumer {
+                vx = x.toFloat(); vy = y.toFloat(); vz = z.toFloat(); return this
+            }
+            override fun color(r: Int, g: Int, b: Int, a: Int): VertexConsumer = this
+            override fun uv(u: Float, v: Float): VertexConsumer = this
+            override fun overlayCoords(u: Int, v: Int): VertexConsumer = this
+            override fun uv2(u: Int, v: Int): VertexConsumer = this
+            override fun normal(x: Float, y: Float, z: Float): VertexConsumer = this
+            override fun defaultColor(r: Int, g: Int, b: Int, a: Int) {}
+            override fun unsetDefaultColor() {}
+            override fun endVertex() { verts.add(Triple(vx, vy, vz)) }
+        }
+
+        val radius = 2.0f
+        val turns = 1.37f
+        val segs = 48
+        NativeWorld3DBatchRenderer.emitHelix(PoseStack(), collector, 0f, 0f, 0f, 0f, 0f, 0f, radius, 4.0f, 0.2f, segs, turns, 0xFFFFFF, 1.0f)
+        // 2 strands * 48 segments * 4 vertices = 384
+        assertEquals(2 * segs * 4, verts.size)
+
+        // 检查第一股每个分段起点 (v0) 与终点 (v3) 在 XZ 平面上的距离均严格 > 0（无零宽度退化）且贴合真实 cos/sin
+        for (i in 0 until segs) {
+            val v0 = verts[i * 4]
+            val v3 = verts[i * 4 + 3]
+            val dx = v3.first - v0.first
+            val dz = v3.third - v0.third
+            assertTrue(dx * dx + dz * dz > 1e-4f, "Segment $i collapsed in XZ due to LUT stepping")
+
+            val expectedAngle = ((i.toDouble() / segs) * turns) * Math.PI * 2.0
+            val expX = kotlin.math.cos(expectedAngle).toFloat() * radius
+            val expZ = kotlin.math.sin(expectedAngle).toFloat() * radius
+            assertTrue(
+                kotlin.math.abs(v0.first - expX) < 0.02f && kotlin.math.abs(v0.third - expZ) < 0.02f,
+                "Interpolated helix vertex $i drifted too far from exact circle: actual=(${v0.first},${v0.third}) expected=($expX,$expZ)"
+            )
+        }
+    }
 }

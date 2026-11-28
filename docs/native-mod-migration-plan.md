@@ -332,6 +332,68 @@ side = "BOTH"
    - **按优选用 `MixinExtras` 语法**：可以使用 `MixinExtras`，当它提供的方法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local` 等）在具体场景下确实比传统 Mixin 写法更好时选用；
    - **严控危险语法**：尽可能保证与其他 Mod 的兼容性；只有确认**修改的部分绝大多数 Mod 不会触碰**、且**技术上必须如此**的不情愿情况下，才使用高冲突风险的排他语法（如 `@Overwrite`、硬 `@Redirect`），并在注释中记录原因与边界。
 
+### 5.4 光影管线兼容分层策略（Oculus / Iris 及其分支）
+针对 Minecraft 1.20.1 下的 Oculus 1.7.x、Monocle 等 Iris 衍生分支，按渲染对象是否依赖世界深度遮挡，采取**「2D / 透视独立于光影管线 + 3D 深度内容挂入光影管线自适应降级」**的分层架构：
+
+1. **路线 A：独立于光影管线（不依赖世界深度缓冲）**
+   - **适用对象**：2D HUD、Screen、GUI 夹心、屏幕弹幕、离屏 FBO 面板，以及明确声明 `seeThrough = true` 的透视世界标注。
+   - **机制**：运行在光影 `Final` 合成之后的正交/后置阶段，完全脱离光影的 GBuffer 与色调/泛光后处理，自定义核心着色器（如 `epiphy:ui_masked_fill`）与 FBO 缓存保持全功能运行。
+2. **路线 B：检测光影开启时挂入光影管线或屏蔽不兼容实现（依赖世界深度遮挡）**
+   - **无硬依赖软探测**：通过可选 `compat` SPI（类似 ModernUI 适配层）仅调用公开稳定的 `net.irisshaders.iris.api.v0.IrisApi.getInstance().isShaderPackInUse()`，不侵入任何 Oculus 分支的私有内部类；未安装光影模组时直接短路返回 `false`。
+   - **3D 世界特效与手持 3D 图层（`epiphy-fx3d`）**：无光影时运行完整原生路径；检测到光影包激活时，自动绕过自定义 JSON Core Shader，改用 Oculus 明确识别的标准 `DefaultVertexFormat.NEW_ENTITY` 通道（如 `entityTranslucentEmissive` 等），以获得正确的地形/实体深度遮挡与光影融入。
+   - **受控声明式 Material 降级策略**：在 `registerMaterial(id, spec)` 中预留 `shaderPackFallback`（`"emissive" | "translucent" | "additive" | "hide"`）字段，允许强依赖特定自定义 Shader 的特效在光影开启时自动切换标准通道或选择 `"hide"` 屏蔽自身。
+   - **世界空间 2D 平面（`WorldPlane`）FBO 保护**：光影开启时自动跳过世界平面的离屏 FBO 烘焙走直通绘制（或严格保存并恢复切换前的 `GL_DRAW_FRAMEBUFFER_BINDING` / `GL_READ_FRAMEBUFFER_BINDING` 与 viewport），防止硬切回 `mainRenderTarget` 中断光影 GBuffer pass。
+
+### 5.5 声明式协议演进（V7）、3D 编译器迁入与现存架构收口清单
+
+本节汇总当前已确认的协议设计原则、3D 声明式编译器原生化规划及现存代码待收口项，作为下一阶段动手实施的前置基准。
+
+#### 1. 工程宪章强化原则（已同步写入 `.agent/rules/epiphy-engineering-charter.md` §1.1）
+- **能力归原语，结果归预设**：具体视觉或玩法效果（例如“三正交面片星芒/光点”）应作为底层通用能力（如“锚点几何实例化”）的预设参数提供，而不作为能力主体本身来命名和设计模块。
+- **高语义密度与克制抽象并重**：在提升表达密度的同时严控抽象层级，避免过度抽象化导致概念晦涩或维护成本上升。
+
+#### 2. V7 协议定位与硬约束（面向开发者为 API，面向引擎为纯数据 IR）
+- **双形态同构（API 前端 + 纯数据 IR 内核）**：
+  - 面向创作者与下游 Mod/脚本时，V7 以**原生强类型 API / 语法糖**形态提供（便于阅读、补全与组合，不强迫在代码中手写笨重 JSON）；
+  - 面向引擎入口、网络传输与未来 DataPack 加载时，API 产出**不可信边界可校验的纯数据 IR（Program Manifest）**，统一经过静态 Schema 校验、数值有限性/越界钳制与配额审查。
+- **两层版本归属与匹配语义**：
+  - **模块发行版本（内部）**：由各子模组在 `mods.toml` 与注册表内自主申报，**不泄漏到 V7 声明语法中**，使用者无需判断模组版本号；
+  - **文档格式版本（`format: 7`）与能力契约主版本（精确匹配）**：能力契约仅使用单一正整数主版本（同主版本内仅向后兼容扩充）；`format: 7` 为各能力绑定默认契约版本，仅在需要显式指定版本时在调用处写作 `<capability>@<major>`（提供方可同时声明支持多个主版本以承载过渡期）。
+- **消除 `requires` 与 `run[].on` 冗余**：
+  - 不单独手抄 `requires` 依赖头，由加载器在 Phase 1 自动扫描 `run[].on` 与 `define` 汇总依赖集合并集中报错（缺失模组或能力主版本不兼容）。
+- **作用域隔离、冲突策略与两阶段加载**：
+  - 清单强制声明唯一所有者 `owner`；
+  - `locals` 仅限本清单内部通过 `$locals.<key>` 引用，**严禁被 `define` 引用**（防止全局导出逃逸引用文件私有项）；
+  - `define` 写入上游全局注册表时强制带 `<owner>:` 命名空间前缀，跨 `owner` 覆写一律拒绝，同 `owner` 默认 `reject`（热重载允许显式 `onConflict: 'replace'`），所有导出项绑定 `sourceProgramId` 并在卸载/重载时整批原子撤销；
+  - 严格执行两阶段加载：**Phase 1（Collect & Define）**全量校验依赖、检测冲突并冻结全部 `define` ➔ **Phase 2（Compile & Apply）**统一编译执行全部 `run`，规避跨文件加载时序竞态。
+- **统一引用规则与带量纲变量**：
+  - 全局资源/注册项统一使用 `<namespace>:<path>`；文档内部引用统一使用 `$locals.*` / `$vars.*`；
+  - 变量值显式携带量纲单位（如 `"30 block"`、`"1000 ms"`、`"33.2 deg/s"`），在 Phase 1 执行静态维度校验（同维度支持无损换算，跨维度直接报错拒绝）。
+- **单位系统与速率基准定死**：
+  - 明确物品局部画布单位（`px@16` / `px@32` / `px@64` / `unit`）、世界长度单位（`block`）、角度单位（`deg` / `rad`）、时长单位（`ms` / `tick`）以及固定速率基准（`rateBase: "s"`）；
+  - 圆环刻度统一命名为 `notches`（或 `divisions`），避免与时间单位 `tick` 发生词汇冲突；颜色字段支持 `"#RRGGBB"` / `"#AARRGGBB"` 字符串并兼容整数输入。
+- **统一 `run[]` 项结构、`on × op` 显式合法矩阵与 `defaults` 分组**：
+  - 所有 `run` 项严格同构：`on / op / target? / meta? / params`，路由头与 `params` 分层缩进；
+  - `defaults` 拆分为 `defaults.common`（`namespace / group / units`）与 `defaults.runtime`（`tier / lifeMode / priority / renderPriority / includeOnce / restart / cost`，仅作用于运行期触发类操作）；
+  - 固化 `on × op` 合法矩阵，由 `op` 唯一承担动作动词（如 `surface2d.hud` 的 `open / patch / close / push`，不再在载荷内重复 `action`）。
+
+#### 3. 3D 声明式编译器迁入 `epiphy-fx3d` 与脚本退役规划
+- **底层共享几何原语（`dev.epiphy.fx3d.item.geom`）**：
+  - `ItemLocalFrame`：统一像素画布与局部空间标架换算；
+  - `ParametricRibbonBaker`：统一圆环、残弧、波浪环、刻度（`notches`）与多股螺旋的路径扫掠，`stroke` 采用对称结构（主带体 + 可选 `cross` 副带子块 + 可选 `core` 芯线子块）；
+  - `PointInstanceBaker`：通用锚点几何实例化器（支持 `quad` / `cross2` / `cross3` / `octa` 形态，三正交星芒作为其预设参数）；
+  - `SurfaceOverlayBaker`：双面贴合覆层烘焙器。
+- **v6 过渡映射与淘汰**：
+  - 底层仅维护一套 V7 内核编译器；旧版 v6 声明与链式 `fx()` 通过独立前置映射层（`Item3DV6Adapter`）无损转换为 V7 内核输入，保留若干版本过渡期后整体删除该适配层。
+- **低成本退役测试端脚本渲染器的建议顺序**：
+  1. 先迁入轻量世界 3D 实例池与通道接收 ➔ 退役 `Epiphy的-空间特效渲染器.js`（74 KB）；
+  2. 迁入 3D 物品声明式编译器并暴露同名顶层门面 ➔ 退役 `Epiphy的-物品三维渲染器.js`（109 KB），使现有测试脚本尽量零改动；
+  3. M4 迁入 `PROTO` 2D 调度状态机后 ➔ 退役 `Epiphy的-平面渲染器.js`（476 KB）。
+
+#### 4. 现存代码待优先收口项
+- **统一 `EpiphyModuleRegistry` 与 `EpiphyBridgeRegistry` 真值源**：当前 `surface2d.fbo` / `surface2d.accel` 等标识在两张互不相通的注册表中重复维护，且已出现 `gui_hooks` 与 `guiHooks` 等命名漂移；需合并为唯一强类型 `EpiphyCapability` 枚举并联动静态声明与运行期后端状态。
+- **光影管线软探测与世界平面 FBO 保护**：按 §5.4 落地基于公开 `IrisApi.isShaderPackInUse()` 的可选 `compat` SPI 与 `FboCachePool` 绑定恢复保护。
+
 ---
 
 ## 6. 网络协议、双轨持久化继承与 KubeJS 协同分工
@@ -401,7 +463,7 @@ flowchart TD
 | **1. 误将 `kotlin-stdlib` / `kotlinx-*` 打入模组 Jar 引发 KFF `LinkageError`** | 高 | 严格依赖 `thedarkcolour:kotlinforforge:4.12.0` 模块层提供 Kotlin 运行时，构建脚本增加 Jar 产物检查任务，一旦发现产物 Jar 内含 `kotlin/` 或 `kotlinx/` 字节码立即构建失败。 |
 | **2. 专用服务端（Dedicated Server）误加载客户端类 (`ClassNotFoundException` / `NoClassDefFoundError`)** | 高 | 严禁在双端共享数据类或 `runForDist` 内联块的方法引用签名中直接出现 `Minecraft`、`PoseStack`、`ShaderInstance`、`VertexBuffer` 或 `@OnlyIn(Dist.CLIENT)` 事件类；`runForDist` 统一通过无客户端类型参数的 `EpiphyClientBootstrap.init(MOD_BUS, FORGE_BUS)` 跳板分流；M0 即配置 Gradle `runServer` 自动化冒烟门禁。 |
 | **3. FBO 离屏缓存半透明文本/图元二次混合发黑（Alpha 衰减失真）** | 中高 | 向 `TextureTarget` 离屏绘制时写入预乘 Alpha（Premultiplied Alpha），将 FBO 贴回主屏幕或 3D 世界平面时固定使用 `RenderSystem.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)`，绘制完毕在 `finally` 中恢复标准混合方程。 |
-| **4. Iris / OptiFine 光影管线与自定义 Core Shader / Mixin 冲突** | 中高 | 物品与世界 3D 优先通过标准 `MultiBufferSource` 管线与 `RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS` 提交；当探测到活跃光影接管且自定义 Core Shader 被拦截时，复用已验证的 Fail-Soft 降级矩阵平滑退回标准发光贴图通道。 |
+| **4. Iris / Oculus 及分支光影管线与自定义 Core Shader / FBO 冲突** | 中高 | 遵守 §5.4 分层兼容策略：2D HUD 与 `seeThrough` 标注独立于光影 `Final` 后渲染；依赖世界深度的 3D 内容与世界平面通过公开 `IrisApi.isShaderPackInUse()` 软探测自动切换至标准 `NEW_ENTITY` 管线、按声明式材质 `shaderPackFallback` 降级/屏蔽，并在世界阶段禁用或保护 FBO 绑定恢复。 |
 | **5. 可选联动 Mod（KubeJS / ModernUI / Curios）未安装时引发类验证错误** | 中 | 所有可选联动代码物理隔离在独立包 `dev.epiphy.compat.<modid>.*`，主模块仅在确认 `ModList.get().isLoaded("<modid>")` 为 `true` 后通过独立桥接入口触发类加载，并在 CI 分别运行“全装联动”与“仅 Forge + KFF 纯净”两套启动测试。 |
 | **6. Kotlin 隐式装箱或非 `inline` 扩展污染每帧渲染热路径与 `PoseStack` 安全性** | 低中 | 底层顶点发射、矩阵栈变换、字素查表与 Mixin 类强制使用纯 Java 17 或 Kotlin 基本类型数组（`FloatArray` / `IntArray`）+ 自建带 `try / finally` 的 `inline fun PoseStack.withPose`（禁用 `kfflib` 非内联且无 `finally` 的 `PoseStack.use`），通过 JFR 监控确保稳定态渲染热路径每帧堆分配趋近于 `0 Bytes`。 |
 

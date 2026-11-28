@@ -44,6 +44,38 @@ object NativeItem3DBridge {
         return EpiphyCoreShaders.registerDynamicShader(shaderId, vertexFormat, names)
     }
 
+    /**
+     * 向脚本层开放的受控声明式材质预设注册入口（不暴露原生 `RenderStateShard` / 裸 GL 回调）。
+     */
+    fun registerMaterial(id: String, spec: Map<*, *>): Boolean {
+        val shaderId = spec["shader"]?.toString()?.takeIf { it.isNotBlank() }
+        val texStr = spec["texture"]?.toString() ?: "epiphy:textures/effect/white_pixel.png"
+        val blendMode = NativeItem3DEngine.BlendMode.parseOrWarn(spec["blend"]?.toString(), "material:$id")
+        val blur = (spec["blur"] as? Boolean) ?: true
+        val cull = (spec["cull"] as? Boolean) ?: false
+        val depthTest = (spec["depthTest"] as? Boolean) ?: true
+        val depthWrite = (spec["depthWrite"] as? Boolean) ?: false
+        val vertexFormat = NativeItem3DEngine.MaterialVertexFormat.parseOrDefault(
+            spec["vertexFormat"]?.toString(),
+            NativeItem3DEngine.MaterialVertexFormat.POSITION_COLOR_TEX
+        )
+        return NativeItem3DEngine.registerMaterial(
+            id = id,
+            shaderId = shaderId,
+            texture = texStr,
+            blendMode = blendMode,
+            blur = blur,
+            cull = cull,
+            depthTest = depthTest,
+            depthWrite = depthWrite,
+            vertexFormat = vertexFormat
+        )
+    }
+
+    fun unregisterMaterial(id: String): Boolean = NativeItem3DEngine.unregisterMaterial(id)
+
+    fun listMaterials(): List<String> = NativeItem3DEngine.listRegisteredMaterials()
+
     fun getShaderDiagnostics(): Map<String, Map<String, Any?>> = EpiphyCoreShaders.getShaderDiagnostics()
 
     fun unbindItem(itemId: String): Boolean = NativeItem3DEngine.unregisterItem(itemId)
@@ -107,17 +139,25 @@ object NativeItem3DBridge {
             val isOverlay = (category == "overlay")
             val visibleIn = map["visibleIn"]?.toString() ?: "all"
 
-            val matMap = map["material"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
-            val shaderId = matMap["shader"]?.toString()?.takeIf { it.isNotBlank() }
-            val texStr = matMap["texture"]?.toString() ?: "epiphy:textures/effect/white_pixel.png"
-            val blendMode = NativeItem3DEngine.BlendMode.parseOrWarn(
-                matMap["blend"]?.toString(),
-                "$cleanId/$passId"
-            )
-            val blur = (matMap["blur"] as? Boolean) ?: true
-            val cull = (matMap["cull"] as? Boolean) ?: false
-            val depthTest = (matMap["depthTest"] as? Boolean) ?: true
-            val depthWrite = (matMap["depthWrite"] as? Boolean) ?: false
+            val rawMat = map["material"]
+            val matMap = rawMat as? Map<*, *> ?: emptyMap<Any?, Any?>()
+            val presetId = (rawMat as? String)?.takeIf { it.isNotBlank() }
+                ?: matMap["preset"]?.toString()?.takeIf { it.isNotBlank() }
+            val preset = NativeItem3DEngine.getMaterialSpec(presetId)
+
+            val shaderId = matMap["shader"]?.toString()?.takeIf { it.isNotBlank() } ?: preset?.shaderId
+            val texStr = matMap["texture"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: preset?.texture
+                ?: "epiphy:textures/effect/white_pixel.png"
+            val blendMode = if (matMap.containsKey("blend")) {
+                NativeItem3DEngine.BlendMode.parseOrWarn(matMap["blend"]?.toString(), "$cleanId/$passId")
+            } else {
+                preset?.blendMode ?: NativeItem3DEngine.BlendMode.ADDITIVE
+            }
+            val blur = (matMap["blur"] as? Boolean) ?: preset?.blur ?: true
+            val cull = (matMap["cull"] as? Boolean) ?: preset?.cull ?: false
+            val depthTest = (matMap["depthTest"] as? Boolean) ?: preset?.depthTest ?: true
+            val depthWrite = (matMap["depthWrite"] as? Boolean) ?: preset?.depthWrite ?: false
             val flushAfter = (matMap["flushAfter"] as? Boolean) ?: false
 
             val xyzUv: FloatArray

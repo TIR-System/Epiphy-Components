@@ -155,17 +155,93 @@ object EpiphyNativeJsFacade {
 
     fun hasAccelerator(domain: String): Boolean = EpiphyBridgeRegistry.hasAccelerator(domain)
 
+    fun hasModule(modId: String): Boolean = EpiphyBridgeRegistry.isModLoaded(modId)
+
     fun getAccelerator(domain: String): Any? = EpiphyBridgeRegistry.getAccelerator(domain)
+
+    fun requireAccelerator(domain: String): Any = EpiphyBridgeRegistry.requireAccelerator(domain)
 
     fun listAccelerators(): Set<String> = EpiphyBridgeRegistry.listAccelerators()
 
+    @JvmOverloads
+    fun checkCapability(domainId: String, requiredMajor: Int? = null): String =
+        EpiphyBridgeRegistry.checkCapabilityAvailability(domainId, requiredMajor).name
+
+    fun getModuleDiagnostics(): Map<String, Any> = EpiphyBridgeRegistry.getModuleDiagnostics()
+
+    fun validateV7Program(raw: Map<*, *>): Map<String, Any> {
+        val manifest = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(raw) }
+            .getOrElse { err ->
+                return linkedMapOf("valid" to false, "errors" to listOf(err.message ?: err.toString()))
+            }
+        val report = EpiphyRuntime.v7Runtime.validateBatch(listOf(manifest))
+        return formatV7Report(report)
+    }
+
+    fun loadV7Programs(rawPrograms: List<*>): Map<String, Any> {
+        val parsed = ArrayList<dev.epiphy.api.v7.V7ProgramManifest>(rawPrograms.size)
+        for ((idx, item) in rawPrograms.withIndex()) {
+            val map = item as? Map<*, *>
+                ?: return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx] must be a map"))
+            val m = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(map) }
+                .getOrElse { err ->
+                    return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx]: ${err.message ?: err}"))
+                }
+            parsed.add(m)
+        }
+        return formatV7Report(EpiphyRuntime.v7Runtime.loadBatch(parsed))
+    }
+
+    fun reloadV7Programs(rawPrograms: List<*>): Map<String, Any> {
+        val parsed = ArrayList<dev.epiphy.api.v7.V7ProgramManifest>(rawPrograms.size)
+        for ((idx, item) in rawPrograms.withIndex()) {
+            val map = item as? Map<*, *>
+                ?: return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx] must be a map"))
+            val m = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(map) }
+                .getOrElse { err ->
+                    return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx]: ${err.message ?: err}"))
+                }
+            parsed.add(m)
+        }
+        return formatV7Report(EpiphyRuntime.v7Runtime.reloadAll(parsed))
+    }
+
+    fun revokeV7Program(programId: String): Boolean = EpiphyRuntime.v7Runtime.revokeProgram(programId)
+
+    @JvmOverloads
+    fun triggerV7RuntimeSteps(
+        programId: String,
+        runtimeContext: Map<String, Any?> = emptyMap(),
+        capabilityFilter: String? = null
+    ): Int = EpiphyRuntime.v7Runtime.triggerRuntimeSteps(programId, runtimeContext, capabilityFilter)
+
+    fun getV7Diagnostics(): Map<String, Any> = EpiphyRuntime.v7Runtime.diagnosticsSnapshot()
+
+    private fun formatV7Report(report: dev.epiphy.api.v7.V7ValidationReport): Map<String, Any> = linkedMapOf(
+        "valid" to report.valid,
+        "errors" to report.errors,
+        "inferredCapabilities" to report.inferredCapabilities.map { it.toString() },
+        "stagedDefines" to report.stagedDefines,
+        "staticStepCount" to report.staticStepCount,
+        "runtimeTemplateCount" to report.runtimeTemplateCount,
+        "stepCount" to report.stepCount
+    )
+
     fun getConfigSnapshot(): Map<String, Any> = EpiphyConfig.snapshotMap()
 
-    // 客户端外挂快捷入口（在专用服务端自动返回 null，零客户端类引用）
-    fun getSurface2D(): Any? = EpiphyBridgeRegistry.getAccelerator("surface2d.accel")
-    fun getFboPool(): Any? = EpiphyBridgeRegistry.getAccelerator("surface2d.fbo")
-    fun getGuiHooks(): Any? = EpiphyBridgeRegistry.getAccelerator("surface2d.guiHooks")
-    fun getWorld3D(): Any? = EpiphyBridgeRegistry.getAccelerator("fx3d.worldBatch")
-    fun getItem3D(): Any? = EpiphyBridgeRegistry.getAccelerator("fx3d.itemBridge")
-    fun getAudioClient(): Any? = EpiphyBridgeRegistry.getAccelerator("audio.clientAccess")
+    // 客户端外挂可选探测入口（用于带纯 JS 回退逻辑的脚本；缺失时返回 null 并记录一次性 warnOnce 诊断）
+    fun getSurface2D(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
+    fun getFboPool(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
+    fun getGuiHooks(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
+    fun getWorld3D(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
+    fun getItem3D(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
+    fun getAudioClient(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
+
+    // 客户端外挂强依赖入口（模块未安装或误在服务端调用时，直接抛出指明缺失 modId 的可读异常）
+    fun requireSurface2D(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
+    fun requireFboPool(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
+    fun requireGuiHooks(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
+    fun requireWorld3D(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
+    fun requireItem3D(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
+    fun requireAudioClient(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
 }

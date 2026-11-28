@@ -88,7 +88,8 @@ public final class NativeWorld3DBatchRenderer {
                 true,
                 false,
                 false,
-                !seeThrough
+                !seeThrough,
+                NativeItem3DEngine.MaterialVertexFormat.NEW_ENTITY
         );
         return bufferSource.getBuffer(rt);
     }
@@ -118,7 +119,8 @@ public final class NativeWorld3DBatchRenderer {
                 true,
                 false,
                 false,
-                !seeThrough
+                !seeThrough,
+                NativeItem3DEngine.MaterialVertexFormat.NEW_ENTITY
         );
         bs.endBatch(rt);
     }
@@ -319,24 +321,36 @@ public final class NativeWorld3DBatchRenderer {
         int segs = Math.max(8, Math.min(64, segments));
         float effTurns = Math.max(0.5f, turns);
 
-        // 使用高精度 64 段单位圆查表插值取代每段 Math.sin / Math.cos
+        // 使用 64 段单位圆查表并进行线性插值，兼顾查表速度与连续角度精度（避免 5.625° 阶梯量化）
         float[] lut = getOrBakeUnitCircle(64);
         for (int strand = 0; strand < 2; strand++) {
             float strandTurnOffset = strand * 0.5f;
             for (int i = 0; i < segs; i++) {
                 float t0 = (float) i / segs;
                 float t1 = (float) (i + 1) / segs;
-                float uTurn0 = strandTurnOffset + t0 * effTurns;
-                float uTurn1 = strandTurnOffset + t1 * effTurns;
-                int slot0 = ((int) Math.floor(uTurn0 * 64.0f)) & 63;
-                int slot1 = ((int) Math.floor(uTurn1 * 64.0f)) & 63;
+                float exact0 = (strandTurnOffset + t0 * effTurns) * 64.0f;
+                float exact1 = (strandTurnOffset + t1 * effTurns) * 64.0f;
+
+                int base0 = (int) Math.floor(exact0);
+                float frac0 = exact0 - base0;
+                int s0a = base0 & 63;
+                int s0b = (base0 + 1) & 63;
+                float c0 = lut[s0a * 2] + (lut[s0b * 2] - lut[s0a * 2]) * frac0;
+                float s0 = lut[s0a * 2 + 1] + (lut[s0b * 2 + 1] - lut[s0a * 2 + 1]) * frac0;
+
+                int base1 = (int) Math.floor(exact1);
+                float frac1 = exact1 - base1;
+                int s1a = base1 & 63;
+                int s1b = (base1 + 1) & 63;
+                float c1 = lut[s1a * 2] + (lut[s1b * 2] - lut[s1a * 2]) * frac1;
+                float s1 = lut[s1a * 2 + 1] + (lut[s1b * 2 + 1] - lut[s1a * 2 + 1]) * frac1;
 
                 float y0 = t0 * h;
                 float y1 = t1 * h;
-                float x0 = lut[slot0 * 2] * effRadius;
-                float z0 = lut[slot0 * 2 + 1] * effRadius;
-                float x1 = lut[slot1 * 2] * effRadius;
-                float z1 = lut[slot1 * 2 + 1] * effRadius;
+                float x0 = c0 * effRadius;
+                float z0 = s0 * effRadius;
+                float x1 = c1 * effRadius;
+                float z1 = s1 * effRadius;
 
                 emitQuad(vc, pose, rot, ox, oy, oz,
                         x0, y0 - halfW, z0,

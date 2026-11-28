@@ -215,11 +215,11 @@ object EpiphySurface2DClientBootstrap {
         Surface2DConfig.addSyncListener(::applyConfigNow)
         applyConfigNow()
 
-        EpiphyBridgeRegistry.registerAccelerator("surface2d.fbo", sharedFboPool)
-        EpiphyBridgeRegistry.registerAccelerator("surface2d.fboCompositor", sharedFboCompositor)
-        EpiphyBridgeRegistry.registerAccelerator("surface2d.guiHooks", GuiInterceptionHooks)
-        EpiphyBridgeRegistry.registerAccelerator("surface2d.accel", NativeSurface2DAccelerator.INSTANCE)
-        EpiphyBridgeRegistry.registerAccelerator("surface2d.worldRaycast", WorldPlaneInteraction)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO, sharedFboPool)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO_COMPOSITOR, sharedFboCompositor)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS, GuiInterceptionHooks)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL, NativeSurface2DAccelerator.INSTANCE)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_WORLD_RAYCAST, WorldPlaneInteraction)
     }
 
     private fun applyConfigNow() {
