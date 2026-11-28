@@ -20,7 +20,7 @@
 4. **严守编译边界、数据边界与单一版本源**
    - `epiphy-core` 的 `main` SourceSet 保持无第三方业务 Mod 编译依赖；`EpiphyMod` 与 `dev.epiphy.core.*` 严禁直接引用客户端专属类（Dedicated Server 安全）；严禁将 `kotlin-stdlib` / `kotlinx-*` 打入模组 Jar。
    - 权限配置与全局设置严禁落入 `saves/<world>/` 内部。
-   - **Mixin 选型三原则**：① 可用 Forge 原生钩子直接实现、性能无差异且写法同样优雅时，不使用 Mixin；② 确需 Mixin 时优先采用 `MixinExtras` 链式非排他语法；③ 尽可能保证兼容性，仅在确认目标部位绝大多数 Mod 不会触碰且技术上必须如此的不情愿情况下，才使用高冲突风险语法。
+   - **Mixin 选型三原则**：① 可用 Forge 原生钩子直接实现、性能无差异且写法同样优雅时，不使用 Mixin；② 可以使用 `MixinExtras` 语法，在其提供的方法比传统 Mixin 更好时选用；③ 尽可能保证兼容性，仅在确认目标部位绝大多数 Mod 不会触碰且技术上必须如此的不情愿情况下，才使用高冲突风险语法。
    - 存量 `.js` 脚本须遵守 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)（使用 `var`，禁用 `let`/`const`、`??` 及 `Math.PI` 等 8 个 Rhino 缺失常量）。
 
 ## 2. 必跑验证门禁

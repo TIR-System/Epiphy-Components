@@ -327,9 +327,9 @@ side = "BOTH"
    - **原版时序 / 逻辑缺陷源头修复（如 `EpiphyBugfix`）**：原版 `LivingEntity.readAdditionalSaveData` 因先调 `setHealth`（按默认 `20.0f` 截断）后读 `Attributes` 导致高生命上限重进丢失。用 `@Share` 暂存 NBT 原始 `Health` 并在 `Attributes` 读取后恢复，即可免去外置文件快照与进服延迟补血等待；
    - **补齐原版缺失的底层观察钩子（如 `EpiphyBlockTracker`）**：在 `LevelChunk.setBlockState` 尾部挂载观察钩子（前置空集布尔判断快速返回），统一感知玩家、活塞、流体、爆炸与第三方模组机器触发的方块变更，减少后台定时轮询需求；
    - **接口注入（Duck Interface）内联状态挂载**：通过 `MixinBooster` 支持的接口注入在 `ServerPlayer` / `LevelChunk` 上直接挂载私有瞬态引用，免去高频热路径上的 `Map<UUID, ...>` 哈希查找。
-2. **Mixin 选型三原则（Forge 钩子优先 ➔ `MixinExtras` 优先 ➔ 高危语法极度克制）**：
+2. **Mixin 选型三原则（Forge 钩子优先 · `MixinExtras` 按优选用 · 高危语法极度克制）**：
    - **可用 Forge 钩子则不用 Mixin**：凡可通过 Forge 原生事件或扩展接口直接实现、性能无区别且写法同样优雅的场景，直接使用 Forge 钩子；
-   - **善用 `MixinExtras` 语法**：确需 Mixin 时，优先使用 `MixinExtras` 提供的 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local` 等可链式叠加语法；
+   - **按优选用 `MixinExtras` 语法**：可以使用 `MixinExtras`，当它提供的方法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local` 等）在具体场景下确实比传统 Mixin 写法更好时选用；
    - **严控危险语法**：尽可能保证与其他 Mod 的兼容性；只有确认**修改的部分绝大多数 Mod 不会触碰**、且**技术上必须如此**的不情愿情况下，才使用高冲突风险的排他语法（如 `@Overwrite`、硬 `@Redirect`），并在注释中记录原因与边界。
 
 ---

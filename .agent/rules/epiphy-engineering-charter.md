@@ -76,7 +76,7 @@
 
 1. **Forge 原生钩子优先**：
    凡可通过 Forge 标准事件或扩展 API（如 `RenderGuiOverlayEvent`、`ScreenEvent`、`RenderLevelStageEvent`、`IClientItemExtensions` 等）直接实现，且性能无实质差异、代码结构同样清晰优雅的场景，直接采用 Forge 钩子，不额外引入 Mixin。
-2. **优先采用 `MixinExtras` 非排他语法**：
-   确需编写 Mixin 时，优先使用已随包内嵌的 `MixinExtras` 注解（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local`）。这类语法支持多模组链式叠加，比传统硬拦截更具表达力与兼容性。
+2. **按优选用 `MixinExtras` 语法**：
+   项目中可以使用已随包内嵌的 `MixinExtras`（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local`）。当 `MixinExtras` 提供的方式在具体场景下确实比传统 Mixin 语法更好（例如兼容性更佳、可避免排他拦截或表达更简洁）时选用它；普通 `@Accessor` 或简单 `@Inject` 已足够清晰时，按实际最合适的方式编写。
 3. **兼容性底线与高危语法克制**：
    尽可能保障与其他 Mod 的字节码共存兼容。只有在确认**【被修改的目标部位绝大多数 Mod 不会触碰】**且**【技术上必须如此、无其他温和钩子可替代】**的不情愿前提下，才允许使用具有排他性或高冲突风险的危险语法（如 `@Overwrite`、硬 `@Redirect` 等），并须在注释中写明原因与潜在冲突边界。
