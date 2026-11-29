@@ -5,6 +5,7 @@ import com.mojang.logging.LogUtils
 import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.fx3d.client.EpiphyFx3DClientBootstrap
@@ -37,9 +38,9 @@ object EpiphyFx3DMod {
                     AcceleratorDomain.FX3D_ITEM_HOOKS.domainId to setOf(AcceleratorDomain.FX3D_ITEM_HOOKS.contractMajor),
                     AcceleratorDomain.FX3D_ITEM_BRIDGE.domainId to setOf(AcceleratorDomain.FX3D_ITEM_BRIDGE.contractMajor),
                     AcceleratorDomain.FX3D_MESH_BUILDER.domainId to setOf(AcceleratorDomain.FX3D_MESH_BUILDER.contractMajor),
-                    "fx3d.item" to setOf(2),
-                    "fx3d.world" to setOf(1),
-                    "fx3d.point_instance" to setOf(1)
+                    V7Capability.FX3D_ITEM.id to setOf(2),
+                    V7Capability.FX3D_WORLD.id to setOf(1),
+                    V7Capability.FX3D_POINT_INSTANCE.id to setOf(1)
                 )
             )
         )

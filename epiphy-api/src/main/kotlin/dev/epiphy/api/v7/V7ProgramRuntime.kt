@@ -101,15 +101,30 @@ class V7ProgramRuntime(
     private val materials = LinkedHashMap<String, V7DefinedEntry>()
     private val presets = LinkedHashMap<String, V7DefinedEntry>()
     private val activePrograms = LinkedHashMap<String, V7ProgramManifest>()
+    private val activeStaticStepsByProgram = LinkedHashMap<String, List<V7ResolvedStep>>()
     private val runtimeTemplatesByProgram = LinkedHashMap<String, List<V7ResolvedStep>>()
     private val executors = ConcurrentHashMap<String, V7CapabilityExecutor>()
 
-    fun registerExecutor(capabilityId: String, executor: V7CapabilityExecutor) {
-        require(capabilityId.isNotBlank()) { "capabilityId must not be blank" }
-        executors[capabilityId.trim()] = executor
+    fun registerExecutor(capability: V7Capability, executor: V7CapabilityExecutor) {
+        executors[capability.id] = executor
     }
 
-    fun unregisterExecutor(capabilityId: String): Boolean = executors.remove(capabilityId.trim()) != null
+    fun registerExecutor(capabilityId: String, executor: V7CapabilityExecutor) {
+        val norm = V7Capability.normalizeId(capabilityId)
+        require(norm.isNotEmpty()) { "capabilityId must not be blank" }
+        executors[norm] = executor
+    }
+
+    fun unregisterExecutor(capability: V7Capability): Boolean = executors.remove(capability.id) != null
+
+    fun unregisterExecutor(capabilityId: String): Boolean = executors.remove(V7Capability.normalizeId(capabilityId)) != null
+
+    fun hasExecutor(capability: V7Capability): Boolean = executors.containsKey(capability.id)
+
+    fun hasExecutor(capabilityId: String): Boolean {
+        val norm = V7Capability.normalizeId(capabilityId)
+        return norm.isNotEmpty() && executors.containsKey(norm)
+    }
 
     fun getDefined(kind: V7DefineKind, id: String): V7DefinedEntry? = synchronized(lock) {
         storeFor(kind)[id.trim()]
@@ -178,7 +193,8 @@ class V7ProgramRuntime(
     }
 
     /**
-     * 原子重载：锁内影子预演通过后替换状态，锁外先通知旧程序撤销再派发新程序；若新程序派发抛异常，自动恢复旧状态快照。
+     * 原子重载：锁内影子预演通过后替换状态，锁外先撤销旧程序再派发新程序；
+     * 若新程序派发抛异常，自动恢复旧状态快照、撤销新程序并重播旧程序步骤恢复外部执行器副作用（若重播旧程序亦失败则剔除损坏项并显式上报）。
      */
     fun reloadAll(programs: List<V7ProgramManifest>): V7ValidationReport {
         val snapshotBefore: StateSnapshot
@@ -195,6 +211,7 @@ class V7ProgramRuntime(
             materials.clear()
             presets.clear()
             activePrograms.clear()
+            activeStaticStepsByProgram.clear()
             runtimeTemplatesByProgram.clear()
             commitStagedStateLocked(dryRun, programs)
         }
@@ -204,7 +221,11 @@ class V7ProgramRuntime(
         if (dispatchErr != null) {
             synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
             notifyRevokedUnlocked(programs.map { it.programId })
-            return V7ValidationReport(false, listOf(dispatchErr), dryRun.inferredCapabilities, 0, 0, 0)
+            val replayErrors = replaySnapshotUnlocked(snapshotBefore)
+            val allErrors = ArrayList<String>(1 + replayErrors.size)
+            allErrors.add(dispatchErr)
+            allErrors.addAll(replayErrors)
+            return V7ValidationReport(false, allErrors, dryRun.inferredCapabilities, 0, 0, 0)
         }
         return V7ValidationReport(
             valid = true,
@@ -229,9 +250,9 @@ class V7ProgramRuntime(
             runtimeTemplatesByProgram[programId.trim()]?.toList() ?: emptyList()
         }
         var count = 0
-        val capNorm = capabilityFilter?.trim()?.takeIf { it.isNotEmpty() }
+        val capNorm = capabilityFilter?.let(V7Capability::normalizeId)?.takeIf { it.isNotEmpty() }
         for (step in templates) {
-            if (capNorm != null && !step.on.capabilityId.equals(capNorm, ignoreCase = true)) continue
+            if (capNorm != null && step.on.capabilityId != capNorm) continue
             val exec = executors[step.on.capabilityId]
                 ?: throw IllegalStateException("Executor for runtime capability '${step.on.capabilityId}' is no longer registered")
             exec.triggerRuntime(step, runtimeContext)
@@ -247,11 +268,12 @@ class V7ProgramRuntime(
         val clean = programId.trim()
         val changed = synchronized(lock) {
             val existed = activePrograms.remove(clean) != null
+            val removedStatic = activeStaticStepsByProgram.remove(clean) != null
             val removedTemplates = runtimeTemplatesByProgram.remove(clean) != null
             val removedShaders = shaders.entries.removeIf { it.value.sourceProgramId == clean }
             val removedMaterials = materials.entries.removeIf { it.value.sourceProgramId == clean }
             val removedPresets = presets.entries.removeIf { it.value.sourceProgramId == clean }
-            existed || removedTemplates || removedShaders || removedMaterials || removedPresets
+            existed || removedStatic || removedTemplates || removedShaders || removedMaterials || removedPresets
         }
         if (changed) {
             notifyRevokedUnlocked(listOf(clean))
@@ -265,6 +287,7 @@ class V7ProgramRuntime(
             "definedShaders" to shaders.keys.sorted(),
             "definedMaterials" to materials.keys.sorted(),
             "definedPresets" to presets.keys.sorted(),
+            "staticStepCounts" to activeStaticStepsByProgram.mapValues { it.value.size },
             "runtimeTemplateCounts" to runtimeTemplatesByProgram.mapValues { it.value.size },
             "registeredExecutors" to executors.keys.sorted()
         )
@@ -275,6 +298,7 @@ class V7ProgramRuntime(
         val materials: LinkedHashMap<String, V7DefinedEntry>,
         val presets: LinkedHashMap<String, V7DefinedEntry>,
         val activePrograms: LinkedHashMap<String, V7ProgramManifest>,
+        val activeStaticSteps: LinkedHashMap<String, List<V7ResolvedStep>>,
         val runtimeTemplates: LinkedHashMap<String, List<V7ResolvedStep>>
     )
 
@@ -283,6 +307,7 @@ class V7ProgramRuntime(
         materials = LinkedHashMap(materials),
         presets = LinkedHashMap(presets),
         activePrograms = LinkedHashMap(activePrograms),
+        activeStaticSteps = LinkedHashMap(activeStaticStepsByProgram),
         runtimeTemplates = LinkedHashMap(runtimeTemplatesByProgram)
     )
 
@@ -291,7 +316,38 @@ class V7ProgramRuntime(
         materials.clear(); materials.putAll(snap.materials)
         presets.clear(); presets.putAll(snap.presets)
         activePrograms.clear(); activePrograms.putAll(snap.activePrograms)
+        activeStaticStepsByProgram.clear(); activeStaticStepsByProgram.putAll(snap.activeStaticSteps)
         runtimeTemplatesByProgram.clear(); runtimeTemplatesByProgram.putAll(snap.runtimeTemplates)
+    }
+
+    /**
+     * 在 `reloadAll` 失败回滚后，按旧程序快照重新派发 `applyStatic` 与 `registerRuntimeTemplate`，
+     * 使外部执行器的真实状态与恢复后的内存快照保持一致；若某个旧程序重播也失败，则撤销该损坏程序并显式报错。
+     */
+    private fun replaySnapshotUnlocked(snap: StateSnapshot): List<String> {
+        val replayErrors = ArrayList<String>()
+        for (pid in snap.activePrograms.keys) {
+            val staticSteps = snap.activeStaticSteps[pid].orEmpty()
+            val runtimeSteps = snap.runtimeTemplates[pid].orEmpty()
+            try {
+                for (st in staticSteps) {
+                    val exec = executors[st.on.capabilityId]
+                        ?: throw IllegalStateException("Missing executor for '${st.on.capabilityId}' during rollback replay")
+                    exec.applyStatic(st)
+                }
+                for (rt in runtimeSteps) {
+                    val exec = executors[rt.on.capabilityId]
+                        ?: throw IllegalStateException("Missing executor for '${rt.on.capabilityId}' during rollback replay")
+                    exec.registerRuntimeTemplate(rt)
+                }
+            } catch (ex: Throwable) {
+                revokeProgram(pid)
+                replayErrors.add(
+                    "Rollback replay failed for previous program '$pid' (program evicted to avoid split-brain): ${ex.message ?: ex::class.java.simpleName}"
+                )
+            }
+        }
+        return replayErrors
     }
 
     private class DryRunResult(
@@ -531,9 +587,9 @@ class V7ProgramRuntime(
                 )
                 continue
             }
-            if (containsLocalRef(body)) {
+            if (containsPrivateRef(body)) {
                 res.errors.add(
-                    "Program '${prog.programId}' define.${kind.name.lowercase()} '$rawId' must not reference private '\$locals.*' entries"
+                    "Program '${prog.programId}' define.${kind.name.lowercase()} '$rawId' must not reference private '\$locals.*' or '\$vars.*' entries"
                 )
                 continue
             }
@@ -563,10 +619,13 @@ class V7ProgramRuntime(
         }
     }
 
-    private fun containsLocalRef(node: Any?): Boolean = when (node) {
-        is String -> node.trim().startsWith("\$locals.")
-        is Map<*, *> -> node.values.any { containsLocalRef(it) }
-        is List<*> -> node.any { containsLocalRef(it) }
+    private fun containsPrivateRef(node: Any?): Boolean = when (node) {
+        is String -> {
+            val t = node.trim()
+            t == "\$locals" || t.startsWith("\$locals.") || t == "\$vars" || t.startsWith("\$vars.")
+        }
+        is Map<*, *> -> node.values.any { containsPrivateRef(it) }
+        is List<*> -> node.any { containsPrivateRef(it) }
         else -> false
     }
 
@@ -601,14 +660,12 @@ class V7ProgramRuntime(
                 }
                 return typed
             }
+            if (expectedDimension == QuantityDimension.STRING) {
+                return V7TypedValue.Text(raw)
+            }
             if (expectedDimension != null) {
                 val parsed = V7Values.parseUntrustedVar(trimmed, fieldPath)
                 return V7Values.requireDimension(parsed, expectedDimension, fieldPath)
-            }
-            // 未在白名单登记的字段若显式传入了带量纲字面量（如 "10 block" / "#FF8800"），保留为 V7TypedValue 防止量纲丢失
-            val maybeTyped = runCatching { V7Values.parseUntrustedVar(trimmed, fieldPath) }.getOrNull()
-            if (maybeTyped != null && maybeTyped !is V7TypedValue.Text) {
-                return maybeTyped
             }
             return raw
         }
@@ -668,11 +725,16 @@ class V7ProgramRuntime(
         for (prog in programs) {
             activePrograms[prog.programId] = prog
         }
+        val groupedStatic = res.staticSteps.groupBy { it.programId }
         val groupedRuntime = res.runtimeTemplates.groupBy { it.programId }
         for (prog in programs) {
-            val list = groupedRuntime[prog.programId]
-            if (!list.isNullOrEmpty()) {
-                runtimeTemplatesByProgram[prog.programId] = list
+            val sList = groupedStatic[prog.programId]
+            if (!sList.isNullOrEmpty()) {
+                activeStaticStepsByProgram[prog.programId] = sList
+            }
+            val rList = groupedRuntime[prog.programId]
+            if (!rList.isNullOrEmpty()) {
+                runtimeTemplatesByProgram[prog.programId] = rList
             }
         }
     }

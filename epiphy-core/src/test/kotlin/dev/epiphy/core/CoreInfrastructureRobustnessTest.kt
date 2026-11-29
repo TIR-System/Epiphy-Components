@@ -335,6 +335,26 @@ class CoreInfrastructureRobustnessTest {
                 dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.CLIENT_ONLY_ON_SERVER,
                 dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability(domain.domainId, 1)
             )
+
+            // V7 业务能力探针应查询 V7ProgramRuntime 执行器表（含大小写归一化），不误查 accelerators 表
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { true }
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.modLoadedProbeForTest = { id -> id == "epiphy_fx3d" }
+            assertEquals(
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.EXECUTOR_NOT_REGISTERED,
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability("FX3D.Item", 2)
+            )
+            EpiphyRuntime.v7Runtime.registerExecutor(
+                dev.epiphy.api.v7.V7Capability.FX3D_ITEM,
+                object : dev.epiphy.api.v7.V7CapabilityExecutor {}
+            )
+            try {
+                assertEquals(
+                    dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.AVAILABLE,
+                    dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability("FX3D.Item", 2)
+                )
+            } finally {
+                EpiphyRuntime.v7Runtime.unregisterExecutor(dev.epiphy.api.v7.V7Capability.FX3D_ITEM)
+            }
         } finally {
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.unregisterAcceleratorForTest(domain.domainId)
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = null

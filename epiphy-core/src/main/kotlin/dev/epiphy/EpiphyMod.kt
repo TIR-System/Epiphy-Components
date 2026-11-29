@@ -5,6 +5,7 @@ import com.mojang.logging.LogUtils
 import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.client.EpiphyClientBootstrap
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
@@ -44,7 +45,7 @@ object EpiphyMod {
                     AcceleratorDomain.AUDIO_CLIENT_ACCESS.domainId to setOf(AcceleratorDomain.AUDIO_CLIENT_ACCESS.contractMajor),
                     AcceleratorDomain.SHADER_REGISTRY.domainId to setOf(AcceleratorDomain.SHADER_REGISTRY.contractMajor),
                     AcceleratorDomain.DEBUG_RENDER_PERF.domainId to setOf(AcceleratorDomain.DEBUG_RENDER_PERF.contractMajor),
-                    "audio.field" to setOf(1)
+                    V7Capability.AUDIO_FIELD.id to setOf(1)
                 )
             )
         )

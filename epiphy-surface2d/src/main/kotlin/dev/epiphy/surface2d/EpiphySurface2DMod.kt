@@ -5,6 +5,7 @@ import com.mojang.logging.LogUtils
 import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
@@ -38,8 +39,8 @@ object EpiphySurface2DMod {
                     AcceleratorDomain.SURFACE2D_FBO_COMPOSITOR.domainId to setOf(AcceleratorDomain.SURFACE2D_FBO_COMPOSITOR.contractMajor),
                     AcceleratorDomain.SURFACE2D_GUI_HOOKS.domainId to setOf(AcceleratorDomain.SURFACE2D_GUI_HOOKS.contractMajor),
                     AcceleratorDomain.SURFACE2D_WORLD_RAYCAST.domainId to setOf(AcceleratorDomain.SURFACE2D_WORLD_RAYCAST.contractMajor),
-                    "surface2d.hud" to setOf(1),
-                    "surface2d.block" to setOf(1)
+                    V7Capability.SURFACE2D_HUD.id to setOf(1),
+                    V7Capability.SURFACE2D_BLOCK.id to setOf(1)
                 )
             )
         )

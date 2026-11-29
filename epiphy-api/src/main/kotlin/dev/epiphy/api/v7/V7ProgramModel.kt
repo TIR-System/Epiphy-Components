@@ -58,6 +58,9 @@ data class V7CapabilityRef(
 ) {
     init {
         require(capabilityId.isNotBlank()) { "capabilityId must not be blank" }
+        require(capabilityId == V7Capability.normalizeId(capabilityId)) {
+            "V7CapabilityRef.capabilityId must already be normalized lowercase, got '$capabilityId' (use V7CapabilityRef.parse or V7CapabilityRef.of)"
+        }
         require(requiredMajor == null || requiredMajor >= 1) { "requiredMajor must be >= 1, got $requiredMajor" }
     }
 
@@ -65,14 +68,18 @@ data class V7CapabilityRef(
 
     companion object {
         @JvmStatic
+        fun of(capability: V7Capability, requiredMajor: Int? = null): V7CapabilityRef =
+            V7CapabilityRef(capability.id, requiredMajor)
+
+        @JvmStatic
         fun parse(raw: String): V7CapabilityRef {
             val trimmed = raw.trim()
             require(trimmed.isNotEmpty()) { "Capability reference must not be blank" }
             val at = trimmed.indexOf('@')
             if (at < 0) {
-                return V7CapabilityRef(trimmed, null)
+                return V7CapabilityRef(V7Capability.normalizeId(trimmed), null)
             }
-            val cap = trimmed.substring(0, at).trim()
+            val cap = V7Capability.normalizeId(trimmed.substring(0, at))
             val verStr = trimmed.substring(at + 1).trim()
             val ver = verStr.toIntOrNull()
                 ?: throw IllegalArgumentException("Invalid capability major version in '$raw' (expected positive integer)")
@@ -103,51 +110,57 @@ object V7OperationMatrix {
 
     init {
         // fx3d.item（静态加载期）
-        register(V7OperationRule("fx3d.item", "bind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
-        register(V7OperationRule("fx3d.item", "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.FX3D_ITEM.id, "bind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.FX3D_ITEM.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
 
         // fx3d.world（运行期触发）
         register(
             V7OperationRule(
-                "fx3d.world", "emit", V7LifecyclePhase.RUNTIME_DISPATCH,
+                V7Capability.FX3D_WORLD.id, "emit", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = false, usesRuntimeMeta = true,
                 paramDimensions = mapOf("radius" to QuantityDimension.WORLD_LENGTH, "duration" to QuantityDimension.DURATION)
             )
         )
-        register(V7OperationRule("fx3d.world", "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
+        register(V7OperationRule(V7Capability.FX3D_WORLD.id, "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
 
-        // surface2d.hud（运行期触发；由 op 直接承担动作动词，不重复 action）
+        // surface2d.hud（运行期触发；由 op 直接承担动作动词，不重复 action；text 显式声明 STRING 防误解析为颜色/时长）
         register(
             V7OperationRule(
-                "surface2d.hud", "open", V7LifecyclePhase.RUNTIME_DISPATCH,
+                V7Capability.SURFACE2D_HUD.id, "open", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = true, usesRuntimeMeta = true,
-                paramDimensions = mapOf("duration" to QuantityDimension.DURATION)
+                paramDimensions = mapOf("duration" to QuantityDimension.DURATION, "text" to QuantityDimension.STRING)
             )
         )
         register(
             V7OperationRule(
-                "surface2d.hud", "push", V7LifecyclePhase.RUNTIME_DISPATCH,
+                V7Capability.SURFACE2D_HUD.id, "push", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = false, usesRuntimeMeta = true,
-                paramDimensions = mapOf("duration" to QuantityDimension.DURATION)
+                paramDimensions = mapOf("duration" to QuantityDimension.DURATION, "text" to QuantityDimension.STRING)
             )
         )
-        register(V7OperationRule("surface2d.hud", "patch", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = true, usesRuntimeMeta = true))
-        register(V7OperationRule("surface2d.hud", "close", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = true, usesRuntimeMeta = true))
+        register(
+            V7OperationRule(
+                V7Capability.SURFACE2D_HUD.id, "patch", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = true, usesRuntimeMeta = true,
+                paramDimensions = mapOf("text" to QuantityDimension.STRING)
+            )
+        )
+        register(V7OperationRule(V7Capability.SURFACE2D_HUD.id, "close", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = true, usesRuntimeMeta = true))
 
         // surface2d.block（静态绑定）
         register(
             V7OperationRule(
-                "surface2d.block", "bind", V7LifecyclePhase.STATIC_LOAD,
+                V7Capability.SURFACE2D_BLOCK.id, "bind", V7LifecyclePhase.STATIC_LOAD,
                 requiresTarget = true, usesRuntimeMeta = false,
                 paramDimensions = mapOf("radius" to QuantityDimension.WORLD_LENGTH, "interval" to QuantityDimension.DURATION)
             )
         )
-        register(V7OperationRule("surface2d.block", "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.SURFACE2D_BLOCK.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
 
         // audio.field（静态绑定或运行期触发）
         register(
             V7OperationRule(
-                "audio.field", "bind", V7LifecyclePhase.STATIC_LOAD,
+                V7Capability.AUDIO_FIELD.id, "bind", V7LifecyclePhase.STATIC_LOAD,
                 requiresTarget = true, usesRuntimeMeta = false,
                 paramDimensions = mapOf(
                     "range" to QuantityDimension.WORLD_LENGTH,
@@ -156,10 +169,10 @@ object V7OperationMatrix {
                 )
             )
         )
-        register(V7OperationRule("audio.field", "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.AUDIO_FIELD.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
         register(
             V7OperationRule(
-                "audio.field", "play", V7LifecyclePhase.RUNTIME_DISPATCH,
+                V7Capability.AUDIO_FIELD.id, "play", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = false, usesRuntimeMeta = true,
                 paramDimensions = mapOf(
                     "range" to QuantityDimension.WORLD_LENGTH,
@@ -168,21 +181,25 @@ object V7OperationMatrix {
                 )
             )
         )
-        register(V7OperationRule("audio.field", "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
+        register(V7OperationRule(V7Capability.AUDIO_FIELD.id, "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
     }
 
     private fun key(capabilityId: String, op: String): String =
-        "${capabilityId.trim().lowercase()}::${op.trim().lowercase()}"
+        "${V7Capability.normalizeId(capabilityId)}::${V7Capability.normalizeId(op)}"
 
     fun register(rule: V7OperationRule) {
-        rules[key(rule.capabilityId, rule.op)] = rule
+        val normCap = V7Capability.normalizeId(rule.capabilityId)
+        val normOp = V7Capability.normalizeId(rule.op)
+        rules[key(normCap, normOp)] = rule.copy(capabilityId = normCap, op = normOp)
     }
 
     fun resolve(capabilityId: String, op: String): V7OperationRule? = rules[key(capabilityId, op)]
 
-    fun allowedOpsFor(capabilityId: String): Set<String> =
-        rules.values.filter { it.capabilityId.equals(capabilityId.trim(), ignoreCase = true) }
+    fun allowedOpsFor(capabilityId: String): Set<String> {
+        val norm = V7Capability.normalizeId(capabilityId)
+        return rules.values.filter { it.capabilityId == norm }
             .mapTo(LinkedHashSet()) { it.op }
+    }
 
     fun snapshotAll(): List<V7OperationRule> =
         rules.values.sortedWith(compareBy({ it.capabilityId }, { it.op }))

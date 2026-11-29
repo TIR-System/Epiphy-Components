@@ -164,7 +164,7 @@ class V7ProgramBaseTest {
         // 加载期：仅执行 2 个 STATIC_LOAD，surface2d.hud/open 仅登记模板，绝不提前触发！
         assertEquals(2, staticApplied.size)
         assertEquals(2, staticApplied[0].resolvedMajor)
-        assertTrue(staticApplied[0].params["extraOffset"] is V7TypedValue.ItemLength)
+        assertEquals("12 px@64", staticApplied[0].params["extraOffset"])
         assertEquals(1, runtimeRegistered.size)
         assertEquals(0, runtimeTriggered.size)
 
@@ -345,5 +345,102 @@ class V7ProgramBaseTest {
         }
         assertTrue(runtime.loadBatch(listOf(dupReplace)).valid)
         assertEquals("screen", runtime.getDefined(V7DefineKind.MATERIAL, "pack_good:mat1")!!.body["blend"])
+    }
+
+    @Test
+    fun `V7Capability binds operation matrix, normalizes case across all layers, blocks define $vars escape, preserves STRING literals, and replays previous programs on reloadAll rollback`() {
+        // 1. 门禁：每个非 presetOnly 的 V7Capability 枚举必须在 V7OperationMatrix 中至少有一条合法操作规则
+        for (cap in dev.epiphy.api.v7.V7Capability.entries) {
+            if (!cap.presetOnly) {
+                assertTrue(
+                    dev.epiphy.api.v7.V7OperationMatrix.allowedOpsFor(cap.id).isNotEmpty(),
+                    "V7Capability.${cap.name} ('${cap.id}') has no operations registered in V7OperationMatrix"
+                )
+            }
+        }
+
+        // 2. 全链路大小写统一（EpiphyModuleDescriptor + V7CapabilityRef + V7OperationMatrix + V7ProgramRuntime.executors）
+        val mixedCaseDescriptor = dev.epiphy.api.module.EpiphyModuleDescriptor(
+            moduleId = "Test_Mod",
+            displayName = "Test Mod",
+            version = "1.0.0",
+            capabilityContracts = mapOf(
+                "FX3D.Item" to setOf(2),
+                "Surface2D.HUD" to setOf(1)
+            )
+        )
+        assertEquals(setOf(2), mixedCaseDescriptor.supportedMajors("fx3d.item"))
+        assertEquals(setOf(2), mixedCaseDescriptor.supportedMajors("FX3D.ITEM"))
+
+        val catalog = object : V7CapabilityCatalog {
+            override fun supportedMajors(capabilityId: String): Set<Int> = mixedCaseDescriptor.supportedMajors(capabilityId)
+            override fun providerModuleId(capabilityId: String): String? =
+                if (mixedCaseDescriptor.supportedMajors(capabilityId).isNotEmpty()) mixedCaseDescriptor.moduleId else null
+        }
+        val runtime = V7ProgramRuntime(catalog)
+
+        // 3. define 同时拦截 $vars.* 与 $locals.* 私有引用，杜绝字面量漏网进全局表
+        val varEscape = V7Program.create("pack_v") {
+            variable("r", V7Values.blocks(20.0))
+            defineMaterial("bad_mat", mapOf("range" to "\$vars.r"))
+            definePreset("bad_preset", "fx3d.item", mapOf("nested" to listOf("\$vars")))
+        }
+        val varEscapeReport = runtime.validateBatch(listOf(varEscape))
+        assertFalse(varEscapeReport.valid)
+        assertEquals(2, varEscapeReport.errors.size)
+        assertTrue(varEscapeReport.errors.all { it.contains("\$vars.*") })
+
+        // 4. 混合大小写注册执行器与调用 + STRING 维度字段不被误解析为 Color / Duration
+        val liveBindings = LinkedHashSet<String>()
+        val hudTexts = ArrayList<V7TypedValue.Text>()
+        var failNextItemBind = false
+        runtime.registerExecutor("FX3D.ITEM", object : V7CapabilityExecutor {
+            override fun applyStatic(step: V7ResolvedStep) {
+                if (failNextItemBind) throw IllegalStateException("new program bind boom")
+                liveBindings.add("${step.programId}:${step.target}")
+            }
+            override fun onProgramRevoked(programId: String) {
+                liveBindings.removeIf { it.startsWith("$programId:") }
+            }
+        })
+        runtime.registerExecutor("SURFACE2D.HUD", object : V7CapabilityExecutor {
+            override fun registerRuntimeTemplate(step: V7ResolvedStep) {
+                val txt = step.params["text"] as V7TypedValue.Text
+                hudTexts.add(txt)
+            }
+        })
+
+        val oldProg = V7Program.create("pack_old", "old_id") {
+            step("Fx3D.Item", "BIND", target = "pack_old:tool")
+            step("Surface2D.Hud", "open", target = "hud", params = mapOf("text" to "#FF0000", "duration" to "100 ms"))
+            step("Surface2D.Hud", "push", params = mapOf("text" to "100 s"))
+        }
+        assertTrue(runtime.loadBatch(listOf(oldProg)).valid)
+        assertTrue("old_id:pack_old:tool" in liveBindings)
+        assertEquals(listOf("#FF0000", "100 s"), hudTexts.map { it.value })
+
+        // 5. reloadAll：先撤销旧程序，新程序 Phase 2 失败时必须重播旧程序恢复外部执行器真实绑定！
+        val newBadProg = V7Program.create("pack_new", "new_id") {
+            step("fx3d.item", "bind", target = "pack_new:tool")
+        }
+        failNextItemBind = true
+        // 使 newBadProg 触发失败，随后在 replay 旧程序前关闭故障注入（模拟仅新程序参数触发失败）
+        runtime.registerExecutor(dev.epiphy.api.v7.V7Capability.FX3D_ITEM, object : V7CapabilityExecutor {
+            override fun applyStatic(step: V7ResolvedStep) {
+                if (step.programId == "new_id") throw IllegalStateException("new program bind boom")
+                liveBindings.add("${step.programId}:${step.target}")
+            }
+            override fun onProgramRevoked(programId: String) {
+                liveBindings.removeIf { it.startsWith("$programId:") }
+            }
+        })
+
+        val reloadFail = runtime.reloadAll(listOf(newBadProg))
+        assertFalse(reloadFail.valid)
+        assertTrue(reloadFail.errors.any { it.contains("new program bind boom") })
+        // 关键断言：内存与外部执行器双双恢复旧程序绑定，无 split-brain！
+        assertEquals(listOf("old_id"), runtime.activeProgramIds())
+        assertTrue("old_id:pack_old:tool" in liveBindings)
+        assertFalse("new_id:pack_new:tool" in liveBindings)
     }
 }

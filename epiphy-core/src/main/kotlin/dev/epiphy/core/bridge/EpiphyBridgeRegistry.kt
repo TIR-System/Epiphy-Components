@@ -3,6 +3,7 @@ package dev.epiphy.core.bridge
 
 import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.core.EpiphyRuntime
 import net.minecraftforge.api.distmarker.Dist
 import net.minecraftforge.fml.ModList
@@ -92,11 +93,12 @@ object EpiphyBridgeRegistry {
         MODULE_MISSING,
         CLIENT_ONLY_ON_SERVER,
         NOT_BOOTSTRAPPED,
+        EXECUTOR_NOT_REGISTERED,
         VERSION_MISMATCH
     }
 
     fun isModLoaded(modId: String): Boolean {
-        val clean = modId.trim()
+        val clean = V7Capability.normalizeId(modId)
         if (clean.isEmpty()) return false
         val override = modLoadedProbeForTest
         if (override != null) return override.invoke(clean)
@@ -105,27 +107,47 @@ object EpiphyBridgeRegistry {
     }
 
     /**
-     * 联动 [EpiphyModuleRegistry]（静态能力声明）与 [EpiphyBridgeRegistry]（运行期实现绑定），
-     * 返回统一的能力可用状态，消除两张表脱节。
+     * 联动 [EpiphyModuleRegistry]（静态能力声明）、[EpiphyBridgeRegistry]（底层加速域实例）与
+     * [EpiphyRuntime.v7Runtime]（V7 能力执行器），全链路经 [V7Capability.normalizeId] 统一规范化大小写，
+     * 避免查询 V7 业务能力时误查底层 `accelerators` 表。
      */
     @JvmOverloads
     fun checkCapabilityAvailability(domainId: String, requiredMajor: Int? = null): CapabilityAvailability {
-        val clean = domainId.trim()
-        val known = AcceleratorDomain.findById(clean)
-        if (known != null && known.clientOnly && !isClientDist()) {
+        val norm = V7Capability.normalizeId(domainId)
+        if (norm.isEmpty()) return CapabilityAvailability.MODULE_MISSING
+
+        val knownAccel = AcceleratorDomain.findById(norm)
+        val knownV7 = V7Capability.findById(norm)
+        val isClientOnly = (knownAccel?.clientOnly == true) || (knownV7?.clientOnly == true)
+        if (isClientOnly && !isClientDist()) {
             return CapabilityAvailability.CLIENT_ONLY_ON_SERVER
         }
-        if (requiredMajor != null) {
-            val supported = EpiphyModuleRegistry.supportedMajors(clean)
-            if (supported.isNotEmpty() && requiredMajor !in supported) {
-                return CapabilityAvailability.VERSION_MISMATCH
-            }
+
+        val supported = EpiphyModuleRegistry.supportedMajors(norm)
+        if (requiredMajor != null && supported.isNotEmpty() && requiredMajor !in supported) {
+            return CapabilityAvailability.VERSION_MISMATCH
         }
-        if (accelerators.containsKey(clean)) {
+
+        // 1. V7 业务能力域：检查 V7ProgramRuntime 是否挂载执行器（presetOnly 能力只需模块声明支持）
+        if (knownV7 != null || EpiphyRuntime.v7Runtime.hasExecutor(norm)) {
+            if (knownV7?.presetOnly == true) {
+                return if (supported.isNotEmpty()) CapabilityAvailability.AVAILABLE else CapabilityAvailability.MODULE_MISSING
+            }
+            if (EpiphyRuntime.v7Runtime.hasExecutor(norm)) {
+                return CapabilityAvailability.AVAILABLE
+            }
+            val providerLoaded = EpiphyModuleRegistry.findProviderModule(norm) != null ||
+                (knownV7 != null && isModLoaded(knownV7.ownerModId))
+            return if (providerLoaded) CapabilityAvailability.EXECUTOR_NOT_REGISTERED else CapabilityAvailability.MODULE_MISSING
+        }
+
+        // 2. 底层加速域：大小写不敏感匹配 accelerators 表
+        val hasAccel = accelerators.keys.any { V7Capability.normalizeId(it) == norm }
+        if (hasAccel) {
             return CapabilityAvailability.AVAILABLE
         }
-        val provider = EpiphyModuleRegistry.findProviderModule(clean)
-        if (provider != null || (known != null && isModLoaded(known.ownerModId))) {
+        val provider = EpiphyModuleRegistry.findProviderModule(norm)
+        if (provider != null || (knownAccel != null && isModLoaded(knownAccel.ownerModId))) {
             return CapabilityAvailability.NOT_BOOTSTRAPPED
         }
         return CapabilityAvailability.MODULE_MISSING

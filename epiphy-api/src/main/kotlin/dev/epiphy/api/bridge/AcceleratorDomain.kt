@@ -89,12 +89,13 @@ enum class AcceleratorDomain(
     );
 
     companion object {
-        private val BY_ID: Map<String, AcceleratorDomain> = entries.associateBy { it.domainId }
+        private val BY_ID: Map<String, AcceleratorDomain> =
+            entries.associateBy { it.domainId.trim().lowercase(java.util.Locale.ROOT) }
 
         @JvmStatic
         fun findById(domainId: String?): AcceleratorDomain? {
             if (domainId.isNullOrBlank()) return null
-            return BY_ID[domainId.trim()]
+            return BY_ID[domainId.trim().lowercase(java.util.Locale.ROOT)]
         }
 
         @JvmStatic
