@@ -1,82 +1,189 @@
-# Epiphy (`epiphy`) — Modular Audiovisual & Server Infrastructure Mod for Minecraft 1.20.1
+# Epiphy (`epiphy`) — Audiovisual & Server Infrastructure Mod Suite for Minecraft 1.20.1
 
 [中文 (默认)](README.md) · [English](README_EN.md) · [AI Engineering Charter](AGENTS.md) · [Native Mod Migration Plan](docs/native-mod-migration-plan.md) · [Rendering Subsystem Spec](docs/rendering-subsystem-roadmap.md) · [LLM Handover Guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
 
-A modular native mod suite (**Kotlin 2.2.21 + Java 17**) built for **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster**, supporting both **standalone per-module installation** and **single-JAR bundled distribution (`epiphy-bundle`)**.  
-Provides the V7 declarative protocol & typed API base, a 2D/3D presentation pipeline, off-screen FBO cache pools, Forge GUI/Screen layer hooks with slot sandwich Mixins, `Screen`-isolated `innerBlit` texture remapping, native 3D item rendering layers without `CodeChickenLib`, compile-time Mixin `@Accessor` OpenAL 3D audio controls, an extensible in-game configuration hub, and an external JSON storage base with backup recovery and save-copy fork detection.
+A modular native mod suite for **Minecraft 1.20.1 (Forge 47.2+)** built on **Kotlin for Forge 4.12.0+** and **Sinytra MixinBooster**.  
+It gives modpacks and mod authors **screen danmaku & custom 2D panels**, **3D item overlays & world geometric effects without CodeChickenLib**, **3D spatial audio controls**, and **crash-resilient external JSON storage with automatic save-copy fork detection**.
 
 > [!IMPORTANT]
-> **Branch Layout & Compatibility Policy**
-> 1. **Legacy Pure-KubeJS Archive**: Transitional pure-KubeJS scripts and V8 sandbox tests are archived on the **`legacy-kubejs`** branch (tag `v6.3.0-kubejs-eol`). **`main` is the primary repository for the native mod suite.**
-> 2. **No Coexistence Period & One-Way Upgrade**: Once the native mod releases, the pure KubeJS version enters **EOL** (no Maintenance LTS). **Downgrading data from the native mod back to legacy KubeJS scripts is NOT guaranteed** — please back up saves and `epiphy-data/` beforehand.
-> 3. **Calling Native Modules from KubeJS**: When KubeJS is installed, `epiphy-core` exposes the `EpiphyNative` gateway (with fail-fast `require*` diagnostics and optional `get*` probes). Calling native mod APIs from KubeJS scripts remains a supported scripting workflow.
-> 4. **Temporary V6 Mapping Notice**: Legacy **PROTO v6** declarations are temporarily bridged into the single V7 core through a **standalone front-end mapping layer** for a multi-version transition period, rather than maintaining two divergent engines. Once migration stabilizes, the v6 mapping adapter will be removed (enable `deprecationWarnings` in config to inspect migration notices).
-> 5. **Forge Only**: Targets `Forge 47.2+` and `Kotlin for Forge`. **No Fabric version is planned.**
+> **Installation & Compatibility Policy**
+> - **Two distribution modes**: Drop the single **`epiphy-<version>-bundle.jar`** into `mods/` for everything in one file (Core + Surface2D + 3DFX), or install standalone `epiphy` plus only the peer modules you need (`epiphy-surface2d`, `epiphy-fx3d`).
+> - **KubeJS workflow**: When KubeJS is present, `epiphy-core` exposes the **`EpiphyNative`** gateway. Calling native modules from KubeJS scripts is a supported long-term workflow.
+> - **Legacy pure-KubeJS scripts**: Archived on **`legacy-kubejs`** (tag `v6.3.0-kubejs-eol`) and no longer maintained. **Downgrading data back to legacy scripts is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
+> - **Temporary V6 transition mapping**: Legacy **V6** syntax is temporarily translated onto the V7 core through a **standalone front-end mapping layer** for a few versions so existing scripts can migrate smoothly (enable `deprecationWarnings` in config for migration notices), and will be removed once the transition period ends.
+> - **Forge only**: Targets **Forge 1.20.1**; no Fabric build is planned.
 
 ---
 
-## Project Structure & Core Modules
+## Modules at a Glance
 
-```text
-.
-├── AGENTS.md                 # AI collaboration charter (mechanism-first workflow, neutral comment, telemetry & Mixin rules)
-├── epiphy-api/               # Public contracts & pure JVM primitives (zero Minecraft/Forge dependencies)
-│   └── dev.epiphy.api.*      #   V7 declarative base (v7.*), PROTO v6 contracts, AcceleratorDomain, EpiphyModuleRegistry, BoundedCache, TrackInterpolator, PlaneRayProjector, SPIs
-├── epiphy-core/              # Shared infrastructure core mod (modId: epiphy)
-│   ├── src/main/             #   AtomicJsonStore, EpiphyDataManager, Async Log, Pluggable Config Hub, 5-Tuple Telemetry Aggregator, Shader Registry, Audio Accessors, shared V7ProgramRuntime
-│   └── src/compat/           #   EpiphyKubeJSPlugin exposing `EpiphyNative` (require* diagnostics, capability availability & V7 entrypoints)
-├── epiphy-surface2d/         # Standalone peer module (modId: epiphy_surface2d, depends on api + core)
-│   ├── src/main/             #   NativeTextBatchEngine, FboCachePool & SurfaceFboCompositor, Forge GUI/Screen hooks + Slot Mixin, Masked Fill, World-Plane Raycast
-│   └── src/compat/           #   ModernUiGlyphCaptureBackend for optional ModernUI SDF glyph capture
-├── epiphy-fx3d/              # Standalone peer module (modId: epiphy_fx3d, depends on api + core)
-│   └── src/main/             #   NativeItem3DEngine (4-slot reentrant buffer + bounded RenderType cache + declarative Material registry), ProceduralItemMeshBuilder, NativeWorld3DBatchRenderer
-├── epiphy-bundle/            # Single-JAR bundle artifact (packs core + surface2d + fx3d + mixinextras via native Forge Jar-in-Jar)
-└── docs/                     # PROTO v6 Schema (proto_v6_schema.json), roadmaps, migration plan (§5.4 shader-pack layering & §5.5 V7 base spec) & archives
-```
+| Module | `modId` | What It Provides |
+| :--- | :--- | :--- |
+| **`epiphy-api`** | *(shared lib)* | Pure JVM contracts & algorithms (no Minecraft/Forge deps): V7 declarative base, dimensioned values, bounded caches, raycast math, interpolators, capability registry |
+| **`epiphy-core`** | `epiphy` | Core infrastructure: atomic external JSON storage, save-copy auto-forking, async rate-limited logging, unified in-game config screen, shader registry, OpenAL 3D audio accessors, KubeJS `EpiphyNative` gateway |
+| **`epiphy-surface2d`** | `epiphy_surface2d` | 2D rendering & text: per-character batched rich text (auto-adapts to ModernUI SDF when installed), off-screen FBO caching, Forge GUI/Screen hooks + slot sandwich Mixin, per-screen texture remapping, world-plane raycast |
+| **`epiphy-fx3d`** | `epiphy_fx3d` | 3D item & world effects: layered 3D item rendering with 4-slot reentrant isolated buffers, declarative material presets, cached world-space 3D primitive batch renderer |
+| **`epiphy-bundle`** | *(all-in-one)* | Single-file Forge Jar-in-Jar bundle packing the modules above for one-drop modpack distribution |
 
 ---
 
-## V7 Declarative Protocol & API Base (`dev.epiphy.api.v7`)
+## Using the V7 Declarative API (`dev.epiphy.api.v7`)
 
-V7 exposes a **strongly-typed API frontend** (`V7Program.create(...)`) for mod/script authors and compiles down to an **untrusted-input-verifiable pure-data IR (`V7ProgramManifest`)** for engine validation, networking, and future DataPack JSON loading.
+V7 unifies 2D, 3D, and audio declarations into one consistent model. Mod developers write against a **strongly-typed Kotlin/Java API**, while KubeJS scripts pass plain configuration objects — both go through the same validation and loading pipeline:
 
-- **Capabilities as primitives, outcomes as presets**: Specific visual forms (e.g. a 3-plane orthogonal flare) are registered as presets over a general capability (`fx3d.point_instance`) rather than named as standalone capabilities.
-- **No module release versions in syntax, no manual `requires`**: Dependencies are inferred automatically from `run[].on` and `define.presets[].capability` and resolved against the module capability registry using exact major-version matching (unique supported major binds automatically; multi-major providers require explicit `<capability>@<major>`).
-- **Namespace isolation & private reference guards**: `locals` are private to the manifest (`$locals.*`, with cycle detection); `define` exports require `<owner>:` prefixes, reject cross-owner overwrites and private `$locals.*` / `$vars.*` references, honor `onConflict` (`REJECT` / `REPLACE`), and revoke atomically by `sourceProgramId`.
-- **Typed physical quantities & quotas**: Supports dimensioned values (`"30 block"`, `"20 tick"`, `"1000 ms"`, `"90 deg/s"`, `"32 px@64"`, `"#E89B24"`) with fixed per-second `rateBase: "s"`, lossless intra-dimension conversion, cross-dimension rejection, explicit `STRING` text guards, `tier`/`lifeMode` vocabularies, and `cost` quotas (`<= 24` per step, `<= 600` per manifest).
-- **Two-phase loading with unlocked dispatch & rollback replay**: Phase 1 stages and validates inside the state lock (verifying registered executors on `loadBatch`/`reloadAll`); Phase 2 dispatches outside the lock, separating `STATIC_LOAD` (`applyStatic`) from `RUNTIME_DISPATCH` (`registerRuntimeTemplate`, explicitly invoked later via `triggerRuntimeSteps`), with snapshot restore and previous-program replay if `reloadAll` fails mid-dispatch.
+- **Values carry their own units**: Write `"30 block"`, `"20 tick"`, `"1000 ms"`, `"90 deg/s"`, `"12 px@64"`, or `"#E89B24"`. Matching dimensions convert automatically; passing a duration into a distance field fails fast during validation.
+- **No module version hunting, no hand-copied `requires`**: Just state which capability each step uses (e.g. `fx3d.item`, `audio.field`, `surface2d.hud`). The loader checks whether a providing module is installed and matches its capability major version.
+- **Private vs. shared definitions stay separate**: Put file-local helpers in `locals` (`$locals.xxx`); put shared items in `define` (auto-scoped under `<owner>:`, protected against cross-owner overwrites, and revoked cleanly as a batch on reload).
+- **Static bindings vs. runtime triggers stay separate**: Static bindings (like attaching 3D layers to an item or audio to a block) apply immediately on load. Runtime actions (like opening a HUD or emitting a world burst) are only registered as templates on load and run when explicitly triggered.
+- **Concrete effects are presets, not standalone capabilities**: Specific shapes such as a 3-plane orthogonal star flare are registered as presets over the general `fx3d.point_instance` capability rather than hardcoded as separate capability types.
+
+### Example 1: Strongly-Typed Kotlin / Java API
 
 ```kotlin
+// Create a V7 manifest owned by "example_pack"
+// programId lets you trigger runtime steps or revoke this manifest's definitions as a single unit
 val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog") {
-    defineMaterial("flare_mat", mapOf("texture" to "epiphy:textures/effect/star_flare.png", "blend" to "additive"))
-    definePreset("cross3_flare", V7Capability.FX3D_POINT_INSTANCE.id, mapOf("shape" to "cross3", "mat" to "example_pack:flare_mat"))
-    variable("effectRadius", V7Values.blocks(30.0))
-    step(on = V7Capability.AUDIO_FIELD.id, op = "bind", target = "example_pack:demo_block", params = mapOf("range" to "\$vars.effectRadius"))
-    step(on = V7Capability.SURFACE2D_HUD.id, op = "open", target = "hud", params = mapOf("duration" to "3000 ms", "text" to "Ready"))
+
+    // 1. Local material: private to this manifest, never touches the global registry
+    localMaterial("ribbon_glow", mapOf(
+        "texture" to "epiphy:textures/effect/glow_ribbon.png",
+        "blend" to "additive"
+    ))
+
+    // 2. Global definitions: exported under "example_pack:*" so other manifests can reference them
+    //    Note: define entries cannot reference private $locals.* or $vars.* values
+    defineMaterial("flare_mat", mapOf(
+        "texture" to "epiphy:textures/effect/star_flare.png",
+        "blend" to "additive"
+    ))
+
+    //    Register a 3-plane flare as a preset over the general point-instancing capability
+    definePreset("cross3_flare", V7Capability.FX3D_POINT_INSTANCE.id, mapOf(
+        "shape" to "cross3",                // Built-in shapes: quad / cross2 / cross3 / octa
+        "mat" to "example_pack:flare_mat"   // References the exported material above
+    ))
+
+    // 3. Shared defaults: common grouping and default runtime envelope settings
+    commonDefaults(namespace = "example_pack", group = "demo_group")
+    runtimeDefaults(
+        tier = "high",                      // low / normal / high / critical / system
+        lifeMode = "timed",                 // timed / persistent / manual / channel
+        priority = 80,
+        cost = 2                            // Quota caps: <= 24 per step, <= 600 total per manifest
+    )
+
+    // 4. Dimensioned variables: checked against target field dimensions when referenced
+    variable("effectRadius", V7Values.blocks(30.0)) // 30 blocks (WORLD_LENGTH)
+    variable("fadeDur", V7Values.ticks(20.0))       // 20 ticks = 1000 ms (DURATION)
+
+    // 5. Steps (all share the exact same shape: on / op / target / meta / params)
+
+    // [Static] Binds 3D item layers as soon as the manifest loads
+    step(
+        on = V7Capability.FX3D_ITEM.id,
+        op = "bind",
+        target = "example_pack:demo_tool",
+        params = mapOf(
+            "mat" to "\$locals.materials.ribbon_glow"
+        )
+    )
+
+    // [Static] Binds a spatial audio field to a block; variable units are checked automatically
+    step(
+        on = V7Capability.AUDIO_FIELD.id,
+        op = "bind",
+        target = "example_pack:demo_block",
+        params = mapOf(
+            "range" to "\$vars.effectRadius",
+            "fadeIn" to "\$vars.fadeDur"
+        )
+    )
+
+    // [Runtime template] Registered on load without popping up; runs when triggered later
+    step(
+        on = V7Capability.SURFACE2D_HUD.id,
+        op = "open",
+        target = "hud",
+        meta = mapOf("includeOnce" to true),          // Per-step runtime override
+        params = mapOf(
+            "duration" to "3000 ms",
+            "text" to "System ready"                  // Guarded as STRING so literals like "#FF0000" stay plain text
+        )
+    )
+}
+
+// Two-phase load: validates everything first, dispatches outside the state lock, and rolls back on failure
+val report = runtime.loadBatch(listOf(manifest))
+
+// Trigger the registered runtime HUD template when an actual gameplay event fires
+runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact"))
+
+// Cleanly revoke all global definitions and bindings owned by this manifest
+runtime.revokeProgram("demo_prog")
+```
+
+### Example 2: KubeJS Usage via `EpiphyNative`
+
+```js
+// 1. Check whether a capability is ready
+//    Returns a clear status: AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH
+var status = EpiphyNative.checkCapability('fx3d.item', 2)
+
+// 2. Access module bridges
+//    - require*: throws an actionable error naming the missing modId instead of a cryptic null crash
+//    - get*: returns null if missing, useful when you want a custom JS fallback
+var item3d = EpiphyNative.requireItem3D()
+
+// 3. Dry-run validate a pure-data V7 manifest without mutating runtime state
+var checkRes = EpiphyNative.validateV7Program({
+  format: 7,
+  owner: 'example_pack',
+  defaults: {
+    common: { namespace: 'example_pack', group: 'demo_group' },
+    runtime: { tier: 'normal', lifeMode: 'timed', cost: 1 },
+    vars: {
+      effectRadius: '30 block',             // Carries distance units; rejected if used as a duration
+      fadeInTime: '20 tick'                 // Converts cleanly to 1000 ms
+    }
+  },
+  run: [
+    {
+      on: 'audio.field',                    // Target capability domain
+      op: 'bind',                           // Checked against the allowed operation matrix
+      target: 'example_pack:demo_block',
+      params: {
+        range: '$vars.effectRadius',
+        fadeIn: '$vars.fadeInTime'
+      }
+    }
+  ]
+})
+
+if (!checkRes.valid) {
+  console.warn('[Epiphy V7] Validation failed: ' + checkRes.errors.join('; '))
 }
 ```
 
-From KubeJS, use `EpiphyNative.checkCapability(id, major?)`, `EpiphyNative.validateV7Program(raw)`, `EpiphyNative.loadV7Programs(list)`, `EpiphyNative.triggerV7RuntimeSteps(programId, ctx?)`, and `EpiphyNative.revokeV7Program(programId)`. *(Note: the V7 runtime base and static validator are ready now; concrete 2D/3D business executors will be wired per module in upcoming milestones — calling `loadV7Programs` before a capability's executor is registered fails explicitly instead of silently dropping steps.)*
+> [!NOTE]
+> **Current rollout status**: The V7 base (parser, validator, two-phase loader, atomic revocation, and `EpiphyNative` hooks) is ready now, so `validateV7Program(...)` works out of the box. Concrete 2D/3D/audio module executors will be wired in upcoming milestones — calling `loadV7Programs(...)` before an executor is registered fails clearly with `EXECUTOR_NOT_REGISTERED` instead of silently dropping steps.
 
 ---
 
 ## Runtime Requirements & Building
 
-- **Required**: `Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+` (`MixinExtras` is embedded via Jar-in-Jar)
-- **Distribution**: Install either the single-file `epiphy-<ver>-bundle.jar` or standalone `epiphy` + `epiphy-surface2d` / `epiphy-fx3d` jars as needed
+- **Required**: `Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+` (`MixinExtras` is bundled)
 - **Optional Soft-Compat**: `KubeJS 2001.6.5+` · `ModernUI` · `Curios API`
 
-### Build & Verification Gates (JDK 17)
+### Build & Automated Checks (JDK 17)
 ```bash
 ./gradlew check build
 ```
 
 `check` runs automated verification across all five subprojects:
-1. `epiphy-api:test` (`ProtoV6ContractAndAliasTest`, `ApiPrimitivesAndPlaneRaycastTest`, `V7ProgramBaseTest`): Validates PROTO v6 schema/aliases, SemVer 2.0 pre-release ordering, module capability contracts, and the V7 base (typed quantities, API/IR isomorphism, missing-executor rejection, `STATIC`/`RUNTIME` separation, unlocked dispatch deadlock check, `reloadAll` rollback replay, `$locals`/`$vars` escape guards, cross-layer case normalization, `V7Capability` matrix binding, and vocab/cost quotas);
-2. `epiphy-core:test` (`EngineeringCharterGuardTest`, `CoreInfrastructureRobustnessTest`, `ClientSubsystemsRegressionTest`, `BytecodeSafetyGuardTest`): Enforces reverse case-isolation, neutral comment/doc tone, Mixin compatibility rules, file I/O fault injection, `requireAccelerator` & `checkCapabilityAvailability` diagnostics, `PoseStackWatermark` empty-stack recovery, audio monotonic stop tracking, and Dedicated Server bytecode safety;
-3. `epiphy-surface2d:test` (`Surface2DModuleRegressionTest`): Verifies `Screen`-isolated texture remaps, atlas bucketing, and JS-vs-Native equivalence across shake styles, `typewriter` merged slicing, `outline` quality tiers & color inheritance, and `fade` (`split`/`blur`) cutoffs;
-4. `epiphy-fx3d:test` (`Fx3DModuleRegressionTest`): Verifies 4-slot reentrant item buffers, declarative material presets, bounded `renderTypeCache`, `acquireWorldBuffer` `NEW_ENTITY` vertex format alignment, 64-entry interpolated `emitHelix`, and JS-vs-Native item 3D fingerprint parity;
-5. Packaging & architecture gates (`verifyNoBundledKotlin`, `verifySurface2DJar`, `verifyFx3DJar`, `verifyModularArchitectureAndBundle`): Verifies zero bundled `kotlin/`/`kotlinx/` stdlib classes, JPMS zero split-packages, zero horizontal peer coupling, `mods.toml` dependencies, complete Mixin `refmap` entries, strict UTF-8 decoding, and valid `epiphy-bundle` Jar-in-Jar assembly.
+1. **Protocol & V7 base tests (`epiphy-api:test`)**: V6 schema/aliases, unit conversions, V7 two-phase loading & rollback replay, `$locals`/`$vars` isolation, case normalization, and `cost` quotas.
+2. **Core robustness & charter guards (`epiphy-core:test`)**: I/O corruption recovery & save forking, missing-module diagnostics, `PoseStackWatermark` empty-stack recovery, Dedicated Server bytecode safety, Mixin compatibility rules, and neutral documentation tone checks.
+3. **2D / 3D equivalence & regression tests (`epiphy-surface2d:test`, `epiphy-fx3d:test`)**: Embedded Rhino JS-vs-Native comparisons for shake kinematics, typewriter slicing, 4-tier outlines, `split`/`blur` fades, item 3D fingerprints, declarative material presets, 4-slot reentrant buffers, and interpolated helix geometry.
+4. **Packaging & modular architecture gates**: Confirms zero bundled `kotlin/`/`kotlinx/` stdlib classes, JPMS zero split-packages, zero horizontal peer coupling, valid `mods.toml` / `refmap` / UTF-8 resources, and `epiphy-bundle` assembly integrity.
 
 ---
 
