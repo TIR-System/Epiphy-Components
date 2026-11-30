@@ -10,6 +10,7 @@ import dev.epiphy.client.EpiphyClientBootstrap
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.mixin.EpiphyMixinPlugin
 import dev.epiphy.server.EpiphyDedicatedServerBootstrap
@@ -45,10 +46,17 @@ object EpiphyMod {
                     AcceleratorDomain.AUDIO_CLIENT_ACCESS.domainId to setOf(AcceleratorDomain.AUDIO_CLIENT_ACCESS.contractMajor),
                     AcceleratorDomain.SHADER_REGISTRY.domainId to setOf(AcceleratorDomain.SHADER_REGISTRY.contractMajor),
                     AcceleratorDomain.DEBUG_RENDER_PERF.domainId to setOf(AcceleratorDomain.DEBUG_RENDER_PERF.contractMajor),
-                    V7Capability.AUDIO_FIELD.id to setOf(1)
+                    V7Capability.AUDIO_FIELD.id to setOf(1),
+                    V7Capability.BUS_SIGNAL.id to setOf(1),
+                    V7Capability.BUS_COORD.id to setOf(1),
+                    V7Capability.OBJECT_MODEL.id to setOf(1)
                 )
             )
         )
+
+        // 引导嵌合的控制总线（core-bus）；纯净 core-lite 走直通桩；若检测到 epiphy-bus 在场但握手失败则切入 FAULT_QUARANTINED 隔离态
+        val ownClassLoader = EpiphyMod::class.java.classLoader
+        CoreKernelBridge.bootstrapBusOrFallback(ownClassLoader, MOD_BUS, FORGE_BUS)
 
         LOGGER.info(
             "[Epiphy] Bootstrapping native core v{} (Kotlin {}, MixinBoosterActive={})",

@@ -9,6 +9,9 @@ import java.util.Locale
  * 模块注册（`EpiphyModuleDescriptor`）、合法操作矩阵（[V7OperationMatrix]）、
  * 执行器注册（[V7ProgramRuntime]）与可用性探针（`EpiphyBridgeRegistry`）均应引用本枚举常量
  * 并通过 [normalizeId] 统一规范化大小写，消除手写裸字符串与跨层大小写不一致导致的失效。
+ *
+ * 已知边界：
+ * - [presetOnly] 为 `true` 的能力仅用于 `define.presets[].capability` 归属校验，不能在 `run[].on` 中直接作为执行步骤目标。
  */
 enum class V7Capability(
     val id: String,
@@ -45,6 +48,21 @@ enum class V7Capability(
     ),
     AUDIO_FIELD(
         id = "audio.field",
+        ownerModId = "epiphy",
+        clientOnly = false
+    ),
+    BUS_SIGNAL(
+        id = "bus.signal",
+        ownerModId = "epiphy",
+        clientOnly = false
+    ),
+    BUS_COORD(
+        id = "bus.coord",
+        ownerModId = "epiphy",
+        clientOnly = false
+    ),
+    OBJECT_MODEL(
+        id = "object_model",
         ownerModId = "epiphy",
         clientOnly = false
     );

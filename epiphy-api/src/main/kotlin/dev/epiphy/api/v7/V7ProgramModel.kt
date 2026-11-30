@@ -10,6 +10,9 @@ import java.util.concurrent.ConcurrentHashMap
  * - 面向创作者和下游模块时通过 [V7Program] 强类型 API 构建；
  * - 面向引擎校验、跨端传输与未来 DataPack JSON 时统一收敛为不可变纯数据模型 [V7ProgramManifest]。
  * - 模块发行版本号归属于加载器内部，不出现在本 IR 中；清单仅声明能力与契约主版本（主版本精确匹配）。
+ *
+ * 已知边界：
+ * - [V7OperationMatrix] 仅对 `paramDimensions` 中显式登记的参数键执行静态物理量纲校验，扩展自定义参数键需由对应能力执行器在消费侧补充校验。
  */
 object V7Format {
     const val CURRENT_FORMAT: Int = 7
@@ -99,7 +102,9 @@ data class V7OperationRule(
     val requiresTarget: Boolean,
     val usesRuntimeMeta: Boolean,
     /** 已知需要静态量纲校验的参数键及其期望维度（例如 `range -> WORLD_LENGTH`、`duration -> DURATION`）。 */
-    val paramDimensions: Map<String, QuantityDimension> = emptyMap()
+    val paramDimensions: Map<String, QuantityDimension> = emptyMap(),
+    /** 标记仅允许持有内部模块凭据的原生子模块调用（外部脚本或 DataPack 清单提交时直接拦截）。 */
+    val internalModuleOnly: Boolean = false
 )
 
 /**
@@ -182,6 +187,60 @@ object V7OperationMatrix {
             )
         )
         register(V7OperationRule(V7Capability.AUDIO_FIELD.id, "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
+
+        // bus.signal（自下而上反馈通道，复用 V7 语法但强制 INTERNAL_MODULE_ONLY 防外部脚本伪造熔断/环境信号）
+        for (sigOp in listOf("pipeline", "trip", "pressure", "telemetry")) {
+            register(
+                V7OperationRule(
+                    capabilityId = V7Capability.BUS_SIGNAL.id,
+                    op = sigOp,
+                    phase = V7LifecyclePhase.RUNTIME_DISPATCH,
+                    requiresTarget = false,
+                    usesRuntimeMeta = false,
+                    internalModuleOnly = true
+                )
+            )
+        }
+
+        // bus.coord（横向无硬耦合协同槽，支持不可变快照写入与单向信令发布）
+        register(
+            V7OperationRule(
+                capabilityId = V7Capability.BUS_COORD.id,
+                op = "snapshot",
+                phase = V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = true,
+                usesRuntimeMeta = true
+            )
+        )
+        register(
+            V7OperationRule(
+                capabilityId = V7Capability.BUS_COORD.id,
+                op = "publish",
+                phase = V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = true,
+                usesRuntimeMeta = true
+            )
+        )
+
+        // object_model（Epiphyllum oxypetalum [昙] / Epiphy Object Model，冷路径静态受管单元注册与撤销）
+        register(
+            V7OperationRule(
+                capabilityId = V7Capability.OBJECT_MODEL.id,
+                op = "register",
+                phase = V7LifecyclePhase.STATIC_LOAD,
+                requiresTarget = true,
+                usesRuntimeMeta = false
+            )
+        )
+        register(
+            V7OperationRule(
+                capabilityId = V7Capability.OBJECT_MODEL.id,
+                op = "revoke",
+                phase = V7LifecyclePhase.STATIC_LOAD,
+                requiresTarget = true,
+                usesRuntimeMeta = false
+            )
+        )
     }
 
     private fun key(capabilityId: String, op: String): String =

@@ -2,9 +2,14 @@
 package dev.epiphy.core.bridge
 
 import dev.epiphy.api.bridge.AcceleratorDomain
+import dev.epiphy.api.bus.CapabilityAction
+import dev.epiphy.api.bus.CapabilityAvailability
+import dev.epiphy.api.bus.CapabilityAvailabilityPolicy
+import dev.epiphy.api.bus.ControlBusHolder
 import dev.epiphy.api.module.EpiphyModuleRegistry
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.core.EpiphyRuntime
+import dev.epiphy.core.kernel.CoreKernelBridge
 import net.minecraftforge.api.distmarker.Dist
 import net.minecraftforge.fml.ModList
 import net.minecraftforge.fml.loading.FMLEnvironment
@@ -75,10 +80,25 @@ object EpiphyBridgeRegistry {
         accelerators[domain.trim()] = backend
     }
 
+    private fun requireJUnitTestStack() {
+        val inJUnit = StackWalker.getInstance().walk { frames ->
+            frames.anyMatch { it.className.startsWith("org.junit.") }
+        }
+        if (!inJUnit) {
+            throw SecurityException("Test-only bridge hook invoked outside JUnit test runner")
+        }
+    }
+
+    fun setClientDistOverrideForTest(probe: (() -> Boolean)?) {
+        requireJUnitTestStack()
+        isClientDistForTest = probe
+    }
+
     /**
-     * 供单元测试清理临时注册域；生产代码不应随意注销已初始化域。
+     * 供单元测试清理临时注册域；生产环境调用将被 JUnit 栈门禁拦截。
      */
-    internal fun unregisterAcceleratorForTest(domain: String) {
+    fun unregisterAcceleratorForTest(domain: String) {
+        requireJUnitTestStack()
         accelerators.remove(domain.trim())
     }
 
@@ -86,15 +106,6 @@ object EpiphyBridgeRegistry {
         val override = isClientDistForTest
         if (override != null) return override.invoke()
         return runCatching { FMLEnvironment.dist == Dist.CLIENT }.getOrDefault(false)
-    }
-
-    enum class CapabilityAvailability {
-        AVAILABLE,
-        MODULE_MISSING,
-        CLIENT_ONLY_ON_SERVER,
-        NOT_BOOTSTRAPPED,
-        EXECUTOR_NOT_REGISTERED,
-        VERSION_MISMATCH
     }
 
     fun isModLoaded(modId: String): Boolean {
@@ -157,32 +168,86 @@ object EpiphyBridgeRegistry {
 
     fun getAccelerator(domain: String): Any? {
         val clean = domain.trim()
-        val found = accelerators[clean]
-        if (found != null) return found
-        val known = AcceleratorDomain.findById(clean)
-        if (known != null && (!known.clientOnly || isClientDist())) {
-            runCatching {
-                EpiphyRuntime.ensureInitialized()
-                EpiphyRuntime.logEngine.warnOnce(
-                    "EpiphyBridge",
-                    "missing_accel:$clean",
-                    buildMissingAcceleratorMessage(clean, known)
-                )
+        val availability = checkCapabilityAvailability(clean)
+        val action = CapabilityAvailabilityPolicy.resolveAction(availability, strictRequired = false)
+        if (action == CapabilityAction.PROCEED) {
+            accelerators[clean]?.let { return it }
+            accelerators.entries.firstOrNull { V7Capability.normalizeId(it.key) == V7Capability.normalizeId(clean) }
+                ?.value?.let { return it }
+        }
+        if (action == CapabilityAction.DEGRADE || action == CapabilityAction.FAIL) {
+            val known = AcceleratorDomain.findById(clean)
+            if (known != null) {
+                runCatching {
+                    EpiphyRuntime.ensureInitialized()
+                    EpiphyRuntime.logEngine.warnOnce(
+                        "EpiphyBridge",
+                        "missing_accel:$clean:${availability.name}",
+                        buildMissingAcceleratorMessage(clean, known)
+                    )
+                }
             }
         }
         return null
     }
 
     /**
-     * 强依赖获取指定域；缺失时抛出包含所属 `modId`、运行端与当前已注册域清单的诊断异常。
+     * 强依赖获取指定域；按六态处置矩阵在非 `AVAILABLE` 时直接抛出包含所属 `modId`、运行端与当前状态的诊断异常。
      */
     fun requireAccelerator(domain: AcceleratorDomain): Any = requireAccelerator(domain.domainId)
 
     fun requireAccelerator(domain: String): Any {
         val clean = domain.trim()
-        accelerators[clean]?.let { return it }
+        val availability = checkCapabilityAvailability(clean)
+        val action = CapabilityAvailabilityPolicy.resolveAction(availability, strictRequired = true)
+        if (action == CapabilityAction.PROCEED) {
+            accelerators[clean]?.let { return it }
+            accelerators.entries.firstOrNull { V7Capability.normalizeId(it.key) == V7Capability.normalizeId(clean) }
+                ?.value?.let { return it }
+        }
         val known = AcceleratorDomain.findById(clean)
-        throw IllegalStateException(buildMissingAcceleratorMessage(clean, known))
+        throw IllegalStateException("${buildMissingAcceleratorMessage(clean, known)} [availability=${availability.name}]")
+    }
+
+    /**
+     * 面向外部脚本网关（`EpiphyNative`）的受控加速域获取入口：
+     * - 在 `core-lite` 或显式附带 `-Depiphy.devMode=true` 时允许获取；
+     * - 在标准 `core-bus` 受控模式下默认关闭裸实例引用直取，返回 `null` 并记录一次性治理说明。
+     */
+    fun getExternalAccelerator(domain: AcceleratorDomain): Any? = getExternalAccelerator(domain.domainId)
+
+    fun getExternalAccelerator(domain: String): Any? {
+        if (!isDirectExternalAccessPermitted()) {
+            val clean = domain.trim()
+            runCatching {
+                EpiphyRuntime.ensureInitialized()
+                EpiphyRuntime.logEngine.warnOnce(
+                    "EpiphyBusGate",
+                    "blocked_direct_get:$clean",
+                    "[EpiphyBus] Direct engine reference getter for '$clean' is disabled by default under governed 'core-bus'. " +
+                        "Submit declarative requests via ControlBus/V7 APIs, or pass JVM flag '-D${CoreKernelBridge.DEV_MODE_JVM_PROPERTY}=true' for local debugging."
+                )
+            }
+            return null
+        }
+        return getAccelerator(domain)
+    }
+
+    fun requireExternalAccelerator(domain: AcceleratorDomain): Any = requireExternalAccelerator(domain.domainId)
+
+    fun requireExternalAccelerator(domain: String): Any {
+        if (!isDirectExternalAccessPermitted()) {
+            throw SecurityException(
+                "[EpiphyBus] Direct engine reference '${domain.trim()}' is disabled under governed 'core-bus'. " +
+                    "Use governed V7/ControlBus APIs, or pass JVM flag '-D${CoreKernelBridge.DEV_MODE_JVM_PROPERTY}=true' in local dev environments."
+            )
+        }
+        return requireAccelerator(domain)
+    }
+
+    fun isDirectExternalAccessPermitted(): Boolean {
+        val bus = ControlBusHolder.currentOrNull()
+        return bus?.isDirectEngineAccessAllowed ?: CoreKernelBridge.isDevModeJvmFlagEnabled()
     }
 
     fun hasAccelerator(domain: AcceleratorDomain): Boolean = hasAccelerator(domain.domainId)

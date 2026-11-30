@@ -162,18 +162,21 @@ if (!checkRes.valid) {
 
 ```text
 .
-├── AGENTS.md                 # AI 协作入口宪章（强制前置机制拆解、平实注释规范、测量协议与 Mixin 选型三原则）
-├── epiphy-api/               # 公共契约与纯算法层（零 Minecraft/Forge 依赖，独立运行单测）
-│   └── dev.epiphy.api.*      #   V7 通用基座（v7.*）、PROTO v6 契约与别名归一化、AcceleratorDomain、EpiphyModuleRegistry、BoundedCache、TrackInterpolator、PlaneRayProjector、遥测 SPI
-├── epiphy-core/              # 共享基础设施核心底座（modId: epiphy，产出独立核心包）
-│   ├── src/main/             #   AtomicJsonStore、EpiphyDataManager、异步限频日志、可插拔配置中心、五元组遥测聚合、通用着色器注册服务、音频访问器、共享 V7ProgramRuntime
-│   └── src/compat/           #   EpiphyKubeJSPlugin：暴露顶层网关 EpiphyNative（含强依赖 require*、能力可用性检查与 V7 基座接口）
-├── epiphy-surface2d/         # 同级独立模块（modId: epiphy_surface2d，单向依赖 api + core）
-│   ├── src/main/             #   NativeTextBatchEngine、FboCachePool & SurfaceFboCompositor、Forge 界面事件 + 单槽位 Mixin、抗锯齿蒙版填充、世界平面视线求交
+├── AGENTS.md                 # AI 协作入口宪章（前置机制拆解、平实注释规范、测量协议、Mixin 四原则与断代原则）
+├── epiphy-api/               # 公共薄契约层（Thin Contract，零游戏依赖，不含编译器实现）
+│   └── dev.epiphy.api.*      #   V7 通用基座与 object_model@1（v7.*）、ControlBusSpi & DirectCoreWindow（bus.*）、Epiphy Object Model / EOM 纯声明契约（objectmodel.*）、PROTO v6 契约、BoundedCache、TrackInterpolator、PlaneRayProjector
+├── epiphy-object-model/      # Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM）：独立纯 JVM 五级准入仲裁、Kahn DAG 拓扑编排、冷多继承展平与异常熔断编译核，随底座嵌合
+├── epiphy-core/              # 核心基础设施子工程（modId: epiphy，嵌合 epiphy-object-model 后即为极简无控制总线底座 core-lite）
+│   ├── src/main/             #   AtomicJsonStore、EpiphyDataManager、异步限频日志、可插拔配置中心、五元组遥测聚合、通用着色器注册服务、音频访问器、带握手隔离回滚的 CoreKernelBridge
+│   └── src/compat/           #   EpiphyKubeJSPlugin：暴露受控网关 EpiphyNative（支持 -Depiphy.devMode=true 直通门控、六态可用性决策、V7 与 EOM 接口）
+├── epiphy-bus/               # 控制总线独立子工程（在打包期与 epiphy-core + epiphy-object-model 嵌合为标准受控底座 core-bus）
+│   └── src/main/             #   GovernedControlBus、原生三态权限阀 NativePermissionValve & 外置撤销墓碑、准备后非空反向 Mixin 审计器 ForeignMixinAuditor
+├── epiphy-surface2d/         # 同级独立模块（modId: epiphy_surface2d，独立 Mixin 接入 EOM 安全兜底，兼容 core-bus 与 core-lite）
+│   ├── src/main/             #   NativeTextBatchEngine、FboCachePool & SurfaceFboCompositor、Forge 界面事件 + 受管槽位/贴图 Mixin、抗锯齿蒙版填充、世界平面视线求交
 │   └── src/compat/           #   ModernUiGlyphCaptureBackend：可选 ModernUI SDF 字形捕获适配
-├── epiphy-fx3d/              # 同级独立模块（modId: epiphy_fx3d，单向依赖 api + core）
-│   └── src/main/             #   NativeItem3DEngine（4 槽可重入局部缓冲 + 有界 LRU 缓存 + 受控声明式 Material 注册）、ProceduralItemMeshBuilder、NativeWorld3DBatchRenderer
-├── epiphy-bundle/            # 单文件聚合发行包工程（通过 Forge 原生 Jar-in-Jar 组装 epiphy-<ver>-bundle.jar，支持单包安装与分散安装双形态）
+├── epiphy-fx3d/              # 同级独立模块（modId: epiphy_fx3d，内置原生 fx3d.item V7 执行器与 EOM Mixin 兜底，兼容 core-bus 与 core-lite）
+│   └── src/main/             #   NativeItem3DEngine（4 槽可重入局部缓冲 + 有界 LRU 缓存 + 受控声明式 Material 注册）、Fx3DItemV7Executor、ProceduralItemMeshBuilder、NativeWorld3DBatchRenderer
+├── epiphy-bundle/            # 聚合构建工程（同时产出 core-bus、core-lite 以及通过 Forge Jar-in-Jar 组装的全量单包 epiphy-<ver>-bundle.jar）
 └── docs/                     # PROTO v6 Schema (proto_v6_schema.json)、渲染路线图、迁移计划书（含 §5.4 光影分层与 §5.5 V7 协议规划）与历史归档
 ```
 
@@ -209,7 +212,7 @@ if (!checkRes.valid) {
 ./gradlew check build
 ```
 
-`check` 任务自动执行全 5 个子模块的工程门禁：
+`check` 任务自动执行全 7 个子模块的工程门禁（含 `epiphy-object-model:test` 与 `epiphy-bus:test`）：
 1. `epiphy-api:test`（`ProtoV6ContractAndAliasTest`、`ApiPrimitivesAndPlaneRaycastTest`、`V7ProgramBaseTest`）：对照 [`docs/proto_v6_schema.json`](docs/proto_v6_schema.json) 校验 V6 契约与别名上限、SemVer 2.0 预发布序、模块能力契约表，以及 V7 基座全套契约（量纲换算与跨维度拒绝、强类型 API 与纯数据 IR 同构、执行器缺失拦截、`STATIC`/`RUNTIME` 分流、锁外派发并发无死锁、Phase 2 异常回滚与 `reloadAll` 重播恢复、`define` 拦截 `$locals`/`$vars`、全链路大小写规范化、`V7Capability` 矩阵绑定门禁、词表与 `cost` 配额）；
 2. `epiphy-core:test`（`EngineeringCharterGuardTest`、`CoreInfrastructureRobustnessTest`、`ClientSubsystemsRegressionTest`、`BytecodeSafetyGuardTest`）：执行动态反向案例隔离检查、平实注释/主干文档禁词与无依据耗时拦截、Mixin 高危注解守卫、文件 I/O 故障注入、`requireAccelerator` 缺失模块诊断、`checkCapabilityAvailability` V7/加速域分表检查、`PoseStackWatermark` 含 `size == 0` 弹空恢复、音频单调终态观测与 Dedicated Server 字节码隔离校验；
 3. `epiphy-surface2d:test`（`Surface2DModuleRegressionTest`）：覆盖按界面实例隔离的纹理重映射、图集分桶与逐帧刷新，以及基于内嵌 `rhino-forge` 的 JS vs Native 双路径对等测试矩阵（3 种逐字抖动、`typewriter` 合并子段切片、`outline` 4 档质量与颜色继承、`fade` `split`/`blur` 扩散与阴影阈值）；

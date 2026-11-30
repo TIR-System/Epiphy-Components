@@ -220,6 +220,7 @@ object EpiphySurface2DClientBootstrap {
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS, GuiInterceptionHooks)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL, NativeSurface2DAccelerator.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_WORLD_RAYCAST, WorldPlaneInteraction)
+        GuiInterceptionHooks.registerEomMixinUnits()
     }
 
     private fun applyConfigNow() {
@@ -233,6 +234,7 @@ object EpiphySurface2DClientBootstrap {
 
     private fun onClientSetup(event: FMLClientSetupEvent) {
         event.enqueueWork {
+            GuiInterceptionHooks.registerEomMixinUnits()
             Surface2DConfig.syncFromSpec()
             val activeCompat = ArrayList<String>()
             runCatching {

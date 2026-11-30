@@ -33,8 +33,9 @@
    - 原生 Mod 正式发布后，**不会设立双版本共存期**，原有的 KubeJS 纯脚本组件版本也**不会提供 Maintenance LTS（长期维护支持）**，将直接进入生命周期结束（**EOL, End of Life**），官方维护随即终止。
 2. **单向数据迁移、不保证降级回退可读（玩家须自行备份）**：
    - 数据迁移仅保障从 KubeJS 版向原生 Mod 版的单向升级；**官方不保证从新版原生 Mod 降级回旧版 KubeJS 脚本时存档与外置数据仍完整可读**。KubeJS 纯脚本版的生命周期即将结束，玩家与服主在升级或切换前应自行完整备份存档与数据。
-3. **向前兼容性边界（尽力兼容，但不兼容的旧功能不特意修补）**：
-   - 原生 Mod 会尽可能保证核心契约的向前兼容性，但鉴于 Mod 化属于架构级大版本更新，**对于因底层管线重构或语义收敛而产生的不兼容功能，不会特意进行逆向修复或兼容兜底**。
+3. **破坏性改动当断则断原则（上游不背无底线兼容债）**：
+   - 鉴于架构演进与控制总线收口存在明确的破坏性变更，**功能提供方不为旧式调用习惯无底线兜底**；已实现原生化的脚本组件直接从 `main` 删除，不再在控制总线中伪造已退役脚本的兼容壳；留存脚本应当主动升级改用 V7 统一声明语法与现代总线接口。
+   - **功能模块独立 Mixin 安全兜底规范**：内部 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`，对应子模块 `epiphy-object-model` 与 V7 能力 `object_model@1`）** 内核落地后，`epiphy-surface2d`、`epiphy-fx3d` 等功能模块凡引入独立 Mixin，均须注册为 `EOM` 受管单元（默认 `ISOLATED` 最小作用域）并绑定连续异常熔断摘除。
 4. **KubeJS 脚本调用原生 Mod 接口的定位、兼容性与许可证豁免**：
    - **官方推荐并广泛支持的脚本模式**：通过 KubeJS 脚本直接调用 Mod 形式的 Epiphy 组件所暴露的接口（见 §6.3 `EpiphyKubeJSPlugin`）完全可行。如果下游整合包或开发者仍需要以脚本形式编排功能，**官方依然推荐这种「KubeJS 调原生 Mod 接口」模式，并将对此提供广泛支持**。
    - **旧有 KubeJS 脚本的运行预期**：在 Mod 化之后，原有的 KubeJS 调用脚本仍能够通过同样的调用方式拿到**行为类似**的功能；但由于底层接口本身已整体升级且未来还会持续迭代，旧脚本在未适配情况下直接调用出现细微行为差异或 Bug 属于**预期行为**。
@@ -270,10 +271,10 @@ side = "BOTH"
 | `EpiphyLog` (`v1.3.0`) | `dev.epiphy.server.log` | 基于 SLF4J + KFF 协程/`Channel` 异步写盘，维护按世界路由的 `epiphy-data/worlds/<id>/logs/*.log` 与限频折叠 | 裁撤 `ClassFilter` `JsonIO`/`FilesIO` 写盘降级分支，直接使用 Java NIO `FileChannel` |
 | `EpiphyServerCore` (`v2.6.0`) | `dev.epiphy.server.core`<br>`dev.epiphy.server.storage` | 基于 `kotlinx.serialization` 实现 `JsonStore<T>`（`ATOMIC_MOVE` + `.bak` 自愈 + `corruptLocked` 隔离备份锁）与 `epiphy-data/` 世界防串档自动分叉 | 裁撤 `LinkedTreeMap` 手工递归转换、Mojmap/SRG 双路方法探测、手写 Brigadier 反射构建器（改用原生泛型 Brigadier DSL） |
 | `EpiphyBlockTracker` (`v2.5.1`) | `dev.epiphy.server.world` | `LevelChunk.setBlockState` 唯一咽喉非破坏性 `@Inject`（`O(1)` 块集合命中直通火烧/活塞/机器等一切变更）+ `LevelChunkSection` Palette 直读 + 三级门控 `WorldOps` | 裁撤 KubeJS 兜底慢速逐点 `getBlock` 与后台 `verifyWindowTicks` 周期轮询抽检 |
-| `EpiphyPermissionValve` (`v5.4.0`) | `dev.epiphy.server.security` | 完整保留三态权限树（`grant`/`revoke`/`inherit`）、`exactScopeOnly` 广播门、命令方块防篡改锁、外置 `revocations.json` 防回滚墓碑与 8 位口令 2 分钟二次确认 `namegrant` | 裁撤 Rhino 调用栈字符串令牌伪造防御（改用 Java/Kotlin 模块级 `internal` 句柄与强类型 `CommandSourceStack` 鉴权） |
+| `EpiphyPermissionValve` (`v5.4.0`) | `dev.epiphy.bus.valve` | 随 `epiphy-bus`（控制总线）落地：完整保留三态权限树（`grant`/`revoke`/`inherit`）、`exactScopeOnly` 广播门、命令方块防篡改锁、外置 `revocations.json` 防回滚墓碑与 8 位口令 2 分钟二次确认 `namegrant`，仅管辖 Epiphy 自身接口 | 裁撤 Rhino 调用栈字符串令牌伪造防御（改用 Java/Kotlin 模块级受控令牌与强类型 `CommandSourceStack` 鉴权） |
 | `EpiphyDebug` (`v1.1.0`) | `dev.epiphy.server.debug` | 原生 `DebugProvider` SPI 接口、JVM GC/堆内存与帧耗时遥测聚合、`/epiphy debug renderperf` S2C 采样控制 | 零裁剪平滑演进 |
 | `EpiphyBugfix` (`v1.0.0`) | `dev.epiphy.server.bugfix` | `LivingEntityMixin.readAdditionalSaveData` 非破坏性 `@Share` + `@Inject`：在原版 `Attributes` 加载完毕后还原真实 `Health`，从加载顺序源头修复原版高血量上限重进截断问题 | 裁撤退出外置 `kubejs_epiphy_bugfix_hp.json` 文件 I/O 与进服延迟 tick 补血状态机 |
-| `Epiphy2DSurface` (`v6.3.0`) | `dev.epiphy.server.surface2d` | 强类型 `SurfaceChannel` / `SurfaceSlot`、`ui {}` Kotlin DSL、`world_plane` `SavedData` 视距追踪器（基于服务端 ChunkMap 追踪集合替代全服玩家扫描） | 裁撤分组展平运行期拼写扫描（Kotlin 编译期类型检查直接根治拼写错误；仅在 JSON/KubeJS 入口保留 Schema 校验） |
+| `Epiphy2DSurface` (`v6.3.0`) | `dev.epiphy.server.surface2d` | 强类型 `SurfaceChannel` / `SurfaceSlot`、`ui {}` Kotlin DSL、`world_plane` `SavedData` 视距追踪器（基于服务端 ChunkMap 追踪集合替代全服玩家扫描） | 裁撤分组展平运行期拼写扫描（Kotlin 编译期类型检查在静态调用侧直接拦截拼写错误；仅在 JSON/KubeJS 入口保留 Schema 校验） |
 | `Epiphy2DRenderer` (`v6.3.0`) | `dev.epiphy.client.surface2d` | 原生 `GuiGraphics` + GPU VBO/批处理合成器、**`TextureTarget` (FBO) 离屏缓存池**、Mixin 驱动 `gui`/`slot` 夹心、`fill.mask` 着色器、`world_plane` 3D 射线交互 | 裁撤 `PaintScreenEventJS` / `Painter` 桥接包装与 Rhino 数值拆装箱开销 |
 | `Epiphy3DFXServer` (`v1.2.0`) | `dev.epiphy.server.fx3d` | 强类型空间特效调度器、`ConstraintPipeline`、`Channel`/`Slot` 增量 `patch` 与玩家层配额隔离 | 零裁剪平滑演进 |
 | `Epiphy3DFX` (`v2.3.0`) | `dev.epiphy.client.fx3d.world` | 原生 `RenderLevelStageEvent` + 预烘焙几何模板 VBO（单位环/球/螺旋在 GPU 端实例化或矩阵变换）+ 自定义 Core/Post Shader 管线 | 裁撤逐帧三角函数重算顶点的解释器开销 |
@@ -474,50 +475,43 @@ flowchart TD
 在核心能力收敛稳定后，Epiphy 将按**「零游戏依赖契约层 (`epiphy-api`) + 共享运行底座 (`epiphy-core`) + 同级独立功能模块 + 可选聚合发行包」**的分层架构演进，支持按需分散安装与单 JAR 聚合分发两种形态：
 
 ### 9.1 分层职责与 `epiphy-api` 扩张边界
-1. **同级功能模块的职责解耦**：
-   - `epiphy-core` 收敛为通用基础设施底座（外置存储、配置框架、异步日志、诊断遥测、栈水位线与异常熔断、SPI 容器）；
-   - 2D 平面渲染（`epiphy-surface2d`）、3D 物品与空间特效（`epiphy-fx3d`）、空间音频（`epiphy-audio`）、权限与策略控制（`epiphy-permission`）作为与 `epiphy-core` 同级、单向依赖核心底座的独立功能模块，彼此间保持零横向依赖，使仅需部分能力的整合包或专用服务端可以按需裁剪装配。
-2. **`epiphy-api` 的零游戏依赖扩张策略**：
-   - `epiphy-api` 始终保持**零 Minecraft / Forge 类库依赖**（纯 JVM 契约层），并在后续迭代中持续扩张其能力范围，逐步承接跨模块共享的协议模型（`PROTO v6` 及后续演进）、SPI 扩展契约（配置分段、遥测提供者、KubeJS 命名空间挂载点）、通用缓存与状态机数据结构，以及独立于游戏版本运行的权限策略与规则校验模型。
+1. **五层受控总线与同级功能模块解耦（详见 [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md)）**：
+   - `epiphy-core` 收敛为纯基础设施底座（外置存储、配置框架、异步日志、诊断遥测、栈水位线与异常熔断、单次认领内核桥）；
+   - `epiphy-object-model` 承载纯 JVM 的 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`）** 五级准入仲裁、Kahn DAG 拓扑编译与冷路径多继承展平内核；
+   - `epiphy-bus` 作为独立编译的控制总线子模块（原生化权限阀 + 控制治理 + `EOM` 编排），在打包期与 `epiphy-core` + `epiphy-object-model` 嵌合产出标准底座 `core-bus`（另提供不含控制总线的极简 `core-lite` JAR，两者共用 `modId = "epiphy"` 互斥）；
+   - 2D 平面渲染（`epiphy-surface2d`）、3D 物品与空间特效（`epiphy-fx3d`）作为单向面向 `epiphy-api` 契约与受控窗口的独立功能模块，彼此间保持零横向依赖（空间音频具体业务当前暂留 KubeJS 脚本，待控制总线稳定后再评估拆包）。
+2. **`epiphy-api` 的零游戏依赖薄契约策略**：
+   - `epiphy-api` 始终保持**零 Minecraft / Forge 类库依赖且不含重型编译器实现**（纯 JVM 薄契约层），承接跨模块共享的协议模型（V7 声明式基座、`object_model@1` 与 V6 过渡契约）、`ControlBusSpi` 与 `DirectCoreWindow`、六态可用性决策矩阵、通用缓存与几何算法，以及 **`Epiphy Object Model`（`EOM`）纯声明模型与 `EomEngineSpi` 薄接口**。
 
 ### 9.2 目标模块拓扑与双形态分发机制
 ```mermaid
 flowchart BT
-    API["epiphy-api<br/>(纯 JVM 契约 / SPI / 数据模型，零 MC 依赖)"]
-    CORE["epiphy-core (modId: epiphy)<br/>(外置存储 / 配置框架 / 异步日志 / 诊断遥测 / 栈水位线与熔断)"]
+    API["epiphy-api<br/>(纯 JVM 薄契约 / V7 & object_model@1 / ControlBusSpi / EOM 契约)"]
+    EOM["epiphy-object-model<br/>(Epiphyllum oxypetalum [昙] · Epiphy Object Model 纯 JVM 编译核)"]
+    CORE_BUS["core-bus (epiphy-core + epiphy-object-model + epiphy-bus 嵌合, modId: epiphy)<br/>(外置存储 / 日志 / 诊断 + 三态权限阀 / V7 治理 / EOM 编排)"]
+    CORE_LITE["core-lite (epiphy-core + epiphy-object-model + 直通桩, modId: epiphy)<br/>(无权限治理极简底座，与 core-bus 互斥二选一)"]
 
     S2D["epiphy-surface2d<br/>(2D 平面合成 / 文字合批 / FBO / GUI 拦截)"]
     FX3D["epiphy-fx3d<br/>(物品 3D 图层 / 空间三维图元 / Shader)"]
-    AUD["epiphy-audio<br/>(OpenAL 3D 声源 / BGM 避让)"]
-    PERM["epiphy-permission<br/>(三态权限阀 / 抗回滚墓碑 / 命令拦截)"]
 
-    BUNDLE["epiphy-bundle (可选聚合发行包)<br/>通过 Forge 原生 Jar-in-Jar 打包以上模块"]
+    BUNDLE["epiphy-bundle (可选聚合发行包)<br/>通过 Forge 原生 Jar-in-Jar 打包 core-bus + surface2d + fx3d"]
 
-    CORE --> API
-    S2D --> CORE
+    EOM --> API
+    CORE_BUS --> API & EOM
+    CORE_LITE --> API & EOM
     S2D --> API
-    FX3D --> CORE
     FX3D --> API
-    AUD --> CORE
-    AUD --> API
-    PERM --> CORE
-    PERM --> API
 
-    BUNDLE -. jarJar 聚合 .-> CORE
+    BUNDLE -. jarJar 聚合 .-> CORE_BUS
     BUNDLE -. jarJar 聚合 .-> S2D
     BUNDLE -. jarJar 聚合 .-> FX3D
-    BUNDLE -. jarJar 聚合 .-> AUD
-    BUNDLE -. jarJar 聚合 .-> PERM
 ```
 
-- **分散独立分发**：`epiphy-core` 与四个同级功能模块各自产出标准 Forge Mod JAR，拥有独立 `modId`、独立 `mods.toml`（声明强依赖 `epiphy`）、独立 `*.mixins.json` / `*.refmap.json` 与 `ServiceLoader` 注册项。仅需服务端能力（例如 `core + permission`）的整合包无需引入任何客户端渲染 Mixin。
-- **单 JAR 聚合分发（`epiphy-bundle`）**：采用 Forge 1.20.1 原生支持的 **`Jar-in-Jar`（`META-INF/jarjar/metadata.json`）** 将 `epiphy-core`、各独立功能模块 JAR 及 `mixinextras-forge` 打包为单个聚合发行包，避免类合并式 Fat-Jar 导致的 `mods.toml` / `refmap` / `lang` / SPI 覆盖问题；同时借助 Forge 原生 `SemVer` 版本仲裁去重机制，允许用户在保留聚合包的前提下单独放入更高版本的独立子模块进行覆盖升级。
+- **分散独立分发**：底座（`core-bus` 或极简 `core-lite`）与各同级功能模块各自产出标准 Forge Mod JAR，拥有独立 `modId`、独立 `mods.toml`、独立 `*.mixins.json` / `*.refmap.json`；空间音频脚本当前继续通过 `epiphy-core` 内置的客户端 `@Accessor` 访问器运行。
+- **单 JAR 聚合分发（`epiphy-bundle`）**：采用 Forge 1.20.1 原生支持的 **`Jar-in-Jar`（`META-INF/jarjar/metadata.json`）** 将 `core-bus`、各独立功能模块 JAR 及 `mixinextras-forge` 打包为单个聚合发行包，避免类合并式 Fat-Jar 导致的 `mods.toml` / `refmap` / `lang` / SPI 覆盖问题；同时借助 Forge 原生 `SemVer` 版本仲裁去重机制，允许用户在保留聚合包的前提下单独放入更高版本的独立子模块进行覆盖升级。
 
-### 9.3 物理拆分前的逻辑解耦准备（两阶段演进）
-为避免过早物理拆包拖慢功能收敛，按两阶段推进：
-1. **阶段一（当前单模块内逻辑隔离）**：
-   - 将 **Mixin 归属**按职责保持正交：`PoseStackAccessor` 归属 `core`；容器与 `GuiGraphics` Mixin 归属 `surface2d`；`ItemRendererMixin` 归属 `fx3d`；`Sound*Accessor` 归属 `audio`；
-   - 将 **游戏内配置页（`EpiphyConfigScreen`）**、**KubeJS 根网关（`EpiphyNative` 子命名空间挂载）** 与 **五元组遥测采样源（`EpiphyRenderPerfReporter`）** 收口为基于 `epiphy-api` 契约的 SPI 注册制；
-   - 在字节码测试门禁中约束 `surface2d`、`fx3d`、`audio`、`permission` 四个包之间禁止交叉引用，仅允许单向依赖 `core` 与 `api`。
-2. **阶段二（物理拆子工程与聚合壳包）**：
-   - 待逻辑边界清零且接口稳定后，在 `settings.gradle.kts` 中将四个功能域平移为同级 Gradle 子项目，并新增 `epiphy-bundle` 壳子工程产出单 JAR 聚合包，下游 KubeJS 的 `EpiphyNative.*` 调用路径保持兼容不变。
+### 9.3 模块隔离与演进约束
+1. **Mixin 与职责正交归属**：
+   - `PoseStackAccessor` 与客户端音频 `@Accessor` 暂归属 `core`；容器槽位与 `GuiGraphics` Mixin 归属 `surface2d`；`ItemRendererMixin` 归属 `fx3d`；外部对 `dev.epiphy.(core|bus|api).*` 的 Mixin 注入由 `epiphy-bus` 在准备完成后执行非空反向审计并披露于 `/epiphy debug`。
+2. **字节码与依赖方向门禁**：
+   - 在字节码与构建测试门禁中强制约束 `epiphy-core` 不反向引用 `bus` / `surface2d` / `fx3d`，且 `surface2d` 与 `fx3d` 之间禁止横向交叉引用。

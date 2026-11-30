@@ -3,7 +3,7 @@
 //  许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 //  放置位置：kubejs/startup_scripts/小玩意与案例/Epiphy的小玩意_功能测试.js
 //  依赖组件：
-//    - kubejs/startup_scripts/通用组件/Epiphy的-物品三维渲染器.js (global.EpiphyItem3DRenderer · v6 声明式物品 3D 渲染管线)
+//    - 原生模组 epiphy-fx3d (通过 V7 声明式语法 on='fx3d.item@2' 绑定物品 3D 几何与核心着色器)
 //    - kubejs/client_scripts/通用组件/Epiphy的-空间特效渲染器.js  (global.Epiphy3DFX / global.EpiphySpatialFX)
 //    - kubejs/client_scripts/通用组件/Epiphy的-平面渲染器.js     (Epiphy2DRenderer / ScreenDanmakuClient)
 //    - kubejs/server_scripts/通用组件/Epiphy的-平面渲染组件.js   (global.Epiphy2DSurface / global.ScreenDanmaku)
@@ -135,74 +135,46 @@
         var out = []
         if (listObj == null) return out
         var i, n
-        try {
-            if (typeof listObj.size === 'function' && typeof listObj.get === 'function') {
-                n = Number(listObj.size())
-                for (i = 0; i < n; i++) out.push(listObj.get(i))
-                return out
-            }
-        } catch (e0) { }
-        try {
-            if (typeof listObj.length === 'number') {
-                n = Number(listObj.length)
-                for (i = 0; i < n; i++) out.push(listObj[i])
-                return out
-            }
-        } catch (e1) { }
+        if (typeof listObj.size === 'function' && typeof listObj.get === 'function') {
+            n = Number(listObj.size())
+            for (i = 0; i < n; i++) out.push(listObj.get(i))
+            return out
+        }
+        if (typeof listObj.length === 'number') {
+            n = Number(listObj.length)
+            for (i = 0; i < n; i++) out.push(listObj[i])
+        }
         return out
-    }
-
-    function getLevelPlayers(rawLevel) {
-        if (rawLevel == null) return []
-        try {
-            var pProp = rawLevel.players
-            if (pProp != null && typeof pProp !== 'function') return toSafeArray(pProp)
-            if (typeof pProp === 'function') return toSafeArray(pProp.call(rawLevel))
-        } catch (e0) { }
-        try {
-            if (typeof rawLevel.getPlayers === 'function') return toSafeArray(rawLevel.getPlayers())
-        } catch (e1) { }
-        return []
     }
 
     function getServerPlayers(srv, fallbackLevel) {
         if (srv != null) {
-            try {
-                var sp = srv.players
-                if (sp != null && typeof sp !== 'function') {
-                    var arr1 = toSafeArray(sp)
-                    if (arr1.length > 0) return arr1
+            if (srv.players != null && typeof srv.players !== 'function') {
+                var arr = toSafeArray(srv.players)
+                if (arr.length > 0) return arr
+            }
+            if (typeof srv.getPlayerList === 'function') {
+                var pl = srv.getPlayerList()
+                if (pl != null && typeof pl.getPlayers === 'function') {
+                    var arrPl = toSafeArray(pl.getPlayers())
+                    if (arrPl.length > 0) return arrPl
                 }
-            } catch (e0) { }
-            try {
-                if (typeof srv.getPlayers === 'function') {
-                    var arr2 = toSafeArray(srv.getPlayers())
-                    if (arr2.length > 0) return arr2
-                }
-            } catch (e1) { }
-            try {
-                if (typeof srv.getPlayerList === 'function') {
-                    var pl = srv.getPlayerList()
-                    if (pl != null && typeof pl.getPlayers === 'function') {
-                        var arr3 = toSafeArray(pl.getPlayers())
-                        if (arr3.length > 0) return arr3
-                    }
-                }
-            } catch (e2) { }
+            }
         }
-        return getLevelPlayers(fallbackLevel)
+        if (fallbackLevel != null && fallbackLevel.players != null && typeof fallbackLevel.players !== 'function') {
+            return toSafeArray(fallbackLevel.players)
+        }
+        return []
     }
 
     function extractPlayerName(p) {
         if (p == null) return '某人'
-        try { if (p.username != null) return String(p.username) } catch (e0) { }
-        try { if (typeof p.getUsername === 'function') return String(p.getUsername()) } catch (e1) { }
-        try {
-            if (typeof p.getGameProfile === 'function') return String(p.getGameProfile().getName())
-        } catch (e2) { }
-        try {
-            if (p.name != null && typeof p.name.getString === 'function') return String(p.name.getString())
-        } catch (e3) { }
+        if (p.username != null) return String(p.username)
+        if (typeof p.getGameProfile === 'function') {
+            var gp = p.getGameProfile()
+            if (gp != null && typeof gp.getName === 'function') return String(gp.getName())
+        }
+        if (p.name != null && typeof p.name.getString === 'function') return String(p.name.getString())
         return '某人'
     }
 
@@ -319,178 +291,131 @@
         })
     }
 
-    // ======================================================================== 4. 案例装配：调用通用 EpiphyItem3DRenderer (v6 声明式格式) 装配【英佩瑞斯-测试中】
-    var ITEM3D = (typeof global !== 'undefined' && global != null) ? global.EpiphyItem3DRenderer : null
-    var IMPERIUS_3DFX_PRESET_ID = 'imperius_test_cosmos_vfx'
-    var IMPERIUS_SHADER_ID      = 'epiphy:epiphy_cosmos'
+    // ======================================================================== 4. 案例装配：使用 V7 声明式语法向控制总线绑定【英佩瑞斯-测试中】三维图层
+    var IMPERIUS_SHADER_ID = 'epiphy:epiphy_cosmos'
 
-    // 4.1 由下游案例按需向通用渲染器注册本案例使用的核心着色器
-    if (ITEM3D && typeof ITEM3D.registerShader === 'function') {
-        ITEM3D.registerShader(IMPERIUS_SHADER_ID, {
-            vertexFormat: 'POSITION_COLOR_TEX',
-            uniforms:     ['EpiphyTime', 'EpiphyYawPitch', 'EpiphyGuiMode']
-        })
-    }
-
-    // 4.2 使用 v6 分层声明式格式（model / frame / motion / lod / layers）与 fx() 构造器组合具体视觉效果
-    // 像素级实测包络：校正中轴 pixelOrigin=[23.4, 42.3] 后剑身 u∈[8..56] 严格对称在 v∈[-4.71, +4.62] px、厚度 ±2.0 px；
-    // 以下星盘环、悬浮残弧、双股星链螺旋与外围星芒的最小安全半径与轴向起点均严格处于剑身与护手包络之外（数学零穿模）。
-    var imperiusLayers = (ITEM3D && typeof ITEM3D.fx === 'function')
-        ? ITEM3D.fx()
-            .surfaceOverlay('cosmos_window', IMPERIUS_SHADER_ID, 'epiphy:textures/item/imperius_test_cosmos_mask.png', {
-                visibleIn: 'all',
-                geometry:  { zFront: 0.5318, zBack: 0.4682 },
-                uniforms:  {
-                    EpiphyTime:     'time',
-                    EpiphyYawPitch: 'viewYawPitch',
-                    EpiphyGuiMode:  'isGui'
-                }
-            })
-            .ribbonRing('primary_gold_ring', {
-                visibleIn: 'all',
-                material:       { texture: 'epiphy:textures/effect/glow_ribbon.png', blend: 'additive', blur: true },
-                markerMaterial: { texture: 'epiphy:textures/effect/star_flare.png',  blend: 'additive', blur: true },
-                transform:      { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: 0.58, scaleWithAttack: 'uniform' },
-                geometry: {
-                    radius: 10.6, width: 0.58, segments: 40,
-                    color: 0xE89B24, colorEnd: 0xF5749E,
-                    coreColor: 0xFFCE6A, coreColorEnd: 0xFFA2C4,
-                    alpha: 158, crossAlpha: 88, gradientCycles: 2, pulseAmp: 0.18, pulseFreq: 2,
-                    ticks: 16, markers: 3, markerRadius: 2.10, markerColor: 0xFFE39E
-                }
-            })
-            .ribbonRing('inner_astral_arc_a', {
-                visibleIn: 'all',
-                material:       { texture: 'epiphy:textures/effect/glow_ribbon.png', blend: 'additive', blur: true },
-                markerMaterial: { texture: 'epiphy:textures/effect/star_flare.png',  blend: 'additive', blur: true },
-                transform:      { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: -0.95, scaleWithAttack: 'uniform' },
-                geometry: {
-                    radius: 8.1, width: 0.46, segments: 24,
-                    arcStart: 0.0, arcSpan: 2.25,
-                    color: 0x7A3CFF, colorEnd: 0x1CC8FF,
-                    coreColor: 0xA878FF, coreColorEnd: 0x7CE6FF,
-                    alpha: 156, crossAlpha: 84,
-                    ticks: 0, markers: 1, markerRadius: 1.75, markerColor: 0x9EE8FF
-                }
-            })
-            .ribbonRing('inner_astral_arc_b', {
-                visibleIn: 'all',
-                material:       { texture: 'epiphy:textures/effect/glow_ribbon.png', blend: 'additive', blur: true },
-                markerMaterial: { texture: 'epiphy:textures/effect/star_flare.png',  blend: 'additive', blur: true },
-                transform:      { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: -0.95, scaleWithAttack: 'uniform' },
-                geometry: {
-                    radius: 8.1, width: 0.46, segments: 24,
-                    arcStart: 3.141592653589793, arcSpan: 2.25,
-                    color: 0xF24496, colorEnd: 0xFFBC4A,
-                    coreColor: 0xFF8CC4, coreColorEnd: 0xFFE08C,
-                    alpha: 156, crossAlpha: 84,
-                    ticks: 0, markers: 1, markerRadius: 1.75, markerColor: 0xFFD8E8
-                }
-            })
-            .ribbonRing('outer_celestial_ring', {
-                visibleIn: 'hand',
-                material:       { texture: 'epiphy:textures/effect/glow_ribbon.png', blend: 'additive', blur: true },
-                markerMaterial: { texture: 'epiphy:textures/effect/star_flare.png',  blend: 'additive', blur: true },
-                transform:      { axisOffset: 15.2, tiltU: -0.54, tiltV: -0.20, spinSpeed: -0.44, scaleWithAttack: 'uniform' },
-                geometry: {
-                    radius: 13.0, width: 0.52, segments: 44,
-                    waveAmp: 0.55, waveFreq: 3,
-                    color: 0x7B42FF, colorEnd: 0x1FD2FF,
-                    coreColor: 0xB88BFF, coreColorEnd: 0x7CEBFF,
-                    alpha: 152, crossAlpha: 82, gradientCycles: 2, pulseAmp: 0.22, pulseFreq: 3,
-                    ticks: 0, markers: 2, markerRadius: 2.25, markerColor: 0xB8D8FF
-                }
-            })
-            .ribbonHelix('dual_spiral_threads', {
-                visibleIn: 'hand',
-                material:     { texture: 'epiphy:textures/effect/glow_ribbon.png', blend: 'additive', blur: true },
-                nodeMaterial: { texture: 'epiphy:textures/effect/star_flare.png',  blend: 'additive', blur: true },
-                transform:    { axisOffset: 0.0, spinSpeed: 1.05, scaleWithAttack: 'radial' },
-                geometry: {
-                    steps: 40, start: 8.5, span: 45.5,
-                    minRadius: 6.4, radius: 8.8, ellipticZ: 1.0,
-                    freq: 0.185, width: 0.48, pulseAmp: 0.18, pulseFreq: 2,
-                    nodes: 3, nodeRadius: 1.55, nodeAlpha: 162,
-                    strands: [
+    // 校正中轴 pixelOrigin=[23.4, 42.3] 后，环带、悬浮残弧、双股螺旋与外围星芒的半径与轴向起点均保持在模型本体包络外侧。
+    var imperiusV7Manifest = {
+        format: 7,
+        programId: 'epiphy_showcase_imperius',
+        owner: 'epiphy',
+        defaults: {
+            common: { namespace: 'epiphy', group: 'showcase_imperius' }
+        },
+        run: [
+            {
+                on: 'fx3d.item@2',
+                op: 'bind',
+                target: SWORD_ID,
+                params: {
+                    shaders: [
                         {
-                            phase: 0.0,
-                            color: 0xF24496, colorEnd: 0xF5AD3C,
-                            coreColor: 0xFF8CC4, coreColorEnd: 0xFFD978,
-                            alpha: 154, crossAlpha: 86
+                            id: IMPERIUS_SHADER_ID,
+                            vertexFormat: 'POSITION_COLOR_TEX',
+                            uniforms: ['EpiphyTime', 'EpiphyYawPitch', 'EpiphyGuiMode']
+                        }
+                    ],
+                    materials: {
+                        ribbon_glow: { texture: 'epiphy:textures/effect/glow_ribbon.png', blend: 'additive', blur: true },
+                        star_flare: { texture: 'epiphy:textures/effect/star_flare.png', blend: 'additive', blur: true }
+                    },
+                    model: { renderBase: true, flushBase: true },
+                    frame: {
+                        pixelCanvas: 64,
+                        pixelOrigin: [23.4, 42.3, 0.5],
+                        axisDir: [0.698, 0.716]
+                    },
+                    motion: { speed: 1.0, attackExpand: 0.45 },
+                    lod: { guiScale: 0.86 },
+                    layers: [
+                        {
+                            id: 'cosmos_window',
+                            type: 'surface_overlay',
+                            visibleIn: 'all',
+                            shader: IMPERIUS_SHADER_ID,
+                            texture: 'epiphy:textures/item/imperius_test_cosmos_mask.png',
+                            blend: 'screen',
+                            depthWrite: false,
+                            geometry: { zFront: 0.5318, zBack: 0.4682 },
+                            uniforms: {
+                                EpiphyTime: 'time',
+                                EpiphyYawPitch: 'viewYawPitch',
+                                EpiphyGuiMode: 'isGui'
+                            }
                         },
                         {
-                            phase: 3.141592653589793,
-                            color: 0x1CC8FF, colorEnd: 0x8A4FFF,
-                            coreColor: 0x7CE6FF, coreColorEnd: 0xC49BFF,
-                            alpha: 154, crossAlpha: 86
+                            id: 'primary_gold_ring',
+                            type: 'ribbon_ring',
+                            visibleIn: 'all',
+                            material: 'epiphy:ribbon_glow',
+                            transform: { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: 0.58, scaleWithAttack: 'uniform' },
+                            geometry: { radius: 10.6, width: 0.58, segments: 40, color: 0xE89B24, alpha: 158 }
+                        },
+                        {
+                            id: 'inner_astral_arc_a',
+                            type: 'ribbon_ring',
+                            visibleIn: 'all',
+                            material: 'epiphy:ribbon_glow',
+                            transform: { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: -0.95, scaleWithAttack: 'uniform' },
+                            geometry: { radius: 8.1, width: 0.46, segments: 24, color: 0x7A3CFF, alpha: 156 }
+                        },
+                        {
+                            id: 'outer_celestial_ring',
+                            type: 'ribbon_ring',
+                            visibleIn: 'hand',
+                            material: 'epiphy:ribbon_glow',
+                            transform: { axisOffset: 15.2, tiltU: -0.54, tiltV: -0.20, spinSpeed: -0.44, scaleWithAttack: 'uniform' },
+                            geometry: { radius: 13.0, width: 0.52, segments: 44, color: 0x1FD2FF, alpha: 152 }
+                        },
+                        {
+                            id: 'dual_spiral_threads',
+                            type: 'ribbon_helix',
+                            visibleIn: 'hand',
+                            material: 'epiphy:ribbon_glow',
+                            transform: { axisOffset: 0.0, spinSpeed: 1.05, scaleWithAttack: 'radial' },
+                            geometry: { steps: 40, span: 45.5, radius: 8.8, width: 0.48, turns: 1.85, strands: 2, color: 0xF24496, alpha: 154 }
+                        },
+                        {
+                            id: 'floating_star_flares',
+                            type: 'sprite_cluster',
+                            visibleIn: 'hand',
+                            material: 'epiphy:star_flare',
+                            transform: { spinSpeed: 0.36, bobAmp: 0.85, bobFreq: 1.05, scaleWithAttack: 'radial' },
+                            geometry: { count: 6, orbitMax: 12.2, spriteMax: 2.45, color: 0xFFCE63, alpha: 150 }
                         }
                     ]
                 }
-            })
-            .spriteCluster('floating_star_flares', {
-                visibleIn: 'hand',
-                material:  { texture: 'epiphy:textures/effect/star_flare.png', blend: 'additive', blur: true },
-                transform: { orbitSpeeds: [0.40, -0.32], bobAmp: 0.85, bobFreq: 1.05, scaleWithAttack: 'radial' },
-                geometry: {
-                    count: 6, groups: 2, spanStart: 12.0, spanLength: 38.0,
-                    orbitMin: 8.0, orbitMax: 12.2, ellipticZ: 1.0,
-                    spriteMin: 1.70, spriteMax: 2.45,
-                    palette: [0xFF72B8, 0x38D4FF, 0xFFCE63, 0xA86EFF],
-                    alpha: 150
-                }
-            })
-            .build()
-        : []
-
-    var imperiusPresetSpec = {
-        proto: 6,
-        model: {
-            state:            'tool',
-            isGui3d:          false,
-            usesBlockLight:   false,
-            ambientOcclusion: false,
-            renderBase:       true,
-            flushBase:        true
-        },
-        frame: {
-            pixelCanvas: 64,
-            pixelOrigin: [23.4, 42.3, 0.5],
-            axisDir:     [0.698, 0.716]
-        },
-        motion: {
-            speed:        1.0,
-            attackExpand: 0.45
-        },
-        lod: {
-            guiScale: 0.86
-        },
-        layers: imperiusLayers
+            }
+        ]
     }
 
-    if (ITEM3D && typeof ITEM3D.registerPreset === 'function') {
-        ITEM3D.registerPreset(IMPERIUS_3DFX_PRESET_ID, imperiusPresetSpec)
-    } else if (SPEC && typeof SPEC.registerPreset === 'function') {
-        SPEC.registerPreset('item3d', IMPERIUS_3DFX_PRESET_ID, imperiusPresetSpec)
+    function submitImperiusV7Binding() {
+        var bus = (typeof EpiphyControlBus !== 'undefined' && EpiphyControlBus != null)
+            ? EpiphyControlBus
+            : ((typeof global !== 'undefined' && global != null) ? global.EpiphyControlBus : null)
+        if (bus != null && typeof bus.submitV7 === 'function') {
+            var res = bus.submitV7(imperiusV7Manifest)
+            if (!res.valid && res.errors) {
+                console.warn('[EpiphyShowcase] V7 物品绑定未通过: ' + res.errors)
+            }
+            return
+        }
+        var nat = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+            ? EpiphyNative
+            : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null)
+        if (nat != null && typeof nat.submitV7Program === 'function') {
+            nat.submitV7Program(imperiusV7Manifest)
+        }
     }
 
-    var imperius3DFXBindingSpec = { preset: IMPERIUS_3DFX_PRESET_ID }
+    StartupEvents.init(function () {
+        submitImperiusV7Binding()
+    })
 
-    if (!global.EpiphyItem3DBindings || typeof global.EpiphyItem3DBindings !== 'object') {
-        global.EpiphyItem3DBindings = {}
-    }
-    global.EpiphyItem3DBindings[SWORD_ID] = imperius3DFXBindingSpec
-
-    // 若通用组件已加载，立即调用 bindBlock / EpiphyItem3DRenderer.bindItem 生效
     if (global.EpiphyAudio && typeof global.EpiphyAudio.bindBlock === 'function') {
         global.EpiphyAudio.bindBlock(BLOCK_ID, audioBindingSpec)
     }
     if (global.ScreenDanmaku && typeof global.ScreenDanmaku.bindBlock === 'function') {
         global.ScreenDanmaku.bindBlock(BLOCK_ID, buildDanmakuSpec, danmakuBindingExtra)
-    }
-    if (ITEM3D && typeof ITEM3D.bindItem === 'function') {
-        ITEM3D.bindItem(SWORD_ID, imperius3DFXBindingSpec)
-    }
-    if (global.Epiphy3DFX && typeof global.Epiphy3DFX.bindItem === 'function') {
-        global.Epiphy3DFX.bindItem(SWORD_ID, imperius3DFXBindingSpec)
     }
 })()

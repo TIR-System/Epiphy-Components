@@ -25,17 +25,18 @@
 ## 2. 原生模组工程结构与字节码边界 (`Minecraft 1.20.1 · Forge 47.2+`)
 
 1. **模块划分**：
-   - `epiphy-api`：公共契约与纯 JVM 基础设施（零 Minecraft/Forge 依赖），包含 **V7 通用声明式基座（`dev.epiphy.api.v7.*`）**、`PROTO v6` 契约与别名归一化、`AcceleratorDomain`、`EpiphyModuleRegistry`、`BoundedCache`、`TrackInterpolator`、`PlaneRayProjector`、`SemVer` 与遥测 SPI。
-   - `epiphy-core`（`modId: epiphy`）：
-     - `src/main`：外置存储、配置框架、异步日志、诊断遥测、通用着色器注册服务、音频访问器与共享 `V7ProgramRuntime`；编译类路径不引入第三方业务 Mod。
-     - `src/compat`：可选 KubeJS 软兼容插件（`EpiphyKubeJSPlugin`），暴露 `EpiphyNative`（含强依赖 `require*`、能力探针与 V7 基座接口）。
-   - `epiphy-surface2d`（`modId: epiphy_surface2d`）与 `epiphy-fx3d`（`modId: epiphy_fx3d`）：已拆分为与 `epiphy-core` 同级、单向依赖 `api + core` 的独立可插拔模块，彼此间保持零横向依赖；`epiphy-bundle` 通过 Forge 原生 Jar-in-Jar 同时提供单包与分散双形态分发。
-   - **后续模块演进方向**（详见 [`docs/native-mod-migration-plan.md`](docs/native-mod-migration-plan.md) §5.4、§5.5 & §9）：`audio` 与 `permission` 后续将按相同拓扑拆分为独立同级模块；旧版 V6 声明通过独立前置映射层暂时过渡至 V7 内核，保留若干版本后整层移除。
-2. **Kotlin for Forge (`4.12.0`) 与 Mixin 边界**：
+   - `epiphy-api`：通用薄契约层（Thin Contract，零 Minecraft/Forge 依赖，不含重型编译器实现），包含 **V7 通用声明式基座与 `object_model@1` 能力契约（`dev.epiphy.api.v7.*`）**、**最小控制总线契约与非泛型窄视图特权窗口（`dev.epiphy.api.bus.*`）**、**Epiphyllum oxypetalum [昙]（`Epiphy Object Model` / `EOM`）纯声明模型与 `EomEngineSpi` 接口（`dev.epiphy.api.objectmodel.*`）**、`PROTO v6` 契约、`AcceleratorDomain`、`EpiphyModuleRegistry`、`BoundedCache`、`TrackInterpolator`、`PlaneRayProjector`、`SemVer` 与遥测 SPI。
+   - `epiphy-object-model`：独立纯 JVM 受管对象模型与冲突仲裁拓扑编译内核（代号 **Epiphyllum oxypetalum [昙]**，全称 **`Epiphy Object Model` / `EOM`**，零游戏依赖，仅依赖 `epiphy-api`），实现五级准入仲裁、Kahn DAG 拓扑排序、冷路径多继承字段展平与运行期连续异常熔断摘除，在打包期随底座嵌合。
+   - `epiphy-core` + `epiphy-bus`（`modId: epiphy`）：
+     - 开发期分离编译（`core` 零依赖 `bus`），发行期提供嵌合受控底座 **`core-bus`**（内含原生三态权限阀、外置撤销墓碑、每次校验世代号的 `DirectCoreWindow`、准备后非空反向 Mixin 审计、握手故障 `FAULT_QUARANTINED` Fail-Closed 隔离及默认关闭直通引擎获取）以及不含总线的极简底座 **`core-lite`**（共用 `modId = "epiphy"` 互斥）；
+     - `src/compat`：可选 KubeJS 软兼容插件，暴露受控网关 `EpiphyNative` 与 `EpiphyControlBus`（遵循“破坏性改动当断则断”原则，不为已退役旧脚本保留历史伪装壳）。
+   - `epiphy-surface2d`（`modId: epiphy_surface2d`）与 `epiphy-fx3d`（`modId: epiphy_fx3d`，含原生 `fx3d.item` V7 执行器）：单向依赖契约层、零横向耦合的可插拔功能模块，无需分叉即可同时在 `core-bus` 与 `core-lite` 上运行；空间音频具体调度当前暂保留在 KubeJS 脚本中（底层客户端 `@Accessor` 暂驻 `epiphy-core`）；`epiphy-bundle` 组装单包发行产物。
+2. **Kotlin for Forge (`4.12.0`)、Mixin 四原则与断代边界**：
    - 运行时复用 KFF `4.12.0` 提供的 `Kotlin 2.2.21`、`kotlinx-coroutines-core 1.10.2` 与 `kotlinx-serialization-json 1.9.0`，构建产物严禁自行打包 `kotlin/` 或 `kotlinx/` 字节码（由 `verifyNoBundledKotlin` 门禁检查）。
    - `runForDist` 为 `inline` 函数，`EpiphyMod` 与 `dev.epiphy.core.*` 严禁在字节码中直接引用 `net.minecraft.client.*`、`com.mojang.blaze3d.*` 或客户端专属事件类，统一通过无客户端参数类型的 `EpiphyClientBootstrap.init(MOD_BUS, FORGE_BUS)` 跳板转发（由 `BytecodeSafetyGuardTest` 检查）。
    - 矩阵栈推弹须使用带 `try / finally` 的 `PoseStack.withPose`（避免使用 `kfflib` 中无异常表的 `PoseStack.use`）。
-   - **Mixin 使用三原则**：① 凡可用 Forge 钩子直接实现、性能无区别且写法同样优雅的场景，不使用 Mixin；② 可以使用 `MixinExtras` 语法，在其提供的注解方法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@Share` 等）确实比传统写法更好时选用；③ 尽可能保证兼容性，只有确认修改部位绝大多数 Mod 不会动、且技术上必须如此的不情愿情况下，才使用高风险排他语法。
+   - **Mixin 使用四原则**：① 凡可用 Forge 钩子直接实现、性能无区别且写法同样优雅的场景，不使用 Mixin；② 可以使用 `MixinExtras` 语法，在其提供的注解方法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@Share` 等）确实比传统写法更好时选用；③ 尽可能保证兼容性，只有确认修改部位绝大多数 Mod 不会动、且技术上必须如此的不情愿情况下，才使用高风险排他语法；④ **功能模块若需独立 Mixin，必须注册内部 `EOM`（`Epiphy Object Model`）受管单元作准入与异常熔断安全兜底**。
+   - **破坏性改动断代原则**：当明确存在破坏性升级时当断则断，不在上游底座或总线无限兜底兼容债；已实现模组化的脚本直接从 `main` 移除，存量脚本主动改用 V7 语法。
 3. **开源依赖查阅准则**：
    - 调研开源第三方 Mod（如 KFF、MixinBooster、MixinExtras、KubeJS、ModernUI、Curios 等）时，优先查阅其官方开源源码或编译期签名以确认准确契约；反编译手段仅用于无公开源码的闭源 Mod 或核对最终打包产物元数据。
 

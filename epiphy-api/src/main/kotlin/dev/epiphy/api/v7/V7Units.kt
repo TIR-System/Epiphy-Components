@@ -8,6 +8,9 @@ import kotlin.math.PI
  *
  * 用于在解析期对 `$vars.*` 变量引用与目标字段执行静态维度校验：
  * 同维度内允许无损换算（例如 `20 tick -> 1000 ms`、`180 deg -> PI rad`），跨维度引用直接拒绝。
+ *
+ * 已知边界：
+ * - `DURATION` 到 `tick` 的静态换算固定按标准 `20 TPS (1 tick = 50 ms)` 计算，不跟随运行期服务端卡顿造成的动态 TPS 波动。
  */
 enum class QuantityDimension {
     ITEM_LENGTH,

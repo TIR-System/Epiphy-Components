@@ -1,7 +1,11 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core
 
+import dev.epiphy.api.bus.ControlBusHolder
+import dev.epiphy.api.v7.V7Capability
+import dev.epiphy.api.v7.V7CapabilityExecutor
 import dev.epiphy.api.v7.V7ProgramRuntime
+import dev.epiphy.api.v7.V7ResolvedStep
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.EpiphyDebugHub
 import dev.epiphy.core.debug.EpiphyDebugProvider
@@ -77,6 +81,37 @@ object EpiphyRuntime {
         Runtime.getRuntime().addShutdownHook(Thread({
             runCatching { logEngine.close() }
         }, "Epiphy-LogShutdownHook"))
+
+        v7Runtime.registerExecutor(
+            V7Capability.OBJECT_MODEL,
+            object : V7CapabilityExecutor {
+                private val unitsByProgram = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+
+                override fun applyStatic(step: V7ResolvedStep) {
+                    val registry = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
+                    val rawTarget = step.target?.trim().orEmpty()
+                    when (step.op) {
+                        "register" -> {
+                            val plan = registry.registerUnitFromMap(step.owner, rawTarget, step.params)
+                            val unitId = if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget"
+                            unitsByProgram.computeIfAbsent(step.programId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(unitId)
+                            for (w in plan.warnings) {
+                                logEngine.warn("EpiphyEOM", "PlanWarning", w)
+                            }
+                        }
+                        "revoke" -> {
+                            val unitId = if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget"
+                            registry.revokeUnit(unitId)
+                        }
+                    }
+                }
+
+                override fun onProgramRevoked(programId: String) {
+                    val registry = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
+                    unitsByProgram.remove(programId)?.forEach { registry.revokeUnit(it) }
+                }
+            }
+        )
 
         initialized = true
         logEngine.info("EpiphyCore", "Bootstrap", "Initialized epiphy-data root at ${dataManager.dataRoot}")

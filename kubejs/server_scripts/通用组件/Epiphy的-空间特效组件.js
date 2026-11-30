@@ -900,10 +900,16 @@
         return ''
     }
 
+    function resolveControlBus() {
+        if (typeof EpiphyControlBus !== 'undefined' && EpiphyControlBus != null) return EpiphyControlBus
+        if (typeof global !== 'undefined' && global != null && global.EpiphyControlBus != null) return global.EpiphyControlBus
+        return null
+    }
+
     function resolveFx3dCommandActor(source) {
-        var valve = (typeof global !== 'undefined' && global != null) ? global.EpiphyPermissionValve : null
-        if (valve != null && typeof valve.getCommandActorTier === 'function') {
-            var info = valve.getCommandActorTier(source)
+        var bus = resolveControlBus()
+        if (bus != null && typeof bus.getCommandActorTier === 'function') {
+            var info = bus.getCommandActorTier(source)
             if (info != null) {
                 var u = info.uuid || extractPlayerUuidSafe(info.player)
                 return {
@@ -915,7 +921,6 @@
                 }
             }
         }
-        // 无权限阀降级：仅信任真实 ServerPlayer.isOp()，严禁使用 source.hasPermission(2)
         var pl = null
         try {
             if (source != null) {
@@ -939,10 +944,9 @@
 
     function hasFx3dBroadcastGrant(actor) {
         if (actor == null || actor.tier !== 'player') return true
-        var valve = (typeof global !== 'undefined' && global != null) ? global.EpiphyPermissionValve : null
-        var srv = resolveActiveServer(actor.player != null ? actor.player.server : null)
-        if (valve != null && typeof valve.hasPlayerScope === 'function' && actor.player != null) {
-            return Boolean(valve.hasPlayerScope(srv, actor.player, 'fx3d.broadcast', { exactScopeOnly: true }))
+        var bus = resolveControlBus()
+        if (bus != null && typeof bus.isAuthorizedPlayer === 'function' && actor.player != null) {
+            return Boolean(bus.isAuthorizedPlayer(actor.player, 'fx3d.broadcast', true))
         }
         return false
     }

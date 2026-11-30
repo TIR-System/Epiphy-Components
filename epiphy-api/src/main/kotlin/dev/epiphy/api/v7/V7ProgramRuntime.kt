@@ -92,6 +92,9 @@ data class V7ValidationReport(
  *    - 状态提交在 `synchronized(lock)` 内完成，所有外部 `executor` 回调（`applyStatic` / `registerRuntimeTemplate` / `onProgramRevoked`）一律在释放内部锁后执行，避免与渲染线程或嵌套查询死锁；
  *    - `STATIC_LOAD` 立即调 `applyStatic`，`RUNTIME_DISPATCH` 仅登记为运行期模板（调 `registerRuntimeTemplate`），不在加载瞬间误触发；
  *    - 若 Phase 2 中任意外部执行器抛出异常，自动恢复锁内状态快照并在锁外对受影响程序触发 `onProgramRevoked` 补偿清理，返回 `valid = false` 报告。
+ *
+ * 已知边界：
+ * - 锁外异常补偿依赖各 [V7CapabilityExecutor.onProgramRevoked] 与 `applyStatic` 的幂等清理实现；若外部执行器持有不可逆的外部硬件状态且重播亦失败，运行时会剔除该损坏程序并在返回报告中显式列出错误。
  */
 class V7ProgramRuntime(
     private val catalog: V7CapabilityCatalog = V7CapabilityCatalog.FromModuleRegistry
@@ -281,6 +284,26 @@ class V7ProgramRuntime(
         return changed
     }
 
+    /**
+     * 按所有者 `owner` 原子撤销其名下的全部已加载清单、全局定义与运行期模板。
+     */
+    fun revokeProgramsByOwner(owner: String): List<String> {
+        val cleanOwner = owner.trim().lowercase(java.util.Locale.ROOT)
+        if (cleanOwner.isEmpty()) return emptyList()
+        val matchingIds = synchronized(lock) {
+            activePrograms.values
+                .filter { it.owner.lowercase(java.util.Locale.ROOT) == cleanOwner }
+                .map { it.programId }
+        }
+        val revoked = ArrayList<String>(matchingIds.size)
+        for (pid in matchingIds) {
+            if (revokeProgram(pid)) {
+                revoked.add(pid)
+            }
+        }
+        return revoked
+    }
+
     fun diagnosticsSnapshot(): Map<String, Any> = synchronized(lock) {
         linkedMapOf(
             "activePrograms" to activePrograms.keys.sorted(),
@@ -430,6 +453,12 @@ class V7ProgramRuntime(
                     val allowed = V7OperationMatrix.allowedOpsFor(step.on.capabilityId)
                     res.errors.add(
                         "Program '${prog.programId}' run[$idx]: illegal (on='${step.on.capabilityId}', op='${step.op}'); allowed ops=$allowed"
+                    )
+                    continue
+                }
+                if (rule.internalModuleOnly) {
+                    res.errors.add(
+                        "Program '${prog.programId}' run[$idx]: capability '${step.on.capabilityId}' (op='${step.op}') is restricted to internal native modules (INTERNAL_MODULE_ONLY)"
                     )
                     continue
                 }

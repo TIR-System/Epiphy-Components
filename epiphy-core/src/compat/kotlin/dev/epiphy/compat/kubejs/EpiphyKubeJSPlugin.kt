@@ -157,9 +157,18 @@ object EpiphyNativeJsFacade {
 
     fun hasModule(modId: String): Boolean = EpiphyBridgeRegistry.isModLoaded(modId)
 
-    fun getAccelerator(domain: String): Any? = EpiphyBridgeRegistry.getAccelerator(domain)
+    fun getBusMode(): String =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.mode?.name ?: "UNINITIALIZED"
 
-    fun requireAccelerator(domain: String): Any = EpiphyBridgeRegistry.requireAccelerator(domain)
+    fun isGovernedBusActive(): Boolean =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.isGoverned == true
+
+    fun isDirectEngineAccessAllowed(): Boolean =
+        EpiphyBridgeRegistry.isDirectExternalAccessPermitted()
+
+    fun getAccelerator(domain: String): Any? = EpiphyBridgeRegistry.getExternalAccelerator(domain)
+
+    fun requireAccelerator(domain: String): Any = EpiphyBridgeRegistry.requireExternalAccelerator(domain)
 
     fun listAccelerators(): Set<String> = EpiphyBridgeRegistry.listAccelerators()
 
@@ -167,14 +176,55 @@ object EpiphyNativeJsFacade {
     fun checkCapability(domainId: String, requiredMajor: Int? = null): String =
         EpiphyBridgeRegistry.checkCapabilityAvailability(domainId, requiredMajor).name
 
+    @JvmOverloads
+    fun evaluateCapabilityAction(
+        domainId: String,
+        requiredMajor: Int? = null,
+        strictRequired: Boolean = true,
+        crossDistSharedManifest: Boolean = false
+    ): String = dev.epiphy.api.bus.CapabilityAvailabilityPolicy.resolveAction(
+        EpiphyBridgeRegistry.checkCapabilityAvailability(domainId, requiredMajor),
+        strictRequired = strictRequired,
+        crossDistSharedManifest = crossDistSharedManifest
+    ).name
+
     fun getModuleDiagnostics(): Map<String, Any> = EpiphyBridgeRegistry.getModuleDiagnostics()
+
+    fun getBusDiagnostics(): Map<String, Any> =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.diagnosticsSnapshot() ?: emptyMap()
+
+    fun putCoordSnapshot(owner: String, key: String, value: Any) {
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull() ?: return
+        bus.coordinationBroker.putSnapshot(owner, key, value)
+    }
+
+    fun readCoordSnapshot(key: String): Any? =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.coordinationBroker?.readSnapshot(key)
+
+    fun publishCoord(owner: String, channelKey: String, payload: Map<String, Any?>): Boolean =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.coordinationBroker?.publish(owner, channelKey, payload) ?: false
+
+    fun registerEomUnit(owner: String, id: String, rawSpec: Map<*, *>): Map<String, Any> {
+        val registry = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomRegistry
+            ?: throw IllegalStateException("ControlBus is not initialized")
+        return registry.registerUnitFromMap(owner, id, rawSpec).toDecisionTreeMap()
+    }
+
+    fun revokeEomUnit(unitId: String): Boolean =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomRegistry?.revokeUnit(unitId) ?: false
+
+    fun getEomDecisionTrees(): Map<String, Map<String, Any>> =
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomRegistry?.exportAllDecisionTrees() ?: emptyMap()
+
+    fun submitV7Program(raw: Map<*, *>): Map<String, Any> = loadV7Programs(listOf(raw))
 
     fun validateV7Program(raw: Map<*, *>): Map<String, Any> {
         val manifest = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(raw) }
             .getOrElse { err ->
                 return linkedMapOf("valid" to false, "errors" to listOf(err.message ?: err.toString()))
             }
-        val report = EpiphyRuntime.v7Runtime.validateBatch(listOf(manifest))
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        val report = bus?.validateV7(listOf(manifest)) ?: EpiphyRuntime.v7Runtime.validateBatch(listOf(manifest))
         return formatV7Report(report)
     }
 
@@ -189,7 +239,9 @@ object EpiphyNativeJsFacade {
                 }
             parsed.add(m)
         }
-        return formatV7Report(EpiphyRuntime.v7Runtime.loadBatch(parsed))
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        val report = bus?.submitV7Batch(parsed) ?: EpiphyRuntime.v7Runtime.loadBatch(parsed)
+        return formatV7Report(report)
     }
 
     fun reloadV7Programs(rawPrograms: List<*>): Map<String, Any> {
@@ -203,17 +255,26 @@ object EpiphyNativeJsFacade {
                 }
             parsed.add(m)
         }
-        return formatV7Report(EpiphyRuntime.v7Runtime.reloadAll(parsed))
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        val report = bus?.reloadV7All(parsed) ?: EpiphyRuntime.v7Runtime.reloadAll(parsed)
+        return formatV7Report(report)
     }
 
-    fun revokeV7Program(programId: String): Boolean = EpiphyRuntime.v7Runtime.revokeProgram(programId)
+    fun revokeV7Program(programId: String): Boolean {
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        return bus?.revokeV7Program(programId) ?: EpiphyRuntime.v7Runtime.revokeProgram(programId)
+    }
 
     @JvmOverloads
     fun triggerV7RuntimeSteps(
         programId: String,
         runtimeContext: Map<String, Any?> = emptyMap(),
         capabilityFilter: String? = null
-    ): Int = EpiphyRuntime.v7Runtime.triggerRuntimeSteps(programId, runtimeContext, capabilityFilter)
+    ): Int {
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        return bus?.triggerV7Runtime(programId, runtimeContext, capabilityFilter)
+            ?: EpiphyRuntime.v7Runtime.triggerRuntimeSteps(programId, runtimeContext, capabilityFilter)
+    }
 
     fun getV7Diagnostics(): Map<String, Any> = EpiphyRuntime.v7Runtime.diagnosticsSnapshot()
 
@@ -229,19 +290,19 @@ object EpiphyNativeJsFacade {
 
     fun getConfigSnapshot(): Map<String, Any> = EpiphyConfig.snapshotMap()
 
-    // 客户端外挂可选探测入口（用于带纯 JS 回退逻辑的脚本；缺失时返回 null 并记录一次性 warnOnce 诊断）
-    fun getSurface2D(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
-    fun getFboPool(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
-    fun getGuiHooks(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
-    fun getWorld3D(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
-    fun getItem3D(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
-    fun getAudioClient(): Any? = EpiphyBridgeRegistry.getAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
+    // 客户端外挂可选探测入口（在 core-bus 标准模式下默认关闭返回 null，在 core-lite 或 -Depiphy.devMode=true 下开放）
+    fun getSurface2D(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
+    fun getFboPool(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
+    fun getGuiHooks(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
+    fun getWorld3D(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
+    fun getItem3D(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
+    fun getAudioClient(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
 
-    // 客户端外挂强依赖入口（模块未安装或误在服务端调用时，直接抛出指明缺失 modId 的可读异常）
-    fun requireSurface2D(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
-    fun requireFboPool(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
-    fun requireGuiHooks(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
-    fun requireWorld3D(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
-    fun requireItem3D(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
-    fun requireAudioClient(): Any = EpiphyBridgeRegistry.requireAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
+    // 客户端外挂强依赖入口（在 core-bus 非 devMode 下显式拒绝裸引用获取；在开放模式下缺失对应模块时指明缺失 modId）
+    fun requireSurface2D(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
+    fun requireFboPool(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
+    fun requireGuiHooks(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
+    fun requireWorld3D(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
+    fun requireItem3D(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
+    fun requireAudioClient(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
 }

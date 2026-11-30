@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 import org.gradle.api.GradleException
+import org.gradle.api.artifacts.ProjectDependency
 import org.gradle.jvm.tasks.Jar
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
@@ -14,33 +15,156 @@ plugins {
 val modVersion: String = providers.gradleProperty("mod_version").get()
 val mixinExtrasVersion: String = providers.gradleProperty("mixinextras_version").get()
 
+evaluationDependsOn(":epiphy-api")
+evaluationDependsOn(":epiphy-object-model")
+evaluationDependsOn(":epiphy-core")
+evaluationDependsOn(":epiphy-bus")
+evaluationDependsOn(":epiphy-surface2d")
+evaluationDependsOn(":epiphy-fx3d")
+
+val apiProject = project(":epiphy-api")
+val objectModelProject = project(":epiphy-object-model")
 val coreProject = project(":epiphy-core")
+val busProject = project(":epiphy-bus")
 val surface2dProject = project(":epiphy-surface2d")
 val fx3dProject = project(":epiphy-fx3d")
 
 /**
- * 构建基于 Forge 1.20.1 原生 Jar-in-Jar 机制的单包聚合发行产物（`epiphy-<version>-bundle.jar`）：
- * - 以已重映射的 `epiphy-core` (`-all.jar`) 作为宿主模组 JAR；
- * - 将已重映射的独立模块 `epiphy-surface2d` 与 `epiphy-fx3d` 嵌入 `META-INF/jarjar/` 并注册进 `META-INF/jarjar/metadata.json`；
- * - 与将三个独立 JAR 分散放入 `mods/` 目录在 Forge 运行期具有一致的模块加载与 SemVer 版本仲裁语义。
+ * 1. 构建极简底座 `epiphy-<version>-core-lite.jar`：
+ *    - 不包含且不外借 `epiphy-bus` 控制总线（与 `core-bus` 共用 `modId = "epiphy"` 互斥）；
+ *    - 引导期自动落入 `LitePassthroughControlBus` 直通桩（无权限阀治理、默认开放 `EpiphyNative.get*`）。
  */
-val assembleBundleJar by tasks.registering {
+val assembleCoreLiteJar by tasks.registering {
     group = "build"
-    description = "Assembles the single-file Jar-in-Jar bundle containing epiphy-core, epiphy-surface2d, epiphy-fx3d, and mixinextras-forge."
+    description = "Produces the minimal core-lite JAR (epiphy-core without epiphy-bus)."
+    dependsOn(
+        coreProject.tasks.named("jarJar"),
+        coreProject.tasks.named("reobfJarJar")
+    )
+
+    val coreAllJarProvider = coreProject.tasks.named<Jar>("jarJar").flatMap { it.archiveFile }
+    inputs.file(coreAllJarProvider)
+    inputs.property("modVersion", modVersion)
+
+    val outJarFile = layout.buildDirectory.file("libs/epiphy-$modVersion-core-lite.jar")
+    outputs.file(outJarFile)
+
+    doLast {
+        val src = coreAllJarProvider.get().asFile
+        if (!src.isFile) throw GradleException("Missing epiphy-core jarJar: ${src.absolutePath}")
+        val dst = outJarFile.get().asFile
+        dst.parentFile.mkdirs()
+        src.copyTo(dst, overwrite = true)
+    }
+}
+
+/**
+ * 2. 构建标准受控底座 `epiphy-<version>-core-bus.jar`：
+ *    - 开发期 `epiphy-core` 与 `epiphy-bus` 作为两个独立子项目分开编译；
+ *    - 发行期在此嵌合为单一标准底座 JAR，引导期由同 ClassLoader 内部闭环完成 `claimKernelBridge()` 单次认领。
+ */
+val assembleCoreBusJar by tasks.registering {
+    group = "build"
+    description = "Fuses reobfuscated epiphy-core and epiphy-bus into the governed core-bus base JAR."
     dependsOn(
         coreProject.tasks.named("jarJar"),
         coreProject.tasks.named("reobfJarJar"),
+        busProject.tasks.named("jar"),
+        busProject.tasks.named("reobfJar")
+    )
+
+    val coreAllJarProvider = coreProject.tasks.named<Jar>("jarJar").flatMap { it.archiveFile }
+    val busJarProvider = busProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
+
+    inputs.files(coreAllJarProvider, busJarProvider)
+    inputs.property("modVersion", modVersion)
+
+    val outJarFile = layout.buildDirectory.file("libs/epiphy-$modVersion-core-bus.jar")
+    outputs.file(outJarFile)
+
+    doLast {
+        val coreAllJar = coreAllJarProvider.get().asFile
+        val busJar = busJarProvider.get().asFile
+        for (f in listOf(coreAllJar, busJar)) {
+            if (!f.isFile) throw GradleException("Required input JAR missing for core-bus fusion: ${f.absolutePath}")
+        }
+
+        val dst = outJarFile.get().asFile
+        dst.parentFile.mkdirs()
+
+        val seenEntries = HashSet<String>()
+        val mergedKubeJsPlugins = LinkedHashSet<String>()
+        for (srcJar in listOf(coreAllJar, busJar)) {
+            JarFile(srcJar).use { jf ->
+                val pEntry = jf.getJarEntry("kubejs.plugins.txt")
+                if (pEntry != null) {
+                    jf.getInputStream(pEntry).bufferedReader(StandardCharsets.UTF_8).readLines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .forEach { mergedKubeJsPlugins.add(it) }
+                }
+            }
+        }
+
+        JarOutputStream(dst.outputStream().buffered()).use { jos ->
+            JarFile(coreAllJar).use { coreJf ->
+                for (entry in coreJf.entries().asSequence()) {
+                    if (entry.name == "kubejs.plugins.txt") continue
+                    if (!seenEntries.add(entry.name)) continue
+                    val copy = JarEntry(entry.name)
+                    copy.time = entry.time
+                    jos.putNextEntry(copy)
+                    if (!entry.isDirectory) {
+                        coreJf.getInputStream(entry).use { it.copyTo(jos) }
+                    }
+                    jos.closeEntry()
+                }
+            }
+            JarFile(busJar).use { busJf ->
+                for (entry in busJf.entries().asSequence()) {
+                    if (entry.name == "META-INF/MANIFEST.MF" || entry.name == "kubejs.plugins.txt") continue
+                    if (!seenEntries.add(entry.name)) continue
+                    val copy = JarEntry(entry.name)
+                    copy.time = entry.time
+                    jos.putNextEntry(copy)
+                    if (!entry.isDirectory) {
+                        busJf.getInputStream(entry).use { it.copyTo(jos) }
+                    }
+                    jos.closeEntry()
+                }
+            }
+            if (mergedKubeJsPlugins.isNotEmpty()) {
+                val pluginsEntry = JarEntry("kubejs.plugins.txt")
+                jos.putNextEntry(pluginsEntry)
+                jos.write((mergedKubeJsPlugins.joinToString("\n") + "\n").toByteArray(StandardCharsets.UTF_8))
+                jos.closeEntry()
+            }
+        }
+    }
+}
+
+/**
+ * 3. 构建基于 Forge 1.20.1 原生 Jar-in-Jar 机制的单包全量聚合发行产物（`epiphy-<version>-bundle.jar`）：
+ *    - 以嵌合受控底座 `core-bus` 作为外层宿主模组 JAR；
+ *    - 将已重映射的独立模块 `epiphy-surface2d` 与 `epiphy-fx3d` 嵌入 `META-INF/jarjar/` 并注册进 `META-INF/jarjar/metadata.json`。
+ */
+val assembleBundleJar by tasks.registering {
+    group = "build"
+    description = "Assembles the single-file Jar-in-Jar bundle containing core-bus, epiphy-surface2d, epiphy-fx3d, and mixinextras-forge."
+    dependsOn(
+        assembleCoreBusJar,
+        assembleCoreLiteJar,
         surface2dProject.tasks.named("jar"),
         surface2dProject.tasks.named("reobfJar"),
         fx3dProject.tasks.named("jar"),
         fx3dProject.tasks.named("reobfJar")
     )
 
-    val coreAllJarProvider = coreProject.tasks.named<Jar>("jarJar").flatMap { it.archiveFile }
+    val coreBusJarProvider = layout.buildDirectory.file("libs/epiphy-$modVersion-core-bus.jar")
     val s2dJarProvider = surface2dProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
     val fx3dJarProvider = fx3dProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
 
-    inputs.files(coreAllJarProvider, s2dJarProvider, fx3dJarProvider)
+    inputs.files(coreBusJarProvider, s2dJarProvider, fx3dJarProvider)
     inputs.property("modVersion", modVersion)
     inputs.property("mixinExtrasVersion", mixinExtrasVersion)
 
@@ -48,11 +172,11 @@ val assembleBundleJar by tasks.registering {
     outputs.file(outJarFile)
 
     doLast {
-        val coreAllJar = coreAllJarProvider.get().asFile
+        val coreBusJar = coreBusJarProvider.get().asFile
         val s2dJar = s2dJarProvider.get().asFile
         val fx3dJar = fx3dJarProvider.get().asFile
 
-        for (f in listOf(coreAllJar, s2dJar, fx3dJar)) {
+        for (f in listOf(coreBusJar, s2dJar, fx3dJar)) {
             if (!f.isFile) throw GradleException("Required input JAR missing for bundle assembly: ${f.absolutePath}")
         }
 
@@ -106,7 +230,7 @@ val assembleBundleJar by tasks.registering {
             }
         """.trimIndent() + "\n"
 
-        JarFile(coreAllJar).use { srcJf ->
+        JarFile(coreBusJar).use { srcJf ->
             JarOutputStream(targetFile.outputStream().buffered()).use { jos ->
                 for (entry in srcJf.entries().asSequence()) {
                     if (entry.name == "META-INF/jarjar/metadata.json") continue
@@ -137,24 +261,61 @@ val assembleBundleJar by tasks.registering {
 }
 
 /**
- * 跨模块架构隔离与双形态产物门禁：
- * 1. JPMS 零分裂包检查（Zero Split Packages）：确保 `epiphy-core`、`epiphy-surface2d`、`epiphy-fx3d` 任意两个独立 JAR 不包含同名 Java 包（防止 Forge ModuleLayer 启动崩溃）；
- * 2. 单向依赖与零横向引用检查：扫描字节码常量池 UTF-8 项，确认 `core` 不反向引用 `surface2d`/`fx3d`，且 `surface2d` 与 `fx3d` 彼此零交叉引用；
- * 3. 单包聚合完整性检查：确认 `bundle.jar` 内嵌了全部子模块 JAR 与 `metadata.json`。
+ * 跨模块架构隔离、编译依赖倒置与 `core-bus` / `core-lite` / `bundle` 门禁：
+ * 1. Gradle 层依赖倒置检查：禁止使用 `api(...)` 传递泄漏内部项目依赖，强制 `epiphy-core` 不依赖 `epiphy-bus`/`surface2d`/`fx3d`；
+ * 2. JPMS 零分裂包检查：确保 `core`、`bus`、`surface2d`、`fx3d` 任意两个模块不包含同名 Java 包；
+ * 3. 字节码单向依赖与零横向引用检查：`core` 零引用 `bus/surface2d/fx3d`，`surface2d` 与 `fx3d` 零引用 `bus` 且彼此零交叉引用；
+ * 4. 产物完整性检查：确认 `core-lite` 不含任何 `dev/epiphy/bus/` 类，而 `core-bus` 与 `bundle` 完整包含嵌合总线与子模块。
  */
 val verifyModularArchitectureAndBundle by tasks.registering {
     group = "verification"
     dependsOn(
         assembleBundleJar,
+        assembleCoreBusJar,
+        assembleCoreLiteJar,
+        apiProject.tasks.named("check"),
+        apiProject.tasks.named("jar"),
+        objectModelProject.tasks.named("check"),
         coreProject.tasks.named("check"),
+        busProject.tasks.named("check"),
         surface2dProject.tasks.named("check"),
         fx3dProject.tasks.named("check")
     )
 
     doLast {
+        // 0. Gradle 配置级依赖倒置门禁（对应不变量 ③）
+        val coreDeps = coreProject.configurations
+            .filter { !it.name.contains("test", ignoreCase = true) }
+            .flatMap { cfg -> cfg.dependencies.withType(ProjectDependency::class.java).map { "${cfg.name}->${it.dependencyProject.path}" } }
+        val forbiddenCoreProjDeps = coreDeps.filter { !it.endsWith("->:epiphy-api") && !it.endsWith("->:epiphy-object-model") }
+        if (forbiddenCoreProjDeps.isNotEmpty()) {
+            throw GradleException("Dependency inversion violation: :epiphy-core must only reference :epiphy-api or :epiphy-object-model, found: $forbiddenCoreProjDeps")
+        }
+        val apiProjDeps = apiProject.configurations
+            .filter { !it.name.contains("test", ignoreCase = true) }
+            .flatMap { cfg -> cfg.dependencies.withType(ProjectDependency::class.java).map { "${cfg.name}->${it.dependencyProject.path}" } }
+        if (apiProjDeps.isNotEmpty()) {
+            throw GradleException("Thin-contract violation: :epiphy-api must have zero subproject dependencies, found: $apiProjDeps")
+        }
+        for (modProj in listOf(apiProject, objectModelProject, coreProject, busProject, surface2dProject, fx3dProject)) {
+            val apiCfg = modProj.configurations.findByName("api")
+            val leakedApiDeps = apiCfg?.dependencies
+                ?.map { "${it.group}:${it.name}" }
+                // Kotlin Gradle Plugin 默认向 api 配置注入 kotlin-stdlib，其余任何第三方库或子工程严禁经 api(...) 传递暴露
+                ?.filter { !it.startsWith("org.jetbrains.kotlin:kotlin-stdlib") }
+                .orEmpty()
+            if (leakedApiDeps.isNotEmpty()) {
+                throw GradleException("Dependency encapsulation violation in ${modProj.path}: 'api(...)' configuration must not expose dependencies, found $leakedApiDeps")
+            }
+        }
+
+        val apiJar = apiProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val coreJar = coreProject.tasks.named<Jar>("jarJar").get().archiveFile.get().asFile
+        val busJar = busProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val s2dJar = surface2dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val fx3dJar = fx3dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        val coreLiteJar = layout.buildDirectory.file("libs/epiphy-$modVersion-core-lite.jar").get().asFile
+        val coreBusJar = layout.buildDirectory.file("libs/epiphy-$modVersion-core-bus.jar").get().asFile
         val bundleJar = layout.buildDirectory.file("libs/epiphy-$modVersion-bundle.jar").get().asFile
 
         fun collectPackagesAndClassBytes(jarFile: File): Pair<Set<String>, Map<String, ByteArray>> {
@@ -175,22 +336,47 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             return pkgs to classes
         }
 
+        val (apiPkgs, apiClasses) = collectPackagesAndClassBytes(apiJar)
         val (corePkgs, coreClasses) = collectPackagesAndClassBytes(coreJar)
+        val (busPkgs, busClasses) = collectPackagesAndClassBytes(busJar)
         val (s2dPkgs, s2dClasses) = collectPackagesAndClassBytes(s2dJar)
         val (fx3dPkgs, fx3dClasses) = collectPackagesAndClassBytes(fx3dJar)
 
-        // 1. JPMS 零分裂包检查
-        val splitCoreS2d = corePkgs.intersect(s2dPkgs)
-        val splitCoreFx = corePkgs.intersect(fx3dPkgs)
-        val splitS2dFx = s2dPkgs.intersect(fx3dPkgs)
-        if (splitCoreS2d.isNotEmpty() || splitCoreFx.isNotEmpty() || splitS2dFx.isNotEmpty()) {
+        // 0.5 非空基数自检（严防路径漂移或空构建产物导致模块边界守卫发生「0 行静默通过」）+ epiphy-api 薄契约纯度检查
+        val minExpectedCounts = listOf(
+             Triple("epiphy-api", apiClasses.size, 15),
+            Triple("epiphy-core", coreClasses.size, 20),
+            Triple("epiphy-bus", busClasses.size, 5),
+            Triple("epiphy-surface2d", s2dClasses.size, 10),
+            Triple("epiphy-fx3d", fx3dClasses.size, 8)
+        )
+        for ((modName, actualCount, minCount) in minExpectedCounts) {
+            if (actualCount < minCount) {
+                throw GradleException(
+                    "Non-empty boundary guard failed for $modName: scanned only $actualCount classes (expected >= $minCount). Guard refuses silent pass on empty/truncated artifact."
+                )
+            }
+        }
+        if (apiPkgs.isEmpty() || apiClasses.keys.any { it.startsWith("dev/epiphy/objectmodel/") || it.contains("EomPlanCompiler") }) {
             throw GradleException(
-                "FATAL JPMS Split-Package detected across modular JARs! " +
-                    "core∩surface2d=$splitCoreS2d, core∩fx3d=$splitCoreFx, surface2d∩fx3d=$splitS2dFx"
+                "Thin-contract violation: epiphy-api.jar must remain a thin contract without EOM compiler implementations!"
             )
         }
 
-        // 2. 跨模块单向依赖与零横向引用检查（扫描 class 字节流中的 UTF-8 内部类名描述符）
+        // 1. JPMS 零分裂包检查
+        val namedPkgs = listOf("core" to corePkgs, "bus" to busPkgs, "surface2d" to s2dPkgs, "fx3d" to fx3dPkgs)
+        for (i in namedPkgs.indices) {
+            for (j in i + 1 until namedPkgs.size) {
+                val overlap = namedPkgs[i].second.intersect(namedPkgs[j].second)
+                if (overlap.isNotEmpty()) {
+                    throw GradleException(
+                        "FATAL JPMS Split-Package detected between ${namedPkgs[i].first} and ${namedPkgs[j].first}: $overlap"
+                    )
+                }
+            }
+        }
+
+        // 2. 跨模块单向依赖与零横向引用检查
         fun assertNoForbiddenClassRef(moduleName: String, classes: Map<String, ByteArray>, forbiddenSubstrings: List<String>) {
             for ((clsName, raw) in classes) {
                 val latin = String(raw, StandardCharsets.ISO_8859_1)
@@ -204,15 +390,41 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             }
         }
 
-        assertNoForbiddenClassRef("epiphy-core", coreClasses, listOf("dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
-        assertNoForbiddenClassRef("epiphy-surface2d", s2dClasses, listOf("dev/epiphy/fx3d/"))
-        assertNoForbiddenClassRef("epiphy-fx3d", fx3dClasses, listOf("dev/epiphy/surface2d/"))
+        assertNoForbiddenClassRef("epiphy-core", coreClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
+        assertNoForbiddenClassRef("epiphy-bus", busClasses, listOf("dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
+        assertNoForbiddenClassRef("epiphy-surface2d", s2dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/fx3d/"))
+        assertNoForbiddenClassRef("epiphy-fx3d", fx3dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/"))
 
-        // 3. 聚合包完整性检查
-        if (!bundleJar.isFile) throw GradleException("Bundle JAR was not created: ${bundleJar.absolutePath}")
+        // 3. core-lite 纯净性检查（严禁混入或外借 epiphy-bus）
+        if (!coreLiteJar.isFile) throw GradleException("core-lite JAR missing: ${coreLiteJar.absolutePath}")
+        JarFile(coreLiteJar).use { ljf ->
+            val leakedBus = ljf.entries().asSequence()
+                .map { it.name }
+                .filter { it.startsWith("dev/epiphy/bus/") || it == "META-INF/services/dev.epiphy.core.kernel.BusBootstrapHook" }
+                .toList()
+            if (leakedBus.isNotEmpty()) {
+                throw GradleException("core-lite JAR must not contain epiphy-bus classes or bootstrap SPI, found: $leakedBus")
+            }
+        }
+
+        // 4. core-bus 与 bundle 嵌合完整性检查
+        for (governedJar in listOf(coreBusJar, bundleJar)) {
+            if (!governedJar.isFile) throw GradleException("Governed JAR missing: ${governedJar.absolutePath}")
+            JarFile(governedJar).use { gjf ->
+                for (req in listOf(
+                    "META-INF/mods.toml",
+                    "dev/epiphy/bus/EpiphyBusBootstrap.class",
+                    "META-INF/services/dev.epiphy.core.kernel.BusBootstrapHook"
+                )) {
+                    if (gjf.getJarEntry(req) == null) {
+                        throw GradleException("Governed JAR ${governedJar.name} is missing required entry '$req'")
+                    }
+                }
+            }
+        }
+
         JarFile(bundleJar).use { bjf ->
             val requiredEntries = listOf(
-                "META-INF/mods.toml",
                 "META-INF/jarjar/metadata.json",
                 "META-INF/jarjar/${s2dJar.name}",
                 "META-INF/jarjar/${fx3dJar.name}",
@@ -233,7 +445,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
 }
 
 tasks.named("assemble") {
-    dependsOn(assembleBundleJar)
+    dependsOn(assembleBundleJar, assembleCoreBusJar, assembleCoreLiteJar)
 }
 
 tasks.named("check") {

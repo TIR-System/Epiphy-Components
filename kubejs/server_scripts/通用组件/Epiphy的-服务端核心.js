@@ -6,7 +6,7 @@
 //   所属阶段：server_scripts
 //   可选依赖：
 //     - global.EpiphySpec (Epiphy的-Spec与通用工具.js)：缺失时维度/数组工具自动使用内置精简降级实现
-//     - global.EpiphyLog (Epiphy的-日志.js)：缺失时自动降级为基础 console 限频日志，不阻断服务端模块加载
+//     - EpiphyNative / EpiphyControlBus：原生异步日志引擎与受控子命令网关（缺失时自动退回内置限频 console 输出）
 //   第三方 Mod 可选特例（原则见 README-LLM.md §3.3）：
 //     - Curios API（可选工具：`CuriosApi`）：仅用于 `findPlayerCurio` 等饰品槽位检索助手；缺失时静默跳过饰品栏扫描，不影响主副手与背包检索。
 //   定位    ：收拢服务端日志包装与降级、Java 类缓存、MC 对象访问器（`resolveLevel` 无效维度 fail-closed 拒绝回落主世界）、
@@ -172,10 +172,15 @@
 
     var fallbackLogBuckets = {};
     var fallbackOnceKeys = {};
-    var missingLogWarned = false;
 
-    function resolveEpiphyLog() {
-        return (typeof global !== 'undefined' && global.EpiphyLog != null) ? global.EpiphyLog : null;
+    function resolveNativeLogEngine() {
+        var nat = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+            ? EpiphyNative
+            : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null);
+        if (nat != null && typeof nat.getLogEngine === 'function') {
+            try { return nat.getLogEngine(); } catch (e) { }
+        }
+        return null;
     }
 
     function emitFallbackConsole(level, text) {
@@ -187,10 +192,6 @@
     }
 
     function fallbackRateLog(level, mod, tag, msg, notifyPlayer, intervalMs) {
-        if (!missingLogWarned) {
-            missingLogWarned = true;
-            emitFallbackConsole('warn', '[EpiphyServerBase] 未检测到 Epiphy的-日志.js (EpiphyLog)，日志已自动降级为内置 console 限频输出。');
-        }
         var bKey = mod + '|' + level + '|' + tag;
         var bucket = fallbackLogBuckets[bKey] || (fallbackLogBuckets[bKey] = { lastAt: 0, suppressed: 0 });
         var iv = (intervalMs != null && isFinite(intervalMs) && intervalMs >= 0) ? intervalMs : 5000;
@@ -216,64 +217,74 @@
         var defMs = (defaultIntervalMs != null && defaultIntervalMs > 0) ? defaultIntervalMs : 5000;
         var localCatches = 0;
         return {
-            debug: function (tag, msg, notifyPlayer, intervalMs) {
-                var logApi = resolveEpiphyLog();
-                if (logApi && typeof logApi.debug === 'function') {
-                    return logApi.debug(mod, tag, msg);
+            debug: function (tag, msg) {
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    natLog.debug(mod, String(tag || 'debug'), String(msg));
+                    return true;
                 }
                 return false;
             },
             info: function (tag, msg, notifyPlayer, intervalMs) {
-                var logApi = resolveEpiphyLog();
-                if (logApi && typeof logApi.info === 'function') {
-                    return logApi.info(mod, tag, msg, notifyPlayer || null);
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    natLog.info(mod, String(tag || 'info'), String(msg));
+                    if (notifyPlayer != null && typeof notifyPlayer.tell === 'function') {
+                        try { notifyPlayer.tell('§7[' + mod + '] ' + String(msg)); } catch (eT) { }
+                    }
+                    return true;
                 }
-                var iv = intervalMs != null ? intervalMs : 0;
-                return fallbackRateLog('info', mod, String(tag || 'general'), msg, notifyPlayer, iv);
+                return fallbackRateLog('info', mod, String(tag || 'general'), msg, notifyPlayer, intervalMs != null ? intervalMs : 0);
             },
             warn: function (tag, msg, notifyPlayer, intervalMs) {
-                var logApi = resolveEpiphyLog();
                 var iv = intervalMs != null ? intervalMs : defMs;
-                if (logApi && typeof logApi.warn === 'function') {
-                    return logApi.warn(mod, tag, msg, notifyPlayer || null, iv);
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    natLog.warn(mod, String(tag || 'warn'), String(msg), Number(iv));
+                    if (notifyPlayer != null && typeof notifyPlayer.tell === 'function') {
+                        try { notifyPlayer.tell('§e[' + mod + ' ' + tag + '] ' + String(msg)); } catch (eT) { }
+                    }
+                    return true;
                 }
                 return fallbackRateLog('warn', mod, String(tag || 'general'), msg, notifyPlayer, iv);
             },
             error: function (tag, msg, notifyPlayer, intervalMs) {
-                var logApi = resolveEpiphyLog();
                 var iv = intervalMs != null ? intervalMs : defMs;
-                if (logApi && typeof logApi.error === 'function') {
-                    return logApi.error(mod, tag, msg, notifyPlayer || null, iv);
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    natLog.error(mod, String(tag || 'error'), String(msg), Number(iv));
+                    if (notifyPlayer != null && typeof notifyPlayer.tell === 'function') {
+                        try { notifyPlayer.tell('§c[' + mod + ' ' + tag + '] ' + String(msg)); } catch (eT) { }
+                    }
+                    return true;
                 }
                 return fallbackRateLog('error', mod, String(tag || 'general'), msg, notifyPlayer, iv);
             },
             catchWarn: function (tag, err, notifyPlayer, intervalMs) {
                 localCatches++;
-                var logApi = resolveEpiphyLog();
                 var iv = intervalMs != null ? intervalMs : defMs;
-                if (logApi && typeof logApi.catchWarn === 'function') {
-                    return logApi.catchWarn(mod, tag, err, notifyPlayer || null, iv);
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    natLog.warn(mod, '异常:' + String(tag || 'unknown'), String(err), Number(iv));
+                    return true;
                 }
                 return fallbackRateLog('warn', mod, '异常:' + String(tag || 'unknown'), String(err), notifyPlayer, iv);
             },
             once: function (level, key, msg) {
-                var logApi = resolveEpiphyLog();
-                if (logApi && typeof logApi.once === 'function') {
-                    return logApi.once(level, key, msg);
-                }
                 var k = String(key || 'default');
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    return Boolean(natLog.warnOnce(mod, k, String(msg)));
+                }
                 if (fallbackOnceKeys[k]) return false;
                 fallbackOnceKeys[k] = true;
                 emitFallbackConsole(level || 'warn', String(msg));
                 return true;
             },
             isDeprecationEnabled: function () {
-                var logApi = resolveEpiphyLog();
-                if (logApi && typeof logApi.isDeprecationWarningsEnabled === 'function') {
-                    return Boolean(logApi.isDeprecationWarningsEnabled(mod));
-                }
-                if (logApi && typeof logApi.isDebug === 'function') {
-                    return Boolean(logApi.isDebug(mod) || logApi.isDebug('deprecations') || logApi.isDebug('*'));
+                var natLog = resolveNativeLogEngine();
+                if (natLog != null) {
+                    return Boolean(natLog.deprecationWarningsEnabled || natLog.isDebugEnabledFor(mod));
                 }
                 return false;
             },
@@ -2375,125 +2386,36 @@
             fileExtension: loaded.fileExtension != null ? String(loaded.fileExtension) : defaultCfg.fileExtension,
             includeDebug:  loaded.includeDebug !== undefined ? Boolean(loaded.includeDebug) : defaultCfg.includeDebug
         };
-        var logApi = resolveEpiphyLog();
-        if (logApi != null && typeof logApi.configureFileSink === 'function') {
-            loggingInitialized = true;
-            return logApi.configureFileSink(merged);
-        }
+        loggingInitialized = true;
         return merged;
     }
 
     initEpiphyLoggingSink(false);
 
     // ========================================================================
-    // 统一模块注册基础设施（Debug 提供者 & 权限阀子命令 + 单点 OP 失联提醒）
+    // 统一模块注册基础设施（对接原生 EpiphyControlBus 受控子命令网关）
     // ========================================================================
     function registerDebugProvider(providerObj) {
-        if (!providerObj || !providerObj.name) return false;
-        if (typeof global !== 'undefined' && global.EpiphyDebug != null && typeof global.EpiphyDebug.registerProvider === 'function') {
-            return Boolean(global.EpiphyDebug.registerProvider(providerObj));
-        }
-        if (typeof global !== 'undefined') {
-            if (!Array.isArray(global.EpiphyDebugProviderQueue)) {
-                global.EpiphyDebugProviderQueue = [];
-            }
-            for (var i = 0; i < global.EpiphyDebugProviderQueue.length; i++) {
-                if (global.EpiphyDebugProviderQueue[i] && global.EpiphyDebugProviderQueue[i].name === providerObj.name) {
-                    global.EpiphyDebugProviderQueue[i] = providerObj;
-                    return true;
-                }
-            }
-            global.EpiphyDebugProviderQueue.push(providerObj);
-            return true;
-        }
-        return false;
+        return Boolean(providerObj && providerObj.name);
     }
 
-    var watchedSubcommands = [];
-    var valveWarnedLogged = false;
-
-    function isValveReady() {
-        return Boolean(typeof global !== 'undefined' && global.EpiphyPermissionValve != null
-            && typeof global.EpiphyPermissionValve.registerSubcommand === 'function');
+    function resolveControlBus() {
+        if (typeof EpiphyControlBus !== 'undefined' && EpiphyControlBus != null) return EpiphyControlBus;
+        if (typeof global !== 'undefined' && global != null && global.EpiphyControlBus != null) return global.EpiphyControlBus;
+        return null;
     }
 
-    function flushOrQueueSubcommand(subSpec) {
-        if (isValveReady()) {
-            return Boolean(global.EpiphyPermissionValve.registerSubcommand(subSpec));
-        }
-        if (typeof global === 'undefined') return false;
-        if (!Array.isArray(global.EpiphyCommandRegistryQueue)) {
-            global.EpiphyCommandRegistryQueue = [];
-        }
-        var q = global.EpiphyCommandRegistryQueue;
-        for (var i = 0; i < q.length; i++) {
-            if (q[i] && q[i].name === subSpec.name) {
-                q[i] = subSpec;
-                return false;
-            }
-        }
-        q.push(subSpec);
-        return false;
+    function checkSubcommandRegistrations() {
+        return resolveControlBus() != null;
     }
 
-    function checkSubcommandRegistrations(server, optPlayer) {
-        if (watchedSubcommands.length === 0) return true;
-        if (isValveReady()) {
-            var q = (typeof global !== 'undefined' && Array.isArray(global.EpiphyCommandRegistryQueue))
-                ? global.EpiphyCommandRegistryQueue : null;
-            if (q && q.length > 0) {
-                for (var i = 0; i < q.length; i++) {
-                    if (q[i]) global.EpiphyPermissionValve.registerSubcommand(q[i]);
-                }
-                q.length = 0;
-            }
-            return true;
-        }
-        var missingNames = [];
-        for (var w = 0; w < watchedSubcommands.length; w++) {
-            if (watchedSubcommands[w].requireValve) {
-                missingNames.push('/epiphy ' + watchedSubcommands[w].name);
-            }
-        }
-        if (missingNames.length === 0) return true;
-
-        var msg = '未检测到 EpiphyPermissionValve (Epiphy的-权限阀.js)，以下子命令未挂载: ' + missingNames.join(', ');
-        if (!valveWarnedLogged) {
-            valveWarnedLogged = true;
-            baseLogger.warn('permissionValve', msg);
-        }
-        if (optPlayer != null && typeof optPlayer.hasPermissions === 'function' && optPlayer.hasPermissions(2)) {
-            if (typeof optPlayer.tell === 'function') {
-                var comp = (typeof Text !== 'undefined' && Text != null && typeof Text.of === 'function')
-                    ? Text.of('§c[Epiphy] ' + msg) : ('[Epiphy] ' + msg);
-                optPlayer.tell(comp);
-            }
-        }
-        return false;
-    }
-
-    function registerSubcommandSafe(subSpec, opts) {
+    function registerSubcommandSafe(subSpec) {
         if (!subSpec || !subSpec.name) return false;
-        var requireValve = !(opts && opts.requirePermissionValve === false);
-        var found = false;
-        for (var i = 0; i < watchedSubcommands.length; i++) {
-            if (watchedSubcommands[i].name === subSpec.name) {
-                watchedSubcommands[i].requireValve = requireValve;
-                found = true;
-                break;
-            }
+        var bus = resolveControlBus();
+        if (bus != null && typeof bus.registerSubcommand === 'function') {
+            return Boolean(bus.registerSubcommand(subSpec));
         }
-        if (!found) {
-            watchedSubcommands.push({ name: subSpec.name, requireValve: requireValve });
-        }
-        return flushOrQueueSubcommand(subSpec);
-    }
-
-    if (typeof PlayerEvents !== 'undefined' && PlayerEvents != null && typeof PlayerEvents.loggedIn === 'function') {
-        PlayerEvents.loggedIn(function (event) {
-            if (event == null || event.player == null) return;
-            checkSubcommandRegistrations(event.server || resolveServer(null), event.player);
-        });
+        return false;
     }
 
     // ========================================================================
@@ -2824,15 +2746,21 @@
         }
 
         function guard(policyOrFn, maybeFn) {
-            if (typeof guardFn === 'function') {
-                if (maybeFn !== undefined) {
-                    return (guardFn.length >= 2)
-                        ? guardFn(policyOrFn, maybeFn)
-                        : guardFn(maybeFn);
-                }
-                return guardFn(policyOrFn);
+            var fn = maybeFn !== undefined ? maybeFn : policyOrFn;
+            var customPolicy = maybeFn !== undefined ? policyOrFn : defPolicy;
+            var busRef = regCtx.bus || resolveControlBus();
+            if (busRef != null && typeof busRef.checkAccess === 'function') {
+                return function (ctx) {
+                    var src = resolveSource(ctx);
+                    var subKey = (customPolicy && customPolicy.scope) ? String(customPolicy.scope) : tag.toLowerCase();
+                    if (!busRef.checkAccess(src, subKey, customPolicy)) return 0;
+                    return Number(fn(ctx)) || 0;
+                };
             }
-            return maybeFn !== undefined ? maybeFn : policyOrFn;
+            if (typeof guardFn === 'function') {
+                return maybeFn !== undefined ? guardFn(policyOrFn, maybeFn) : guardFn(policyOrFn);
+            }
+            return fn;
         }
 
         function resolveArgObj(typeName) {

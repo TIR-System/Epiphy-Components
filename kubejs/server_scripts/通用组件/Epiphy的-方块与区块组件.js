@@ -321,12 +321,7 @@
         }
         if (skipped > 0) {
             var warnMsg = '[EpiphyBlockTracker] 导入 ' + String(sourceKey || '持久化数据') + ' 时跳过 ' + skipped + ' 条格式不兼容的记录（缺少 blockId 或坐标非法）。'
-            if (typeof global !== 'undefined' && global.EpiphyLog != null) {
-                global.EpiphyLog.warn('EpiphyBlockTracker', 'importSkipped', warnMsg)
-            } else {
-                // 【catch 约定】日志设施自身的兜底：console 不可用时已无更低层可退，留空。
-                try { console.warn(warnMsg) } catch (e) { }
-            }
+            LOGGER.warn('importSkipped', warnMsg)
         }
         return imported
     }

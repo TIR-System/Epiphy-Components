@@ -1,6 +1,10 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.hook
 
+import dev.epiphy.api.bus.ControlBusHolder
+import dev.epiphy.api.objectmodel.EomIntrusiveness
+import dev.epiphy.api.objectmodel.EomScope
+import dev.epiphy.api.objectmodel.EomUnitSpec
 import dev.epiphy.client.util.PoseStackWatermark
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import net.minecraft.client.Minecraft
@@ -37,6 +41,42 @@ import java.util.concurrent.CopyOnWriteArrayList
  * - 纹理重映射作用于绑定 `Screen` 生命周期内的 `GuiGraphics.innerBlit` 调用；若同一界面上其他模组绘制了相同源路径的贴图，也会应用该映射。
  */
 object GuiInterceptionHooks {
+    const val EOM_TARGET_SLOT_SANDWICH: String = "surface2d.mixin.slot_sandwich"
+    const val EOM_UNIT_SLOT_SANDWICH: String = "epiphy_surface2d:slot_sandwich"
+    const val EOM_TARGET_GUI_TEXTURE_REMAP: String = "surface2d.mixin.gui_texture_remap"
+    const val EOM_UNIT_GUI_TEXTURE_REMAP: String = "epiphy_surface2d:gui_texture_remap"
+
+    fun registerEomMixinUnits() {
+        val eom = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
+        eom.registerUnitsBatch(
+            listOf(
+                EomUnitSpec(
+                    unitId = EOM_UNIT_SLOT_SANDWICH,
+                    owner = "epiphy_surface2d",
+                    targetPoint = EOM_TARGET_SLOT_SANDWICH,
+                    scope = EomScope.ISOLATED,
+                    intrusiveness = EomIntrusiveness.OBSERVE,
+                    isolatedSlots = setOf("container_screen.render_slot"),
+                    isHostBaseline = true
+                ),
+                EomUnitSpec(
+                    unitId = EOM_UNIT_GUI_TEXTURE_REMAP,
+                    owner = "epiphy_surface2d",
+                    targetPoint = EOM_TARGET_GUI_TEXTURE_REMAP,
+                    scope = EomScope.ISOLATED,
+                    intrusiveness = EomIntrusiveness.WRAP,
+                    isolatedSlots = setOf("gui_graphics.inner_blit"),
+                    isHostBaseline = true
+                )
+            )
+        )
+    }
+
+    private fun isEomUnitPermitted(targetPoint: String, unitId: String): Boolean {
+        val eom = ControlBusHolder.currentOrNull()?.eomRegistry ?: return true
+        val plan = eom.getPlan(targetPoint) ?: return true
+        return plan.containsAdmittedUnit(unitId)
+    }
 
     interface ContainerPassListener {
         fun onAfterBackground(screen: AbstractContainerScreen<*>, graphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {}
@@ -171,6 +211,7 @@ object GuiInterceptionHooks {
     @JvmStatic
     fun remapTexture(original: ResourceLocation): ResourceLocation {
         if (!hasTextureRemaps) return original
+        if (!isEomUnitPermitted(EOM_TARGET_GUI_TEXTURE_REMAP, EOM_UNIT_GUI_TEXTURE_REMAP)) return original
         val currentScreen = resolveCurrentActiveScreen() ?: return original
         val table = synchronized(this) { remapsByScreen[currentScreen] } ?: return original
         return table[original] ?: original
@@ -238,20 +279,28 @@ object GuiInterceptionHooks {
     @JvmStatic
     fun dispatchBeforeSlot(screen: AbstractContainerScreen<*>, graphics: GuiGraphics, slot: Slot) {
         if (!hasContainerListeners || circuitBreaker.isTripped) return
+        if (!isEomUnitPermitted(EOM_TARGET_SLOT_SANDWICH, EOM_UNIT_SLOT_SANDWICH)) return
         for (l in containerListeners) {
             PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "beforeSlot#${slot.index}") {
                 l.onBeforeSlot(screen, graphics, slot)
             }
+        }
+        if (circuitBreaker.isTripped) {
+            ControlBusHolder.currentOrNull()?.eomRegistry?.recordUnitRuntimeFault(EOM_UNIT_SLOT_SANDWICH, tripThreshold = 1)
         }
     }
 
     @JvmStatic
     fun dispatchAfterSlot(screen: AbstractContainerScreen<*>, graphics: GuiGraphics, slot: Slot) {
         if (!hasContainerListeners || circuitBreaker.isTripped) return
+        if (!isEomUnitPermitted(EOM_TARGET_SLOT_SANDWICH, EOM_UNIT_SLOT_SANDWICH)) return
         for (l in containerListeners) {
             PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "afterSlot#${slot.index}") {
                 l.onAfterSlot(screen, graphics, slot)
             }
+        }
+        if (circuitBreaker.isTripped) {
+            ControlBusHolder.currentOrNull()?.eomRegistry?.recordUnitRuntimeFault(EOM_UNIT_SLOT_SANDWICH, tripThreshold = 1)
         }
     }
 

@@ -8,6 +8,9 @@ package dev.epiphy.api.v7
  * - 开发者在 Kotlin / Java / KubeJS 中调用强类型 API 构造清单，避免手工拼写笨重 JSON；
  * - 产出物与 [V7ProgramParser.parseUntrusted] 解析 DataPack JSON 得到的 [V7ProgramManifest] 完全同构，
  *   统一经由 [V7ProgramRuntime] 的两阶段验证与加载管线执行。
+ *
+ * 已知边界：
+ * - [V7ProgramBuilder] 实例自身为非线程安全的可变构造器，仅限在单线程内构建完成后导出不可变 [V7ProgramManifest] 再跨线程传递。
  */
 object V7Program {
     @JvmStatic

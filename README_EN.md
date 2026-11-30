@@ -161,18 +161,21 @@ if (!checkRes.valid) {
 
 ```text
 .
-├── AGENTS.md                 # AI collaboration charter (mechanism-first workflow, neutral comment, telemetry & Mixin rules)
-├── epiphy-api/               # Public contracts & pure JVM algorithms (zero Minecraft/Forge dependencies)
-│   └── dev.epiphy.api.*      #   V7 declarative base (v7.*), PROTO v6 contracts & alias normalizer, AcceleratorDomain, EpiphyModuleRegistry, BoundedCache, TrackInterpolator, PlaneRayProjector, SPIs
-├── epiphy-core/              # Shared infrastructure core mod (modId: epiphy)
-│   ├── src/main/             #   AtomicJsonStore, EpiphyDataManager, Async Log, Pluggable Config Hub, 5-Tuple Telemetry Aggregator, Shader Registry, Audio Accessors, shared V7ProgramRuntime
-│   └── src/compat/           #   EpiphyKubeJSPlugin exposing `EpiphyNative` (require* diagnostics, capability availability & V7 entrypoints)
-├── epiphy-surface2d/         # Standalone peer module (modId: epiphy_surface2d, depends on api + core)
-│   ├── src/main/             #   NativeTextBatchEngine, FboCachePool & SurfaceFboCompositor, Forge GUI/Screen hooks + Slot Mixin, Masked Fill, World-Plane Raycast
+├── AGENTS.md                 # AI collaboration charter (mechanism-first workflow, neutral comment, telemetry, 4 Mixin rules & clean-break policy)
+├── epiphy-api/               # Thin public contracts (zero Minecraft/Forge dependencies, free of heavy compiler implementations)
+│   └── dev.epiphy.api.*      #   V7 declarative base & object_model@1 (v7.*), ControlBusSpi & DirectCoreWindow (bus.*), Epiphy Object Model / EOM contracts (objectmodel.*), PROTO v6 contracts, BoundedCache, TrackInterpolator, PlaneRayProjector
+├── epiphy-object-model/      # Epiphyllum oxypetalum [昙] (Epiphy Object Model / EOM): standalone pure-JVM 5-tier arbitration, Kahn DAG compiler, cold MI flattener & fault circuit-breaker (embedded into base JARs)
+├── epiphy-core/              # Core infrastructure subproject (modId: epiphy; fused with epiphy-object-model to form minimal core-lite)
+│   ├── src/main/             #   AtomicJsonStore, EpiphyDataManager, Async Log, Pluggable Config Hub, 5-Tuple Telemetry Aggregator, Shader Registry, Audio Accessors, handshake-isolated CoreKernelBridge
+│   └── src/compat/           #   EpiphyKubeJSPlugin exposing governed `EpiphyNative` (-Depiphy.devMode=true gate, 6-state capability policy, V7 & EOM entrypoints)
+├── epiphy-bus/               # Standalone Control Bus subproject (fused with epiphy-core + epiphy-object-model at build time into governed core-bus)
+│   └── src/main/             #   GovernedControlBus, NativePermissionValve & external revocation tombstones, post-prepare non-empty ForeignMixinAuditor
+├── epiphy-surface2d/         # Standalone peer module (modId: epiphy_surface2d, EOM-guarded feature Mixins, runs unmodified on both core-bus and core-lite)
+│   ├── src/main/             #   NativeTextBatchEngine, FboCachePool & SurfaceFboCompositor, Forge GUI/Screen hooks + EOM-guarded Mixins, Masked Fill, World-Plane Raycast
 │   └── src/compat/           #   ModernUiGlyphCaptureBackend for optional ModernUI SDF glyph capture
-├── epiphy-fx3d/              # Standalone peer module (modId: epiphy_fx3d, depends on api + core)
-│   └── src/main/             #   NativeItem3DEngine (4-slot reentrant buffer + bounded LRU RenderType cache + declarative Material registry), ProceduralItemMeshBuilder, NativeWorld3DBatchRenderer
-├── epiphy-bundle/            # Single-JAR bundle artifact (packs core + surface2d + fx3d + mixinextras via native Forge Jar-in-Jar)
+├── epiphy-fx3d/              # Standalone peer module (modId: epiphy_fx3d, native fx3d.item V7 executor & EOM-guarded Mixin, runs unmodified on both core-bus and core-lite)
+│   └── src/main/             #   NativeItem3DEngine (4-slot reentrant buffer + bounded LRU RenderType cache + declarative Material registry), Fx3DItemV7Executor, ProceduralItemMeshBuilder, NativeWorld3DBatchRenderer
+├── epiphy-bundle/            # Assembly subproject producing core-bus, core-lite, and the single-JAR bundle (core-bus + surface2d + fx3d + mixinextras via Forge Jar-in-Jar)
 └── docs/                     # PROTO v6 Schema (proto_v6_schema.json), roadmaps, migration plan (§5.4 shader-pack layering & §5.5 V7 base spec) & historical archives
 ```
 
@@ -205,7 +208,7 @@ if (!checkRes.valid) {
 ./gradlew check build
 ```
 
-`check` runs automated verification across all five subprojects:
+`check` runs automated verification across all seven subprojects (including `epiphy-object-model:test` and `epiphy-bus:test`):
 1. `epiphy-api:test` (`ProtoV6ContractAndAliasTest`, `ApiPrimitivesAndPlaneRaycastTest`, `V7ProgramBaseTest`): Validates PROTO v6 schema/aliases, SemVer 2.0 pre-release ordering, module capability contracts, and the V7 base (typed quantities, API/IR isomorphism, missing-executor rejection, `STATIC`/`RUNTIME` separation, unlocked dispatch deadlock check, `reloadAll` rollback replay, `$locals`/`$vars` escape guards, cross-layer case normalization, `V7Capability` matrix binding, and vocab/cost quotas);
 2. `epiphy-core:test` (`EngineeringCharterGuardTest`, `CoreInfrastructureRobustnessTest`, `ClientSubsystemsRegressionTest`, `BytecodeSafetyGuardTest`): Enforces dynamic reverse case-isolation, neutral comment/doc tone, Mixin compatibility rules, file I/O fault injection, `requireAccelerator` & `checkCapabilityAvailability` diagnostics, `PoseStackWatermark` empty-stack recovery, audio monotonic stop tracking, and Dedicated Server bytecode safety;
 3. `epiphy-surface2d:test` (`Surface2DModuleRegressionTest`): Verifies `Screen`-isolated texture remaps, atlas bucketing, and embedded `rhino-forge` JS-vs-Native equivalence across shake styles, `typewriter` merged slicing, `outline` quality tiers & color inheritance, and `fade` (`split`/`blur`) cutoffs;

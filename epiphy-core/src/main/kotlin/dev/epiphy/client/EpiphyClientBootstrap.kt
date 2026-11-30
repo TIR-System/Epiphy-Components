@@ -2,6 +2,7 @@
 package dev.epiphy.client
 
 import com.mojang.logging.LogUtils
+import dev.epiphy.api.bus.CoreShaderReadView
 import dev.epiphy.client.audio.NativeAudioClientAccess
 import dev.epiphy.client.config.EpiphyConfigScreen
 import dev.epiphy.client.config.EpiphyConfigSectionBuilder
@@ -11,6 +12,7 @@ import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.client.shader.EpiphyCoreShaders
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.kernel.CoreKernelBridge
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.minecraftforge.client.ConfigScreenHandler
@@ -117,6 +119,12 @@ object EpiphyClientBootstrap {
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SHADER_REGISTRY, EpiphyCoreShaders)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.DEBUG_RENDER_PERF, EpiphyRenderPerfReporter)
+
+        CoreKernelBridge.registerClientShaderReadView(object : CoreShaderReadView {
+            override fun hasShader(shaderId: String): Boolean = EpiphyCoreShaders.getShaderByString(shaderId) != null
+            override fun resolveShaderHandle(shaderId: String): Any? = EpiphyCoreShaders.getShaderByString(shaderId)
+            override fun registeredShaderIds(): Set<String> = EpiphyCoreShaders.listRegisteredShaderIds().toSet()
+        })
     }
 
     private fun applyCoreClientConfigNow() {

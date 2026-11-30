@@ -454,14 +454,9 @@
         var hitKey = String(depKey || '')
         deprecatedAliasHits[hitKey] = (deprecatedAliasHits[hitKey] || 0) + 1
         if (!shouldEmitDeprecationWarn()) return
-        var logApi = (typeof global !== 'undefined' && global != null) ? global.EpiphyLog : null
         var label = kindLabel || '旧版别名字段'
         var msg = '检测到已进入淘汰列表的' + label + ' `' + depKey + '`（已自动映射为标准写法 `' + canonKey + '`），请迁移至标准写法。'
-        if (CONFIG.warnDeprecatedAliases !== true && logApi != null && typeof logApi.warnDeprecatedOnce === 'function') {
-            logApi.warnDeprecatedOnce('ScreenDanmaku', 'deprecatedAlias:' + hitKey, msg)
-        } else {
-            LOGGER.once('warn', 'deprecatedAlias:' + hitKey, msg)
-        }
+        LOGGER.once('warn', 'deprecatedAlias:' + hitKey, msg)
     }
 
     function parsePriority(val, defVal) {
@@ -4515,15 +4510,20 @@
     }
     var playerCmdCooldownMap = new Map() // uuid -> lastAllowedAtMs
 
+    function resolveControlBus() {
+        if (typeof EpiphyControlBus !== 'undefined' && EpiphyControlBus != null) return EpiphyControlBus
+        if (typeof global !== 'undefined' && global != null && global.EpiphyControlBus != null) return global.EpiphyControlBus
+        return null
+    }
+
     function resolveDanmakuActorTier(source) {
-        var valve = (typeof global !== 'undefined' && global != null) ? global.EpiphyPermissionValve : null
-        if (valve != null && typeof valve.getCommandActorTier === 'function') {
-            return valve.getCommandActorTier(source)
+        var bus = resolveControlBus()
+        if (bus != null && typeof bus.getCommandActorTier === 'function') {
+            return bus.getCommandActorTier(source)
         }
         if (source != null) {
             var pl = (typeof source.getPlayer === 'function') ? source.getPlayer() : source.player
             if (pl != null) {
-                // 权限阀缺失时 Fail-Closed：绝不信任 bare hasPermissions(2)
                 var isOp = Boolean(typeof pl.isOp === 'function' && pl.isOp())
                 var u = getPlayerUuidSafe(pl)
                 return {
@@ -4668,10 +4668,9 @@
 
         function hasDanmakuBroadcastGrant(actor) {
             if (actor == null || actor.tier !== 'player') return true
-            var valve = (typeof global !== 'undefined' && global != null) ? global.EpiphyPermissionValve : null
-            var srv = SERVER_REF || (actor.player != null ? actor.player.server : null)
-            if (valve != null && typeof valve.hasPlayerScope === 'function' && actor.player != null) {
-                return Boolean(valve.hasPlayerScope(srv, actor.player, 'danmaku.broadcast', { exactScopeOnly: true }))
+            var bus = resolveControlBus()
+            if (bus != null && typeof bus.isAuthorizedPlayer === 'function' && actor.player != null) {
+                return Boolean(bus.isAuthorizedPlayer(actor.player, 'danmaku.broadcast', true))
             }
             return false
         }

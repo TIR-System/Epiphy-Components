@@ -2,6 +2,10 @@
 package dev.epiphy.fx3d.item
 
 import com.mojang.blaze3d.vertex.PoseStack
+import dev.epiphy.api.bus.ControlBusHolder
+import dev.epiphy.api.objectmodel.EomIntrusiveness
+import dev.epiphy.api.objectmodel.EomScope
+import dev.epiphy.api.objectmodel.EomUnitSpec
 import dev.epiphy.client.util.PoseStackWatermark
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import net.minecraft.client.renderer.MultiBufferSource
@@ -24,6 +28,29 @@ import java.util.IdentityHashMap
  * - 当第三方光影模组传入非标准 `MultiBufferSource.BufferSource` 实现时，`resolveRenderBuffer` 会保留外部传入的 `MultiBufferSource` 实例以维持光影管线兼容。
  */
 object Item3DRenderHooks {
+    const val EOM_TARGET_ITEM_3D_RENDER: String = "fx3d.mixin.item_3d_render"
+    const val EOM_UNIT_ITEM_3D_RENDER: String = "epiphy_fx3d:item_3d_render"
+
+    fun registerEomMixinUnits() {
+        val eom = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
+        eom.registerUnit(
+            EomUnitSpec(
+                unitId = EOM_UNIT_ITEM_3D_RENDER,
+                owner = "epiphy_fx3d",
+                targetPoint = EOM_TARGET_ITEM_3D_RENDER,
+                scope = EomScope.ISOLATED,
+                intrusiveness = EomIntrusiveness.WRAP,
+                isolatedSlots = setOf("item_renderer.render"),
+                isHostBaseline = true
+            )
+        )
+    }
+
+    private fun isEomUnitPermitted(): Boolean {
+        val eom = ControlBusHolder.currentOrNull()?.eomRegistry ?: return true
+        val plan = eom.getPlan(EOM_TARGET_ITEM_3D_RENDER) ?: return true
+        return plan.containsAdmittedUnit(EOM_UNIT_ITEM_3D_RENDER)
+    }
 
     fun interface Item3DOverlayRenderer {
         fun renderOverlay(
@@ -89,7 +116,7 @@ object Item3DRenderHooks {
     @JvmStatic
     fun shouldRenderBaseModel(stack: ItemStack): Boolean {
         if (!hasBoundItems || stack.isEmpty) return true
-        if (!NativeItem3DEngine.enabled || circuitBreaker.isTripped) return true
+        if (!NativeItem3DEngine.enabled || circuitBreaker.isTripped || !isEomUnitPermitted()) return true
         val entry = registry[stack.item] ?: return true
         return entry.renderBase
     }
@@ -100,7 +127,7 @@ object Item3DRenderHooks {
         bakedModel: BakedModel?,
         outerBuffer: MultiBufferSource
     ): MultiBufferSource {
-        if (!hasBoundItems || stack.isEmpty || !NativeItem3DEngine.enabled || circuitBreaker.isTripped) {
+        if (!hasBoundItems || stack.isEmpty || !NativeItem3DEngine.enabled || circuitBreaker.isTripped || !isEomUnitPermitted()) {
             return outerBuffer
         }
         val entry = registry[stack.item] ?: return outerBuffer
@@ -125,7 +152,7 @@ object Item3DRenderHooks {
         combinedOverlay: Int,
         bakedModel: BakedModel
     ) {
-        if (!hasBoundItems || stack.isEmpty || circuitBreaker.isTripped) return
+        if (!hasBoundItems || stack.isEmpty || circuitBreaker.isTripped || !isEomUnitPermitted()) return
         val entry = registry[stack.item] ?: return
         PoseStackWatermark.runGuarded(poseStack, circuitBreaker, stack.item.toString()) {
             entry.renderer.renderOverlay(
@@ -138,6 +165,9 @@ object Item3DRenderHooks {
                 combinedOverlay,
                 bakedModel
             )
+        }
+        if (circuitBreaker.isTripped) {
+            ControlBusHolder.currentOrNull()?.eomRegistry?.recordUnitRuntimeFault(EOM_UNIT_ITEM_3D_RENDER, tripThreshold = 1)
         }
     }
 

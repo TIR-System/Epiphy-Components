@@ -65,9 +65,14 @@
         return obj != null && Object.prototype.hasOwnProperty.call(obj, key)
     }
 
-    function resolveEpiphyLog() {
-        if (typeof global === 'undefined' || global == null) return null
-        return global.EpiphyLog || global.EpiphyLogger || null
+    function resolveNativeLog() {
+        var nat = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+            ? EpiphyNative
+            : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null)
+        if (nat != null && typeof nat.getLogEngine === 'function') {
+            try { return nat.getLogEngine() } catch (e) { }
+        }
+        return null
     }
 
     // 【catch 约定】日志兜底函数仅吞掉 console 不可用时的底线异常，避免因日志本身引发递归报错。
@@ -102,36 +107,36 @@
     }
 
     function logInfo(tag, msg) {
-        var logApi = resolveEpiphyLog()
-        if (logApi != null && typeof logApi.info === 'function') {
-            logApi.info(MODULE_NAME, tag, msg)
+        var logApi = resolveNativeLog()
+        if (logApi != null) {
+            logApi.info(MODULE_NAME, String(tag), String(msg))
         } else {
             emitFallbackConsole('info', '[' + MODULE_NAME + ' ' + tag + '] ' + String(msg))
         }
     }
 
     function logWarn(tag, msg) {
-        var logApi = resolveEpiphyLog()
-        if (logApi != null && typeof logApi.warn === 'function') {
-            logApi.warn(MODULE_NAME, tag, msg)
+        var logApi = resolveNativeLog()
+        if (logApi != null) {
+            logApi.warn(MODULE_NAME, String(tag), String(msg), Number(CONFIG.fallbackLogIntervalMs))
         } else {
             fallbackRateLog('warn', tag, msg)
         }
     }
 
     function logCatch(tag, err) {
-        var logApi = resolveEpiphyLog()
-        if (logApi != null && typeof logApi.catchWarn === 'function') {
-            logApi.catchWarn(MODULE_NAME, tag, err)
+        var logApi = resolveNativeLog()
+        if (logApi != null) {
+            logApi.warn(MODULE_NAME, '异常:' + String(tag), String(err), Number(CONFIG.fallbackLogIntervalMs))
         } else {
             fallbackRateLog('warn', '异常:' + tag, String(err))
         }
     }
 
     function logDebug(tag, msg) {
-        var logApi = resolveEpiphyLog()
-        if (logApi != null && typeof logApi.debug === 'function') {
-            logApi.debug(MODULE_NAME, tag, msg)
+        var logApi = resolveNativeLog()
+        if (logApi != null) {
+            logApi.debug(MODULE_NAME, String(tag), String(msg))
         } else if (CONFIG.debug) {
             emitFallbackConsole('debug', '[' + MODULE_NAME + ' DEBUG:' + tag + '] ' + String(msg))
         }
@@ -935,7 +940,7 @@
         }
     }
 
-    logInfo('init', 'EpiphyBugfix v' + VERSION + ' 已加载（无前置硬依赖；EpiphyLog=' + (resolveEpiphyLog() != null ? '已接入' : '内置兜底') + '）')
+    logInfo('init', 'EpiphyBugfix v' + VERSION + ' 已加载（日志引擎=' + (resolveNativeLog() != null ? '原生EpiphyLogEngine' : '内置兜底') + '）')
 
     global.EpiphyBugfix = {
         VERSION: VERSION,

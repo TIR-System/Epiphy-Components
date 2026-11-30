@@ -5,15 +5,12 @@
 //  架构定位：
 //    - 视觉表现层【子系统 B】(详见 docs/rendering-subsystem-roadmap.md §1、§2 功能六 & §8.1 P3-2)
 //    - 与【子系统 A】2D 平面渲染器 (Epiphy的-平面渲染器.js / Epiphy2DRenderer) 严格正交解耦；
-//    - 承担两大职责：
-//      1. 世界 3D 空间特效消费端 (`surface: 'world'`, 频道 `epiphy:spatial_fx`, 协议 v1，无第三方渲染库硬依赖)：
-//         由 `Epiphy的-Spec与通用工具.js` 内的 `RenderLevelStageEvent` 相位桥接驱动（无活跃特效时通过布尔标志直接返回）；
-//         负责 Fail-Closed 协议校验、Mojmap/SRG 全兼容 NBT 解码、待处理队列与同槽 `patch` 合并、
-//         `'player'`/`'system'` 隔离与单向淘汰、`once`/`active` 生命周期与淡入淡出包络、
-//         `followEntityUuid` 实体平滑插值追踪、内置 4 种纯原版图元默认渲染器 (`ring`/`beam`/`helix`/`sphere`)，
-//         以及通过 `registerWorldShape(kind, fn)` 覆写/扩展的渲染分发（严格 try/finally 状态还原）；
-//      2. 物品 3D 渲染轻量门面：可选转发至 `startup_scripts/通用组件/Epiphy的-物品三维渲染器.js` (`global.EpiphyItem3DRenderer`)，
-//         不在客户端脚本注册任何逐帧物品 JS 顶点循环。
+//    - 专注承担世界 3D 空间特效消费端 (`surface: 'world'`, 频道 `epiphy:spatial_fx`, 协议 v1，无第三方渲染库硬依赖)：
+//      由 `Epiphy的-Spec与通用工具.js` 内的 `RenderLevelStageEvent` 相位桥接驱动（无活跃特效时通过布尔标志直接返回）；
+//      负责 Fail-Closed 协议校验、Mojmap/SRG 兼容 NBT 解码、待处理队列与同槽 `patch` 合并、
+//      `'player'`/`'system'` 隔离与单向淘汰、`once`/`active` 生命周期与淡入淡出包络、
+//      `followEntityUuid` 实体平滑插值追踪、内置 4 种原版图元默认渲染器 (`ring`/`beam`/`helix`/`sphere`)，
+//      以及通过 `registerWorldShape(kind, fn)` 覆写/扩展的渲染分发（物品 3D 管线已迁入原生 `epiphy-fx3d` V7 `fx3d.item` 执行器）。
 //  语法规范：遵循 README-LLM.md §1 强制 Rhino ES5 语法基准（纯 var、禁止 ??/let/const/简写/展开）。
 // ============================================================================
 
@@ -41,15 +38,6 @@
         playerMaxPerNamespace: 8,
         systemMaxTotal:        64,
         maxPendingActions:     128
-    }
-
-    var LOCAL_BINDINGS = {}
-    // 兜底默认值与 EpiphyItem3DRenderer.CONFIG 严格保持一致（由 Test 71 锁死防双源漂移）
-    var FALLBACK_CONFIG = {
-        enabled:         true,
-        overlaysEnabled: true,
-        geometryEnabled: true,
-        guiGlobalScale:  1.0
     }
 
     var WORLD_CONFIG = {
@@ -1339,85 +1327,6 @@
         }
     }
 
-    // ------------------------------------------------------------------------
-    // 3. 物品 3D 门面（可选转发至 EpiphyItem3DRenderer）
-    // ------------------------------------------------------------------------
-    function getItemRenderer() {
-        return (typeof global !== 'undefined' && global != null && global.EpiphyItem3DRenderer) ? global.EpiphyItem3DRenderer : null
-    }
-
-    function getConfigObj() {
-        var r = getItemRenderer()
-        return (r != null && r.CONFIG) ? r.CONFIG : FALLBACK_CONFIG
-    }
-
-    function bindItem(itemId, spec) {
-        if (typeof itemId !== 'string' || !itemId) return false
-        LOCAL_BINDINGS[itemId] = spec || {}
-        var r = getItemRenderer()
-        if (r != null && typeof r.bindItem === 'function') {
-            return r.bindItem(itemId, spec)
-        }
-        return true
-    }
-
-    function unbindItem(itemId) {
-        if (typeof itemId !== 'string' || !itemId) return false
-        delete LOCAL_BINDINGS[itemId]
-        var r = getItemRenderer()
-        if (r != null && typeof r.unbindItem === 'function') {
-            return r.unbindItem(itemId)
-        }
-        return true
-    }
-
-    function absorbGlobalBindings() {
-        var r = getItemRenderer()
-        if (r != null && typeof r.absorbGlobalBindings === 'function') {
-            r.absorbGlobalBindings()
-            return
-        }
-        var map = (typeof global !== 'undefined' && global != null) ? global.EpiphyItem3DBindings : null
-        if (map != null && typeof map === 'object' && !Array.isArray(map)) {
-            for (var id in map) {
-                if (Object.prototype.hasOwnProperty.call(map, id)) {
-                    LOCAL_BINDINGS[id] = map[id]
-                }
-            }
-        }
-    }
-
-    function getBoundItemConfig(itemId) {
-        var r = getItemRenderer()
-        if (r != null && typeof r.getBoundItemConfig === 'function') {
-            return r.getBoundItemConfig(itemId)
-        }
-        if (!Object.prototype.hasOwnProperty.call(LOCAL_BINDINGS, itemId)) {
-            absorbGlobalBindings()
-        }
-        return Object.prototype.hasOwnProperty.call(LOCAL_BINDINGS, itemId) ? LOCAL_BINDINGS[itemId] : null
-    }
-
-    function setEnabled(flag) {
-        getConfigObj().enabled = Boolean(flag)
-    }
-
-    function setOverlaysEnabled(flag) {
-        getConfigObj().overlaysEnabled = Boolean(flag)
-    }
-
-    function setGeometryEnabled(flag) {
-        getConfigObj().geometryEnabled = Boolean(flag)
-    }
-
-    function getShaderStatus(shaderId) {
-        var r = getItemRenderer()
-        if (r != null && typeof r.getShaderStatus === 'function') {
-            return r.getShaderStatus(shaderId)
-        }
-        return { registered: false, loaded: false, hasUniforms: false, lastError: 'item_renderer_unavailable' }
-    }
-
     function listWorldShapes() {
         var seen = Object.create(null)
         var out  = []
@@ -1455,24 +1364,10 @@
     }
 
     function getStats() {
-        var r = getItemRenderer()
-        if (r != null && typeof r.getStats === 'function') {
-            var st = r.getStats()
-            st.clientFacadeVersion   = VERSION
-            st.itemRendererAvailable = true
-            st.world                 = getWorldStats()
-            return st
-        }
         return {
-            version:               VERSION,
-            clientFacadeVersion:   VERSION,
-            itemRendererAvailable: false,
-            enabled:               getConfigObj().enabled,
-            boundCount:            Object.keys(LOCAL_BINDINGS).length,
-            bakedCount:            0,
-            bakedItems:            {},
-            shaderLoaded:          false,
-            world:                 getWorldStats()
+            version:             VERSION,
+            clientFacadeVersion: VERSION,
+            world:               getWorldStats()
         }
     }
 
@@ -1490,24 +1385,11 @@
         return true
     }
 
-    absorbGlobalBindings()
-
-    var itemRenRef = getItemRenderer()
     var API = {
         VERSION:              VERSION,
         CHANNEL:              CHANNEL,
         PROTO_VERSION:        PROTO_VERSION,
-        CONFIG:               getConfigObj(),
         WORLD_CONFIG:         WORLD_CONFIG,
-        // 物品 3D 门面 API（透传 EpiphyItem3DRenderer）
-        bindItem:             bindItem,
-        unbindItem:           unbindItem,
-        absorbGlobalBindings: absorbGlobalBindings,
-        getBoundItemConfig:   getBoundItemConfig,
-        setEnabled:           setEnabled,
-        setOverlaysEnabled:   setOverlaysEnabled,
-        setGeometryEnabled:   setGeometryEnabled,
-        getShaderStatus:      getShaderStatus,
         getStats:             getStats,
         // 世界 3D 消费端 API (`surface: 'world'`)
         pushWorld: function (pkt) {
@@ -1624,8 +1506,7 @@
         _hasActiveWorldFx:    function () { return activeWorldFx.length > 0 || pendingActions.length > 0 },
         _onRenderLevelStage:  onRenderLevelStage,
         _stepWorldNow:        function (nowMs) { drainAndStepWorldFx(nowMs != null ? nowMs : MONO_CLOCK.nowMs()) },
-        _nbtToPlainJs:        nbtToPlainJs,
-        _pure:                (itemRenRef != null && itemRenRef._pure) ? itemRenRef._pure : {}
+        _nbtToPlainJs:        nbtToPlainJs
     }
 
     if (typeof global !== 'undefined') {

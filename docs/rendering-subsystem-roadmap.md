@@ -53,7 +53,7 @@
      - `group`（维护局部 `PoseStack` 2D 变换：平移 `x, y`、缩放 `scale`、旋转 `angle`、不透明度 `alpha` 与裁剪 `clip`）。
    - **明确定义的局部坐标原点与对齐基准（Anchor Convention）**：
      - 面板根部 `PoseStack` 原点 `(0, 0)` 固定位于 `(rx * screenW + ox, ry * screenH + oy)`；
-     - 矩形类节点（`rect`, `sprite`, `nine_slice`, `item`）通过 `anchor: 'top_left' | 'center'`（默认 `'center'` 以对齐弹幕中心坐标系，GUI 子面板可设 `'top_left'`）决定 `(x, y)` 是图元中心还是左上角，彻底消除偏移半宽的对齐歧义。
+     - 矩形类节点（`rect`, `sprite`, `nine_slice`, `item`）通过 `anchor: 'top_left' | 'center'`（默认 `'center'` 以对齐弹幕中心坐标系，GUI 子面板可设 `'top_left'`）决定 `(x, y)` 是图元中心还是左上角，避免偏移半宽引发对齐歧义。
    - **分层分阶段合批管线（Pass-Grouped Batching）**：
      - 几何与贴图节点按层序调用 `GuiGraphics` 原生方法；
      - **`text` 节点完全继承现行 `v5.7` 三大性能快路径**：① `ensureLineVisTable` $O(1)$ 打字机字素切片与像素宽度查表；② `SHARED_TEXT_SEQ_CACHE` / `TRANSIENT_TEXT_SEQ_CACHE` + ModernUI `lookupVanillaLayout(String)`（零 `Text.of` 构造、跳过逐字 `PoseStack` 与 `glIsEnabled`）；③ 同一深度层的 `text` 节点汇总至 `drawUnitsPassGrouped`（描边 Pass ➔ 阴影 Pass ➔ 前景 Pass）统一执行单次 `MultiBufferSource.endBatch()`，**严禁退化为逐节点或逐字符 Flush**。
@@ -61,7 +61,7 @@
    - 用纯 JSON 数据结构拼装任意多层级 2D 视觉组件，同时保证在 60 字 × 20 面板同屏的高压场景下维持与现行 `v5.7` 相同的帧率水准。
 3. **已有的例子（具象应用）**：
    - 科技风多栏遥测面板（九宫格底框 + 半透明渐变底板 + 物品图标 + 实时状态文字）；
-   - 物品栏槽位上的复合角标；`v18` 混沌殉爆的故障弹窗与全屏警报横幅。
+   - 物品栏槽位上的复合角标；下游多阶段场景脚本中的故障弹窗与全屏警报横幅。
 
 ---
 
@@ -71,21 +71,21 @@
    - **状态字典（`vars`）与队列内合并更新（`action: 'patch'`）**：
      - 服务端仅在数值变化时下发轻量 `patch` 包（如 `{ action: 'patch', slotId: 'boss_hp', vars: { hp: 0.62 } }`）；
      - **队列合并与孤儿保护**：客户端 `enqueueDanmaku` 收到 `patch` 时，若待处理队列中已有同 `namespace + slotId` 的未消费包则直接原地合并 `vars`（不占额外队列槽位）；若目标面板尚未创建或已过期则静默丢弃；命中活跃面板时更新 `vars` 并自动顺延 `activeHold` 心跳窗口。
-   - **客户端多通道插值跟踪器（`tracks`）**：基于单调时钟 `monotonicNowMs`（单步帧间隔钳制 `dt <= 100ms`，防止窗口失焦或卡顿恢复瞬间残影条直接跳变）维护三类通道：
+   - **客户端多通道插值跟踪器（`tracks`）**：基于单调时钟 `monotonicNowMs`（单步帧间隔 `dt` 钳制上限为 `100 ms`，防止窗口失焦或卡顿恢复瞬间残影条直接跳变）维护三类通道：
      - `lerp`（平滑过渡）：按 `durationMs` 与缓动函数（`linear` / `out_quad` / `out_cubic`）平滑逼近目标值；
      - `trail`（滞后追赶）：目标值下降时先停顿 `delayMs`，再以 `speed`（每秒追赶比例）平滑收敛；
      - `impulse`（突变脉冲）：检测到目标值突变时产生 `1.0 -> 0.0` 的衰减振荡量，可绑定至位移抖动或闪烁不透明度。
    - **双模式比例裁剪器（`clip` —— 兼顾旋转面板与复合容器）**：
-     - `mode: 'local'`（**默认**，局部几何/UV 收缩）：在 `PoseStack` 局部坐标系内直接按绑定变量比例 `[0.0, 1.0]` 收缩 `rect` / `sprite` 的绘制宽高 `(w, h)` 与终点 UV `(u1, v1)`——**零 `glScissor` 状态开销，且在面板或父容器带旋转角（`angle !== 0`）时依然能沿斜向完美裁剪**！
+     - `mode: 'local'`（**默认**，局部几何/UV 收缩）：在 `PoseStack` 局部坐标系内直接按绑定变量比例 `[0.0, 1.0]` 收缩 `rect` / `sprite` 的绘制宽高 `(w, h)` 与终点 UV `(u1, v1)`——无需切换 `glScissor` 状态，且在面板或父容器带旋转角（`angle !== 0`）时仍可沿局部斜向正常裁剪；
      - `mode: 'scissor'`（屏幕轴对齐硬件裁剪）：调用 `GuiGraphics.enableScissor`，专门用于裁剪包含 `text` / `item` / `nine_slice` 的复合 `group` 容器（注：`glScissor` 仅支持屏幕轴对齐矩形，当 `angle !== 0` 时对 `rect`/`sprite` 自动优先走 `'local'`）。
    - **图元属性仿射绑定与离散步进调制器（`node.bind`）**：
-     - **连续轨道仿射映射**：任意图元或 `group` 容器的 `x, y, w, h, alpha, angle` 均可声明 `{ var: '<trackOrVarKey>', mult: <spanPx>, offset: <baseOffset>, min: 0, max: 1 }`，由客户端按 `base + offset + clamp(val, min, max) * mult` 60fps 实时求值；
+     - **连续轨道仿射映射**：任意图元或 `group` 容器的 `x, y, w, h, alpha, angle` 均可声明 `{ var: '<trackOrVarKey>', mult: <spanPx>, offset: <baseOffset>, min: 0, max: 1 }`，由客户端按 `base + offset + clamp(val, min, max) * mult` 按帧实时求值；
      - **离散时钟步进与冲击微震调制**：通过 `stepHz`（如 `9` Hz 数字信号步进时钟）+ `seed` + `jitterX / jitterY / jitterW / jitterH` 驱动确定性伪随机离散跳变；通过 `impulseVar` + `shakeX / shakeY` 驱动随脉冲轨道衰减的高频微震；
      - **五向排版锚点（`anchor: 'center' | 'top_left' | 'left' | 'top_right' | 'right'`）**：支持盒模型与文本节点左右两端对齐及局部缩放坐标原点自动归零。
 2. **能做到什么（通用能力）**：
-   - 服务端无需高频发包驱动动画帧，客户端即可让任意图元或复合子树（如游标准星、悬浮旗标、边缘故障体素块）随逻辑数值丝滑平移、伸缩、停顿残影、受击微震或以固定采样频率（如 `9Hz`）产生数字体素重构形变，且不受进度条内胆 `clip` 裁剪框截断。
+   - 服务端无需高频发包驱动动画帧，客户端即可让任意图元或复合子树（如游标准星、悬浮旗标、边缘故障体素块）随逻辑数值连续平移、伸缩、停顿残影、受击微震或以固定采样频率（如 `9Hz`）产生数字体素重构形变，且不受进度条内胆 `clip` 裁剪框截断。
 3. **已有的例子（具象应用）**：
-   - **高定 Boss 血条与 `v18` 方案 α 工业科研遥测仪**：`cursor_group` 绑定 `bind: { x: { var: 'progress', mult: barW } }` 驱动 `□───` T-Pin 垂直穿透吊线与底部百分比旗标实时跟随进度前缘；前缘体素块与徽章顶部的 `DET[██]D` 反色遮罩块通过 `bind: { stepHz: 9, jitterX: ..., jitterW: ... }` 实现离散变形；同心回字内框通过 `bind: { impulseVar: 'impulse', shakeX: 1.5, shakeY: 1.5 }` 实现阶跃微颤。
+   - **复合 Boss 血条与多栏工业遥测仪预设**：`cursor_group` 绑定 `bind: { x: { var: 'progress', mult: barW } }` 驱动垂直穿透吊线与底部百分比旗标实时跟随进度前缘；前缘体素块与反色遮罩块通过 `bind: { stepHz: 9, jitterX: ..., jitterW: ... }` 实现离散变形；同心回字内框通过 `bind: { impulseVar: 'impulse', shakeX: 1.5, shakeY: 1.5 }` 实现阶跃微颤。
 
 ---
 
@@ -106,8 +106,8 @@
 2. **能做到什么（通用能力）**：
    - 用同一个 `rect` 图元结构，在单次 GPU Quad 合批内无缝切换纯色块、精密空心准星线框、三段高动态渐变、60fps 多层差速流动波纹/星空代码视差流、动态阶梯外框或原生着色器裂隙。
 3. **已有的例子（具象应用）**：
-   - **`v18` 方案 α 复合遥测面板**：主进度条内胆单节点合批 `gradient + stripes + ripples + particles + bloomWidth`；进度条下方铺设 4 层 `kind: 'ripples'` 外部差速流动水面波纹场；上沿采用 13 段 `kind: 'steps'` 不规则阶梯动态外框；左侧双层同心回字准星框与 T-Pin `□` 吊线锚点采用 `fill.mode = 'outline'` 单节点绘制；
-   - **原版【末地折跃门】/ 龙之研究【混沌晶体】裂隙窗**：`rect` 配置 `fill: { mode: 'shader', shaderId: 'end_portal' }`。
+   - **多栏复合遥测面板预设**：主进度条内胆单节点合批 `gradient + stripes + ripples + particles + bloomWidth`；进度条下方铺设 4 层 `kind: 'ripples'` 外部差速流动波纹场；上沿采用 13 段 `kind: 'steps'` 不规则阶梯动态外框；左侧双层同心回字准星框与吊线锚点采用 `fill.mode = 'outline'` 单节点绘制；
+   - **原版末地折跃门风格裂隙窗**：`rect` 配置 `fill: { mode: 'shader', shaderId: 'end_portal' }`。
 
 **统一 `fill` 机制配置示例**：
 ```js
@@ -141,7 +141,7 @@
 2. **能做到什么（通用能力）**：
    - 按运行期上下文（特定方块、失稳阶段、玩家状态）动态替换某个 GUI 的原有背景与部件贴图，且完全不遮挡容器槽位内的物品图标、数量和高亮提示。
 3. **已有的例子（具象应用）**：
-   - 处于失稳阶段的【暮色森林拆解台】打开时动态换上赤红脉冲科技底图；特定容器槽位加盖锁死封条。
+   - 处于特定工艺阶段的容器方块打开时动态替换脉冲底图；特定容器槽位加盖锁死封条。
 
 ---
 
@@ -149,7 +149,7 @@
 
 1. **通过什么（底层机制与原语）**：
    - 将 2D 画布锚定至世界三维坐标 `(x, y, z)`，通过 `billboard: 'center' | 'vertical' | 'fixed'`（配 `yaw, pitch, roll`）控制朝向，通过 `seeThrough: boolean` 控制深度测试与 `Font$DisplayMode.SEE_THROUGH`，通过 `persist: boolean` 写入 `saves/<world>/kubejs_epiphy_world_planes.json`（随存档同步回滚）并按玩家视距 `maxDistance` 执行进入全量 `push` / 周期心跳 `patch` / 越界自动 `deactivate`；
-   - KubeJS 阶段通过 `EpiphySpec` 统一的 `RenderLevelStageEvent` (`AFTER_TRANSLUCENT_BLOCKS`) 零空闲开销桥接，100% 复用 `renderDeclarativeNodes` 图元树投影至世界 `PoseStack` 与 `MultiBufferSource`（零存档残留实体、支持完整 2D 图元与动态轨道插值）；独立 Mod 阶段接入 **`TextureTarget`（FBO 离屏烘焙池）** 与 3D 射线平面求交交互 GUI。
+   - KubeJS 阶段通过 `EpiphySpec` 统一的 `RenderLevelStageEvent` (`AFTER_TRANSLUCENT_BLOCKS`) 按需短路桥接，完整复用 `renderDeclarativeNodes` 图元树投影至世界 `PoseStack` 与 `MultiBufferSource`（无存档残留实体、支持完整 2D 图元与动态轨道插值）；独立 Mod 阶段接入 **`TextureTarget`（FBO 离屏烘焙池）** 与 3D 射线平面求交交互 GUI。
 2. **能做到什么（通用能力）**：
    - 将 2D 富文本与图案面板投射到三维世界中，自由配置是否跨重启保留、是否跟随玩家视角、是否隔墙透视。
 3. **已有的例子（具象应用）**：
@@ -160,17 +160,17 @@
 ### 功能六：三维网格、模型与空间着色器管线（3D Mesh & Spatial Shader Pipeline —— `Epiphy3DFX`）
 
 1. **通过什么（底层机制与原语）**：
-   - 独立子系统操作三维顶点缓冲（VBO / `CCRenderState`）、外部 OBJ/Bedrock 模型、Display 实体矩阵变换与 3D Core/Post Shaders。
+   - 独立子系统操作三维顶点缓冲（VBO / 预烘焙网格）、外部 OBJ/Bedrock 模型、Display 实体矩阵变换与 3D Core/Post Shaders。
 2. **能做到什么（通用能力）**：
    - 渲染具备真实三维体积、空间遮挡与后处理扭曲的立体特效与自定义方块/实体模型。
 3. **已有的例子（具象应用）**：
-   - 已落地的【混沌晶体】CCL 3D OBJ + Chaos Shader 物品渲染；独立 Mod 阶段的真 3D 球壳冲击波与体积光柱。
+   - 多层声明式三维物品覆层与轨道几何特效；独立 Mod 阶段的 3D 球壳冲击波与体积光柱。
 
 ---
 
 ## 3. 硬性工程红线、配额计费模型与环境降级矩阵
 
-### 3.1 OpenGL / `GuiGraphics` 状态绝对对称还原红线（`try / finally` 铁律）
+### 3.1 OpenGL / `GuiGraphics` 状态对称还原红线（`try / finally` 铁律）
 在 HUD 与 GUI 相位中，任何状态泄漏都会导致原版物品栏、Tooltip 或其他 Mod 界面黑屏且无法归因。**所有渲染函数必须遵守以下铁律**：
 1. **`PoseStack` 推弹对称**：每次 `pose.pushPose()` 必须在紧邻的 `try { ... } finally { pose.popPose() }` 中弹出；
 2. **`enableScissor` 裁剪栈对称**：每次 `guiGraphics.enableScissor(x0, y0, x1, y1)` 必须在 `finally { guiGraphics.disableScissor() }` 中关闭；
@@ -200,10 +200,10 @@
 | 异常 / 环境场景 | 探测方式 | 确定性降级行为（Fail-Safe） | 日志与告警策略 |
 | :--- | :--- | :--- | :--- |
 | **1. 贴图资源不存在** (`ResourceLocation` 缺失或路径非法) | `ResourceManager.getResource(rl).isPresent()`（结果缓存至 `TEXTURE_EXIST_CACHE`，资源重载时清空） | **绝不绘制紫黑丢失块**：若有 `fallbackColor` / `bgColor` 则退化为纯色 `rect`；若无则静默跳过该节点 | 每个缺失贴图路径通过 `warnOnce` 仅打印 1 次客户端警告 |
-| **2. 目标 Shader 不可用** (`fill.mode === 'shader'` 但 Shader 为 `null`) | 未通过 `registerShader` 注册且非原版内置 (`end_portal`/`end_gateway`/`glint`)，或渲染异常 | 自动降级为 `fill.fallbackColor` 纯色 + 原版 `end_sky.png`/`end_portal.png` 视差回退（彻底解耦外部模组特定着色器名） | `warnOnce` 记录一次降级原因 |
+| **2. 目标 Shader 不可用** (`fill.mode === 'shader'` 但 Shader 为 `null`) | 未通过 `registerShader` 注册且非原版内置 (`end_portal`/`end_gateway`/`glint`)，或渲染异常 | 自动降级为 `fill.fallbackColor` 纯色 + 原版 `end_sky.png`/`end_portal.png` 视差回退（解耦外部模组特定着色器名） | `warnOnce` 记录一次降级原因 |
 | **3. 旋转面板遇到 `clip.mode === 'scissor'`** | `totalAngle !== 0` 且节点请求 `'scissor'` | 对 `rect` / `sprite` 自动切换为支持任意旋转角的 `'local'` 局部宽高/UV 收缩裁剪；对 `group` 取旋转后外接 AABB | 静默自适应 |
-| **4. 开启 Iris / OptiFine 光影或 Fabulous 画质** | 探测活跃光影管线或渲染阶段异常 | `screen` / `gui` / `slot` 仅使用标准 `GuiGraphics` 调用与 `enableScissor`；`world_plane` 在 KubeJS 阶段走原版 `Display` 实体轨，天然兼容一切光影 | 静默兼容，零报错 |
-| **5. GUI 类名不匹配或 `TextureManager.byPath` 反射失败** | `Screen.getClass().getName()` 未命中，或 `byPath` (`f_118468_`) 无法访问 | 类名不匹配时整个 `gui` 覆盖层休眠不绘制；`byPath` 反射失败时自动放弃 `replaceTextures`，仅执行 100% 安全的 `bgNodes` 背景夹心层覆写 | `byPath` 失败记 1 次 `warnOnce` |
+| **4. 开启 Iris / OptiFine 光影或 Fabulous 画质** | 探测活跃光影管线或渲染阶段异常 | `screen` / `gui` / `slot` 仅使用标准 `GuiGraphics` 调用与 `enableScissor`；`world_plane` 结合光影检测分层降级保护（见迁移计划书 §5.4） | 静默兼容，零报错 |
+| **5. GUI 类名不匹配或 `TextureManager.byPath` 反射失败** | `Screen.getClass().getName()` 未命中，或 `byPath` (`f_118468_`) 无法访问 | 类名不匹配时整个 `gui` 覆盖层休眠不绘制；`byPath` 反射失败时自动放弃 `replaceTextures`，仅执行不依赖反射的 `bgNodes` 背景夹心层覆写 | `byPath` 失败记 1 次 `warnOnce` |
 | **6. 未安装 ModernUI** | 复用现行 `probeModernUiBridge()` 状态机 | `text` 节点自动回退原版 `Font.drawInBatch` + `SHARED_TEXT_SEQ_CACHE` 缓存；`'mui_stroke'` 自动回退 8 向合并 `'stroke'` | 现有机制已完备验证（测试 21/54） |
 | **7. 单帧渲染耗时超限** | 帧耗时监控 `frameElapsedMs` | 常规高压预算 `highLoadFrameMs (2.5ms)` 作为告警/队列节流参考线；单帧总渲染超硬熔断线 `frameBudgetMs (45ms)` 触发紧急熔断跳过当帧绘制（10 秒冷却自动恢复） | 复用现行 `v5.7` 防闪烁熔断器 |
 
@@ -308,7 +308,7 @@
    - 必须在文档 Schema 表（见 §4.1）与代码中的 `OFFICIAL_ALIASES` 常量表里明确标注 **`【别名: xxx】`**，严禁在业务代码各处散落隐式 `opts.a || opts.b || opts.c`；
    - **入口单点归一化**：所有允许的 `【别名】` 在服务端发包构建入口（及客户端 `adaptV5ToV6` 入口）一次性归一化为主标准名，**网络传输包与渲染管线内部只出现主标准名**。
 2. **枚举值保留 3~5 种最常用标准写法**：每个枚举维度仅保留 **3~5 个核心标准值**。
-3. **两阶段透明淘汰**：超出“1 主名 + 至多 2 个官方别名”以外的所有历史冗余写法，全部移入静态 `DEPRECATED_ALIASES` 淘汰映射表——过渡期命中时通过 `LOGGER.once('warn', ...)` 输出一次性迁移提示并自动映射；进入独立 Kotlin/Java 模组阶段后彻底删除。
+3. **两阶段透明淘汰**：超出“1 主名 + 至多 2 个官方别名”以外的所有历史冗余写法，全部移入静态 `DEPRECATED_ALIASES` 淘汰映射表——过渡期命中时通过 `LOGGER.once('warn', ...)` 输出一次性迁移提示并自动映射；进入独立 Kotlin/Java 模组阶段后整表移除。
 
 ### 5.2 核心接口保留写法（主名 + 显式别名）vs 淘汰列表对照表
 
@@ -331,17 +331,17 @@
 所有新增能力必须同步扩展 [`tests/run.js`](../tests/run.js) 下对应的 `tests/suites/*.test.js` 套件（具体用例数以 `npm test` 汇总输出为准，首次执行前须先 `npm install` 安装 `acorn`）并通过 [`scripts/rhino-check.js`](../scripts/rhino-check.js) 校验（自动接入 `npm test`；缺 `acorn` 直接硬失败，有本地 `rhino-forge` Jar 与 JDK 时执行真实 `Context.compileString`，仅 Jar/JDK 缺失时降级为 `local-acorn-ast`），并在实机通过 `/epiphy debug renderperf on|dump` 输出 `epiphy-data/logs/client_render_perf.json` 核验帧耗时预算：
 
 ### 6.1 沙盒单元测试必测项（`npm test` 新增用例清单）
-1. **`adaptV5ToV6` 无损往返与等价性测试**：遍历全部 45 个 `v5` 字段输入，断言转换后的 `v6` 包在顶层 Envelope 与 `nodes[0]` 上数值 100% 精确对齐，且 `ScreenDanmakuClient` 对 `proto: 5` 与 `proto: 6` 包产生完全相同的内部 Overlay 状态与渲染调用序列；
+1. **`adaptV5ToV6` 无损往返与等价性测试**：遍历全部 45 个 `v5` 字段输入，断言转换后的 `v6` 包在顶层 Envelope 与 `nodes[0]` 上逐字段数值对齐，且 `ScreenDanmakuClient` 对 `proto: 5` 与 `proto: 6` 包产生一致的内部 Overlay 状态与渲染调用序列；
 2. **`action: 'patch'` 队列内原地合并与孤儿丢弃测试**：断言同一帧入队多条同 `slotId` 的 `'patch'` 包时在 `pendingActions` 内合并为 1 条并顺延 `activeHold`；对不存在的 `slotId` 发送 `'patch'` 时安全丢弃不产生空壳 Overlay；
 3. **`computeOverlayCost` 权重计费与配额拦截测试**：断言 `rect`（含 `solid` / `gradient` / `parallax` / `shader` 四种 `fill.mode`）、`sprite`、`nine_slice`、`text` 的权重累加准确，验证 `'player'` 层级超 `24` 权重被裁剪/拒绝，`'system'` 层级放行至 `96`；
-4. **`tracks` 状态插值（含卡顿 `dt <= 100ms` 钳制）与 `clip` 双模式边界测试**：给定固定时间戳序列 `nowMs`，断言 `lerp`、`trail`、`impulse` 数值曲线精确，以及 `angle !== 0` 时 `clip.mode: 'local'` 局部宽高/UV 收缩与 `'scissor'` 外接框计算的准确性；
-5. **`try / finally` 渲染状态对称还原测试**：在模拟 `GuiGraphics` / `PoseStack` 中注入抛错图元节点，断言异常捕获后 `poseStackDepth === 0`、`scissorDepth === 0`、`shaderColor === [1,1,1,1]`、`TextureManager.byPath` 100% 恢复原纹理；
+4. **`tracks` 状态插值（含卡顿帧间隔 `100 ms` 钳制上限）与 `clip` 双模式边界测试**：给定固定时间戳序列 `nowMs`，断言 `lerp`、`trail`、`impulse` 数值曲线精确，以及 `angle !== 0` 时 `clip.mode: 'local'` 局部宽高/UV 收缩与 `'scissor'` 外接框计算的准确性；
+5. **`try / finally` 渲染状态对称还原测试**：在模拟 `GuiGraphics` / `PoseStack` 中注入抛错图元节点，断言异常捕获后 `poseStackDepth === 0`、`scissorDepth === 0`、`shaderColor === [1,1,1,1]`、`TextureManager.byPath` 完整恢复原纹理；
 6. **淘汰别名一次性告警测试**：断言使用 `DEPRECATED_ALIASES` 中的旧写法时触发且仅触发 1 次迁移警告，标准写法与显式 `OFFICIAL_ALIASES` 零警告。
 
-### 6.2 客户端帧耗时预算（Performance Budget）
-- **单面板 CPU/JNI 预算**：HUD / GUI 相位下，单个含 5~8 个图元节点（如九宫格底框 + 残影条 + 3 层单图集视差 `fill` + 图标 + 文本）的复合面板，在 Rhino 解释器下的单帧平均耗时须 **`<= 0.3 ms`**（60 FPS 下占帧预算 `< 1.8%`）；
-- **同屏高压预算**：20 条并发弹幕 + 2 个复合进度面板同屏时，帧耗时增量 **`<= 2.5 ms`**；
-- **帧紧急熔断线**：维持现行 `45 ms` 帧预算熔断保护与 10 秒冷却自动恢复机制不变。
+### 6.2 客户端性能评估方法与帧预算熔断保护（Performance Evaluation & Circuit Breaker）
+- **结构复杂度门禁（硬件无关）**：在自动化测试中断言跨纹理图集分桶后的 `MultiBufferSource.getBuffer` 调用次数、连续同类型几何节点合批次数及异常栈对称还原，不以脱离硬件与管线上下文的裸毫秒数字作为静态构建门禁；
+- **实机五元组遥测协议**：通过 `/epiphy debug renderperf` 或配置界面导出实机耗时报告时，统一记录「计时边界（CPU 提交段 vs GPU 查询）、窗口分辨率与 GUI Scale、渲染管线环境（原版 / ModernUI / Iris 光影）、并发负载规模、连续不少于 300 帧的 `Avg / P95 / P99 / Max`」；
+- **帧紧急熔断线**：维持运行期帧预算熔断器（`RenderFaultCircuitBreaker` 与帧超时阈值）及 10 秒冷却自动恢复机制。
 
 ---
 
@@ -367,13 +367,13 @@ Phase 2 (多载体扩展 A：GUI 夹心层注入 / 物品槽位叠加 / 可选�
         ▼
 Phase 3 (多载体扩展 B & 3D 协议先行：世界 2D 平面 + Epiphy3DFX 契约)
   ├─ 实现 surface: 'world_plane'：saves/<world>/ 持久化、billboard 跟随/固定、seeThrough 穿透控制（优先驱动 Display 实体轨）
-  └─ 独立建立 Epiphy3DFX 服务端调度协议与客户端轻量桥接层，与 2D 平面渲染器彻底解耦
+  └─ 独立建立 Epiphy3DFX 服务端调度协议与客户端轻量桥接层，与 2D 平面渲染器保持边界解耦
         │
         ▼
-Phase 4 (Kotlin + Java 原生模组迁移：彻底移除淘汰别名 + 硬件级加速)
+Phase 4 (Kotlin + Java 原生模组迁移：移除淘汰别名 + 原生硬件管线加速)
   ├─ 正式移除 §5.2 淘汰列表中的冗余别名，冻结原生 API
   ├─ 2D 平面渲染器接入 fill.mask 单 Pass 双采样器蒙版 Shader、TextureTarget (FBO) 离屏缓存池（含声明式节点树整树/静态子树离屏缓存，默认关闭、按需开启）、GuiGraphics Mixin 与世界平面射线交互 GUI
-  └─ 3D 空间特效彻底移除 KubeJS 阶段临时借用的 CodeChickenLib 挂接特例，自主实现原生 IClientItemExtensions / BlockEntityWithoutLevelRenderer（或自有 ItemRenderer Mixin）、原版 ShaderInstance Core/Post Shader、VBO 程序化网格生成与原生 BlockEntityRenderer
+  └─ 3D 空间特效移除 KubeJS 阶段临时借用的 CodeChickenLib 挂接特例，自主实现原生 IClientItemExtensions / BlockEntityWithoutLevelRenderer（或自有 ItemRenderer Mixin）、原版 ShaderInstance Core/Post Shader、VBO 程序化网格生成与原生 BlockEntityRenderer
 ```
 
 ---
@@ -389,79 +389,79 @@ Phase 4 (Kotlin + Java 原生模组迁移：彻底移除淘汰别名 + 硬件级
 | [x] | **P0-1** | **架构设计与协议规范定稿（v0.4）**：完成 2D/3D 职责切分、`PROTO v6` Schema、`adaptV5ToV6` 映射表、`rect.fill` 统一填充机制、权重计费模型、降级矩阵与别名淘汰表 | `docs/rendering-subsystem-roadmap.md` | 架构审查通过 | `e719404` (2026-11-19) |
 | [x] | **P1-1** | **协议升版与入口别名收敛**：`EpiphyProtocol` 支持 `PROTO_VERSION = 6`（兼容 `5`）；补齐全量顶层与节点级 `OFFICIAL_*_ALIASES`（含 `renderPriority`/`zIndex`）、拆出 `DEPRECATED_PRIORITY_ALIASES` 并使淘汰告警接入 `EpiphyLog` 统一管控 | `Epiphy的-日志.js`<br>`Epiphy的-服务端核心.js`<br>`Epiphy的-Spec与通用工具.js`<br>`Epiphy的-平面渲染组件.js` | 全量官方/淘汰别名与 `EpiphyLog` 开关回归单测 (61/61) | `ade6b7f`+ (2026-11-19) |
 | [~] | **P1-2** | **`adaptV5ToV6` 转换器与 `computeOverlayCost` 权重门禁**：45 字段转换与权重配额（`'player' <= 24`, `'system' <= 96`）已就绪；注：KubeJS 阶段 `drawDeclarativeTextNode` 暂不承担 `<shake>`/`typewriter`/`outlineMode` 全量管线（纯文本包仍走 `v5.7` 完整合批轨） | `Epiphy的-Spec与通用工具.js`<br>`Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js` | 45 字段往返单测 + 配额裁剪单测 | 混合图文全富文本待 Phase 4 原生补全 |
-| [x] | **P1-3** | **状态变量字典 (`vars`)、`action: 'patch'` 队列合并与 `tracks` 插值器**：实现同 `slotId` 队列合并、孤儿包丢弃、`lerp`/`trail`/`impulse`（`dt <= 100ms` 钳制）及 `node.bind` 仿射/步进绑定 | `Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js` | 时间序列插值与 `evaluateNodeBind` 单测 | 已完成 |
+| [x] | **P1-3** | **状态变量字典 (`vars`)、`action: 'patch'` 队列合并与 `tracks` 插值器**：实现同 `slotId` 队列合并、孤儿包丢弃、`lerp`/`trail`/`impulse`（帧间隔 `100 ms` 钳制上限）及 `node.bind` 仿射/步进绑定 | `Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js` | 时间序列插值与 `evaluateNodeBind` 单测 | 已完成 |
 | [x] | **P1-4** | **声明式 2D 图元树与独立层级调度**：实现 6 类图元、`nine_slice.slice` 4 元数组与标量、`5` 向 `anchor`、双模 `clip`、`renderPriority` 独立于 `priority` 的层叠排序（GUI 默认置顶）及 `flushBatchedBeforeImmediate` 双缓冲刷新修复 | `Epiphy的-平面渲染器.js` | 异常注入状态零泄漏 + 层叠排序与遮罩单测 | 已完成 |
 | [x] | **P1-5** | **`rect.fill` 统一填充机制**：完成 `solid` / `outline` / 三色 `gradient` / 外部贴图与程序化几何 `parallax`（`ripples`/`steps`/`particles`/`stripes`）/ `shader`（原版 `end_portal`/`end_gateway`/`glint` + `registerShader` 可扩展机制）与 `TEXTURE_EXIST_CACHE` 防缺贴图 | `Epiphy的-平面渲染器.js` | 视差 UV 计算 + Shader 降级 + 缺贴图单测 | 已完成 |
-| [x] | **P1-6** | **Phase 1 预设封装、向上自定义注册与 `v18` 方案 α 实装**：移除特例 `buildProgressPanel`，归位为内置 `'progress_bar'` 预设 + `progressTracks`；落地分组配置深合并、`channel`/`slot` 句柄、`ui()` `id` 前置 + `.texts()`/`.region()` 与端侧节点预编译；`v18` 三幕遥测全面采用方案 α（`472x16@0.56`、零重叠阶梯切角玻璃底衬、同心旋转方格徽章、4 层立体底流与 `slot.syncNear` 自动全量/增量 `patch`） | `Epiphy的-Spec与通用工具.js`<br>`Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js`<br>`拆解台-混沌殉爆.v18.js` | `v18` NBT 序列化 + 真 `PaintScreenEventJS` + 预设/`channel`/`slot`/预编译/`KNOWN_PACKET_KEYS` 静态一致性/HUD 分层与 Z 隔离断言 (66/66) | 已完成 |
+| [x] | **P1-6** | **Phase 1 预设封装、向上自定义注册与下游遥测面板实装**：移除特例 `buildProgressPanel`，归位为内置 `'progress_bar'` 预设 + `progressTracks`；落地分组配置深合并、`channel`/`slot` 句柄、`ui()` `id` 前置 + `.texts()`/`.region()` 与端侧节点预编译；下游多幕遥测脚本采用复合预设（阶梯切角底衬、同心旋转方格徽章、4 层底流与 `slot.syncNear` 自动全量/增量 `patch`） | `Epiphy的-Spec与通用工具.js`<br>`Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js`<br>`下游案例遥测脚本` | NBT 序列化 + 真 `PaintScreenEventJS` + 预设/`channel`/`slot`/预编译/`KNOWN_PACKET_KEYS` 静态一致性/HUD 分层与 Z 隔离断言 (66/66) | 已完成 |
 | [~] | **P2-1** | **承载面 `surface: 'gui'` 夹心层与会话寿命**：已实现 `renderGuiSurfacePass`、`lifeMode: 'screen_session'` 与 `renderPriority: 100` 默认不被弹幕覆盖；**明确前置边界**：当前仅在 `PaintScreen` 阶段生效，**完整夹心层（含非容器类 `Screen` 的背景/控件夹心与原版任意 GUI 组件精准 Z 夹心）阻塞于 Phase 4 原生模组 Mixin，非 KubeJS 阶段可优雅完成** | `Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js` | `screen_session` / `renderGuiSurfacePass` 单测 | 部分完成（**阻塞于 Phase 4 Mixin，非 KubeJS 可完成**） |
 | [x] | **P2-2** | **会话级纹理重映射与 `fill.mode: 'shader'`**：`applyReplacedTexturesForGui` 接入 `Minecraft.getTextureManager().register` 真替换并在界面关闭/`loggedOut`/`clear` 自动还原；支持原版内置及外部注册自定义 Shader 与降级回退 | `Epiphy的-平面渲染器.js` | 纹理还原防污染单测 + Shader 降级单测 | 已完成 |
 | [~] | **P2-3** | **承载面 `surface: 'slot'` 物品槽位 2D 叠加层**：已完成 `ClientEvents.paintScreen` (`renderScreenPass`) 与 `renderGuiSurfacePass` 自动反射遍历 `AbstractContainerScreen.menu.slots`、`slotMatch`（`slotIndex`/`item`/`tag`）过滤、`(guiLeft + slot.x, guiTop + slot.y)` 局部偏移绘制（`renderPriority: 200`）、槽位级 `$slotIndex`/`$itemId`/`$count` 变量注入及单测；**明确前置边界**：**单槽 `renderSlot` 物品 3D 图标下方的底层夹心与百槽零 JNI 批绘制阻塞于 Phase 4 原生模组 Mixin，非 KubeJS 阶段可优雅完成** | `Epiphy的-平面渲染器.js` | 容器槽位自动遍历匹配与局部坐标裁剪单测 | 部分完成（**底层夹心阻塞于 Phase 4 Mixin**） |
 | [x] | **P2-4** | **双端正式更名并挂载 `Epiphy2DSurface` / `Epiphy2DRenderer`**：更名脚本文件并保留 `ScreenDanmaku` / `ScreenDanmakuClient` 兼容别名 | `Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js`<br>`README*.md` | 别名等价性回归单测 | `0b5a013` (2026-11-19) |
 | [x] | **P3-1** | **承载面 `surface: 'world_plane'`（世界 2D 平面 / 全息告示牌）**：落地 `saves/<world>/kubejs_epiphy_world_planes.json` 存档级持久化与回滚对账、视距进入 `push` / 心跳 `patch` / 越界 `deactivate` 增量同步、`'player'` 层持久化安全拦截，以及客户端 `RenderLevelStageEvent` 三维平面投影（支持 `'center'\|'vertical'\|'fixed'` 含 `pitch: -90` 地面法阵、`seeThrough` `DisplayMode.SEE_THROUGH` 透视切换与完整声明式 `nodes[]` 节点树） | `docs/proto_v6_schema.json`<br>`Epiphy的-Spec与通用工具.js`<br>`Epiphy的-平面渲染组件.js`<br>`Epiphy的-平面渲染器.js` | 跨重启与存档回滚对账单测 + 视距增量同步 + 三维姿态投影与异常栈还原回归单测 (74/74) | 已完成 (2026-11-26) |
-| [x] | **P3-2** | **`Epiphy3DFX` 空间特效与通用物品三维渲染子系统双端闭环**：`Epiphy的-Spec与通用工具.js` 统一承载零 CCL 依赖的 `RenderGuiEvent$Pre`（2D）与 `RenderLevelStageEvent`（世界 3D）渲染相位桥接；落地纯通用 v6 分层声明式物品三维渲染器 `Epiphy的-物品三维渲染器.js` (`EpiphyItem3DRenderer v1.1.0`，`model`/`frame`/`motion`/`lod`/`layers` + `fx()` 构造器 + `registerShader`/`registerLayerType`/`registerPart`/`registerPreset` + 无闪烁加法发光柔光贴图与纯 Java `CCModel` ~0.54ms 渲染 + 无 CCL 单告警退回原版静态模型；Phase 4 独立 Mod 须自主实现去 CCL），具体测试物品全部下沉为下游案例脚本；服务端世界 3D 调度器 `Epiphy的-空间特效组件.js` (`Epiphy3DFXServer v1.2.0`，`epiphy:spatial_fx` 协议 `v1`、`surface: 'world'`、`computeSpatialFxCost` 配额、`channel`/`slot`、`addConstraint` 可扩展约束链与 `registerShapeSchema`/`registerPreset`）及客户端消费端 `Epiphy的-空间特效渲染器.js` (`Epiphy3DFX v2.3.0`，100% 物理零 CCL 依赖、内置 4 种纯原版图元默认渲染器、`followEntityUuid` 实体平滑插值追踪、同槽 `patch` 合并、`'player'`/`'system'` 隔离淘汰、`once`/`active` 生命周期与 `registerWorldShape` 渲染扩展） | `Epiphy的-Spec与通用工具.js`<br>`Epiphy的-物品三维渲染器.js`<br>`Epiphy的-空间特效组件.js`<br>`Epiphy的-空间特效渲染器.js` | 2D/3D 解耦 + 防案例倒灌门禁 + 无 CCL 降级 + 零 `Math.PI` NaN + 双端 `surface: 'world'` 闭环回归单测 | 已完成 (2026-11-22) |
-| [ ] | **P4-1** | **Kotlin + Java 原生模组迁移**：移除 `DEPRECATED_ALIASES`；**彻底移除 KubeJS 阶段临时借用的 `CodeChickenLib` 特例依赖（改用 Forge 原生 `IClientItemExtensions` + `BEWLR` / 自有 Mixin + 原版 `ShaderInstance` + 原生 Java VBO/网格提交自主实现物品 3D 渲染）**；接入 `fill.mask` 单 Pass 着色器、`TextureTarget` (FBO) 离屏缓存池（含声明式节点树整树/静态子树离屏缓存，默认关闭按需开启）、`GuiGraphics` Mixin、世界平面射线交互 GUI 与原生 3D VBO/Shader | 独立模组工程 | 原生模组集成测试 | 待开始 |
+| [x] | **P3-2** | **`Epiphy3DFX` 空间特效与通用物品三维渲染子系统双端闭环**：`Epiphy的-Spec与通用工具.js` 统一承载无 CCL 依赖的 `RenderGuiEvent$Pre`（2D）与 `RenderLevelStageEvent`（世界 3D）渲染相位桥接；落地通用 v6 分层声明式物品三维渲染器 `Epiphy的-物品三维渲染器.js` (`EpiphyItem3DRenderer v1.1.0`，`model`/`frame`/`motion`/`lod`/`layers` + `fx()` 构造器 + `registerShader`/`registerLayerType`/`registerPart`/`registerPreset` + 加法发光柔光贴图与 Java `CCModel` 预烘焙提交 + 无 CCL 单告警退回原版静态模型；Phase 4 独立 Mod 须自主实现去 CCL），具体测试物品全部下沉为下游案例脚本；服务端世界 3D 调度器 `Epiphy的-空间特效组件.js` (`Epiphy3DFXServer v1.2.0`，`epiphy:spatial_fx` 协议 `v1`、`surface: 'world'`、`computeSpatialFxCost` 配额、`channel`/`slot`、`addConstraint` 可扩展约束链与 `registerShapeSchema`/`registerPreset`）及客户端消费端 `Epiphy的-空间特效渲染器.js` (`Epiphy3DFX v2.3.0`，物理无 CCL 依赖、内置 4 种原版图元默认渲染器、`followEntityUuid` 实体平滑插值追踪、同槽 `patch` 合并、`'player'`/`'system'` 隔离淘汰、`once`/`active` 生命周期与 `registerWorldShape` 渲染扩展） | `Epiphy的-Spec与通用工具.js`<br>`Epiphy的-物品三维渲染器.js`<br>`Epiphy的-空间特效组件.js`<br>`Epiphy的-空间特效渲染器.js` | 2D/3D 解耦 + 防案例倒灌门禁 + 无 CCL 降级 + 零 `Math.PI` NaN + 双端 `surface: 'world'` 闭环回归单测 | 已完成 (2026-11-22) |
+| [ ] | **P4-1** | **Kotlin + Java 原生模组迁移**：移除 `DEPRECATED_ALIASES`；**移除 KubeJS 阶段临时借用的 `CodeChickenLib` 特例依赖（改用 Forge 原生 `IClientItemExtensions` + `BEWLR` / 自有 Mixin + 原版 `ShaderInstance` + 原生 Java VBO/网格提交自主实现物品 3D 渲染）**；接入 `fill.mask` 单 Pass 着色器、`TextureTarget` (FBO) 离屏缓存池（含声明式节点树整树/静态子树离屏缓存，默认关闭按需开启）、`GuiGraphics` Mixin、世界平面射线交互 GUI 与原生 3D VBO/Shader | 独立模组工程 | 原生模组集成测试 | 待开始 |
 
 ### 8.2 变更日志（Changelog）
 
 - **2026-11-19 (`v0.4` / Commit `e719404`)**：完成渲染子系统演进路线图与工程规范草案（确立 2D/3D 双子系统切分、6 大功能本质解构、`rect.fill` 统一填充机制、`try/finally` GL 状态还原铁律、`computeOverlayCost` 权重计费、7 项环境降级矩阵、`PROTO v6` Schema、`v5 ➔ v6` 45 字段迁移表、1 主名 + 1 显式 `【别名】` 收敛规范及 `P0 ~ P4` 进度跟踪表）。
 - **2026-11-19 (`v1.0` / Phase 1 & Phase 2 KubeJS 平面渲染器重构落地)**：
   - 完成 `P1-1 ~ P1-6` 与 `P2-1 ~ P2-4`：协议升级至 `PROTO_VERSION = 6`（向下兼容 `proto: 5`），在 `EpiphySpec` 落地 `OFFICIAL_DANMAKU_ALIASES`、`DEPRECATED_DANMAKU_ALIASES`、`computeOverlayCost` 与 `adaptV5ToV6`；
-  - 双端升级为 `ScreenDanmaku` / `Epiphy2DSurface v6.0` 与 `ScreenDanmakuClient` / `Epiphy2DRenderer v6.0`，支持 6 类正交 2D 图元（`rect`、`sprite`、`nine_slice`、`item`、`text`、`group`）、4 种矩形填充模式（`solid`、`gradient`、`parallax`、`shader`）、双模裁剪（`clip.mode: 'local' | 'scissor'`）、3 类插值轨道（`lerp`、`trail`、`impulse`，含 `dt <= 100ms` 钳制）、`action: 'patch'` 队列内原地合并与孤儿包静默丢弃、以及 `surface: 'gui' | 'slot'` 与 `replaceTextures` 自动还原；
-  - 将 `拆解台-混沌殉爆.v18.js` 中的三处遥测进度条（堆芯失稳 5 阶段遥测、终末 10 秒死刑遥测、300m 物质湮灭实时波前遥测）从旧版 `'█'`/`'░'` 字符拼串全面升级为基于 `buildProgressPanel` 的原生 2D 图元复合进度条（含渐变主条 + 延迟拖影轨 + 局部几何裁剪），移除 `PROGRESS_BAR_CACHE` 与 `makeProgressBar`；全量单元测试扩展至 `60/60` 全部通过。
+  - 双端升级为 `ScreenDanmaku` / `Epiphy2DSurface v6.0` 与 `ScreenDanmakuClient` / `Epiphy2DRenderer v6.0`，支持 6 类正交 2D 图元（`rect`、`sprite`、`nine_slice`、`item`、`text`、`group`）、4 种矩形填充模式（`solid`、`gradient`、`parallax`、`shader`）、双模裁剪（`clip.mode: 'local' | 'scissor'`）、3 类插值轨道（`lerp`、`trail`、`impulse`，含帧间隔 `100 ms` 钳制上限）、`action: 'patch'` 队列内原地合并与孤儿包静默丢弃、以及 `surface: 'gui' | 'slot'` 与 `replaceTextures` 自动还原；
+  - 将下游多阶段场景脚本中的遥测进度条从旧版字符拼串升级为基于原生 2D 图元的复合进度条（含渐变主条 + 延迟拖影轨 + 局部几何裁剪），移除手写进度串缓存；全量单元测试扩展至 `60/60` 通过。
 - **2026-11-19 (`v1.0.1` / 真机 KubeJS Rhino NBT & `PaintScreenEventJS` 实装修复)**：
   - 修复 KubeJS `NetworkEvents.dataReceived` 下 `event.data` 嵌套 `CompoundTag` / `ListTag` 在 Rhino 执行 `typeof` 报错（`InternalError: Invalid JavaScript value of type net.minecraft.nbt.CompoundTag`）的问题：新增 `nbtToPlainJs` 在接收入口与 `adaptV5ToV6` 边界将真实 NBT Tag 递归转为纯 JS 值（同时保留单测 Mock 与 `FakeCompoundTag` 兼容），并将辅助类型判断统一替换为 `isPlainObjLike`；
   - 对齐 `kubejs-forge-2001.6.5-build.26.jar` 真实 `PaintScreenEventJS` / `GuiGraphics` API：移除不存在的 `event.fill` / `event.drawTexture` / `event.hGradient` / `event.vGradient` / `event.enableScissor` / `event.raw` 调用，改为 `event.setPositionColorShader` / `event.setPositionColorTextureShader` / `event.blend` / `event.beginQuads` / 6 参及 10 参 `event.rectangle` / 四顶点硬件梯度 `event.vertex` / `event.end` 与 `event.graphics`（配合批处理预刷新 `flushBatchedBeforeImmediate` 与 `try/finally` 状态还原）；
-  - 修复 `drawDeclarativeTextNode` 在 ModernUI 未命中时未调用 `ensureUnitCompSeq` 导致向 `event.text` 传 `null` 的问题，并修复 `拆解台-混沌殉爆.v18.js` `barColorFrom: meta.hex` 与 `buildProgressPanel` 副标题间距；测试第 60 条补充真机 NBT 与 `PaintScreenEventJS` 契约断言，`60/60` 通过 + Rhino 语法检查通过。
-- **2026-11-19 (`v1.1` / 泛用动态绑定、空心线框、程序化几何视差机制扩展 & `v18` 定稿方案 α 实装)**：
+  - 修复 `drawDeclarativeTextNode` 在 ModernUI 未命中时未调用 `ensureUnitCompSeq` 导致向 `event.text` 传 `null` 的问题，并同步修正下游遥测脚本配色与副标题间距；测试第 60 条补充真机 NBT 与 `PaintScreenEventJS` 契约断言，`60/60` 通过 + Rhino 语法检查通过。
+- **2026-11-19 (`v1.1` / 泛用动态绑定、空心线框、程序化几何视差机制扩展 & 下游遥测预设实装)**：
   - **渲染器泛用机制扩展（以功能为导向）**：
     1. 新增 `node.bind`（图元属性仿射绑定与离散步进调制器）：支持 `x/y/w/h/alpha/angle` 绑定至任意 `tracks`/`vars` 线性映射，支持 `stepHz`（如 `9Hz` 数字信号步进时钟）确定性伪随机抖动 `jitterX/Y/W/H` 以及 `impulseVar` 驱动的受击微震 `shakeX/Y`；
     2. 新增 `fill.mode = 'outline'` 单批次空心线框（1 次 `beginQuads` 完成四边描边）、`fill.mode = 'gradient'` 三色硬件渐变（`from -> mid -> to`）以及五向排版锚点（`center | top_left | left | top_right | right`）与缩放文本局部原点自动归零；
-    3. 扩展 `fill.mode = 'parallax'` 支持零贴图程序化几何视差层（`layer.kind: 'gradient' | 'stripes' | 'ripples' | 'particles' | 'steps'` + `bloomWidth`），在单次 `beginQuads(false)...end()` 批次内完成多层差速流动波纹丝线、差速星空代码粒子流、滚动装甲暗肋与不规则动态阶梯外框的几何裁切与合批绘制；
-  - **`拆解台-混沌殉爆.v18.js` 定稿方案 α 落地与命名严谨化**：运用上述泛用机制组装方案 α（左侧双层同心回字准星徽章 + `DET[██]D` 离散跳变反色遮罩签 + 《终末地》反色工业铭牌 `EF-TLM` + 13 段不规则阶梯动态外框 + 底部 4 层差速流动水面波纹场 + 4 层程序化星空波纹视差内胆 + 前缘跟随 `□───` T-Pin 垂直穿透吊线与 `9Hz` 变形体素块簇 + 右端 `□───` 双行遥测读数台），并将原“终末死刑”全面修正为严谨的高能物理遥测术语 **`约束场崩溃 · 视界锁死倒计时 [不可逆坍缩态]` (`HZ-LCK // T-0`)**。
+    3. 扩展 `fill.mode = 'parallax'` 支持零贴图程序化几何视差层（`layer.kind: 'gradient' | 'stripes' | 'ripples' | 'particles' | 'steps'` + `bloomWidth`），在单次 `beginQuads(false)...end()` 批次内完成多层差速流动波纹丝线、差速粒子流、滚动暗肋与不规则动态阶梯外框的几何裁切与合批绘制；
+  - **下游复合遥测预设落地**：运用上述泛用机制在案例层组装多部件工业遥测面板（同心回字准星徽章、离散跳变反色遮罩签、13 段阶梯动态外框、多层差速波纹视差内胆、前缘跟随吊线与双行遥测读数台）。
 - **2026-11-19 (`v1.1.1` / 契约对表审计修复、EpiphyLog 淘汰告警管控与 GUI 独立渲染优先级)**：
-  - **补齐 §4.1 & §5.2 全量别名收敛与 Schema 对齐**：`OFFICIAL_DANMAKU_ALIASES` 补全 `act` / `carrier` / `layers` / `texMap` / `bg` / `fg` / `at` / `facing` / `xray` / `shake` / `zIndex`（共 22 项），新增 `OFFICIAL_NODE_ALIASES`（`kind->type`, `tint->color`, `tex->texture`, `items->children`）；拆离 `DEPRECATED_PRIORITY_ALIASES`；补齐 `nine_slice.slice: number[4]`、`fill.shader`（移除硬编码外部着色器名，提供 `registerShader` 可扩展与通用降级）、`fill.gradient` `color/colorEnd/vertical/horizontal`、`sprite.texW/texH/tint` 与 `parallax` 顶层 `texture` / `scrollU` / `scrollV` / `pulseHz` 支持，并诚实标注 §8.1 进度表 `[~]` 项；
+  - **补齐 §4.1 & §5.2 全量别名收敛与 Schema 对齐**：`OFFICIAL_DANMAKU_ALIASES` 补全 `act` / `carrier` / `layers` / `texMap` / `bg` / `fg` / `at` / `facing` / `xray` / `shake` / `zIndex`（共 22 项），新增 `OFFICIAL_NODE_ALIASES`（`kind->type`, `tint->color`, `tex->texture`, `items->children`）；拆离 `DEPRECATED_PRIORITY_ALIASES`；补齐 `nine_slice.slice: number[4]`、`fill.shader`（移除硬编码外部着色器名，提供 `registerShader` 可扩展与通用降级）、`fill.gradient` `color/colorEnd/vertical/horizontal`、`sprite.texW/texH/tint` 与 `parallax` 顶层 `texture` / `scrollU` / `scrollV` / `pulseHz` 支持，并如实标注 §8.1 进度表 `[~]` 项；
   - **淘汰告警接入 `EpiphyLog`**：`EpiphyLog` 新增 `setDeprecationWarnings` / `isDeprecationWarningsEnabled` / `warnDeprecatedOnce`，`ScreenDanmaku.CONFIG.warnDeprecatedAliases` 默认改为 `'log'`（受 `/epiphy debug log deprecations on` 或 `/epiphy debug log danmaku on` 与 `EpiphyLog` 开关控制）；
   - **GUI 独立渲染优先级 (`renderPriority` / `zIndex`)**：解耦淘汰与帧预算 `priority`，默认 `'screen': 0` < `'gui': 100` < `'slot': 200`，修正 `compareOverlayDrawPriority` 为按 `renderPriority` 升序绘制并跨越层级强制刷新批处理，确保 GUI 默认置于弹幕之上不被覆盖且支持逐包/全局调整；
-  - **真机序列与方案 α 精调**：修复 `flushBatchedBeforeImmediate()` 补刷 `event.graphics.flush()`（解决 `badge_mask` 遮不住缩放文本 `badge_tag`）、补齐 `getActiveScreen` 与真实 `TextureManager` 纹理替换、`screen_session` 界面关闭自动注销，并加宽 `v18` `ef_tag_plate`（`56px`）与进度条（`236px`）、绑定 `impulse` 至 `$impulseEvent` 避免 0.4s 误抽搐、切换 300m 湮灭时显式关闭 `core_telemetry`。
-- **2026-11-20 (`v1.2` / 跨组件向上预设与自定义复合单元、紧凑 `ui()` DSL、缓存池收敛与 KubeJS 零视觉变化热路径优化)**：
+  - **真机序列与遥测预设精调**：修复 `flushBatchedBeforeImmediate()` 补刷 `event.graphics.flush()`、补齐 `getActiveScreen` 与真实 `TextureManager` 纹理替换、`screen_session` 界面关闭自动注销，并调整下游遥测案例绑定参数。
+- **2026-11-20 (`v1.2` / 跨组件向上预设与自定义复合单元、紧凑 `ui()` DSL、缓存池收敛与 KubeJS 热路径整理)**：
   - **跨组件向上预设与缓存池收敛 (`EpiphySpec` / `Epiphy2DSurface v6.1` / `EpiphyAudio v5.8` / `EpiphyWorldOps v2.5`)**：
     1. `EpiphySpec` 新增 `createBoundedCache(maxSize)`（$O(1)$ 均摊 FIFO 有界缓存池）与 `createPresetRegistry(domain)` / `registerPreset` / `resolvePreset`（挂载 `global.EpiphyPresetStore`，支持 `startup_scripts` 向上提交预设供 `server_scripts` 消费）；破坏性移除已淘汰的 `preset -> pos` 别名，使 `preset` 成为全组件统一预设字段；
-    2. `Epiphy2DSurface v6.1` 新增 `ui()` 紧凑链式构造器（内置 `steppedPlate` 零重叠阶梯底衬、`corners` 四角加固折角、`steppedLine` 自动立柱折线、`ticks` 刻度线、`boxes`、`group`、`widget` 泛用原语及 `rect.outline` 简写）与 `registerPreset` / `registerWidget`，支持下游玩法脚本向上提交专属复合单元（如 `v18_t_pin`、`v18_reticle_badge`）与参数化预设（`v18_telemetry`）；
-    3. `EpiphyAudio v5.8`（含 `bindBlock` 扫描/启播）与 `EpiphyWorldOps v2.5` 同步落地 `registerPreset` / `preset` / `{ preset: '...' }` 自动解析；`Epiphy的小玩意_功能测试.js` 升级为启动期向上提交 `rnfmabj_test_bgm` / `rnfmabj_test_prescript` 预设。
-  - **客户端零视觉变化热路径优化 (`Epiphy2DRenderer v6.1`)**：
+    2. `Epiphy2DSurface v6.1` 新增 `ui()` 紧凑链式构造器（内置 `steppedPlate` 零重叠阶梯底衬、`corners` 四角加固折角、`steppedLine` 自动立柱折线、`ticks` 刻度线、`boxes`、`group`、`widget` 泛用原语及 `rect.outline` 简写）与 `registerPreset` / `registerWidget`，支持下游玩法脚本向上提交自定义复合单元与参数化预设；
+    3. `EpiphyAudio v5.8`（含 `bindBlock` 扫描/启播）与 `EpiphyWorldOps v2.5` 同步落地 `registerPreset` / `preset` / `{ preset: '...' }` 自动解析；下游测试案例脚本改为启动期向上提交音频与文本预设。
+  - **客户端无视觉变化热路径整理 (`Epiphy2DRenderer v6.1`)**：
     1. 将 `GLYPH_WIDTH_CACHE`、`TEXTURE_EXIST_CACHE`（上限 512）、`SHARED_TEXT_SEQ_CACHE`（512）、`TRANSIENT_TEXT_SEQ_CACHE`（256）以及 `EpiphyServerCore` 的 `LAST_WRITTEN_JSON_CACHE`（64）统一收敛至 `EpiphySpec.createBoundedCache`（消除散落手写 `Array.shift()` 淘汰，缺 `SPEC` 时平滑降级本地有界实现）；
     2. 新增连续 `solid`/`outline` `rect` 自动合批（相邻几何节点合并为单次 `beginQuads`/`end`，外层 `finally` 强关闭保证异常安全）；
     3. 为 `evaluateNodeBind` / `computeBoxAnchorOrigin` / `computeLocalClipRect` 补充热路径 Scratch 复用参数（未传时仍返回纯新对象）；
-    4. `drawRectParallax` 增加 `stripes`/`ripples` 视口早期剔除与斜肋分段上限（`3..8`）；`drawDeclarativeTextNode` 左对齐零 `font.width` 跳过 + 右/中对齐单行节点宽度缓存（绑定 `FONT_SIGNATURE|MUI_EPOCH` 失效）；
-  - **`v18` 定义瘦身与同阶段 `action: 'patch'` 增量更新**：`拆解台-混沌殉爆.v18.js` 三幕遥测全面迁移至 `v18_telemetry` 预设 + 4 套主题，非遮挡文字集中置尾减少 Flush，同阶段刷新自动发极简 `action: 'patch'`（仅首次/切阶段/每 48 tick 发全量节点树），热路径去 `toFixed` 字符串分配；全量测试扩展至 `63/63` 通过并通过真实 Rhino `Context.compileString` 编译核验。
-- **2026-11-20 (`v1.3` / `v6.2` 破坏性架构收敛：分组深合并、`channel`/`slot`、`id` 前置 DSL、收包节点预编译、LRU 缓存与 `openJsonStore`)**：
+    4. `drawRectParallax` 增加 `stripes`/`ripples` 视口早期剔除与斜肋分段上限（`3..8`）；`drawDeclarativeTextNode` 左对齐跳过 `font.width` 查询 + 右/中对齐单行节点宽度缓存（绑定 `FONT_SIGNATURE|MUI_EPOCH` 失效）；
+  - **下游遥测定义收敛与同阶段 `action: 'patch'` 增量更新**：下游案例迁移至参数化预设与增量 `action: 'patch'` 更新，热路径去除 `toFixed` 字符串分配；全量测试扩展至 `63/63` 通过并通过真实 Rhino `Context.compileString` 编译核验。
+- **2026-11-20 (`v1.3` / `v6.2` 架构收敛：分组深合并、`channel`/`slot`、`id` 前置 DSL、收包节点预编译、LRU 缓存与 `openJsonStore`)**：
   - **`EpiphySpec`**：`createBoundedCache(maxSize, 'fifo' | 'lru')` 新增纯 ES5 双向链表 $O(1)$ `'lru'` 策略（零迭代器分配、无 Rhino `NativeMap` 风险）；新增受控 2 层合并原语 `mergeTracksMap`（支持同模式字段合并、切模式整条替换、`null`/`false` 显式禁用）与 `mergeGroupedOptions` 并接入预设注册表。
-  - **`Epiphy2DSurface v6.2`（破坏性清理与接口升级）**：
-    1. 彻底移除特例函数 `buildProgressPanel`，归位为内置标准预设 `'progress_bar'`（单一常量源 `PROGRESS_PANEL_DEFAULTS`）与极薄轨道原语 `progressTracks(overrides)`；
+  - **`Epiphy2DSurface v6.2`（接口收敛与升级）**：
+    1. 移除特例函数 `buildProgressPanel`，归位为内置标准预设 `'progress_bar'`（单一常量源 `PROGRESS_PANEL_DEFAULTS`）与极薄轨道原语 `progressTracks(overrides)`；
     2. 支持配置分组（`layout` / `life` / `motion` / `style` / `data` / `tracks`）入口一次性展平（不动 `PROTO v6` 网络包），并建立 `KNOWN_PACKET_KEYS` 白名单对拼错参数发出一次性 `LOGGER.once` 警告；
     3. 新增作用域通道 `channel({ namespace, group, resyncTicks, beforeSend })` 与调用方持有的有状态 `slot(id, ...)` 句柄（`syncNear`/`patchNear`/`closeNear` 自动决策首次/变体切换/周期保活全量与常规 `patch`）；
-    4. `ui()` DSL 全方法破坏性统一为 `id` 前置（`rect`/`outline`/`text`/`parallax`/`group`/`boxes` 同序、消除 `null` 占位），新增 `.texts()`、`.steppedPlate` 行内 ID 与零节点开销局部坐标块 `.region(dx, dy, fn)`。
-  - **`Epiphy2DRenderer v6.2`（热路径预编译与零闭包批处理）**：
+    4. `ui()` DSL 全方法统一为 `id` 前置（`rect`/`outline`/`text`/`parallax`/`group`/`boxes` 同序、消除 `null` 占位），新增 `.texts()`、`.steppedPlate` 行内 ID 与局部坐标块 `.region(dx, dy, fn)`。
+  - **`Epiphy2DRenderer v6.2`（收包预编译与顶层批处理）**：
     1. `SHARED_TEXT_SEQ_CACHE` 切至 `'lru'` 防止突发一次性弹幕冲刷高频常驻 HUD 排版；
-    2. 收包入口新增 `compileDeclarativeNodes`（整型 `type`/`fillMode` 枚举、静态几何/颜色/坐标预算、`isStaticFastRect` 极速直绘轨）与 `stepHz` 离散抖动微缓存；
-    3. 批处理状态机 `openRectBatch`/`closeRectBatch`/`emitOutlineIntoOpenBatch` 提升至模块顶层（每帧 0 闭包分配），新增帧内 `resolveEventCaps(event)` 消除 5 处 `drawRect*` 重复 `typeof` JNI 探测；
-    4. 真正的声明式节点树整树 / 静态子树离屏缓存（`TextureTarget` FBO，默认关闭）正式记入 Phase 4 原生模组路线图。
-  - **`EpiphyServerCore v2.6` & 业务收口**：新增状态化 JSON 持久化门面 `openJsonStore(filePath, opts)`（统一 `load`/`save`/`isCorrupt` 与 `lockOnCorrupt` 防损坏覆写，根治底层的读/写参数反序问题），迁移 `方块与区块组件`、`权限阀`、`v18`；`v18` 同步修复 `DANMAKU_NAMESPACE` 声明顺序并全面迁至 `HUD_CH`/`slot`/`id` 前置 `ui()` + `.region()`；单测扩至 `66/66` 且全过真实 Rhino 编译检查。
+    2. 收包入口新增 `compileDeclarativeNodes`（整型 `type`/`fillMode` 枚举、静态几何/颜色/坐标预计算、`isStaticFastRect` 静态矩形直绘分支）与 `stepHz` 离散抖动微缓存；
+    3. 批处理状态机 `openRectBatch`/`closeRectBatch`/`emitOutlineIntoOpenBatch` 提升至模块顶层（减少帧内闭包分配），新增帧内 `resolveEventCaps(event)` 归并重复 `typeof` JNI 探测；
+    4. 声明式节点树整树 / 静态子树离屏缓存（`TextureTarget` FBO，默认关闭）记入 Phase 4 原生模组路线图。
+  - **`EpiphyServerCore v2.6` & 业务收口**：新增状态化 JSON 持久化门面 `openJsonStore(filePath, opts)`（统一 `load`/`save`/`isCorrupt` 与 `lockOnCorrupt` 防损坏覆写，修复底层的读/写参数反序问题），迁移 `方块与区块组件`、`权限阀` 及下游脚本；单测扩至 `66/66` 且全过真实 Rhino 编译检查。
 - **2026-11-21 (`P3-2` 客户端底座 / `Epiphy3DFXCore v1.0.1` + `Epiphy3DFX v2.0.0` GPU 核心着色器与预烘焙 `CCModel` 架构重构)**：
-  - 彻底淘汰高 CPU 开销的逐顶点 JS 循环（`RenderHandEvent` / `ContainerScreenEvent` / `PaintScreenEventJS` 桥接已全部移除，恢复 `Epiphy的-Spec与通用工具.js` 零额外每帧桥接开销），在 [`kubejs/startup_scripts/通用组件/Epiphy的-空间特效核心.js`](../kubejs/startup_scripts/通用组件/Epiphy的-空间特效核心.js) 建立子系统 B 原生 GPU + 预烘焙 `CCModel` 核心；
-  - 通过 `RegisterShadersEvent` 注册 100% 自研 GLSL 1.50 核心着色器 `epiphy:epiphy_cosmos`（[`epiphy_cosmos.{json,vsh,fsh}`](../kubejs/assets/epiphy/shaders/core/epiphy_cosmos.fsh)），以原生屏幕分辨率逐像素计算 360° 无缝相机视角视差深空星海、三层四芒十字星芒（`+`/`✦`）+ 柔和径向光晕与多倍频翡翠青/星穹紫体积星云，并严格限定在 `imperius_test_cosmos_mask.png` 下段剑身星窗与 1px 裂隙内，绝不调用无尽贪婪等外部渲染器；
-  - 通过 `ModelEvent$ModifyBakingResult` + CodeChickenLib `IItemRenderer` 在模型烘焙期一次性将 2 面星窗面片、3 道带刻度与三维四芒星棱晶的星盘陀螺环、双螺旋缠刃光带及 3 簇 14 枚 3D 拖尾星屑预烘焙为原生 Java `CCModel` 网格，运行时零 JS 顶点循环、零 GC 分配，依托硬件深度缓冲在第一人称、第三人称、快捷栏与背包槽位实现真实剑身前后遮挡与零卡顿渲染。
+  - 移除逐顶点 JS 循环（移除 `RenderHandEvent` / `ContainerScreenEvent` / `PaintScreenEventJS` 临时桥接），建立子系统 B 原生 GPU 着色器 + 预烘焙 `CCModel` 渲染核心；
+  - 通过 `RegisterShadersEvent` 注册自定义 GLSL 1.50 核心着色器，支持基于蒙版纹理的局部视角视差与发光覆层绘制；
+  - 通过 `ModelEvent$ModifyBakingResult` + CodeChickenLib `IItemRenderer` 在模型烘焙期一次性将声明式覆层面片、轨道圆环、双螺旋光带与空间点簇预烘焙为原生 Java `CCModel` 网格，依托硬件深度缓冲在手持与界面槽位完成前后遮挡绘制。
 - **2026-11-22 (`P3-2` 世界 3D 双端闭环基座 & 无 CCL Fail-Soft 降级 / `Epiphy3DFXCore v1.0.2` + `Epiphy3DFXServer v1.0.0` + `Epiphy3DFX v2.1.0`)**：
-  - **无 CCL 干净 Fail-Soft 退回原版模型**：`Epiphy3DFXCore` 在 `RegisterShadersEvent` 与 `ModelEvent$ModifyBakingResult` 入口前置一次性 `probeCclBackend()` 探测；缺 CodeChickenLib 时仅输出 1 条 `console.warn`、置 `backendMode: 'vanilla_fallback'` 并跳过烘焙，绑定物品自动保留原版静态 `BakedModel` 正常显示（零 `console.error` 噪声）；
-  - **世界 3D (`surface: 'world'`) 服务端-客户端可扩展闭环**：在 `EpiphyProtocol` 新增 `FX3D_CHANNEL = 'epiphy:spatial_fx'`、`FX3D_PROTO_VERSION = 1`、`FX3D_QUOTA` 与 `EpiphySpec.computeSpatialFxCost`；新增服务端调度器 [`Epiphy的-空间特效组件.js`](../kubejs/server_scripts/通用组件/Epiphy的-空间特效组件.js)（支持 `push`/`patch`/`deactivate`/`clear`、`channel().slot()` 自动全量/增量与 tick 回绕重同步、`addConstraint` 可扩展约束链、`registerShapeSchema` 与向上 `registerPreset`）；升级客户端 [`Epiphy的-空间特效渲染器.js`](../kubejs/client_scripts/通用组件/Epiphy的-空间特效渲染器.js) 接入 `NetworkEvents.dataReceived('epiphy:spatial_fx')`（同槽 `patch` 合并、`'player'`/`'system'` 隔离与单向淘汰、`once`/`active` 生命周期与 `registerWorldShape` 扩展），并通过 `Epiphy3DFXCore` 挂接 `RenderLevelStageEvent`（零活跃特效时 $O(1)$ 短路零开销，渲染阶段严格 `try/finally` `PoseStack` 还原）。
-- **2026-11-22 (`P3-2` 真机取证根治：`rhino-forge` `NativeMath` 常量缺陷修复 & 纯 Java `CCModel` 0.54ms 回归 / `EpiphySpec v2.7.0` + `Epiphy3DFXCore v1.0.4` + `Epiphy3DFX v2.2.1`)**：
-  - **根治 `rhino-forge` `NativeMath.findPrototypeId` 缺失 8 常量导致 `Math.PI === undefined`**：在 `EpiphySpec v2.7.0` 建立 `global.EpiphyMath` / `EpiphySpec.MATH` 与幂等 `ensureMathConstants(Math)`，于 `startup`/`server`/`client` 三端入口自动修补各自独立作用域的 `Math` 对象；清除全仓 4 个脚本的 15 处 `Math.PI`（根治 3D 物品星环/螺旋/星屑全 `NaN` 隐形、手持星窗 `EpiphyYawPitch=NaN` 纯黑、世界 `ring`/`helix`/`sphere` 隐形及服务端圆环方块/粒子环 `NaN`）；在 `scripts/rhino-check.js` 增设 8 个 `Math.*` 常量的永久 AST 门禁并在兼容文档中落案。
-  - **恢复纯 Java `CCModel.render` 极速热路径（~0.54ms vs JS 循环 8~25ms）**：经用户事前批准，在声明的可选 `CodeChickenLib` 特例范围内恢复预烘焙 `CCModel` + `CCRenderState` + `Matrix4`，补齐烘焙期 `validateQuadsFinite` 防火墙与 `model.computeNormals()`，并在自定义着色器覆层绘制后显式 `flushRenderType` 锁定 uniform 防止 Hand/GUI 串扰（Phase 4 独立 Mod 仍须彻底去 CCL 自实现）。
+  - **无 CCL 干净 Fail-Soft 退回原版模型**：`Epiphy3DFXCore` 在 `RegisterShadersEvent` 与 `ModelEvent$ModifyBakingResult` 入口前置一次性 `probeCclBackend()` 探测；缺 CodeChickenLib 时仅输出 1 条 `console.warn`、置 `backendMode: 'vanilla_fallback'` 并跳过烘焙，绑定物品自动保留原版静态 `BakedModel` 正常显示；
+  - **世界 3D (`surface: 'world'`) 服务端-客户端可扩展闭环**：在 `EpiphyProtocol` 新增 `FX3D_CHANNEL = 'epiphy:spatial_fx'`、`FX3D_PROTO_VERSION = 1`、`FX3D_QUOTA` 与 `EpiphySpec.computeSpatialFxCost`；新增服务端调度器 `Epiphy的-空间特效组件.js`（支持 `push`/`patch`/`deactivate`/`clear`、`channel().slot()` 自动全量/增量与 tick 回绕重同步、`addConstraint` 可扩展约束链、`registerShapeSchema` 与向上 `registerPreset`）；升级客户端 `Epiphy的-空间特效渲染器.js` 接入 `NetworkEvents.dataReceived('epiphy:spatial_fx')`（同槽 `patch` 合并、`'player'`/`'system'` 隔离与单向淘汰、`once`/`active` 生命周期与 `registerWorldShape` 扩展），并通过 `Epiphy3DFXCore` 挂接 `RenderLevelStageEvent`（无活跃特效时直接短路返回，渲染阶段严格 `try/finally` `PoseStack` 还原）。
+- **2026-11-22 (`P3-2` 真机取证修复：`rhino-forge` `NativeMath` 常量缺陷补齐 & Java `CCModel` 提交路径恢复 / `EpiphySpec v2.7.0` + `Epiphy3DFXCore v1.0.4` + `Epiphy3DFX v2.2.1`)**：
+  - **修复 `rhino-forge` `NativeMath.findPrototypeId` 缺失 8 常量导致 `Math.PI === undefined`**：在 `EpiphySpec v2.7.0` 建立 `global.EpiphyMath` / `EpiphySpec.MATH` 与幂等 `ensureMathConstants(Math)`，于 `startup`/`server`/`client` 三端入口自动修补各自独立作用域的 `Math` 对象；清除全仓脚本中的 `Math.PI` 裸调用，并在 `scripts/rhino-check.js` 增设 8 个 `Math.*` 常量的 AST 门禁；
+  - **恢复纯 Java `CCModel.render` 提交路径**：经用户事前批准，在声明的可选 `CodeChickenLib` 特例范围内恢复预烘焙 `CCModel` + `CCRenderState` + `Matrix4`，补齐烘焙期 `validateQuadsFinite` 防火墙与 `model.computeNormals()`，并在自定义着色器覆层绘制后显式 `flushRenderType` 锁定 uniform 防止 Hand/GUI 串扰（Phase 4 独立 Mod 改为自主无 CCL 实现）。
 - **2026-11-22 (`P3-2` 面向功能本身架构重构：`EpiphySpec v2.8.0` + `EpiphyItem3DRenderer v1.0.0` + `Epiphy3DFX v2.3.0`)**：
-  - **纠正目的与结果混淆、确立“实现 → 通用能力 → 案例”铁律**：将 `RenderLevelStageEvent` 世界 3D 桥接迁入 `Epiphy的-Spec与通用工具.js`（与 `RenderGuiEvent$Pre` 并列，世界 3D 物理零 CCL 依赖）；将原名实不符且掺杂具体装备细节的 `Epiphy的-空间特效核心.js` 正名并按 `PROTO v6` 声明式分层架构重构为纯通用 [`Epiphy的-物品三维渲染器.js`](../kubejs/startup_scripts/通用组件/Epiphy的-物品三维渲染器.js)（`model`/`frame`/`motion`/`lod`/`layers` + `fx()` 链式构造器 + `registerShader`/`registerLayerType`/`registerPart`/`registerPreset` + 无闪烁加法发光柔光管线）；所有具体测试物品配置（含 `epiphy:imperius_test` 着色器注册与图层装配）彻底下沉归位至案例脚本 `Epiphy的小玩意_功能测试.js`，并在 Test 67 新增自动化防案例倒灌词法守卫。
+  - **纠正目的与结果混淆、确立“实现 → 通用能力 → 案例”铁律**：将 `RenderLevelStageEvent` 世界 3D 桥接迁入 `Epiphy的-Spec与通用工具.js`（与 `RenderGuiEvent$Pre` 并列，世界 3D 物理无 CCL 依赖）；将原名实不符的脚本正名并按 `PROTO v6` 声明式分层架构重构为纯通用 `Epiphy的-物品三维渲染器.js`（`model`/`frame`/`motion`/`lod`/`layers` + `fx()` 链式构造器 + `registerShader`/`registerLayerType`/`registerPart`/`registerPreset` + 无闪烁加法发光柔光管线）；所有具体测试物品配置下沉归位至下游案例脚本，并在 Test 67 新增自动化防案例倒灌词法守卫。
 - **2026-11-26 (`P3-1` 世界悬浮 2D 平面双端闭环封版：`EpiphySpec v2.8.1` + `Epiphy2DSurface v6.3.0` + `Epiphy2DRenderer v6.3.0` + `proto_v6_schema 6.3.0`)**：
-  - **协议与启动期桥接**：`docs/proto_v6_schema.json` 升至 `6.3.0`（补全 `yaw`、`pitch`、`roll`、`maxDistance`、`dimension` 信封契约）；`EpiphySpec` `RenderLevelStageEvent` 桥接同时按需分发 `Epiphy3DFX` 与 `Epiphy2DRenderer`（零活跃世界平面时 $O(1)$ 短路零开销）；
+  - **协议与启动期桥接**：`docs/proto_v6_schema.json` 升至 `6.3.0`（补全 `yaw`、`pitch`、`roll`、`maxDistance`、`dimension` 信封契约）；`EpiphySpec` `RenderLevelStageEvent` 桥接同时按需分发 `Epiphy3DFX` 与 `Epiphy2DRenderer`（无活跃世界平面时直接短路返回）；
   - **服务端存档级持久化与视距增量同步 (`Epiphy2DSurface v6.3.0`)**：落地 `saves/<world>/kubejs_epiphy_world_planes.json`（经 `openJsonStore` 损坏锁保护 + `persistentData` 兜底，随存档复制/备份/回滚 1:1 同步回滚）；提供 `spawnWorldPlane` / `patchWorldPlane` / `removeWorldPlane` / `clearWorldPlanes` / `listWorldPlanes` / `reloadWorldPlanes` 及 `inDimension(..., { surface: 'world_plane', persist: true })`；按玩家视距执行进入全量 `push`、30 tick 极简心跳 `patch`、越过 4m 迟滞圈或跨维度自动单发 `deactivate`，并强制拒绝非 OP `'player'` 层创建持久化平面；
-  - **客户端三维投影渲染 (`Epiphy2DRenderer v6.3.0`)**：严格隔离 2D `paintScreen` 相位，在 `RenderLevelStageEvent` (`AFTER_TRANSLUCENT_BLOCKS`) 中支持 `'center'`、`'vertical'`、`'fixed'`（含 `pitch: -90` 地面平铺法阵）三维基向量投影、`seeThrough` 切换 `Font$DisplayMode.SEE_THROUGH` / `NORMAL`、100% 复用 `renderDeclarativeNodes` 全套图元树（含 `type: 'item'` 3D 物品模型与数量角标渲染、`clip.mode: 'scissor'` 叶节点局部几何/UV 裁剪及 `group` 容器平面 2D 软件求交裁剪栈）与插值轨道，以及 `try/finally` `PoseStack` 推弹对称保护；同时补齐 `surface: 'slot'` 在 `renderScreenPass` 中自动遍历 `AbstractContainerScreen.menu.slots` 按 `slotMatch`（`slotIndex`/`item`/`tag`）过滤并对齐 `(guiLeft + slot.x, guiTop + slot.y)` 的实机触发链路；全量单测扩至 `74/74` 全部通过，KubeJS 阶段 `P0 ~ P3` 路线图圆满收官。
+  - **客户端三维投影渲染 (`Epiphy2DRenderer v6.3.0`)**：严格隔离 2D `paintScreen` 相位，在 `RenderLevelStageEvent` (`AFTER_TRANSLUCENT_BLOCKS`) 中支持 `'center'`、`'vertical'`、`'fixed'`（含 `pitch: -90` 地面平铺法阵）三维基向量投影、`seeThrough` 切换 `Font$DisplayMode.SEE_THROUGH` / `NORMAL`、完整复用 `renderDeclarativeNodes` 图元树（含 `type: 'item'` 3D 物品模型与数量角标渲染、`clip.mode: 'scissor'` 叶节点局部几何/UV 裁剪及 `group` 容器平面 2D 软件求交裁剪栈）与插值轨道，以及 `try/finally` `PoseStack` 推弹对称保护；同时补齐 `surface: 'slot'` 在 `renderScreenPass` 中自动遍历 `AbstractContainerScreen.menu.slots` 按 `slotMatch`（`slotIndex`/`item`/`tag`）过滤并对齐 `(guiLeft + slot.x, guiTop + slot.y)` 的实机触发链路；全量单测扩至 `74/74` 通过，KubeJS 阶段 `P0 ~ P3` 路线图收官。
 
 

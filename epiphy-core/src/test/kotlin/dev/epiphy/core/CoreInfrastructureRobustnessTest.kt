@@ -319,20 +319,23 @@ class CoreInfrastructureRobustnessTest {
             assertTrue(exServer.message.orEmpty().contains("client-only"))
             assertTrue(exServer.message.orEmpty().contains("Dedicated Server"))
 
-            // 注册后 requireAccelerator 应正常返回
+            // 注册客户端加速域后：在 Dedicated Server 上仍由六态策略拦截，切回客户端后正常返回
             val stub = Any()
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.registerAccelerator(domain, stub)
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                dev.epiphy.core.bridge.EpiphyBridgeRegistry.requireAccelerator(domain)
+            }
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { true }
             assertEquals(stub, dev.epiphy.core.bridge.EpiphyBridgeRegistry.requireAccelerator(domain))
 
-            // 联动 EpiphyModuleRegistry 的统一能力可用性三态校验
-            dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { true }
+            // 联动 EpiphyModuleRegistry 的统一能力可用性校验
             assertEquals(
-                dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.AVAILABLE,
+                dev.epiphy.api.bus.CapabilityAvailability.AVAILABLE,
                 dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability(domain.domainId, 1)
             )
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { false }
             assertEquals(
-                dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.CLIENT_ONLY_ON_SERVER,
+                dev.epiphy.api.bus.CapabilityAvailability.CLIENT_ONLY_ON_SERVER,
                 dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability(domain.domainId, 1)
             )
 
@@ -340,7 +343,7 @@ class CoreInfrastructureRobustnessTest {
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.isClientDistForTest = { true }
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.modLoadedProbeForTest = { id -> id == "epiphy_fx3d" }
             assertEquals(
-                dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.EXECUTOR_NOT_REGISTERED,
+                dev.epiphy.api.bus.CapabilityAvailability.EXECUTOR_NOT_REGISTERED,
                 dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability("FX3D.Item", 2)
             )
             EpiphyRuntime.v7Runtime.registerExecutor(
@@ -349,7 +352,7 @@ class CoreInfrastructureRobustnessTest {
             )
             try {
                 assertEquals(
-                    dev.epiphy.core.bridge.EpiphyBridgeRegistry.CapabilityAvailability.AVAILABLE,
+                    dev.epiphy.api.bus.CapabilityAvailability.AVAILABLE,
                     dev.epiphy.core.bridge.EpiphyBridgeRegistry.checkCapabilityAvailability("FX3D.Item", 2)
                 )
             } finally {

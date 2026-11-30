@@ -121,6 +121,7 @@ val generateBuildConstants by tasks.registering {
 }
 
 val apiProject = project(":epiphy-api")
+val objectModelProject = project(":epiphy-object-model")
 
 minecraft {
     mappings(parchmentChannel, parchmentVersion)
@@ -154,10 +155,13 @@ minecraft {
 dependencies {
     minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
 
-    // 0. 内部纯契约模块（仅取字节码合并，不传递拉取 kotlin-stdlib 进 jarJar）
+    // 0. 内部纯契约与纯 JVM Epiphy Object Model (EOM) 内核模块（仅取字节码合并，不传递拉取 kotlin-stdlib 进 jarJar）
     compileOnly(apiProject)
+    compileOnly(objectModelProject)
     "compatCompileOnly"(apiProject)
+    "compatCompileOnly"(objectModelProject)
     testImplementation(apiProject)
+    testImplementation(objectModelProject)
 
     // 1. KFF 4.12.0 语言提供器（自动传递编译期 Kotlin 2.2.21 / coroutines 1.10.2 / serialization 1.9.0 与 kfflib API）
     implementation("thedarkcolour:kotlinforforge:$kffVersion")
@@ -231,10 +235,12 @@ tasks.named<ProcessResources>("processResources") {
 }
 
 val apiMainSourceSet = apiProject.extensions.getByType<SourceSetContainer>().getByName("main")
+val objectModelMainSourceSet = objectModelProject.extensions.getByType<SourceSetContainer>().getByName("main")
 
 tasks.named<Jar>("jar") {
-    dependsOn(apiProject.tasks.named("classes"), compatSourceSet.classesTaskName)
+    dependsOn(apiProject.tasks.named("classes"), objectModelProject.tasks.named("classes"), compatSourceSet.classesTaskName)
     from(apiMainSourceSet.output)
+    from(objectModelMainSourceSet.output)
     from(compatSourceSet.output)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
@@ -252,8 +258,9 @@ tasks.named<Jar>("jar") {
 }
 
 tasks.named<Jar>("jarJar") {
-    dependsOn(apiProject.tasks.named("classes"), compatSourceSet.classesTaskName)
+    dependsOn(apiProject.tasks.named("classes"), objectModelProject.tasks.named("classes"), compatSourceSet.classesTaskName)
     from(apiMainSourceSet.output)
+    from(objectModelMainSourceSet.output)
     from(compatSourceSet.output)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }

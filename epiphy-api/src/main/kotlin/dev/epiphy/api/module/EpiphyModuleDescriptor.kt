@@ -10,6 +10,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 各同级功能模块（如 `epiphy_surface2d`、`epiphy_fx3d` 等）在加载时向 [EpiphyModuleRegistry] 登记自身版本、
  * 所提供的能力契约主版本集合（[capabilityContracts]）与兼容标签；所有能力 ID 在存储与查询时统一经
  * [V7Capability.normalizeId] 做小写规范化，保证全链路大小写语义一致。
+ *
+ * 已知边界：
+ * - [EpiphyModuleRegistry] 仅维护当前 JVM 进程内的内存登记快照，不执行跨网络端版本握手，且未显式声明 `capabilityContracts` 的静态能力默认视为契约主版本 `1`。
  */
 data class EpiphyModuleDescriptor(
     val moduleId: String,

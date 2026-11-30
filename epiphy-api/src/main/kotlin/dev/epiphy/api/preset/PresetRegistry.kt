@@ -6,6 +6,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 跨阶段向上预设注册表（Startup -> Server / Client 共享）。
  * 支持静态不可变预设对象与按调用上下文动态生成的工厂预设。
+ *
+ * 已知边界：
+ * - 底层采用无上限 `ConcurrentHashMap`，适用于启动期或数据重载期登记有限数量的命名预设，不应在每帧或每次事件中动态创建临时预设键；工厂闭包内部若持有可变外部状态需由调用方自行保证线程安全。
  */
 class PresetRegistry<T : Any>(val domain: String) {
     private sealed interface Entry<T : Any> {

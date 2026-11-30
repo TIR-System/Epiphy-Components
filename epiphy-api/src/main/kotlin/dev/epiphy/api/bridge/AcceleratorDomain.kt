@@ -7,6 +7,9 @@ package dev.epiphy.api.bridge
  * 将此前散落在 `epiphy-core`、`epiphy-surface2d`、`epiphy-fx3d` 与 KubeJS 门面中的裸字符串约定收拢为单一来源：
  * - 每个域绑定其所属 `ownerModId`、`clientOnly` 运行端约束与可读摘要；
  * - 当脚本或跨模块调用方请求某个缺失域时，可基于本枚举输出指向具体未安装模组或运行端错误的诊断信息，而非静默返回 `null`。
+ *
+ * 已知边界：
+ * - 本枚举仅收录官方跨模块契约域；外部自定义扩展域名可通过字符串重载注册，但不享受基于 `ownerModId` 的静态缺失归因提示。
  */
 enum class AcceleratorDomain(
     val domainId: String,

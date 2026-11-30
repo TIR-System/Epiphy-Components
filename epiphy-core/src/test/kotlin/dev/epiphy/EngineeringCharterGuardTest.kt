@@ -41,9 +41,24 @@ class EngineeringCharterGuardTest {
         }
 
         val coreClassesRequiringBoundaries = listOf(
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/bridge/AcceleratorDomain.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/cache/BoundedCache.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/math/PlaneRayProjector.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/module/EpiphyModuleDescriptor.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/preset/PresetRegistry.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/spec/EpiphyProtocolSpec.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/track/TrackInterpolator.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Capability.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Units.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramModel.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramBuilder.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramRuntime.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/CapabilityGovernance.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/DirectCoreWindow.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/ControlBusSpi.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomModel.kt",
+            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/EomPlanCompiler.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/kernel/CoreKernelBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/AtomicJsonStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/EpiphyDataManager.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/log/EpiphyLogEngine.kt",
@@ -68,7 +83,14 @@ class EngineeringCharterGuardTest {
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/NativeItem3DBridge.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/NativeItem3DEngine.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/ProceduralItemMeshBuilder.kt",
-            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/world/NativeWorld3DBatchRenderer.java"
+            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Fx3DItemV7Executor.kt",
+            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/world/NativeWorld3DBatchRenderer.java",
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/GovernedControlBus.kt",
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/EpiphyBusBootstrap.kt",
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/ForeignMixinAuditor.kt",
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/valve/PermissionValveStore.kt",
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/valve/NativePermissionValve.kt",
+            "epiphy-bus/src/compat/kotlin/dev/epiphy/bus/compat/kubejs/EpiphyBusKubeJSPlugin.kt"
         )
 
         val missingBoundaryDocs = ArrayList<String>()
@@ -166,8 +188,11 @@ class EngineeringCharterGuardTest {
 
         val genericRoots = mutableListOf(
             root.resolve("epiphy-api/src/main"),
+            root.resolve("epiphy-object-model/src/main"),
             root.resolve("epiphy-core/src/main"),
             root.resolve("epiphy-core/src/compat"),
+            root.resolve("epiphy-bus/src/main"),
+            root.resolve("epiphy-bus/src/compat"),
             root.resolve("epiphy-surface2d/src/main"),
             root.resolve("epiphy-surface2d/src/compat"),
             root.resolve("epiphy-fx3d/src/main")
@@ -251,8 +276,11 @@ class EngineeringCharterGuardTest {
 
         val codeRoots = mutableListOf(
             root.resolve("epiphy-api/src/main"),
+            root.resolve("epiphy-object-model/src/main"),
             root.resolve("epiphy-core/src/main"),
             root.resolve("epiphy-core/src/compat"),
+            root.resolve("epiphy-bus/src/main"),
+            root.resolve("epiphy-bus/src/compat"),
             root.resolve("epiphy-surface2d/src/main"),
             root.resolve("epiphy-surface2d/src/compat"),
             root.resolve("epiphy-fx3d/src/main")
@@ -302,6 +330,9 @@ class EngineeringCharterGuardTest {
             root.resolve("README_EN.md"),
             root.resolve("README-LLM.md"),
             root.resolve("docs/native-mod-migration-plan.md"),
+            root.resolve("docs/rendering-subsystem-roadmap.md"),
+            root.resolve("docs/control-bus-architecture-proposal.md"),
+            root.resolve("docs/audio-assets.md"),
             root.resolve("epiphy-core/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-surface2d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-fx3d/src/main/resources/META-INF/mods.toml"),
@@ -399,6 +430,21 @@ class EngineeringCharterGuardTest {
             fail<Unit>(
                 "Violation of Mixin Compatibility Charter (.agent/rules/epiphy-engineering-charter.md §5)!\n  - " +
                     violations.joinToString("\n  - ")
+            )
+        }
+
+        // 工程宪章 §5.4：包含独立 Mixin 的功能模块必须声明并接入内部 Epiphy Object Model (EOM) 受管单元兜底
+        val featureMixinEomAnchors = listOf(
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt" to "registerEomMixinUnits",
+            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Item3DRenderHooks.kt" to "registerEomMixinUnits"
+        )
+        for ((rel, anchor) in featureMixinEomAnchors) {
+            val f = root.resolve(rel)
+            assertTrue(Files.isRegularFile(f), "Feature Mixin hook hub missing: $rel")
+            val src = Files.readString(f, StandardCharsets.UTF_8)
+            assertTrue(
+                src.contains(anchor) && src.contains("EomUnitSpec"),
+                "Feature module Mixin hub '$rel' must register internal EOM safety-fallback units (Charter §5.4)"
             )
         }
     }

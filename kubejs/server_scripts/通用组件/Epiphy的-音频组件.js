@@ -2964,15 +2964,20 @@
         return { opts: res.opts }
     }
 
+    var resolveControlBus = () => {
+        if (typeof EpiphyControlBus !== 'undefined' && EpiphyControlBus != null) return EpiphyControlBus
+        if (typeof global !== 'undefined' && global != null && global.EpiphyControlBus != null) return global.EpiphyControlBus
+        return null
+    }
+
     var resolveAudioActorTier = (source) => {
-        var valve = (typeof global !== 'undefined') ? global.EpiphyPermissionValve : null
-        if (valve != null && typeof valve.getCommandActorTier === 'function') {
-            return valve.getCommandActorTier(source)
+        var bus = resolveControlBus()
+        if (bus != null && typeof bus.getCommandActorTier === 'function') {
+            return bus.getCommandActorTier(source)
         }
         if (source != null) {
             var pl = (typeof source.getPlayer === 'function') ? source.getPlayer() : source.player
             if (pl != null) {
-                // 权限阀缺失时 Fail-Closed：绝不信任 bare hasPermissions(2)
                 var isOp = Boolean(typeof pl.isOp === 'function' && pl.isOp())
                 var u = uuidOf(pl)
                 return {
@@ -3042,10 +3047,9 @@
 
         var hasAudioBroadcastGrant = (actor) => {
             if (actor == null || actor.tier !== 'player') return true
-            var valve = (typeof global !== 'undefined') ? global.EpiphyPermissionValve : null
-            if (valve == null || actor.player == null) return false
-            if (typeof valve.hasPlayerScope === 'function') {
-                return Boolean(valve.hasPlayerScope(serverRef, actor.player, 'audio.broadcast', { exactScopeOnly: true }))
+            var bus = resolveControlBus()
+            if (bus != null && typeof bus.isAuthorizedPlayer === 'function' && actor.player != null) {
+                return Boolean(bus.isAuthorizedPlayer(actor.player, 'audio.broadcast', true))
             }
             return false
         }

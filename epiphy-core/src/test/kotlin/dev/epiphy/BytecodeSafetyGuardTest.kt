@@ -1,6 +1,10 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy
 
+import dev.epiphy.api.bus.ControlBusSpi
+import dev.epiphy.api.bus.CoreFrameClockView
+import dev.epiphy.api.bus.DirectCoreWindow
+import dev.epiphy.api.bus.withDirectCore
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -64,6 +68,11 @@ class BytecodeSafetyGuardTest {
             }
         }, 0)
 
+        assertTrue(
+            referencedTypes.size >= 5,
+            "Non-empty bytecode guard failed for $classRelPath: extracted fewer than 5 constant-pool references (${referencedTypes.size})"
+        )
+
         val forbiddenClientPrefixes = listOf(
             "net/minecraft/client/",
             "com/mojang/blaze3d/",
@@ -84,6 +93,7 @@ class BytecodeSafetyGuardTest {
     fun `EpiphyMod and EpiphyConfig classes contain zero direct references to client-only classes for Dedicated Server safety`() {
         assertZeroClientReferences("dev/epiphy/EpiphyMod.class")
         assertZeroClientReferences("dev/epiphy/core/config/EpiphyConfig.class")
+        assertZeroClientReferences("dev/epiphy/core/kernel/CoreKernelBridge.class")
     }
 
     @Test
@@ -162,5 +172,61 @@ class BytecodeSafetyGuardTest {
                 "Unexpected reflection calls found in ${clsPath.fileName}: $reflectionCalls"
             )
         }
+    }
+
+    private fun sampleHotPathWithDirectCoreLongRead(
+        bus: ControlBusSpi,
+        window: DirectCoreWindow<CoreFrameClockView>
+    ): Long = bus.withDirectCore(window) { it.nowNano() }
+
+    @Test
+    fun `top-level inline withDirectCore emits zero primitive boxing or Function1 closure dispatch`() {
+        val selfBytes = BytecodeSafetyGuardTest::class.java
+            .getResourceAsStream("/dev/epiphy/BytecodeSafetyGuardTest.class")
+            ?.use { it.readAllBytes() }
+            ?: error("Unable to read compiled BytecodeSafetyGuardTest.class")
+
+        var foundSampleMethod = false
+        var sawPrimitiveNowNano = false
+        val boxingOrClosureCalls = ArrayList<String>()
+
+        ClassReader(selfBytes).accept(object : ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(
+                access: Int,
+                name: String?,
+                descriptor: String?,
+                signature: String?,
+                exceptions: Array<out String>?
+            ): MethodVisitor? {
+                if (name != "sampleHotPathWithDirectCoreLongRead") return null
+                foundSampleMethod = true
+                return object : MethodVisitor(Opcodes.ASM9) {
+                    override fun visitMethodInsn(
+                        opcode: Int,
+                        owner: String?,
+                        mName: String?,
+                        mDesc: String?,
+                        isInterface: Boolean
+                    ) {
+                        if (owner == "dev/epiphy/api/bus/CoreFrameClockView" && mName == "nowNano" && mDesc == "()J") {
+                            sawPrimitiveNowNano = true
+                        }
+                        if (owner == "java/lang/Long" && (mName == "valueOf" || mName == "longValue")) {
+                            boxingOrClosureCalls.add("$owner.$mName$mDesc")
+                        }
+                        if (owner != null && owner.startsWith("kotlin/jvm/functions/Function")) {
+                            boxingOrClosureCalls.add("$owner.$mName$mDesc")
+                        }
+                    }
+                }
+            }
+        }, 0)
+
+        assertTrue(foundSampleMethod, "Expected sampleHotPathWithDirectCoreLongRead in compiled test class")
+        assertTrue(sawPrimitiveNowNano, "Expected direct unboxed invocation of CoreFrameClockView.nowNano()J")
+        assertTrue(
+            boxingOrClosureCalls.isEmpty(),
+            "withDirectCore hot path regressed to Object boxing or Function1 dispatch: $boxingOrClosureCalls"
+        )
     }
 }

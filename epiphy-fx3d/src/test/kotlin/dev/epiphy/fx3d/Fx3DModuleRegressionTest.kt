@@ -202,179 +202,92 @@ class Fx3DModuleRegressionTest {
     }
 
     @Test
-    fun `Item3D spec produces identical vertex counts, material keys, and transform fingerprints across JS and Native paths`() {
-        val root = locateRepoRoot()
-        val cx = Context.enter()
-        val scope: ScriptableObject = cx.initStandardObjects()
-        val prelude = """
-            var global = {};
-            var console = { info: function() {}, warn: function() {}, error: function() {}, log: function() {} };
-            var Platform = { isClientEnvironment: function() { return false; } };
-            var ClientEvents = { paintScreen: function() {}, loggedIn: function() {}, loggedOut: function() {}, tick: function() {} };
-            var NetworkEvents = { dataReceived: function() {} };
-            var StartupEvents = { registry: function() {}, init: function() {} };
-            var ForgeEvents = { onEvent: function() {} };
-            var ForgeModEvents = { onEvent: function() {} };
-            var Java = { loadClass: function() { return null; } };
-        """.trimIndent()
-        cx.evaluateString(scope, prelude, "prelude.js", 1, null)
-        for (rel in listOf(
-            "kubejs/startup_scripts/通用组件/Epiphy的-Spec与通用工具.js",
-            "kubejs/startup_scripts/通用组件/Epiphy的-物品三维渲染器.js"
-        )) {
-            val p = root.resolve(rel)
-            cx.evaluateString(scope, Files.readString(p, StandardCharsets.UTF_8), rel, 1, null)
-        }
-
+    fun `Fx3DItemV7Executor binds declarative V7 item3d manifest and revokes cleanly on program unload`() {
         val capturedMaterials = ArrayList<String>()
         NativeItem3DBridge.renderTypeFactoryOverrideForTest = { shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest ->
             val sig = "${shaderId ?: "builtin"}|$texStr|${blendMode.wireName}|blur=$blur|cull=$cull|dw=$depthWrite|dt=$depthTest"
             capturedMaterials.add(sig)
-            DummyRenderType("eq_$sig")
+            DummyRenderType("v7_$sig")
         }
 
-        val harnessJs = """
-            var I3D = global.EpiphyItem3DRenderer;
-            var rawSpec = {
-                model: { renderBase: true, flushBase: true },
-                frame: { origin: [0.5, 0.45, 0.5], axisAngleDeg: 35.0 },
-                motion: { speed: 1.35, attackExpand: 0.25 },
-                lod: { guiScale: 0.82 },
-                layers: [
-                    {
-                        id: 'ov_base',
-                        type: 'surface_overlay',
-                        visibleIn: 'all',
-                        shader: 'epiphy:demo_cosmos',
-                        texture: 'epiphy:textures/effect/white_pixel.png',
-                        blend: 'screen',
-                        depthWrite: false,
-                        flushAfter: true,
-                        uniforms: { Time: 'time', Gain: 1.25 }
-                    },
-                    {
-                        id: 'ring_main',
-                        type: 'ribbon_ring',
-                        visibleIn: 'hand',
-                        radius: 0.65,
-                        width: 0.08,
-                        segments: 16,
-                        blend: 'additive',
-                        spinSpeed: 1.2,
-                        tiltU: 0.4,
-                        tiltV: -0.25
-                    },
-                    {
-                        id: 'helix_sub',
-                        type: 'ribbon_helix',
-                        visibleIn: 'gui',
-                        radius: 0.35,
-                        length: 0.9,
-                        turns: 2.0,
-                        strands: 2,
-                        segments: 12,
-                        blend: 'translucent'
-                    },
-                    {
-                        id: 'stars',
-                        type: 'sprite_cluster',
-                        count: 4,
-                        blend: 'multiply',
-                        bobAmp: 0.06,
-                        bobFreq: 2.1
-                    }
-                ]
-            };
-            var norm = I3D._pure.normalizeItemSpec('minecraft:diamond_sword', rawSpec);
-            var jsPasses = [];
-            var nativePayloadPasses = [];
-            for (var li = 0; li < norm.layers.length; li++) {
-                var descs = I3D._pure.compileLayerToDescriptors(norm.layers[li], norm);
-                for (var di = 0; di < descs.length; di++) {
-                    var d = descs[di];
-                    var vq = I3D._pure.validateQuadsFinite(d.quads).valid;
-                    if (vq.length === 0) continue;
-                    var xyzUv = [];
-                    var rgba = [];
-                    for (var qi = 0; qi < vq.length; qi++) {
-                        var q = vq[qi];
-                        xyzUv.push(q.p0[0], q.p0[1], q.p0[2], q.u0, q.v0);
-                        rgba.push(q.rgba0 !== undefined ? q.rgba0 : q.rgba);
-                        xyzUv.push(q.p1[0], q.p1[1], q.p1[2], q.u1, q.v1);
-                        rgba.push(q.rgba1 !== undefined ? q.rgba1 : q.rgba);
-                        xyzUv.push(q.p2[0], q.p2[1], q.p2[2], q.u2, q.v2);
-                        rgba.push(q.rgba2 !== undefined ? q.rgba2 : q.rgba);
-                        xyzUv.push(q.p3[0], q.p3[1], q.p3[2], q.u3, q.v3);
-                        rgba.push(q.rgba3 !== undefined ? q.rgba3 : q.rgba);
-                    }
-                    jsPasses.push({
-                        id: d.id,
-                        isOverlay: d.category === 'overlay',
-                        visibleIn: d.visibleIn || 'all',
-                        vertCount: vq.length * 4,
-                        matSig: (d.material.shader || 'builtin') + '|' + d.material.texture + '|' + d.material.blend +
-                            '|blur=' + Boolean(d.material.blur) + '|cull=' + Boolean(d.material.cull) +
-                            '|dw=' + Boolean(d.material.depthWrite) + '|dt=' + Boolean(d.material.depthTest),
-                        flushAfter: Boolean(d.material.flushAfter),
-                        trMode: d.transform.mode,
-                        cx: Number(d.transform.cx != null ? d.transform.cx : 0.5),
-                        cy: Number(d.transform.cy != null ? d.transform.cy : 0.5),
-                        cz: Number(d.transform.cz != null ? d.transform.cz : 0.5),
-                        spinSpeed: Number(d.transform.spinSpeed || 0.0),
-                        bobAmp: Number(d.transform.bobAmp || 0.0)
-                    });
-                    nativePayloadPasses.push({
-                        id: d.id,
-                        category: d.category || 'geometry',
-                        visibleIn: d.visibleIn || 'all',
-                        material: d.material,
-                        uniforms: d.uniforms,
-                        transform: d.transform || { mode: 'identity' },
-                        xyzUv: xyzUv,
-                        rgba: rgba
-                    });
-                }
-            }
-            ({
-                speed: norm.motion.speed,
-                attackExpand: norm.motion.attackExpand,
-                guiScale: norm.lod.guiScale,
-                flushBase: norm.model.flushBase,
-                renderBase: norm.model.renderBase,
-                jsPasses: jsPasses,
-                nativePayloadPasses: nativePayloadPasses
-            });
-        """.trimIndent()
+        val catalog = object : dev.epiphy.api.v7.V7CapabilityCatalog {
+            override fun supportedMajors(capabilityId: String): Set<Int> = setOf(2)
+            override fun providerModuleId(capabilityId: String): String = "epiphy_fx3d"
+        }
+        val runtime = dev.epiphy.api.v7.V7ProgramRuntime(catalog)
+        runtime.registerExecutor(dev.epiphy.api.v7.V7Capability.FX3D_ITEM, dev.epiphy.fx3d.item.Fx3DItemV7Executor)
 
-        @Suppress("UNCHECKED_CAST")
-        val bundle = cx.evaluateString(scope, harnessJs, "item3d_eq_harness.js", 1, null) as Map<String, Any?>
-        @Suppress("UNCHECKED_CAST")
-        val jsPasses = bundle["jsPasses"] as List<Map<String, Any?>>
-        val nativePayloadPasses = bundle["nativePayloadPasses"] as List<*>
-
-        val nativeModel = NativeItem3DBridge.parseCompiledItemModel(
-            cleanId = "minecraft:diamond_sword",
-            speedMul = (bundle["speed"] as Number).toDouble(),
-            attackExpand = (bundle["attackExpand"] as Number).toDouble(),
-            guiScale = (bundle["guiScale"] as Number).toDouble(),
-            rawPasses = nativePayloadPasses,
-            flushBase = bundle["flushBase"] as Boolean,
-            renderBase = bundle["renderBase"] as Boolean
+        val rawV7 = mapOf(
+            "format" to 7,
+            "programId" to "demo_sword_v7",
+            "owner" to "demo_pack",
+            "run" to listOf(
+                mapOf(
+                    "on" to "fx3d.item@2",
+                    "op" to "bind",
+                    "target" to "minecraft:diamond_sword",
+                    "params" to mapOf(
+                        "materials" to mapOf(
+                            "ribbon_glow" to mapOf(
+                                "texture" to "epiphy:textures/effect/glow_ribbon.png",
+                                "blend" to "additive",
+                                "blur" to true
+                            )
+                        ),
+                        "frame" to mapOf(
+                            "pixelCanvas" to 64,
+                            "pixelOrigin" to listOf(23.4, 42.3, 0.5),
+                            "axisDir" to listOf(0.698, 0.716)
+                        ),
+                        "motion" to mapOf("speed" to 1.25, "attackExpand" to 0.35),
+                        "lod" to mapOf("guiScale" to 0.86),
+                        "layers" to listOf(
+                            mapOf(
+                                "id" to "ov_base",
+                                "type" to "surface_overlay",
+                                "visibleIn" to "all",
+                                "shader" to "epiphy:demo_shader",
+                                "texture" to "epiphy:textures/effect/white_pixel.png",
+                                "blend" to "screen",
+                                "depthWrite" to false,
+                                "geometry" to mapOf("zFront" to 0.5318, "zBack" to 0.4682),
+                                "uniforms" to mapOf("Time" to "time", "Gain" to 1.25)
+                            ),
+                            mapOf(
+                                "id" to "ring_main",
+                                "type" to "ribbon_ring",
+                                "visibleIn" to "hand",
+                                "material" to "demo_pack:ribbon_glow",
+                                "transform" to mapOf("axisOffset" to 12.2, "tiltU" to 0.34, "spinSpeed" to 0.58),
+                                "geometry" to mapOf("radius" to 10.6, "width" to 0.58, "segments" to 24, "color" to 0xE89B24, "alpha" to 180)
+                            ),
+                            mapOf(
+                                "id" to "helix_sub",
+                                "type" to "ribbon_helix",
+                                "visibleIn" to "gui",
+                                "material" to "demo_pack:ribbon_glow",
+                                "geometry" to mapOf("radius" to 8.8, "span" to 45.5, "width" to 0.48, "steps" to 16, "strands" to 2)
+                            ),
+                            mapOf(
+                                "id" to "stars",
+                                "type" to "sprite_cluster",
+                                "material" to "demo_pack:ribbon_glow",
+                                "geometry" to mapOf("count" to 4, "orbitMax" to 12.2, "spriteMax" to 2.2)
+                            )
+                        )
+                    )
+                )
+            )
         )
 
-        assertNotNull(nativeModel)
-        assertEquals(jsPasses.size, nativeModel.passes.size)
-        for (i in jsPasses.indices) {
-            val jp = jsPasses[i]
-            val np = nativeModel.passes[i]
-            assertEquals(jp["id"]?.toString(), np.id)
-            assertEquals(jp["isOverlay"], np.isOverlay)
-            assertEquals(jp["visibleIn"]?.toString(), np.visibleIn)
-            assertEquals((jp["vertCount"] as Number).toInt(), np.vertexCount)
-            assertEquals(jp["flushAfter"], np.flushAfter)
-            assertEquals(jp["matSig"]?.toString(), capturedMaterials[i])
-            assertEquals(jp["trMode"]?.toString(), np.transform.mode)
-        }
+        val manifest = dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(rawV7)
+        val report = runtime.loadBatch(listOf(manifest))
+        assertTrue(report.valid, "Expected V7 fx3d.item manifest to load cleanly, errors=${report.errors}")
+        assertEquals(4, capturedMaterials.size)
+        assertTrue(NativeItem3DBridge.listMaterials().contains("demo_pack:ribbon_glow"))
+
+        assertTrue(runtime.revokeProgram("demo_sword_v7"))
+        assertFalse(NativeItem3DBridge.listMaterials().contains("demo_pack:ribbon_glow"))
     }
 
     @Test

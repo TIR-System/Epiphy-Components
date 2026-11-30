@@ -8539,7 +8539,7 @@
     // 三维空间中的 2D 画布投影渲染引擎 (`surface: 'world_plane'`)
     //   - 统一挂载在 EpiphySpec `RenderLevelStageEvent` (`AFTER_TRANSLUCENT_BLOCKS`) 相位
     //   - 无活跃 `world_plane` 实例时通过 `_hasActiveWorldPlanes()` 布尔检查直接返回
-    //   - 100% 复用 `renderDeclarativeNodes` 图元树编译器（支持 rect/sprite/nine_slice/group/text + tracks/bind/clip）
+    //   - 直接复用 `renderDeclarativeNodes` 图元树编译器（支持 rect/sprite/nine_slice/group/text + tracks/bind/clip）
     //   - 支持 `billboard: 'center' | 'vertical' | 'fixed'`（配 `yaw`/`pitch`/`roll`）与 `seeThrough` (`Font$DisplayMode.SEE_THROUGH` / 深度控制)
     // ========================================================================
     var WP_DEG_TO_RAD      = (SPEC && SPEC.MATH && SPEC.MATH.DEG_TO_RAD) ? SPEC.MATH.DEG_TO_RAD : 0.017453292519943295

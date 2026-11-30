@@ -43,8 +43,8 @@
 //       - 终末之环 → 可拆除【失稳阶段】方块，并掉落一台全新的终极拆解台（twilightforest:uncrafting_table）。
 //       注：创造模式下遗物检测整体不生效；持有钻石镐时跳过遗物检测。
 //    5. 爆炸收尾扩展：
-//       - 液体彻底清除：采用底层 LevelChunkSection 调色板（Palette）O(1) 过滤 + 原地状态剥离，
-//         T+0 同步抽干核心区并在波前推进中持续扫尾，100% 清除水源、流动水、含水方块、水生植物、岩浆及模组流体。
+//       - 液体清除：采用底层 LevelChunkSection 调色板（Palette）O(1) 过滤 + 原地状态剥离，
+//         T+0 同步抽干核心区并在波前推进中持续扫尾，清除水源、流动水、含水方块、水生植物、岩浆及模组流体。
 //       - 岩浆圈层：波前到达最大半径后沿外壳浇筑一圈闭合岩浆。
 //       - 基岩层：不改动（底层 / 顶层基岩仍由 clampTraces 保护）。
 //       - 进度文案按 DE_PROGRESS_MULTIPLIER（3 倍）推进，与实测方块消失速度对齐。
@@ -950,7 +950,7 @@
         var w4      = barW - w1 - w2 - w3 + 10
         var impBind = { seed: 5, impulseVar: 'impulse', shakeX: 1.4 }
 
-        // 以进度条左上角 (bx, by) 为局部原点 (0, 0)，彻底消除坐标表达式中的重复 bx+/by+ 噪音
+        // 以进度条左上角 (bx, by) 为局部原点 (0, 0)，省去坐标表达式中的重复 bx+/by+ 偏移
         var nodes = h.ui({ ox: bx, oy: by })
             // 1. 左侧同心双框旋转准星徽章（自定义复合单元）
             .widget('v18_reticle_badge', { x: -57, y: -12, size: 42, theme: th })
@@ -1819,7 +1819,7 @@
         return [Math.round((0.12 + Math.random() * 0.52) * 1000) * 0.001, Math.round((0.12 + Math.random() * 0.64) * 1000) * 0.001]
     }
 
-    // 崩溃弹幕流全屏 4×3 广域网格 + 自由随机混合打散（彻底消除扎堆在屏幕中央的现象，铺满全屏每一个非 HUD 角落）
+    // 崩溃弹幕流全屏 4×3 广域网格 + 自由随机混合打散（避免扎堆在屏幕中央，分散至全屏非 HUD 区域）
     var WIDE_GRID_CELLS = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11] // 4列×3行（排除右上角小地图格 cell=3）
     function randomSafeSpreadPos() {
         if (Math.random() < 0.45) {
@@ -2552,7 +2552,7 @@
             inflictChaosCrystalDamage(level, p, 'chaos_implosion', dmg)
         })
 
-        // 爆炸触发瞬间：先把「半径 + 14」球体内的水与岩浆通过 Section 调色板极速剥离
+        // 爆炸触发瞬间：先把「半径 + 14」球体内的水与岩浆通过 Section 调色板批量剥离
         startLiquidPurge(level, dim, x, y, z, FX_PACKET_RANGE)
 
         try {
