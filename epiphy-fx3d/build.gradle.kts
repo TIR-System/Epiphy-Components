@@ -71,6 +71,7 @@ repositories {
 }
 
 val apiProject = project(":epiphy-api")
+val objectModelProject = project(":epiphy-object-model")
 val coreProject = project(":epiphy-core")
 val coreMainOutput = coreProject.extensions.getByType<SourceSetContainer>().getByName("main").output
 val mainSourceSet: SourceSet = sourceSets.getByName("main")
@@ -106,8 +107,9 @@ minecraft {
 dependencies {
     minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
 
-    // 单向依赖 epiphy-api 与 epiphy-core 未重映射编译输出（零横向引用 epiphy-surface2d）
+    // 单向依赖 epiphy-api、epiphy-object-model 与 epiphy-core 未重映射编译输出（零横向引用 epiphy-surface2d）
     compileOnly(apiProject)
+    compileOnly(objectModelProject)
     compileOnly(coreMainOutput)
 
     implementation("thedarkcolour:kotlinforforge:$kffVersion")
@@ -115,8 +117,11 @@ dependencies {
     annotationProcessor("net.fabricmc:sponge-mixin:$fabricMixinVersion")
     compileOnly("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
     annotationProcessor("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
+    annotationProcessor(apiProject)
+    annotationProcessor(objectModelProject)
 
     testImplementation(apiProject)
+    testImplementation(objectModelProject)
     testImplementation(coreMainOutput)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")
@@ -199,6 +204,7 @@ val verifyFx3DJar by tasks.registering {
                             it.startsWith("kotlinx/") ||
                             it.startsWith("dev/epiphy/core/") ||
                             it.startsWith("dev/epiphy/api/") ||
+                            it.startsWith("dev/epiphy/objectmodel/") ||
                             it.startsWith("dev/epiphy/surface2d/")
                         )
                 }
@@ -210,8 +216,20 @@ val verifyFx3DJar by tasks.registering {
             val refmap = jf.getJarEntry("epiphy_fx3d.refmap.json")
                 ?: throw GradleException("Missing epiphy_fx3d.refmap.json in ${jarFile.name}")
             val refmapText = jf.getInputStream(refmap).bufferedReader(Charsets.UTF_8).readText()
-            if (!refmapText.contains("dev/epiphy/fx3d/mixin/client/ItemRendererMixin")) {
-                throw GradleException("epiphy_fx3d.refmap.json missing mapping for ItemRendererMixin")
+            if (!refmapText.contains("dev/epiphy/fx3d/mixin/client/Fx3DItemRenderMixins\$ItemRendererMixin")) {
+                throw GradleException("epiphy_fx3d.refmap.json missing mapping for Fx3DItemRenderMixins\$ItemRendererMixin")
+            }
+            val eomIndex = jf.getJarEntry("META-INF/epiphy/eom-nodes.index")
+                ?: throw GradleException("Missing @V7Envelope/@EomNode AP generated index META-INF/epiphy/eom-nodes.index in ${jarFile.name}")
+            val eomIndexText = jf.getInputStream(eomIndex).bufferedReader(Charsets.UTF_8).readText()
+            for (reqNode in listOf(
+                "epiphy_fx3d__item_3d_overlay__isolated_buffer_lease.properties",
+                "epiphy_fx3d__item_3d_overlay__base_model_override.properties",
+                "epiphy_fx3d__item_3d_overlay__custom_layer_append.properties"
+            )) {
+                if (!eomIndexText.contains(reqNode)) {
+                    throw GradleException("META-INF/epiphy/eom-nodes.index in ${jarFile.name} missing '$reqNode'")
+                }
             }
             val textExts = listOf(".toml", ".json", ".mcmeta", ".fsh", ".vsh", ".txt")
             for (entry in jf.entries().asSequence()) {

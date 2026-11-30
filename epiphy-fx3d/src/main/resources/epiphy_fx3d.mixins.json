@@ -6,7 +6,5 @@
   "plugin": "dev.epiphy.fx3d.mixin.EpiphyFx3DMixinPlugin",
   "refmap": "epiphy_fx3d.refmap.json",
   "mixins": [],
-  "client": [
-    "client.ItemRendererMixin"
-  ]
+  "client": []
 }

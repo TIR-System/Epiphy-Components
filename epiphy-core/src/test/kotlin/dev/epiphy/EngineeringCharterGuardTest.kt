@@ -57,7 +57,12 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/DirectCoreWindow.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/ControlBusSpi.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomModel.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomMixin.kt",
             "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/EomPlanCompiler.kt",
+            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/runtime/EomFastGate.kt",
+            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/ap/EomMixinAnnotationProcessor.kt",
+            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.kt",
+            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinPluginBase.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/kernel/CoreKernelBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/AtomicJsonStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/EpiphyDataManager.kt",
@@ -332,6 +337,7 @@ class EngineeringCharterGuardTest {
             root.resolve("docs/native-mod-migration-plan.md"),
             root.resolve("docs/rendering-subsystem-roadmap.md"),
             root.resolve("docs/control-bus-architecture-proposal.md"),
+            root.resolve("docs/eom-guide-and-examples.md"),
             root.resolve("docs/audio-assets.md"),
             root.resolve("epiphy-core/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-surface2d/src/main/resources/META-INF/mods.toml"),
@@ -433,19 +439,33 @@ class EngineeringCharterGuardTest {
             )
         }
 
-        // 工程宪章 §5.4：包含独立 Mixin 的功能模块必须声明并接入内部 Epiphy Object Model (EOM) 受管单元兜底
-        val featureMixinEomAnchors = listOf(
-            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt" to "registerEomMixinUnits",
-            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Item3DRenderHooks.kt" to "registerEomMixinUnits"
+        // 工程宪章 §5.4：功能模块的独立 Mixin 必须使用 @V7Envelope 顶层包装类 + 方法级 @EomNode 封装（严禁裸顶层 @Mixin）
+        val featureMixinDirs = listOf(
+            root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/mixin"),
+            root.resolve("epiphy-fx3d/src/main/java/dev/epiphy/fx3d/mixin")
         )
-        for ((rel, anchor) in featureMixinEomAnchors) {
-            val f = root.resolve(rel)
-            assertTrue(Files.isRegularFile(f), "Feature Mixin hook hub missing: $rel")
-            val src = Files.readString(f, StandardCharsets.UTF_8)
-            assertTrue(
-                src.contains(anchor) && src.contains("EomUnitSpec"),
-                "Feature module Mixin hub '$rel' must register internal EOM safety-fallback units (Charter §5.4)"
-            )
+        var verifiedEomEnvelopes = 0
+        for (fDir in featureMixinDirs) {
+            Files.walk(fDir).use { stream ->
+                for (file in stream) {
+                    if (!Files.isRegularFile(file) || !file.fileName.toString().endsWith(".java")) continue
+                    val src = Files.readString(file, StandardCharsets.UTF_8)
+                    val codeLines = src.lines().filter {
+                        val t = it.trim()
+                        !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*")
+                    }.joinToString("\n")
+                    if (Regex("""@Mixin\s*\(""").containsMatchIn(codeLines)) {
+                        val relPath = root.relativize(file).toString().replace('\\', '/')
+                        assertTrue(
+                            Regex("""@V7Envelope\s*\(""").containsMatchIn(codeLines) &&
+                                Regex("""@EomNode\s*\(""").containsMatchIn(codeLines),
+                            "Feature module Mixin file '$relPath' must wrap static @Mixin classes inside a @V7Envelope with method-level @EomNode declarations (Charter §5.4)"
+                        )
+                        verifiedEomEnvelopes++
+                    }
+                }
+            }
         }
+        assertTrue(verifiedEomEnvelopes >= 2, "Expected at least 2 @V7Envelope Mixin files across feature modules, got $verifiedEomEnvelopes")
     }
 }

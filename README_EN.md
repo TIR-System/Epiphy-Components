@@ -1,6 +1,6 @@
 # Epiphy (`epiphy`) — Modular Audiovisual & Server Infrastructure Mod Suite for Minecraft 1.20.1
 
-[中文 (默认)](README.md) · [English](README_EN.md) · [AI Engineering Charter](AGENTS.md) · [Native Mod Migration Plan](docs/native-mod-migration-plan.md) · [Rendering Subsystem Spec](docs/rendering-subsystem-roadmap.md) · [LLM Handover Guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
+[中文 (默认)](README.md) · [English](README_EN.md) · [AI Engineering Charter](AGENTS.md) · [EOM & Managed Mixin Guide](docs/eom-guide-and-examples.md) · [Control-Bus Spec](docs/control-bus-architecture-proposal.md) · [Native Mod Migration Plan](docs/native-mod-migration-plan.md) · [Rendering Subsystem Spec](docs/rendering-subsystem-roadmap.md) · [LLM Handover Guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
 
 A modular native mod suite (**Kotlin 2.2.21 + Java 17**) built for **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster**.  
 It provides modpacks and mod authors with **screen danmaku & custom 2D panels**, **3D item overlays & world geometric effects without `CodeChickenLib`**, **OpenAL 3D spatial audio controls**, and **crash-resilient external JSON storage with automatic save-copy fork detection** — distributed either as a **single bundled JAR (`epiphy-bundle`)** or as **standalone per-module JARs**.

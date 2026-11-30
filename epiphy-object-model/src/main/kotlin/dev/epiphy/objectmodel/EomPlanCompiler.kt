@@ -12,6 +12,7 @@ import dev.epiphy.api.objectmodel.EomStateSlotLayout
 import dev.epiphy.api.objectmodel.EomTieBreakPolicy
 import dev.epiphy.api.objectmodel.EomUnitSpec
 import dev.epiphy.api.v7.V7Capability
+import dev.epiphy.objectmodel.runtime.EomFastGate
 import java.util.Locale
 import java.util.PriorityQueue
 import java.util.concurrent.ConcurrentHashMap
@@ -487,7 +488,8 @@ object EomPlanCompiler {
  * - [isUnitActive] 为无锁读取快照，撤销或异常熔断后在下一次进入跳板时生效，不强行中断正在栈帧中执行的调用。
  */
 class DefaultEomEngine(
-    private val tieBreakPolicy: EomTieBreakPolicy = EomTieBreakPolicy.DETERMINISTIC_LEXICAL
+    private val tieBreakPolicy: EomTieBreakPolicy = EomTieBreakPolicy.DETERMINISTIC_LEXICAL,
+    bindFastGateOnInit: Boolean = true
 ) : EomEngineSpi {
     private val lock = Any()
     private val epochCounter = AtomicInteger(1)
@@ -498,6 +500,13 @@ class DefaultEomEngine(
 
     @Volatile
     private var compiledSnapshots: Map<String, CompiledDispatchPlan> = emptyMap()
+
+    init {
+        if (bindFastGateOnInit) {
+            EomFastGate.ensureClasspathDescriptorsLoaded()
+            EomFastGate.bindEngine(this)
+        }
+    }
 
     override fun registerUnit(unit: EomUnitSpec): CompiledDispatchPlan = synchronized(lock) {
         val uid = unit.unitId.lowercase(Locale.ROOT)
@@ -593,6 +602,9 @@ class DefaultEomEngine(
             revokedUnitIds = revokedUnits,
             tieBreakPolicy = tieBreakPolicy
         )
+        for (cand in candidates) {
+            EomFastGate.syncUnitActiveState(cand.unitId, plan.containsAdmittedUnit(cand.unitId))
+        }
         val nextMap = LinkedHashMap(compiledSnapshots)
         nextMap[targetPoint] = plan
         compiledSnapshots = nextMap

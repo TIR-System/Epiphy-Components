@@ -76,6 +76,7 @@ repositories {
 }
 
 val apiProject = project(":epiphy-api")
+val objectModelProject = project(":epiphy-object-model")
 val coreProject = project(":epiphy-core")
 val coreMainOutput = coreProject.extensions.getByType<SourceSetContainer>().getByName("main").output
 
@@ -116,10 +117,12 @@ minecraft {
 dependencies {
     minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
 
-    // 单向依赖 epiphy-api 与 epiphy-core 未重映射编译输出（运行期由 epiphy-core 模块提供，不重复打入本 JAR）
+    // 单向依赖 epiphy-api、epiphy-object-model 与 epiphy-core 未重映射编译输出（运行期由 epiphy-core 模块提供，不重复打入本 JAR）
     compileOnly(apiProject)
+    compileOnly(objectModelProject)
     compileOnly(coreMainOutput)
     "compatCompileOnly"(apiProject)
+    "compatCompileOnly"(objectModelProject)
     "compatCompileOnly"(coreMainOutput)
 
     implementation("thedarkcolour:kotlinforforge:$kffVersion")
@@ -127,11 +130,14 @@ dependencies {
     annotationProcessor("net.fabricmc:sponge-mixin:$fabricMixinVersion")
     compileOnly("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
     annotationProcessor("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
+    annotationProcessor(apiProject)
+    annotationProcessor(objectModelProject)
 
     // 可选软兼容：仅在 compat SourceSet 编译期可见
     "compatCompileOnly"(fg.deobf("icyllis.modernui:ModernUI-Forge:$modernuiVersion"))
 
     testImplementation(apiProject)
+    testImplementation(objectModelProject)
     testImplementation(coreMainOutput)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")
@@ -220,6 +226,7 @@ val verifySurface2DJar by tasks.registering {
                             it.startsWith("kotlinx/") ||
                             it.startsWith("dev/epiphy/core/") ||
                             it.startsWith("dev/epiphy/api/") ||
+                            it.startsWith("dev/epiphy/objectmodel/") ||
                             it.startsWith("dev/epiphy/fx3d/")
                         )
                 }
@@ -232,11 +239,24 @@ val verifySurface2DJar by tasks.registering {
                 ?: throw GradleException("Missing epiphy_surface2d.refmap.json in ${jarFile.name}")
             val refmapText = jf.getInputStream(refmap).bufferedReader(Charsets.UTF_8).readText()
             for (req in listOf(
-                "dev/epiphy/surface2d/mixin/client/AbstractContainerScreenSlotMixin",
-                "dev/epiphy/surface2d/mixin/client/GuiGraphicsMixin"
+                "dev/epiphy/surface2d/mixin/client/Surface2DGuiMixins\$AbstractContainerScreenSlotMixin",
+                "dev/epiphy/surface2d/mixin/client/Surface2DGuiMixins\$GuiGraphicsMixin"
             )) {
                 if (!refmapText.contains(req)) {
                     throw GradleException("epiphy_surface2d.refmap.json missing mapping for '$req'")
+                }
+            }
+            val eomIndex = jf.getJarEntry("META-INF/epiphy/eom-nodes.index")
+                ?: throw GradleException("Missing @V7Envelope/@EomNode AP generated index META-INF/epiphy/eom-nodes.index in ${jarFile.name}")
+            val eomIndexText = jf.getInputStream(eomIndex).bufferedReader(Charsets.UTF_8).readText()
+            for (reqNode in listOf(
+                "epiphy_surface2d__gui_interception__slot_before.properties",
+                "epiphy_surface2d__gui_interception__slot_after.properties",
+                "epiphy_surface2d__gui_interception__inner_blit_plain.properties",
+                "epiphy_surface2d__gui_interception__inner_blit_tinted.properties"
+            )) {
+                if (!eomIndexText.contains(reqNode)) {
+                    throw GradleException("META-INF/epiphy/eom-nodes.index in ${jarFile.name} missing '$reqNode'")
                 }
             }
             val textExts = listOf(".toml", ".json", ".mcmeta", ".fsh", ".vsh", ".txt")

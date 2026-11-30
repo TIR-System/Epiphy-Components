@@ -1,6 +1,6 @@
 # Epiphy (`epiphy`) — Minecraft 1.20.1 模块化视听表现与服务端基础设施模组
 
-[中文 (默认)](README.md) · [English](README_EN.md) · [AI 协作宪章](AGENTS.md) · [原生迁移工程计划书](docs/native-mod-migration-plan.md) · [渲染子系统规范](docs/rendering-subsystem-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
+[中文 (默认)](README.md) · [English](README_EN.md) · [AI 协作宪章](AGENTS.md) · [EOM 对象模型与受管 Mixin 手册](docs/eom-guide-and-examples.md) · [控制总线架构规范](docs/control-bus-architecture-proposal.md) · [原生迁移工程计划书](docs/native-mod-migration-plan.md) · [渲染子系统规范](docs/rendering-subsystem-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
 
 面向 **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** 构建的模块化原生模组体系（**Kotlin 2.2.21 + Java 17** 混编）。  
 它面向整合包与下游模组，提供**屏幕弹幕与自定义 2D 面板**、**不依赖 `CodeChickenLib` 的物品 3D 外观与空间特效**、**3D 空间音频控制**，以及**带损坏隔离锁与复制存档分叉保护的外置存储底座**；同时支持**单 JAR 聚合包（`epiphy-bundle`）一键安装**与**按需分散安装**两种形态。

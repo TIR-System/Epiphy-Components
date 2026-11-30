@@ -231,7 +231,6 @@ object EpiphyFx3DClientBootstrap {
             dev.epiphy.api.v7.V7Capability.FX3D_ITEM,
             dev.epiphy.fx3d.item.Fx3DItemV7Executor
         )
-        Item3DRenderHooks.registerEomMixinUnits()
     }
 
     private fun applyConfigNow() {
@@ -243,7 +242,6 @@ object EpiphyFx3DClientBootstrap {
 
     private fun onClientSetup(event: FMLClientSetupEvent) {
         event.enqueueWork {
-            Item3DRenderHooks.registerEomMixinUnits()
             Fx3DConfig.syncFromSpec()
             val bound = NativeItem3DEngine.rebindAllPending()
             val unresolved = NativeItem3DEngine.auditUnresolvedPendingItems()

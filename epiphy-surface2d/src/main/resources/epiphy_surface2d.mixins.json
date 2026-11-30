@@ -6,8 +6,5 @@
   "plugin": "dev.epiphy.surface2d.mixin.EpiphySurface2DMixinPlugin",
   "refmap": "epiphy_surface2d.refmap.json",
   "mixins": [],
-  "client": [
-    "client.AbstractContainerScreenSlotMixin",
-    "client.GuiGraphicsMixin"
-  ]
+  "client": []
 }

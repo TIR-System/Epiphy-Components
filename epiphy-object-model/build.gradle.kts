@@ -4,19 +4,31 @@ plugins {
     kotlin("jvm")
 }
 
+val fabricMixinVersion: String = providers.gradleProperty("fabric_mixin_version").get()
+val mixinExtrasVersion: String = providers.gradleProperty("mixinextras_version").get()
+
 base {
     archivesName.set("epiphy-object-model")
 }
 
 repositories {
-    maven("https://maven.aliyun.com/repository/public") { name = "AliyunPublicMirror" }
+    maven("https://maven.aliyun.com/repository/public") { name = "AliyunPublic" }
     mavenCentral()
+    maven("https://maven.minecraftforge.net/") { name = "Forge" }
+    maven("https://maven.fabricmc.net/") {
+        name = "FabricMC"
+        content { includeGroup("net.fabricmc") }
+    }
+    maven("https://repo.spongepowered.org/repository/maven-public/") { name = "SpongePowered" }
 }
 
 dependencies {
     compileOnly(project(":epiphy-api"))
+    compileOnly("net.fabricmc:sponge-mixin:$fabricMixinVersion")
 
     testImplementation(project(":epiphy-api"))
+    testImplementation("net.fabricmc:sponge-mixin:$fabricMixinVersion")
+    testImplementation("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

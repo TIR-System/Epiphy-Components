@@ -2,7 +2,7 @@
 
 > **文档定位**：面向当前及后续工程演进的架构设计规范（Architecture Specification），定义「通用薄契约集 ➔ 核心 + 对象模型编译核 ➔ 控制总线 ➔ 功能模块 ➔ 实现模块」纵深防御体系、引导故障隔离回滚机制，以及跨阶层特权窗口、自下而上反馈链路与横向协同中介机制。  
 > **状态**：已核准并分阶段落地（Approved & Active）  
-> **核心术语说明**：本文中的 **`Epiphyllum oxypetalum` [昙]** 为受管对象模型与冲突仲裁拓扑层的正式代号，工程全称为 **`Epiphy Object Model`（简称 `EOM`）**，对应独立纯 JVM 子模块 `:epiphy-object-model` 与 V7 目标能力标识 `object_model@1`（从而与软件版本生命周期终止 `EOL / End-of-Life` 在术语上完全解耦）。  
+> **核心术语说明**：本文中的 **`Epiphyllum oxypetalum` [昙]** 为受管对象模型与冲突仲裁拓扑层的正式代号，工程全称为 **`Epiphy Object Model`（简称 `EOM`）**，对应独立纯 JVM 子模块 `:epiphy-object-model`、面向 Java Mixin 的三层包装语法（`@V7Envelope` + `static @Mixin` + 方法级 `@EomNode`）与 V7 目标能力标识 `object_model@1`（具体写法示范见 [`docs/eom-guide-and-examples.md`](eom-guide-and-examples.md)；该缩写与软件版本生命周期终止 `EOL / End-of-Life` 完全解耦）。  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
 ---

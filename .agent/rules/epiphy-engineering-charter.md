@@ -84,8 +84,8 @@
    项目中可以使用已随包内嵌的 `MixinExtras`（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local`）。当 `MixinExtras` 提供的方式在具体场景下确实比传统 Mixin 语法更好（例如兼容性更佳、可避免排他拦截或表达更简洁）时选用它；普通 `@Accessor` 或简单 `@Inject` 已足够清晰时，按实际最合适的方式编写。
 3. **兼容性底线与高危语法克制**：
    尽可能保障与其他 Mod 的字节码共存兼容。只有在确认**【被修改的目标部位绝大多数 Mod 不会触碰】**且**【技术上必须如此、无其他温和钩子可替代】**的不情愿前提下，才允许使用具有排他性或高冲突风险的危险语法（如 `@Overwrite`、硬 `@Redirect` 等），并须在注释中写明原因与潜在冲突边界。
-4. **功能模块独立 Mixin 的内部 EOM 受管兜底**：
-   内部 **Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM，受管对象模型与冲突仲裁拓扑层，对应子工程 `epiphy-object-model` 与 V7 能力 `object_model@1`）** 落地后，凡 `[功能模块]`（如 `epiphy-surface2d`、`epiphy-fx3d` 及后续业务子模块）确需引入独立 Mixin 时，必须注册对应的 EOM 受管单元（默认采用最小非全局作用域 `ISOLATED`，显式声明侵入度与故障策略），在薄 Mixin 跳板内经受管激活槽放行并联动异常计数熔断，禁止在功能模块中编写脱离 EOM 准入与动态摘除保护的重型裸 Mixin。
+4. **功能模块独立 Mixin 的内部 EOM 受管兜底（`@V7Envelope` + 方法级 `@EomNode`）**：
+   内部 **Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM，受管对象模型与冲突仲裁拓扑层，对应子工程 `epiphy-object-model`、`@V7Envelope` / `@EomNode` 专用语法与 V7 能力 `object_model@1`，详见 `docs/eom-guide-and-examples.md`）** 落地后，凡 `[功能模块]`（如 `epiphy-surface2d`、`epiphy-fx3d` 及后续业务子模块）确需引入独立 Mixin 时，必须使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 类，并将槽位、侵入度、拓扑与熔断策略下沉声明在每个具体注入方法的 `@EomNode` 上，禁止在功能模块中编写未受管的裸 Mixin。
 
 ---
 
