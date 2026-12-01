@@ -382,7 +382,7 @@ object Surface2DPrimitiveRenderer {
                         EvalContext(ctx.vars, ctx.tracks, ctx.ageSeconds, effAlpha, ctx.inWorldPlane, ctx.hoverActive)
                     }
                     val useScissor = clip != null && clip.mode == "scissor" && !ctx.inWorldPlane && abs(totalAngle) < 0.1f
-                    if (useScissor && clip != null) {
+                    if (useScissor) {
                         val clipRatio = evaluateClipRatio(clip, childCtx)
                         if (clipRatio <= 0.001f) return@withPose
                         val bounds = estimateNodeTreeBounds(node.children)

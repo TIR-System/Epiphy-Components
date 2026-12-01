@@ -149,16 +149,21 @@ object NativeItem3DBridge {
             val texStr = matMap["texture"]?.toString()?.takeIf { it.isNotBlank() }
                 ?: preset?.texture
                 ?: "epiphy:textures/effect/white_pixel.png"
+            val defaultBlend = if (isOverlay) NativeItem3DEngine.BlendMode.TRANSLUCENT else NativeItem3DEngine.BlendMode.ADDITIVE
             val blendMode = if (matMap.containsKey("blend")) {
                 NativeItem3DEngine.BlendMode.parseOrWarn(matMap["blend"]?.toString(), "$cleanId/$passId")
             } else {
-                preset?.blendMode ?: NativeItem3DEngine.BlendMode.ADDITIVE
+                preset?.blendMode ?: defaultBlend
             }
-            val blur = (matMap["blur"] as? Boolean) ?: preset?.blur ?: true
+            // 表面贴合覆层默认采用点采样（blur=false）与深度写入/即时刷写，防止像素遮罩双线性晕染溢出并保证后方轨道层被深度正确遮挡
+            val blur = (matMap["blur"] as? Boolean) ?: preset?.blur ?: !isOverlay
             val cull = (matMap["cull"] as? Boolean) ?: preset?.cull ?: false
             val depthTest = (matMap["depthTest"] as? Boolean) ?: preset?.depthTest ?: true
-            val depthWrite = (matMap["depthWrite"] as? Boolean) ?: preset?.depthWrite ?: false
-            val flushAfter = (matMap["flushAfter"] as? Boolean) ?: false
+            val depthWrite = (matMap["depthWrite"] as? Boolean) ?: preset?.depthWrite ?: isOverlay
+            val flushAfter = (matMap["flushAfter"] as? Boolean) ?: (isOverlay && (shaderId != null || depthWrite))
+
+            val trMap = map["transform"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+            val trMode = trMap["mode"]?.toString() ?: "identity"
 
             val xyzUv: FloatArray
             val rgba: IntArray
@@ -188,16 +193,15 @@ object NativeItem3DBridge {
                 xyzUv = parsedXyzUv
                 rgba = parsedRgba
             } else if (!procType.isNullOrEmpty()) {
-                val baked = bakeProceduralMeshFromMap(procType, map) ?: continue
+                val baked = bakeProceduralMeshFromMap(procType, map, bakeAroundOrigin = (trMode != "identity")) ?: continue
                 xyzUv = baked.vertexXyzUv
                 rgba = baked.vertexRgba
             } else {
                 continue
             }
 
-            val trMap = map["transform"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
             val trSpec = NativeItem3DEngine.TransformSpec(
-                mode = trMap["mode"]?.toString() ?: "identity",
+                mode = trMode,
                 cx = numF(trMap["cx"], 0.5f),
                 cy = numF(trMap["cy"], 0.5f),
                 cz = numF(trMap["cz"], 0.5f),
@@ -262,46 +266,75 @@ object NativeItem3DBridge {
         )
     }
 
-    private fun bakeProceduralMeshFromMap(procType: String, map: Map<*, *>): ProceduralItemMeshBuilder.BakedMeshArrays? {
+    private fun bakeProceduralMeshFromMap(
+        procType: String,
+        map: Map<*, *>,
+        bakeAroundOrigin: Boolean = false
+    ): ProceduralItemMeshBuilder.BakedMeshArrays? {
         val color = (map["color"] as? Number)?.toLong()?.toInt() ?: 0xFFFFFFFF.toInt()
-        val cx = numF(map["cx"], 0.5f)
-        val cy = numF(map["cy"], 0.5f)
-        val cz = numF(map["cz"], 0.5f)
+        val colorEnd = (map["colorEnd"] as? Number)?.toLong()?.toInt() ?: color
+        val cx = if (bakeAroundOrigin) 0.0f else numF(map["cx"], 0.5f)
+        val cy = if (bakeAroundOrigin) 0.0f else numF(map["cy"], 0.5f)
+        val cz = if (bakeAroundOrigin) 0.0f else numF(map["cz"], 0.5f)
         return when (procType) {
             "surface_overlay" -> ProceduralItemMeshBuilder.buildSurfaceOverlay(
                 minX = numF(map["minX"], 0.0f),
                 minY = numF(map["minY"], 0.0f),
                 maxX = numF(map["maxX"], 1.0f),
                 maxY = numF(map["maxY"], 1.0f),
-                centerZ = cz,
-                thicknessOffset = numF(map["thicknessOffset"], 0.0325f),
-                argbColor = color
+                centerZ = numF(map["cz"], 0.5f),
+                thicknessOffset = numF(map["thicknessOffset"], 0.0318f),
+                argbColor = color,
+                front = (map["front"] as? Boolean) ?: true,
+                back = (map["back"] as? Boolean) ?: true
             )
             "ribbon_ring" -> ProceduralItemMeshBuilder.buildRibbonRing(
                 cx = cx, cy = cy, cz = cz,
-                radius = numF(map["radius"], 0.55f),
-                width = numF(map["width"], 0.06f),
-                segments = (map["segments"] as? Number)?.toInt() ?: 24,
-                argbColor = color
+                radius = numF(map["radius"], 0.16f),
+                width = numF(map["width"], 0.01f),
+                segments = (map["segments"] as? Number)?.toInt() ?: 32,
+                argbColor = color,
+                argbColorEnd = colorEnd,
+                ellipticZ = numF(map["ellipticZ"], 1.0f),
+                arcStartRad = numF(map["arcStart"], 0.0f),
+                arcSpanRad = numF(map["arcSpan"], (Math.PI * 2.0).toFloat()),
+                waveAmp = numF(map["waveAmp"], 0.0f),
+                waveFreq = numF(map["waveFreq"], 3.0f),
+                crossPlane = (map["crossPlane"] as? Boolean) ?: true,
+                ticks = (map["ticks"] as? Number)?.toInt() ?: 0
             )
             "ribbon_helix" -> ProceduralItemMeshBuilder.buildRibbonHelix(
                 cx = cx, cy = cy, cz = cz,
-                radius = numF(map["radius"], 0.28f),
-                length = numF(map["length"], 0.85f),
-                width = numF(map["width"], 0.045f),
-                turns = numF(map["turns"], 1.5f),
+                radius = numF(map["radius"], 0.14f),
+                length = numF(map["length"], 0.70f),
+                width = numF(map["width"], 0.008f),
+                turns = numF(map["turns"], 1.8f),
                 strands = (map["strands"] as? Number)?.toInt() ?: 2,
-                segments = (map["segments"] as? Number)?.toInt() ?: 24,
-                argbColor = color
+                segments = (map["segments"] as? Number)?.toInt() ?: 36,
+                argbColor = color,
+                argbColorEnd = colorEnd,
+                minRadius = numF(map["minRadius"], -1f),
+                ellipticZ = numF(map["ellipticZ"], 1.0f),
+                taperPower = numF(map["taperPower"], 0.78f),
+                startOffset = numF(map["startOffset"], Float.NaN)
             )
-            "sprite_cluster" -> ProceduralItemMeshBuilder.buildSpriteCluster(
-                cx = cx, cy = cy, cz = cz,
-                spreadRadius = numF(map["spreadRadius"], 0.42f),
-                spriteSize = numF(map["spriteSize"], 0.07f),
-                count = (map["count"] as? Number)?.toInt() ?: 6,
-                seed = (map["seed"] as? Number)?.toInt() ?: 1337,
-                argbColor = color
-            )
+            "sprite_cluster" -> {
+                val palList = (map["palette"] as? List<*>)?.mapNotNull { (it as? Number)?.toLong()?.toInt() }
+                ProceduralItemMeshBuilder.buildSpriteCluster(
+                    cx = cx, cy = cy, cz = cz,
+                    spreadRadius = numF(map["spreadRadius"], 0.18f),
+                    spriteSize = numF(map["spriteSize"], 0.038f),
+                    count = (map["count"] as? Number)?.toInt() ?: 6,
+                    seed = (map["seed"] as? Number)?.toInt() ?: 1337,
+                    argbColor = color,
+                    orbitMin = numF(map["orbitMin"], -1f),
+                    spriteMin = numF(map["spriteMin"], -1f),
+                    spanStart = numF(map["spanStart"], -0.25f),
+                    spanLength = numF(map["spanLength"], 0.50f),
+                    ellipticZ = numF(map["ellipticZ"], 1.0f),
+                    palette = if (!palList.isNullOrEmpty()) palList.toIntArray() else null
+                )
+            }
             else -> null
         }
     }

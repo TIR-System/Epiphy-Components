@@ -37,6 +37,9 @@ object EpiphyBridgeRegistry {
     private val globalExports = ConcurrentHashMap<String, Any>()
     private val accelerators = ConcurrentHashMap<String, Any>()
 
+    @Volatile
+    var onGlobalExportRegistered: ((String, Any) -> Unit)? = null
+
     /** 供无头单元测试覆盖模组安装探测；生产环境下保持为 null，默认查询 Forge `ModList`。 */
     @Volatile
     internal var modLoadedProbeForTest: ((String) -> Boolean)? = null
@@ -58,9 +61,11 @@ object EpiphyBridgeRegistry {
             "Component '$name' may declare at most 2 official aliases, got ${officialAliases.toList()}"
         }
         globalExports[name] = facade
+        onGlobalExportRegistered?.invoke(name, facade)
         for (alias in officialAliases) {
             if (alias.isNotBlank()) {
                 globalExports[alias] = facade
+                onGlobalExportRegistered?.invoke(alias, facade)
             }
         }
     }

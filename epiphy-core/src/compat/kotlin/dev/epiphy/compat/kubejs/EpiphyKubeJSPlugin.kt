@@ -30,6 +30,12 @@ class EpiphyKubeJSPlugin : KubeJSPlugin() {
 
     override fun init() {
         EpiphyRuntime.ensureInitialized()
+        EpiphyBridgeRegistry.onGlobalExportRegistered = { name, facade ->
+            BuiltinKubeJSPlugin.GLOBAL[name] = facade
+        }
+        for ((name, facade) in EpiphyBridgeRegistry.snapshotGlobalComponents()) {
+            BuiltinKubeJSPlugin.GLOBAL[name] = facade
+        }
         logger.info("[EpiphyCompat] EpiphyKubeJSPlugin ready (exposing single root 'EpiphyNative' accelerator gateway).")
     }
 
@@ -39,6 +45,7 @@ class EpiphyKubeJSPlugin : KubeJSPlugin() {
         val globalMap = BuiltinKubeJSPlugin.GLOBAL
         globalMap["EpiphyNative"] = EpiphyNativeJsFacade
         for ((name, facade) in EpiphyBridgeRegistry.snapshotGlobalComponents()) {
+            event.add(name, facade)
             globalMap[name] = facade
         }
     }

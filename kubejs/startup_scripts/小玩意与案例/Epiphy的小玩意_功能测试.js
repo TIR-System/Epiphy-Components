@@ -240,8 +240,10 @@
                             visibleIn: 'all',
                             shader: IMPERIUS_SHADER_ID,
                             texture: 'epiphy:textures/item/imperius_test_cosmos_mask.png',
-                            blend: 'screen',
-                            depthWrite: false,
+                            blend: 'translucent',
+                            blur: false,
+                            depthWrite: true,
+                            flushAfter: true,
                             geometry: { zFront: 0.5318, zBack: 0.4682 },
                             uniforms: {
                                 EpiphyTime: 'time',

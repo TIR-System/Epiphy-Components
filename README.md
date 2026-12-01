@@ -72,9 +72,9 @@ V7 基座（解析、校验、两阶段加载/回滚与网关）已完成。各�
 | 能力 | 执行器状态 |
 | :--- | :--- |
 | `object_model@1` | 已挂接（`epiphy-core`） |
-| `fx3d.item` | 已挂接（`epiphy-fx3d`） |
+| `fx3d.item` · `fx3d.world` · `fx3d.point_instance` | 已挂接（`epiphy-fx3d`） |
 | `surface2d.hud` · `surface2d.block` | 已挂接（`epiphy-surface2d`） |
-| `fx3d.world` · `audio.field` | 未挂接，可先用 `validateV7Program(...)` 做契约校验 |
+| `audio.field` | 未挂接，可先用 `validateV7Program(...)` 做契约校验 |
 
 ### 示例 1：Kotlin / Java 强类型 API
 

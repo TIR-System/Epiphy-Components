@@ -1858,44 +1858,6 @@
             computeSphereMergeClusters: computeSphereMergeClusters
         };
 
-        // 客户端世界 3D 特效桥接（2D 平面合成与 world_plane 已全量迁入原生模组 epiphy-surface2d，此处仅保留尚未迁出的空间 3D 特效脚本事件转发）：
-        if (global.EpiphyRenderHooks == null || typeof global.EpiphyRenderHooks !== 'object') {
-            global.EpiphyRenderHooks = {
-                world3dActive:     false,
-                world3dRegistered: false
-            };
-        }
-        if (typeof ForgeEvents !== 'undefined' && ForgeEvents != null &&
-            typeof ForgeEvents.onEvent === 'function') {
-            var isClientEnv = false;
-            try {
-                if (typeof Platform !== 'undefined' && Platform != null && typeof Platform.isClientEnvironment === 'function') {
-                    isClientEnv = Boolean(Platform.isClientEnvironment());
-                }
-            } catch (eCliCheck) {
-                isClientEnv = false;
-            }
-            if (isClientEnv && !global.EpiphyRenderHooks.world3dRegistered) {
-                try {
-                    ForgeEvents.onEvent('net.minecraftforge.client.event.RenderLevelStageEvent', function (forgeEvent) {
-                        var g = (typeof global !== 'undefined' && global != null) ? global : null;
-                        if (g == null) return;
-                        var fx3d = g.Epiphy3DFX;
-                        if (fx3d != null && typeof fx3d._hasActiveWorldFx === 'function' && fx3d._hasActiveWorldFx()) {
-                            if (typeof fx3d._onRenderLevelStage === 'function') {
-                                fx3d._onRenderLevelStage(forgeEvent);
-                            }
-                        }
-                    });
-                    global.EpiphyRenderHooks.world3dActive     = true;
-                    global.EpiphyRenderHooks.world3dRegistered = true;
-                } catch (eWorldHook) {
-                    global.EpiphyRenderHooks.world3dActive = false;
-                    try {
-                        console.warn('[EpiphySpec] RenderLevelStageEvent 桥接挂接失败，世界 3D 特效渲染已跳过: ' + eWorldHook);
-                    } catch (eWorldLog) { }
-                }
-            }
-        }
+        // 平面 2D 与世界空间 3D 渲染管线均已迁入原生模块 epiphy-surface2d 与 epiphy-fx3d，不再由脚本层挂接 Forge 渲染事件
     }
 })();

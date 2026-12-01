@@ -28,12 +28,12 @@ enum class V7Capability(
     FX3D_WORLD(
         id = "fx3d.world",
         ownerModId = "epiphy_fx3d",
-        clientOnly = true
+        clientOnly = false
     ),
     FX3D_POINT_INSTANCE(
         id = "fx3d.point_instance",
         ownerModId = "epiphy_fx3d",
-        clientOnly = true,
+        clientOnly = false,
         presetOnly = true
     ),
     SURFACE2D_HUD(

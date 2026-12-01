@@ -5,11 +5,16 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
+import dev.epiphy.fx3d.client.world.Fx3DWorldClientEngine
+import dev.epiphy.fx3d.common.Fx3DShapeKind
+import dev.epiphy.fx3d.common.Fx3DWorldAction
+import dev.epiphy.fx3d.common.Fx3DWorldBinaryCodec
+import dev.epiphy.fx3d.common.Fx3DWorldEnvelopeParser
 import dev.epiphy.fx3d.item.NativeItem3DBridge
 import dev.epiphy.fx3d.item.NativeItem3DEngine
+import dev.epiphy.fx3d.v7.Fx3DClientBridgeHooks
+import dev.epiphy.fx3d.v7.Fx3DWorldV7Executor
 import dev.epiphy.fx3d.world.NativeWorld3DBatchRenderer
-import dev.latvian.mods.rhino.Context
-import dev.latvian.mods.rhino.ScriptableObject
 import net.minecraft.SharedConstants
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.server.Bootstrap
@@ -19,6 +24,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -69,47 +75,69 @@ class Fx3DModuleRegressionTest {
     @AfterEach
     fun tearDown() {
         NativeItem3DBridge.renderTypeFactoryOverrideForTest = null
+        Fx3DWorldClientEngine.clearAll()
     }
 
     @Test
-    fun `EpiphyFx3DMod and Fx3DConfig avoid direct client-only class references for Dedicated Server safety`() {
+    fun `EpiphyFx3DMod, Fx3DConfig, and all common-server-v7 packages avoid client-only references for Dedicated Server safety`() {
         val rawDirs = System.getProperty("epiphy.fx3dClassesDirs").orEmpty()
         val roots = rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }
         val forbiddenClientPrefixes = listOf(
             "net/minecraft/client/",
             "com/mojang/blaze3d/",
-            "net/minecraftforge/client/event/"
+            "net/minecraftforge/client/event/",
+            "dev/epiphy/fx3d/client/",
+            "dev/epiphy/fx3d/item/",
+            "dev/epiphy/fx3d/world/"
         )
 
-        for (rel in listOf("dev/epiphy/fx3d/EpiphyFx3DMod.class", "dev/epiphy/fx3d/config/Fx3DConfig.class")) {
-            val clsFile = roots.map { it.resolve(rel) }.firstOrNull { Files.isRegularFile(it) }
-                ?: error("Missing compiled class $rel in $roots")
-            val refs = LinkedHashSet<String>()
-            ClassReader(Files.readAllBytes(clsFile)).accept(object : ClassVisitor(Opcodes.ASM9) {
-                override fun visitMethod(access: Int, name: String?, descriptor: String?, signature: String?, exceptions: Array<out String>?): MethodVisitor {
-                    descriptor?.let { refs.add(it) }
-                    return object : MethodVisitor(Opcodes.ASM9) {
-                        override fun visitMethodInsn(opcode: Int, owner: String?, name: String?, descriptor: String?, isInterface: Boolean) {
-                            owner?.let { refs.add(it) }
+        var scannedCount = 0
+        for (root in roots) {
+            if (!Files.isDirectory(root)) continue
+            Files.walk(root).use { stream ->
+                for (clsFile in stream) {
+                    if (!Files.isRegularFile(clsFile) || !clsFile.fileName.toString().endsWith(".class")) continue
+                    val rel = root.relativize(clsFile).toString().replace('\\', '/')
+                    val isServerShared = rel == "dev/epiphy/fx3d/EpiphyFx3DMod.class" ||
+                        rel.startsWith("dev/epiphy/fx3d/config/") ||
+                        rel.startsWith("dev/epiphy/fx3d/common/") ||
+                        rel.startsWith("dev/epiphy/fx3d/server/") ||
+                        rel.startsWith("dev/epiphy/fx3d/v7/")
+                    if (!isServerShared) continue
+                    scannedCount++
+
+                    val refs = LinkedHashSet<String>()
+                    ClassReader(Files.readAllBytes(clsFile)).accept(object : ClassVisitor(Opcodes.ASM9) {
+                        override fun visitMethod(access: Int, name: String?, descriptor: String?, signature: String?, exceptions: Array<out String>?): MethodVisitor {
                             descriptor?.let { refs.add(it) }
+                            return object : MethodVisitor(Opcodes.ASM9) {
+                                override fun visitMethodInsn(opcode: Int, owner: String?, name: String?, descriptor: String?, isInterface: Boolean) {
+                                    // EpiphyFx3DMod.init 仅允许通过 runForDist lambda 间接指向 EpiphyFx3DClientBootstrap
+                                    if (rel.startsWith("dev/epiphy/fx3d/EpiphyFx3DMod") && owner == "dev/epiphy/fx3d/client/EpiphyFx3DClientBootstrap") return
+                                    owner?.let { refs.add(it) }
+                                    descriptor?.let { refs.add(it) }
+                                }
+                                override fun visitFieldInsn(opcode: Int, owner: String?, name: String?, descriptor: String?) {
+                                    if (rel.startsWith("dev/epiphy/fx3d/EpiphyFx3DMod") && owner == "dev/epiphy/fx3d/client/EpiphyFx3DClientBootstrap") return
+                                    owner?.let { refs.add(it) }
+                                    descriptor?.let { refs.add(it) }
+                                }
+                                override fun visitTypeInsn(opcode: Int, type: String?) {
+                                    type?.let { refs.add(it) }
+                                }
+                            }
                         }
-                        override fun visitFieldInsn(opcode: Int, owner: String?, name: String?, descriptor: String?) {
-                            owner?.let { refs.add(it) }
-                            descriptor?.let { refs.add(it) }
-                        }
-                        override fun visitTypeInsn(opcode: Int, type: String?) {
-                            type?.let { refs.add(it) }
+                    }, 0)
+
+                    for (r in refs) {
+                        for (prefix in forbiddenClientPrefixes) {
+                            assertFalse(r.contains(prefix), "Server safety violation in $rel -> $r")
                         }
                     }
                 }
-            }, 0)
-
-            for (r in refs) {
-                for (prefix in forbiddenClientPrefixes) {
-                    assertFalse(r.contains(prefix), "Server safety violation in $rel -> $r")
-                }
             }
         }
+        assertTrue(scannedCount >= 6, "Expected at least 6 server-safe classes scanned in epiphy-fx3d, got $scannedCount")
     }
 
     @Test
@@ -420,6 +448,194 @@ class Fx3DModuleRegressionTest {
                 kotlin.math.abs(v0.first - expX) < 0.02f && kotlin.math.abs(v0.third - expZ) < 0.02f,
                 "Interpolated helix vertex $i drifted too far from exact circle: actual=(${v0.first},${v0.third}) expected=($expX,$expZ)"
             )
+        }
+    }
+
+    @Test
+    fun `Item3D surface_overlay defaults to nearest non-blur depthWrite flushAfter and local_axis ring avoids double translation`() {
+        val captured = ArrayList<String>()
+        NativeItem3DBridge.renderTypeFactoryOverrideForTest = { shaderId, _, blendMode, blur, _, depthWrite, depthTest ->
+            captured.add("${shaderId ?: "builtin"}|${blendMode.wireName}|blur=$blur|dw=$depthWrite|dt=$depthTest")
+            DummyRenderType("chk_${blendMode.wireName}")
+        }
+
+        val model = NativeItem3DBridge.parseCompiledItemModel(
+            cleanId = "minecraft:iron_sword",
+            speedMul = 1.0,
+            attackExpand = 0.0,
+            guiScale = 1.0,
+            rawPasses = listOf(
+                mapOf(
+                    "id" to "ov_default",
+                    "proceduralType" to "surface_overlay",
+                    "material" to mapOf("shader" to "epiphy:test_ov")
+                ),
+                mapOf(
+                    "id" to "ring_orbit",
+                    "proceduralType" to "ribbon_ring",
+                    "cx" to 0.72f,
+                    "cy" to 0.65f,
+                    "cz" to 0.50f,
+                    "radius" to 0.20f,
+                    "width" to 0.01f,
+                    "segments" to 16,
+                    "crossPlane" to false,
+                    "transform" to mapOf("mode" to "local_axis", "cx" to 0.72f, "cy" to 0.65f, "cz" to 0.50f, "spinSpeed" to 0.5f)
+                )
+            ),
+            flushBase = true,
+            renderBase = true
+        )
+
+        assertEquals(2, model.passes.size)
+        // surface_overlay 默认使用 translucent + blur=false + depthWrite=true + flushAfter=true
+        assertEquals("epiphy:test_ov|translucent|blur=false|dw=true|dt=true", captured[0])
+        assertTrue(model.passes[0].flushAfter)
+
+        // local_axis 圆环顶点必须围绕局部原点 (0,0,0) 在 Y-Z 平面烘焙（x 坐标接近 0，且中心均值为 0，避免双重平移）
+        val ringPass = model.passes[1]
+        var sumX = 0.0
+        var sumY = 0.0
+        var sumZ = 0.0
+        val vCount = ringPass.vertexCount
+        for (i in 0 until vCount) {
+            val vx = ringPass.vertexXyzUv[i * 5]
+            val vy = ringPass.vertexXyzUv[i * 5 + 1]
+            val vz = ringPass.vertexXyzUv[i * 5 + 2]
+            assertTrue(kotlin.math.abs(vx) < 1e-4f, "Radial-only Y-Z ring vertex x must lie on x=0 plane, got $vx")
+            sumX += vx; sumY += vy; sumZ += vz
+        }
+        assertTrue(kotlin.math.abs(sumY / vCount) < 1e-3 && kotlin.math.abs(sumZ / vCount) < 1e-3)
+    }
+
+    @Test
+    fun `Fx3DWorldBinaryCodec, extended world shapes, closure rejection, and Fx3DWorldV7Executor round-trip cleanly`() {
+        // 1. 拒绝可执行闭包
+        assertThrows(IllegalArgumentException::class.java) {
+            Fx3DWorldEnvelopeParser.parsePureEnvelope(mapOf("kind" to "ring", "cb" to { -> 1 }))
+        }
+
+        // 2. 全部 7 种空间图元二进制帧编解码往返
+        val env = Fx3DWorldEnvelopeParser.parsePureEnvelope(
+            mapOf(
+                "namespace" to "test_ns",
+                "slotId" to "arena_fx",
+                "dimension" to "overworld",
+                "worldPos" to listOf(10.5, 64.0, -22.25),
+                "lifeMode" to "active",
+                "vars" to mapOf("rad" to 3.5),
+                "tracks" to mapOf("rad_smooth" to mapOf("source" to "rad", "mode" to "lerp", "durationMs" to 250)),
+                "shapes" to listOf(
+                    mapOf("kind" to "ring", "radius" to "\$rad_smooth", "segments" to 20),
+                    mapOf("kind" to "beam", "height" to 12.0, "width" to 0.4),
+                    mapOf("kind" to "helix", "turns" to 2.5, "height" to 5.0),
+                    mapOf("kind" to "sphere", "radius" to 2.2),
+                    mapOf("kind" to "shockwave", "radius" to 6.0, "expandFrom" to 0.2),
+                    mapOf("kind" to "poly_ring", "sides" to 6, "starStep" to 2, "radius" to 4.0),
+                    mapOf("kind" to "point_instance", "shape" to "octa", "count" to 10, "radius" to 2.8)
+                )
+            )
+        )
+        assertEquals(7, env.shapes.size)
+        val encoded = Fx3DWorldBinaryCodec.encodeFrame(env)
+        val decoded = Fx3DWorldBinaryCodec.decodeFrame(encoded)
+        assertEquals(7, decoded.shapes.size)
+        assertEquals(Fx3DShapeKind.SHOCKWAVE, decoded.shapes[4].kind)
+        assertEquals(Fx3DShapeKind.POLY_RING, decoded.shapes[5].kind)
+        assertEquals(Fx3DShapeKind.POINT_INSTANCE, decoded.shapes[6].kind)
+        assertEquals("octa", decoded.shapes[6].pointShape)
+        assertEquals("rad_smooth", decoded.shapes[0].radiusVar)
+
+        // 3. 新增图元批发射有限性校验
+        var emitted = 0
+        val vc = object : VertexConsumer {
+            override fun vertex(x: Double, y: Double, z: Double): VertexConsumer {
+                assertTrue(x.isFinite() && y.isFinite() && z.isFinite())
+                return this
+            }
+            override fun color(r: Int, g: Int, b: Int, a: Int): VertexConsumer = this
+            override fun uv(u: Float, v: Float): VertexConsumer = this
+            override fun overlayCoords(u: Int, v: Int): VertexConsumer = this
+            override fun uv2(u: Int, v: Int): VertexConsumer = this
+            override fun normal(x: Float, y: Float, z: Float): VertexConsumer = this
+            override fun defaultColor(r: Int, g: Int, b: Int, a: Int) {}
+            override fun unsetDefaultColor() {}
+            override fun endVertex() { emitted++ }
+        }
+        val pose = PoseStack()
+        NativeWorld3DBatchRenderer.emitShockwaveDome(pose, vc, 0f, 0f, 0f, 0f, 0f, 0f, 3f, 0.2f, 16, 0x66CCFF, 0.8f)
+        assertTrue(emitted > 0)
+        emitted = 0
+        NativeWorld3DBatchRenderer.emitPolygonRing(pose, vc, 0f, 0f, 0f, 0f, 0f, 0f, 3f, 0.15f, 6, 2, 0xFFCC44, 0.9f)
+        assertEquals((6 * 2 + 6 * 2) * 4, emitted)
+        emitted = 0
+        NativeWorld3DBatchRenderer.emitPointInstances(pose, vc, 0f, 0f, 0f, 0f, 0f, 0f, 2.5f, 0.25f, 5, 42, "cross3", 1.2f, 1.0f, 0xFFFFFF, 0.9f)
+        assertEquals(5 * 3 * 4, emitted)
+
+        // 4. V7 fx3d.world + fx3d.point_instance 预设端到端本地触发与队列 PATCH 合并
+        Fx3DClientBridgeHooks.enqueueLocalWorldEnvelope = Fx3DWorldClientEngine::enqueueEnvelope
+        Fx3DClientBridgeHooks.clearLocalByNamespace = Fx3DWorldClientEngine::clearByOwnerNamespace
+        dev.epiphy.core.bridge.EpiphyBridgeRegistry.setClientDistOverrideForTest { true }
+        try {
+            val catalog = object : dev.epiphy.api.v7.V7CapabilityCatalog {
+                override fun supportedMajors(capabilityId: String): Set<Int> = setOf(1)
+                override fun providerModuleId(capabilityId: String): String = "epiphy_fx3d"
+            }
+            val rt = dev.epiphy.api.v7.V7ProgramRuntime(catalog)
+            rt.registerExecutor(dev.epiphy.api.v7.V7Capability.FX3D_WORLD, Fx3DWorldV7Executor)
+
+            val v7Raw = mapOf(
+                "format" to 7,
+                "programId" to "world_fx_demo",
+                "owner" to "demo_pack",
+                "define" to mapOf(
+                    "presets" to mapOf(
+                        "demo_pack:star_cluster" to mapOf(
+                            "capability" to "fx3d.point_instance@1",
+                            "shape" to "cross3",
+                            "count" to 6,
+                            "color" to "#70E6FF"
+                        )
+                    )
+                ),
+                "defaults" to mapOf(
+                    "common" to mapOf("namespace" to "demo_pack", "group" to "ritual"),
+                    "runtime" to mapOf("lifeMode" to "channel", "priority" to 5)
+                ),
+                "run" to listOf(
+                    mapOf(
+                        "on" to "fx3d.world@1",
+                        "op" to "emit",
+                        "target" to "ritual_core",
+                        "params" to mapOf(
+                            "worldPos" to listOf(0.0, 70.0, 0.0),
+                            "shapes" to listOf(
+                                mapOf("pointPreset" to "demo_pack:star_cluster", "radius" to 2.5),
+                                mapOf("kind" to "poly_ring", "sides" to 5, "starStep" to 2, "radius" to 3.0)
+                            )
+                        )
+                    ),
+                    mapOf(
+                        "on" to "fx3d.world@1",
+                        "op" to "patch",
+                        "target" to "ritual_core",
+                        "params" to mapOf("vars" to mapOf("charge" to 0.8))
+                    )
+                )
+            )
+            val m = dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(v7Raw)
+            val rep = rt.loadBatch(listOf(m))
+            assertTrue(rep.valid, "Expected fx3d.world V7 manifest to load cleanly: ${rep.errors}")
+            assertEquals(2, rt.triggerRuntimeSteps("world_fx_demo"))
+            Fx3DWorldClientEngine.pumpQueueAndLifecycle(1000.0)
+            assertEquals(1, Fx3DWorldClientEngine.activeCount())
+            val active = Fx3DWorldClientEngine.activeSnapshotsForTest().single()
+            assertEquals(0.8, active.vars["charge"]?.asDouble() ?: 0.0, 1e-5)
+
+            assertTrue(rt.revokeProgram("world_fx_demo"))
+            assertEquals(0, Fx3DWorldClientEngine.activeCount())
+        } finally {
+            dev.epiphy.core.bridge.EpiphyBridgeRegistry.setClientDistOverrideForTest(null)
         }
     }
 }

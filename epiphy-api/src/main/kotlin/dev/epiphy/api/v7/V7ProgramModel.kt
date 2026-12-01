@@ -118,12 +118,25 @@ object V7OperationMatrix {
         register(V7OperationRule(V7Capability.FX3D_ITEM.id, "bind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
         register(V7OperationRule(V7Capability.FX3D_ITEM.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
 
-        // fx3d.world（运行期触发）
+        // fx3d.world（运行期触发，支持双端空间广播与本地客户端直投）
         register(
             V7OperationRule(
                 V7Capability.FX3D_WORLD.id, "emit", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = false, usesRuntimeMeta = true,
                 paramDimensions = mapOf("radius" to QuantityDimension.WORLD_LENGTH, "duration" to QuantityDimension.DURATION)
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.FX3D_WORLD.id, "push", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                paramDimensions = mapOf("radius" to QuantityDimension.WORLD_LENGTH, "duration" to QuantityDimension.DURATION)
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.FX3D_WORLD.id, "patch", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = true, usesRuntimeMeta = true
             )
         )
         register(V7OperationRule(V7Capability.FX3D_WORLD.id, "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))

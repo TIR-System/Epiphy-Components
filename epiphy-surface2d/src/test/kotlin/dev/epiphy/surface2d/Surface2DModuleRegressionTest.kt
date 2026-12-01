@@ -822,4 +822,33 @@ class Surface2DModuleRegressionTest {
         )
         assertEquals(0, fadeDone.size)
     }
+
+    @Test
+    fun `Surface2DBlockTracker does not lock unregistered custom blocks to Blocks AIR during early startup binding`() {
+        val lateBlockId = "epiphy:late_registered_test_block"
+        try {
+            assertTrue(
+                dev.epiphy.surface2d.server.Surface2DBlockTracker.bindBlock(
+                    programId = "late_blk_prog",
+                    owner = "epiphy",
+                    rawBlockId = lateBlockId,
+                    namespace = "epiphy",
+                    defaultGroup = "late_grp",
+                    params = mapOf("radius" to 24.0, "interval" to 40, "title" to "Hello")
+                )
+            )
+            assertTrue(dev.epiphy.surface2d.server.Surface2DBlockTracker.boundBlockIds().contains(lateBlockId))
+            // 通过反射读取内部 bindingsByBlockId 验证未注册方块的 targetBlock 为 null（而非 Blocks.AIR）
+            val field = dev.epiphy.surface2d.server.Surface2DBlockTracker::class.java.getDeclaredField("bindingsByBlockId")
+            field.isAccessible = true
+            val map = field.get(dev.epiphy.surface2d.server.Surface2DBlockTracker) as Map<*, *>
+            val binding = map[lateBlockId] as dev.epiphy.surface2d.server.Surface2DBlockTracker.BlockSurfaceBinding
+            org.junit.jupiter.api.Assertions.assertNull(
+                binding.targetBlock,
+                "Unregistered block '$lateBlockId' must keep targetBlock == null until registry injection instead of locking to Blocks.AIR"
+            )
+        } finally {
+            dev.epiphy.surface2d.server.Surface2DBlockTracker.revokeProgram("late_blk_prog")
+        }
+    }
 }

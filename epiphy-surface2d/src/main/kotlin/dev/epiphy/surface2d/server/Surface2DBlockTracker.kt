@@ -7,10 +7,13 @@ import net.minecraft.core.BlockPos
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraftforge.event.TickEvent
+import net.minecraftforge.event.entity.player.PlayerEvent
 import net.minecraftforge.event.level.BlockEvent
 import net.minecraftforge.event.level.ChunkEvent
 import net.minecraftforge.event.server.ServerStoppedEvent
@@ -42,7 +45,7 @@ object Surface2DBlockTracker {
         val programId: String,
         val owner: String,
         val blockId: String,
-        val targetBlock: Block?,
+        @Volatile var targetBlock: Block?,
         val namespace: String,
         val group: String,
         val radius: Double,
@@ -82,10 +85,24 @@ object Surface2DBlockTracker {
     fun registerEvents(forgeBus: IEventBus) {
         forgeBus.addListener(::onChunkLoad)
         forgeBus.addListener(::onChunkUnload)
+        forgeBus.addListener(::onPlayerLoggedIn)
+        forgeBus.addListener(::onPlayerChangedDimension)
         forgeBus.addListener(::onBlockPlaced)
         forgeBus.addListener(::onBlockBroken)
         forgeBus.addListener(::onServerTick)
         forgeBus.addListener(::onServerStopped)
+    }
+
+    /**
+     * 安全解析已注册方块实例：Forge `ForgeRegistries.BLOCKS.getValue(rl)` 对尚未完成注册的自定义方块会返回默认占位 `Blocks.AIR`，
+     * 此处显式校验 `containsKey` 与非空气状态（除非目标本身即 `minecraft:air`），防止早期绑定阶段将 `targetBlock` 误锁为 `Blocks.AIR`。
+     */
+    private fun resolveRegisteredBlockOrNull(rl: ResourceLocation): Block? {
+        return runCatching {
+            if (!ForgeRegistries.BLOCKS.containsKey(rl)) return null
+            val b = ForgeRegistries.BLOCKS.getValue(rl) ?: return null
+            if (b === Blocks.AIR && rl.toString() != "minecraft:air") null else b
+        }.getOrNull()
     }
 
     private fun addTrackedPosition(tk: TrackedPosKey) {
@@ -151,7 +168,7 @@ object Surface2DBlockTracker {
         cleanParams.putIfAbsent("namespace", effNamespace)
         cleanParams.putIfAbsent("group", group)
 
-        val resolvedBlock = runCatching { ForgeRegistries.BLOCKS.getValue(rl) }.getOrNull()
+        val resolvedBlock = resolveRegisteredBlockOrNull(rl)
         val binding = BlockSurfaceBinding(
             programId = programId,
             owner = owner,
@@ -205,22 +222,52 @@ object Surface2DBlockTracker {
         serverTickCounter = 0L
     }
 
-    private fun onChunkLoad(event: ChunkEvent.Load) {
-        if (bindingsByBlockId.isEmpty()) return
-        val level = event.level as? ServerLevel ?: return
-        val chunk = event.chunk as? LevelChunk ?: return
+    private fun enqueueChunkForScan(dimKey: String, chunkX: Int, chunkZ: Int) {
         if (pendingChunks.size >= MAX_PENDING_CHUNK_QUEUE) return
-        val ref = PendingChunkRef(level.dimension().location().toString(), chunk.pos.x, chunk.pos.z)
+        val ref = PendingChunkRef(dimKey, chunkX, chunkZ)
         if (pendingChunkDedup.add(ref)) {
             pendingChunks.addLast(ref)
         }
     }
 
+    private fun enqueueLoadedChunksAroundPlayer(player: ServerPlayer, chunkRadius: Int = 5) {
+        if (bindingsByBlockId.isEmpty()) return
+        val level = player.serverLevel()
+        val dimKey = level.dimension().location().toString()
+        val centerCx = player.chunkPosition().x
+        val centerCz = player.chunkPosition().z
+        for (dx in -chunkRadius..chunkRadius) {
+            for (dz in -chunkRadius..chunkRadius) {
+                val cx = centerCx + dx
+                val cz = centerCz + dz
+                if (level.hasChunk(cx, cz)) {
+                    enqueueChunkForScan(dimKey, cx, cz)
+                }
+            }
+        }
+    }
+
+    private fun onPlayerLoggedIn(event: PlayerEvent.PlayerLoggedInEvent) {
+        val sp = event.entity as? ServerPlayer ?: return
+        enqueueLoadedChunksAroundPlayer(sp)
+    }
+
+    private fun onPlayerChangedDimension(event: PlayerEvent.PlayerChangedDimensionEvent) {
+        val sp = event.entity as? ServerPlayer ?: return
+        enqueueLoadedChunksAroundPlayer(sp)
+    }
+
+    private fun onChunkLoad(event: ChunkEvent.Load) {
+        if (bindingsByBlockId.isEmpty()) return
+        val level = event.level as? ServerLevel ?: return
+        val cPos = event.chunk.pos
+        enqueueChunkForScan(level.dimension().location().toString(), cPos.x, cPos.z)
+    }
+
     private fun onChunkUnload(event: ChunkEvent.Unload) {
         val level = event.level as? ServerLevel ?: return
-        val chunk = event.chunk as? LevelChunk ?: return
         val dimKey = level.dimension().location().toString()
-        val bKey = ChunkBucketKey(dimKey, chunk.pos.toLong())
+        val bKey = ChunkBucketKey(dimKey, event.chunk.pos.toLong())
         val removedSet = trackedByChunk.remove(bKey) ?: return
         for (tk in removedSet) {
             trackedPositions.remove(tk)
@@ -287,8 +334,7 @@ object Surface2DBlockTracker {
             val ref = pendingChunks.pollFirst() ?: break
             pendingChunkDedup.remove(ref)
             val level = levelsByDim[ref.dimensionKey] ?: continue
-            if (!level.hasChunk(ref.chunkX, ref.chunkZ)) continue
-            val chunk = level.getChunk(ref.chunkX, ref.chunkZ)
+            val chunk: LevelChunk = level.chunkSource.getChunkNow(ref.chunkX, ref.chunkZ) ?: continue
             val sections = chunk.sections
             val minSectionY = chunk.minSection
             for (i in sections.indices) {
@@ -324,8 +370,17 @@ object Surface2DBlockTracker {
             val pos = BlockPos.of(tk.posLong)
             if (!level.isLoaded(pos)) continue
             val stateBlock = level.getBlockState(pos).block
-            val matches = if (binding.targetBlock != null) {
-                stateBlock === binding.targetBlock
+            var expectedBlock = binding.targetBlock
+            if (expectedBlock == null) {
+                ResourceLocation.tryParse(binding.blockId)?.let { rl ->
+                    expectedBlock = resolveRegisteredBlockOrNull(rl)
+                    if (expectedBlock != null) {
+                        binding.targetBlock = expectedBlock
+                    }
+                }
+            }
+            val matches = if (expectedBlock != null) {
+                stateBlock === expectedBlock
             } else {
                 ForgeRegistries.BLOCKS.getKey(stateBlock)?.toString() == tk.blockId
             }

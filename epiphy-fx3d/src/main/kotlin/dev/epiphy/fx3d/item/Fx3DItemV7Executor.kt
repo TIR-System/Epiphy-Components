@@ -111,10 +111,11 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
             val trIn = lm["transform"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
 
             val axisOffsetPx = numD(trIn["axisOffset"], 0.0)
+            val zOffsetPx = numD(trIn["zOffset"], 0.0)
             val normOffset = (axisOffsetPx / canvas).toFloat()
             val cx = numD(lm["cx"], (baseCx + axX * normOffset).toDouble()).toFloat()
             val cy = numD(lm["cy"], (baseCy + axY * normOffset).toDouble()).toFloat()
-            val cz = numD(lm["cz"], baseCz.toDouble()).toFloat()
+            val cz = numD(lm["cz"], (baseCz + (zOffsetPx / canvas)).toDouble()).toFloat()
 
             val passOut = LinkedHashMap<String, Any?>()
             passOut["id"] = passId
@@ -133,6 +134,9 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                     lm["shader"]?.let { inlineMat["shader"] = it }
                     lm["texture"]?.let { inlineMat["texture"] = it }
                     lm["blend"]?.let { inlineMat["blend"] = it }
+                    lm["blur"]?.let { inlineMat["blur"] = it }
+                    lm["cull"]?.let { inlineMat["cull"] = it }
+                    lm["depthTest"]?.let { inlineMat["depthTest"] = it }
                     lm["depthWrite"]?.let { inlineMat["depthWrite"] = it }
                     lm["flushAfter"]?.let { inlineMat["flushAfter"] = it }
                     if (inlineMat.isNotEmpty()) passOut["material"] = inlineMat
@@ -143,6 +147,7 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
 
             val rawCol = geom["color"] ?: lm["color"]
             passOut["color"] = parseArgbInt(rawCol, geom["alpha"])
+            (geom["colorEnd"] ?: lm["colorEnd"])?.let { passOut["colorEnd"] = parseArgbInt(it, geom["alpha"]) }
 
             when (procType) {
                 "surface_overlay" -> {
@@ -152,23 +157,35 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                         passOut["cz"] = ((zFront + zBack) * 0.5).toFloat()
                         passOut["thicknessOffset"] = (kotlin.math.abs(zFront - zBack) * 0.5).toFloat()
                     } else {
-                        passOut["thicknessOffset"] = numD(geom["thicknessOffset"], 0.0325).toFloat()
+                        passOut["thicknessOffset"] = numD(geom["thicknessOffset"], 0.0318).toFloat()
                     }
+                    (geom["front"] as? Boolean)?.let { passOut["front"] = it }
+                    (geom["back"] as? Boolean)?.let { passOut["back"] = it }
                 }
                 "ribbon_ring" -> {
-                    val rawR = numD(geom["radius"], 0.55)
-                    val rawW = numD(geom["width"], 0.06)
-                    passOut["radius"] = (if (rawR > 2.0) rawR / canvas else rawR).toFloat()
-                    passOut["width"] = (if (rawW > 0.25) rawW / canvas else rawW).toFloat()
-                    passOut["segments"] = (geom["segments"] as? Number)?.toInt() ?: 24
+                    val rawR = numD(geom["radius"], 8.0)
+                    val rawW = numD(geom["width"], 0.58)
+                    passOut["radius"] = (if (rawR > 1.5) rawR / canvas else rawR).toFloat()
+                    passOut["width"] = (if (rawW > 0.15) rawW / canvas else rawW).toFloat()
+                    passOut["segments"] = (geom["segments"] as? Number)?.toInt() ?: 32
+                    geom["ellipticZ"]?.let { passOut["ellipticZ"] = numD(it, 1.0).toFloat() }
+                    geom["arcStart"]?.let { passOut["arcStart"] = numD(it, 0.0).toFloat() }
+                    geom["arcSpan"]?.let { passOut["arcSpan"] = numD(it, Math.PI * 2.0).toFloat() }
+                    geom["waveAmp"]?.let {
+                        val wa = numD(it, 0.0)
+                        passOut["waveAmp"] = (if (kotlin.math.abs(wa) > 0.25) wa / canvas else wa).toFloat()
+                    }
+                    geom["waveFreq"]?.let { passOut["waveFreq"] = numD(it, 3.0).toFloat() }
+                    (geom["crossPlane"] as? Boolean)?.let { passOut["crossPlane"] = it }
+                    (geom["ticks"] as? Number)?.let { passOut["ticks"] = it.toInt() }
                 }
                 "ribbon_helix" -> {
-                    val rawR = numD(geom["radius"], 0.28)
-                    val rawSpan = numD(geom["length"] ?: geom["span"], 0.85)
-                    val rawW = numD(geom["width"], 0.045)
-                    passOut["radius"] = (if (rawR > 2.0) rawR / canvas else rawR).toFloat()
-                    passOut["length"] = (if (rawSpan > 2.0) rawSpan / canvas else rawSpan).toFloat()
-                    passOut["width"] = (if (rawW > 0.25) rawW / canvas else rawW).toFloat()
+                    val rawR = numD(geom["radius"], 4.5)
+                    val rawSpan = numD(geom["length"] ?: geom["span"], 40.0)
+                    val rawW = numD(geom["width"], 0.50)
+                    passOut["radius"] = (if (rawR > 1.5) rawR / canvas else rawR).toFloat()
+                    passOut["length"] = (if (rawSpan > 1.5) rawSpan / canvas else rawSpan).toFloat()
+                    passOut["width"] = (if (rawW > 0.15) rawW / canvas else rawW).toFloat()
                     passOut["turns"] = numD(geom["turns"], 1.8).toFloat()
                     val strandsVal = geom["strands"]
                     passOut["strands"] = when (strandsVal) {
@@ -176,13 +193,37 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                         is Collection<*> -> strandsVal.size.coerceAtLeast(1)
                         else -> 2
                     }
-                    passOut["segments"] = ((geom["segments"] ?: geom["steps"]) as? Number)?.toInt() ?: 28
+                    passOut["segments"] = ((geom["segments"] ?: geom["steps"]) as? Number)?.toInt() ?: 36
+                    geom["minRadius"]?.let {
+                        val mr = numD(it, -1.0)
+                        if (mr >= 0.0) passOut["minRadius"] = (if (mr > 1.5) mr / canvas else mr).toFloat()
+                    }
+                    geom["ellipticZ"]?.let { passOut["ellipticZ"] = numD(it, 1.0).toFloat() }
+                    geom["taperPower"]?.let { passOut["taperPower"] = numD(it, 0.78).toFloat() }
+                    geom["start"]?.let {
+                        val st = numD(it, 0.0)
+                        passOut["startOffset"] = (st / canvas).toFloat()
+                    }
                 }
                 "sprite_cluster" -> {
-                    val rawSpread = numD(geom["spreadRadius"] ?: geom["orbitMax"], 0.42)
-                    val rawSize = numD(geom["spriteSize"] ?: geom["spriteMax"], 0.07)
-                    passOut["spreadRadius"] = (if (rawSpread > 2.0) rawSpread / canvas else rawSpread).toFloat()
-                    passOut["spriteSize"] = (if (rawSize > 0.4) rawSize / canvas else rawSize).toFloat()
+                    val rawSpread = numD(geom["spreadRadius"] ?: geom["orbitMax"], 9.0)
+                    val rawSize = numD(geom["spriteSize"] ?: geom["spriteMax"], 2.4)
+                    passOut["spreadRadius"] = (if (rawSpread > 1.5) rawSpread / canvas else rawSpread).toFloat()
+                    passOut["spriteSize"] = (if (rawSize > 0.35) rawSize / canvas else rawSize).toFloat()
+                    geom["orbitMin"]?.let {
+                        val om = numD(it, -1.0)
+                        if (om >= 0.0) passOut["orbitMin"] = (if (om > 1.5) om / canvas else om).toFloat()
+                    }
+                    geom["spriteMin"]?.let {
+                        val sm = numD(it, -1.0)
+                        if (sm > 0.0) passOut["spriteMin"] = (if (sm > 0.35) sm / canvas else sm).toFloat()
+                    }
+                    val spStart = numD(geom["spanStart"], 0.0)
+                    val spLen = numD(geom["spanLength"], 32.0)
+                    passOut["spanStart"] = (spStart / canvas).toFloat()
+                    passOut["spanLength"] = (if (spLen > 1.5) spLen / canvas else spLen).toFloat()
+                    geom["ellipticZ"]?.let { passOut["ellipticZ"] = numD(it, 1.0).toFloat() }
+                    (geom["palette"] as? List<*>)?.let { passOut["palette"] = it }
                     passOut["count"] = (geom["count"] as? Number)?.toInt() ?: 6
                     passOut["seed"] = (geom["seed"] as? Number)?.toInt() ?: 1337
                 }
@@ -194,8 +235,13 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
             val bobFreq = numD(trIn["bobFreq"] ?: lm["bobFreq"], 0.0).toFloat()
             val tiltU = numD(trIn["tiltU"] ?: lm["tiltU"], 0.0).toFloat()
             val tiltV = numD(trIn["tiltV"] ?: lm["tiltV"], 0.0).toFloat()
-            val trMode = trIn["mode"]?.toString()
-                ?: if (spinSpeed != 0f || tiltU != 0f || tiltV != 0f || bobAmp != 0f) "axis_orbit" else "identity"
+            val defaultTrMode = when {
+                procType == "surface_overlay" -> "identity"
+                bobAmp != 0f -> "local_axis_bob"
+                else -> "local_axis"
+            }
+            val rawTrMode = trIn["mode"]?.toString()
+            val trMode = if (rawTrMode == "axis_orbit") defaultTrMode else (rawTrMode ?: defaultTrMode)
 
             passOut["transform"] = linkedMapOf(
                 "mode" to trMode,

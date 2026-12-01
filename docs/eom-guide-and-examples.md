@@ -429,3 +429,22 @@ EpiphyControlBus.submitV7({
   4. **字节码栈帧处理边界**：Sponge Mixin 0.8.5 `TreeTransformer` 读取目标类时展开帧（`EXPAND_FRAMES`）并在写出时重算栈帧（`COMPUTE_MAXS | COMPUTE_FRAMES`），离线单测与运行期织入行为均以此为准。
   5. **构建配置前置与缺失症状**：使用 `@V7Envelope` + `@EomNode` 的子模块须在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-api"))` 与 `annotationProcessor(project(":epiphy-object-model"))`；`epiphy-core` 运行期 Jar 不打包处理器 SPI，防止污染未显式启用的下游工程。若漏配上述两行，编译期不会生成 `META-INF/epiphy/eom-nodes.index`，启动时 `EomMixinPluginBase.getMixins()` 会因未发现任何受管节点而返回 `null`（零 Mixin 加载）并输出 `[Epiphy/EOM][WARN]` 告警，请优先核对 Jar 内是否包含 `META-INF/epiphy/eom-nodes.index`。
   6. **语义分层（物理织入与槽位激活独立）**：通过 `EomMixinPluginBase` 自动发现的内部 Mixin 即使在阶段 A 仲裁落选，仍会完成物理字节码织入，但方法入口由 `EomFastGate` 整数槽（初始 `false`）即时旁路；判断节点是否真正生效以决策树或 `EomFastGate.isSlotActive(slotId)` 为准，Mixin 类出现在加载列表仅代表物理织入已完成。
+
+---
+
+## 7. 运行时前提与既定演进顺序
+
+### 7.1 运行时基线与非目标边界
+- **底层 Mixin 运行时**：本项目运行期由 **Sinytra MixinBooster** 提供 **Fabric Mixin**（含配套 `MixinExtras`），后续物理排序与织入能力均以该运行时基线为准。
+- **游戏内治理边界**：Mixin 物理织入发生在类加载期；游戏内调试/控制面板对 Mixin 织入结构与决策树保持**只读查看**，不提供运行期修改物理织入结构的能力（运行期仅控制已织入的 `EomFastGate` 开关槽与熔断复位）。
+- **`epiphy-core` 迁移定位**：将 `epiphy-core` 剩余 Mixin 迁入 EOM 属于可选自举优化，不构成硬依赖（移除 EOM 仅使治理与精细熔断能力降级）。
+- **明确不列入当前目标的范围**：
+  - **运行期动态改类 / 热替换字节码**：归类为远期卫星目标，现阶段不考虑（高版本 JDK 对动态挂载 Java Agent 趋于收紧，不作为前提假设）。
+  - **强行治理外部未接入 EOM 的第三方 Mod Mixin**：不在设计目标内；对外部第三方 Mixin 仅保留只读反向审计与冲突告警。
+
+### 7.2 既定补齐顺序（P0 ➔ P4）
+1. **Mixin 物理注入顺序控制**：将阶段 B 的 `before / after` 拓扑序映射至真实物理注入顺序（加载期自动推导优先级或收敛至有序分发桩）。
+2. **全仓自举覆盖与可视化治理入口**：完成 `epiphy-core` 剩余 Mixin 的非硬依赖迁移，并在 `epiphy-surface2d` 游戏内控制面板接入 EOM 决策树只读视图、节点开关槽与熔断复位。
+3. **多继承字段升级为强类型契约与 V7 变量互通**：为 `coldFields` 补齐强类型 Schema 校验与访问器，并将 `CompiledObjectGraph` 接入 V7 清单变量解析链（`$eom.*`）。
+4. **`injectionRedirects` 打通至真实字节码层**：引入具名逻辑锚点 / 统一分发桩，使注入点重定义在物理执行层面生效。
+5. **`@WrapMethod` / `@WrapOperation` 包装体自身异常熔断**：在字节码层区分 `original.call(...)` 原版异常与包装体自身代码异常，实现不误杀原版异常的细粒度包装体熔断。

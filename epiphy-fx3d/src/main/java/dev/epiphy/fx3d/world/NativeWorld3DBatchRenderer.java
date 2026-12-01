@@ -46,6 +46,8 @@ public final class NativeWorld3DBatchRenderer {
             new BoundedCache<>(32, EvictionPolicy.LRU);
     private static final BoundedCache<Integer, float[]> SPHERE_TEMPLATE_CACHE =
             new BoundedCache<>(24, EvictionPolicy.LRU);
+    private static final BoundedCache<Integer, float[]> HEMISPHERE_TEMPLATE_CACHE =
+            new BoundedCache<>(24, EvictionPolicy.LRU);
 
     private static ClientLevel lastCachedLevel;
     private static final Map<UUID, Entity> entityUuidCache = new WeakHashMap<>();
@@ -66,6 +68,28 @@ public final class NativeWorld3DBatchRenderer {
         return bufferSource.getBuffer(getDefaultEmissiveRenderType());
     }
 
+    public static RenderType resolveWorldRenderType(
+            String texturePath,
+            String blendModeStr,
+            boolean seeThrough
+    ) {
+        String tex = (texturePath != null && !texturePath.isBlank()) ? texturePath.trim() : DEFAULT_WHITE_TEX;
+        NativeItem3DEngine.BlendMode mode = NativeItem3DEngine.BlendMode.parseOrWarn(
+                (blendModeStr != null && !blendModeStr.isBlank()) ? blendModeStr : "additive",
+                "world3d"
+        );
+        return NativeItem3DEngine.INSTANCE.getOrCreateRenderType(
+                null,
+                tex,
+                mode,
+                true,
+                false,
+                false,
+                !seeThrough,
+                NativeItem3DEngine.MaterialVertexFormat.NEW_ENTITY
+        );
+    }
+
     /**
      * 按材质参数（纹理路径、混合模式如 `additive` / `translucent`、是否透视无深度遮挡）获取对应的世界 3D `VertexConsumer`。
      */
@@ -76,22 +100,7 @@ public final class NativeWorld3DBatchRenderer {
             boolean seeThrough
     ) {
         if (bufferSource == null) return null;
-        String tex = (texturePath != null && !texturePath.isBlank()) ? texturePath.trim() : DEFAULT_WHITE_TEX;
-        NativeItem3DEngine.BlendMode mode = NativeItem3DEngine.BlendMode.parseOrWarn(
-                (blendModeStr != null && !blendModeStr.isBlank()) ? blendModeStr : "additive",
-                "world3d"
-        );
-        RenderType rt = NativeItem3DEngine.INSTANCE.getOrCreateRenderType(
-                null,
-                tex,
-                mode,
-                true,
-                false,
-                false,
-                !seeThrough,
-                NativeItem3DEngine.MaterialVertexFormat.NEW_ENTITY
-        );
-        return bufferSource.getBuffer(rt);
+        return bufferSource.getBuffer(resolveWorldRenderType(texturePath, blendModeStr, seeThrough));
     }
 
     public static void flushEmissiveBuffer(MultiBufferSource bufferSource) {
@@ -391,6 +400,240 @@ public final class NativeWorld3DBatchRenderer {
                     unitSphere[c + 9] * effRadius, unitSphere[c + 10] * effRadius, unitSphere[c + 11] * effRadius,
                     r, g, b, shellA);
         }
+    }
+
+    static synchronized float[] getOrBakeUnitHemisphere(int latSegs, int lonSegs) {
+        int key = (latSegs << 16) | lonSegs;
+        float[] cached = HEMISPHERE_TEMPLATE_CACHE.get(key);
+        if (cached != null) return cached;
+
+        float[] verts = new float[latSegs * lonSegs * 12];
+        double halfPi = Math.PI * 0.5;
+        int cursor = 0;
+        for (int la = 0; la < latSegs; la++) {
+            double phi0 = ((double) la / latSegs) * halfPi;
+            double phi1 = ((double) (la + 1) / latSegs) * halfPi;
+            float cp0 = (float) Math.cos(phi0), sp0 = (float) Math.sin(phi0);
+            float cp1 = (float) Math.cos(phi1), sp1 = (float) Math.sin(phi1);
+            for (int lo = 0; lo < lonSegs; lo++) {
+                double th0 = ((double) lo / lonSegs) * Math.PI * 2.0;
+                double th1 = ((double) (lo + 1) / lonSegs) * Math.PI * 2.0;
+                float ct0 = (float) Math.cos(th0), st0 = (float) Math.sin(th0);
+                float ct1 = (float) Math.cos(th1), st1 = (float) Math.sin(th1);
+
+                verts[cursor++] = cp0 * ct0; verts[cursor++] = sp0; verts[cursor++] = cp0 * st0;
+                verts[cursor++] = cp0 * ct1; verts[cursor++] = sp0; verts[cursor++] = cp0 * st1;
+                verts[cursor++] = cp1 * ct1; verts[cursor++] = sp1; verts[cursor++] = cp1 * st1;
+                verts[cursor++] = cp1 * ct0; verts[cursor++] = sp1; verts[cursor++] = cp1 * st0;
+            }
+        }
+        HEMISPHERE_TEMPLATE_CACHE.set(key, verts);
+        return verts;
+    }
+
+    /**
+     * 发射膨胀半球冲击波穹顶及底部前缘亮环（{@code kind = shockwave}）。
+     */
+    public static void emitShockwaveDome(
+            PoseStack poseStack,
+            VertexConsumer vc,
+            float ox, float oy, float oz,
+            float tiltX, float rotY, float tiltZ,
+            float curRadius, float rimWidth, int segments,
+            int rgbHex, float alpha
+    ) {
+        if (poseStack == null || vc == null || alpha <= 0.004f) return;
+        Matrix4f pose = poseStack.last().pose();
+        float[] rot = buildEulerRot3(tiltX, rotY, tiltZ);
+        float r = ((rgbHex >> 16) & 0xFF) / 255.0f;
+        float g = ((rgbHex >> 8) & 0xFF) / 255.0f;
+        float b = (rgbHex & 0xFF) / 255.0f;
+        float a = clamp01(alpha);
+        float domeA = a * 0.42f;
+
+        float effR = Math.max(0.08f, curRadius);
+        int lonSegs = Math.max(8, Math.min(32, segments));
+        int latSegs = Math.max(4, Math.min(10, Math.round(lonSegs * 0.35f)));
+
+        float[] hemi = getOrBakeUnitHemisphere(latSegs, lonSegs);
+        for (int c = 0; c < hemi.length; c += 12) {
+            emitQuad(vc, pose, rot, ox, oy, oz,
+                    hemi[c] * effR,     hemi[c + 1] * effR,  hemi[c + 2] * effR,
+                    hemi[c + 3] * effR, hemi[c + 4] * effR,  hemi[c + 5] * effR,
+                    hemi[c + 6] * effR, hemi[c + 7] * effR,  hemi[c + 8] * effR,
+                    hemi[c + 9] * effR, hemi[c + 10] * effR, hemi[c + 11] * effR,
+                    r, g, b, domeA);
+        }
+
+        // 底部冲击波亮前缘圆环
+        float hw = Math.max(0.03f, rimWidth * 0.5f);
+        float rIn = Math.max(0.02f, effR - hw);
+        float rOut = effR + hw;
+        float[] circle = getOrBakeUnitCircle(lonSegs);
+        for (int i = 0; i < lonSegs; i++) {
+            float c0 = circle[i * 2], s0 = circle[i * 2 + 1];
+            float c1 = circle[(i + 1) * 2], s1 = circle[(i + 1) * 2 + 1];
+            emitQuad(vc, pose, rot, ox, oy, oz,
+                    c0 * rIn, 0.01f, s0 * rIn,
+                    c0 * rOut, 0.01f, s0 * rOut,
+                    c1 * rOut, 0.01f, s1 * rOut,
+                    c1 * rIn, 0.01f, s1 * rIn,
+                    Math.min(1f, r * 0.7f + 0.3f), Math.min(1f, g * 0.7f + 0.3f), Math.min(1f, b * 0.7f + 0.3f), a);
+        }
+    }
+
+    /**
+     * 发射参数化正多边形几何环与内接星芒弦线（{@code kind = poly_ring}）。
+     */
+    public static void emitPolygonRing(
+            PoseStack poseStack,
+            VertexConsumer vc,
+            float ox, float oy, float oz,
+            float tiltX, float rotY, float tiltZ,
+            float radius, float width, int sides, int starStep,
+            int rgbHex, float alpha
+    ) {
+        if (poseStack == null || vc == null || alpha <= 0.004f) return;
+        Matrix4f pose = poseStack.last().pose();
+        float[] rot = buildEulerRot3(tiltX, rotY, tiltZ);
+        float r = ((rgbHex >> 16) & 0xFF) / 255.0f;
+        float g = ((rgbHex >> 8) & 0xFF) / 255.0f;
+        float b = (rgbHex & 0xFF) / 255.0f;
+        float a = clamp01(alpha);
+
+        int n = Math.max(3, Math.min(24, sides));
+        float effR = Math.max(0.1f, radius);
+        float hw = Math.max(0.02f, width * 0.5f);
+        float[] verts = getOrBakeUnitCircle(n);
+
+        // 外圈正多边形边带
+        for (int i = 0; i < n; i++) {
+            float x0 = verts[i * 2] * effR, z0 = verts[i * 2 + 1] * effR;
+            float x1 = verts[(i + 1) * 2] * effR, z1 = verts[(i + 1) * 2 + 1] * effR;
+            emitSegmentRibbonXZ(vc, pose, rot, ox, oy, oz, x0, z0, x1, z1, hw, r, g, b, a);
+        }
+
+        // 内接星芒弦线（连接顶点 i 与 (i + starStep) % n）
+        if (starStep >= 2 && starStep < n) {
+            float chordHw = hw * 0.68f;
+            float chordA = a * 0.82f;
+            for (int i = 0; i < n; i++) {
+                int j = (i + starStep) % n;
+                float x0 = verts[i * 2] * effR, z0 = verts[i * 2 + 1] * effR;
+                float x1 = verts[j * 2] * effR, z1 = verts[j * 2 + 1] * effR;
+                emitSegmentRibbonXZ(vc, pose, rot, ox, oy, oz, x0, z0, x1, z1, chordHw, r, g, b, chordA);
+            }
+        }
+    }
+
+    private static void emitSegmentRibbonXZ(
+            VertexConsumer vc, Matrix4f pose, float[] rot,
+            float ox, float oy, float oz,
+            float x0, float z0, float x1, float z1,
+            float hw, float r, float g, float b, float a
+    ) {
+        float dx = x1 - x0;
+        float dz = z1 - z0;
+        float len = (float) Math.hypot(dx, dz);
+        if (len < 1e-4f) return;
+        float nx = (-dz / len) * hw;
+        float nz = (dx / len) * hw;
+        emitQuad(vc, pose, rot, ox, oy, oz,
+                x0 - nx, 0f, z0 - nz,
+                x0 + nx, 0f, z0 + nz,
+                x1 + nx, 0f, z1 + nz,
+                x1 - nx, 0f, z1 - nz,
+                r, g, b, a);
+        emitQuad(vc, pose, rot, ox, oy, oz,
+                x0, -hw * 0.7f, z0,
+                x0, hw * 0.7f, z0,
+                x1, hw * 0.7f, z1,
+                x1, -hw * 0.7f, z1,
+                r, g, b, a * 0.72f);
+    }
+
+    /**
+     * 发射对接 V7 {@code fx3d.point_instance} 的空间锚点几何实例簇（支持 {@code quad / cross2 / cross3 / octa}）。
+     */
+    public static void emitPointInstances(
+            PoseStack poseStack,
+            VertexConsumer vc,
+            float ox, float oy, float oz,
+            float tiltX, float rotY, float tiltZ,
+            float spreadRadius, float instanceSize, int count, int seed,
+            String pointShape, float ageSec, float speed,
+            int rgbHex, float alpha
+    ) {
+        if (poseStack == null || vc == null || alpha <= 0.004f) return;
+        Matrix4f pose = poseStack.last().pose();
+        float[] rot = buildEulerRot3(tiltX, rotY, tiltZ);
+        float r = ((rgbHex >> 16) & 0xFF) / 255.0f;
+        float g = ((rgbHex >> 8) & 0xFF) / 255.0f;
+        float b = (rgbHex & 0xFF) / 255.0f;
+        float a = clamp01(alpha);
+
+        int n = Math.max(1, Math.min(64, count));
+        float effSpread = Math.max(0.05f, spreadRadius);
+        float hs = Math.max(0.02f, instanceSize * 0.5f);
+        String mode = (pointShape != null) ? pointShape : "cross3";
+
+        for (int i = 0; i < n; i++) {
+            float u1 = hashUnit(seed + i * 31);
+            float u2 = hashUnit(seed + i * 73 + 11);
+            float u3 = hashUnit(seed + i * 127 + 29);
+            double theta = u1 * Math.PI * 2.0 + ageSec * speed * (0.6 + 0.6 * u2);
+            double phi = (u2 - 0.5) * Math.PI * 0.78;
+            float dist = effSpread * (0.30f + 0.70f * u3);
+
+            float px = (float) (Math.cos(phi) * Math.cos(theta)) * dist;
+            float py = (float) Math.sin(phi) * dist + (float) Math.sin(ageSec * 2.2 + i) * (hs * 0.45f);
+            float pz = (float) (Math.cos(phi) * Math.sin(theta)) * dist;
+
+            switch (mode) {
+                case "quad" -> emitQuad(vc, pose, rot, ox, oy, oz,
+                        px - hs, py - hs, pz, px + hs, py - hs, pz, px + hs, py + hs, pz, px - hs, py + hs, pz,
+                        r, g, b, a);
+                case "cross2" -> {
+                    emitQuad(vc, pose, rot, ox, oy, oz,
+                            px - hs, py - hs, pz, px + hs, py - hs, pz, px + hs, py + hs, pz, px - hs, py + hs, pz,
+                            r, g, b, a);
+                    emitQuad(vc, pose, rot, ox, oy, oz,
+                            px, py - hs, pz - hs, px, py - hs, pz + hs, px, py + hs, pz + hs, px, py + hs, pz - hs,
+                            r, g, b, a);
+                }
+                case "octa" -> {
+                    // 双四棱锥八面体晶核（用退化顶端 Quad 提交以兼容 QUADS 批次）
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px + hs, py, pz, px, py, pz + hs, r, g, b, a);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px, py, pz + hs, px - hs, py, pz, r, g, b, a * 0.9f);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px - hs, py, pz, px, py, pz - hs, r, g, b, a * 0.85f);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px, py, pz - hs, px + hs, py, pz, r, g, b, a * 0.9f);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py - hs, pz, px, py - hs, pz, px, py, pz + hs, px + hs, py, pz, r, g, b, a * 0.8f);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py - hs, pz, px, py - hs, pz, px - hs, py, pz, px, py, pz + hs, r, g, b, a * 0.75f);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py - hs, pz, px, py - hs, pz, px, py, pz - hs, px - hs, py, pz, r, g, b, a * 0.8f);
+                    emitQuad(vc, pose, rot, ox, oy, oz, px, py - hs, pz, px, py - hs, pz, px + hs, py, pz, px, py, pz - hs, r, g, b, a * 0.75f);
+                }
+                default -> { // cross3 三正交星芒
+                    emitQuad(vc, pose, rot, ox, oy, oz,
+                            px - hs, py - hs, pz, px + hs, py - hs, pz, px + hs, py + hs, pz, px - hs, py + hs, pz,
+                            r, g, b, a);
+                    emitQuad(vc, pose, rot, ox, oy, oz,
+                            px, py - hs, pz - hs, px, py - hs, pz + hs, px, py + hs, pz + hs, px, py + hs, pz - hs,
+                            r, g, b, a);
+                    emitQuad(vc, pose, rot, ox, oy, oz,
+                            px - hs, py, pz - hs, px + hs, py, pz - hs, px + hs, py, pz + hs, px - hs, py, pz + hs,
+                            r, g, b, a * 0.88f);
+                }
+            }
+        }
+    }
+
+    private static float hashUnit(int x) {
+        int h = x ^ (x >>> 16);
+        h *= 0x85ebca6b;
+        h ^= (h >>> 13);
+        h *= 0xc2b2ae35;
+        h ^= (h >>> 16);
+        return (float) ((h & 0xFFFFFFFFL) / 4294967296.0);
     }
 
     private static float[] buildEulerRot3(float rx, float ry, float rz) {

@@ -15,11 +15,13 @@ import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.RollingNanoSampler
 import dev.epiphy.fx3d.EpiphyFx3DMod
+import dev.epiphy.fx3d.client.world.Fx3DWorldClientEngine
 import dev.epiphy.fx3d.config.Fx3DConfig
 import dev.epiphy.fx3d.item.Item3DRenderHooks
 import dev.epiphy.fx3d.item.NativeItem3DBridge
 import dev.epiphy.fx3d.item.NativeItem3DEngine
 import dev.epiphy.fx3d.item.ProceduralItemMeshBuilder
+import dev.epiphy.fx3d.v7.Fx3DClientBridgeHooks
 import dev.epiphy.fx3d.world.NativeWorld3DBatchRenderer
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener
@@ -207,13 +209,63 @@ object EpiphyFx3DClientBootstrap {
         }
     }
 
+    private object Fx3DWorldPerfProvider : PerfSubsystemProvider {
+        override val subsystemId: String = "fx3d.world3d"
+        override val displayLabel: String = "Fx3DWorldClientEngine (CPU Submit)"
+        override val sortOrder: Int = 22
+
+        private val sampler = RollingNanoSampler(512)
+        private var prevFrames: Long = 0L
+
+        override fun resetBaseline() {
+            prevFrames = Fx3DWorldClientEngine.framesRendered.get()
+        }
+
+        override fun onRenderFrameEnd() {
+            val cur = Fx3DWorldClientEngine.framesRendered.get()
+            if (cur > prevFrames) {
+                prevFrames = cur
+                sampler.recordNanos((Fx3DWorldClientEngine.lastRenderUs * 1_000L).coerceAtLeast(0L))
+            }
+        }
+
+        override fun captureSnapshot(): SubsystemLatencySnapshot {
+            val snap = sampler.snapshot()
+            val counters = linkedMapOf<String, Any?>(
+                "activeWorldEffects" to Fx3DWorldClientEngine.activeCount(),
+                "framesRendered" to Fx3DWorldClientEngine.framesRendered.get(),
+                "shapesSubmitted" to Fx3DWorldClientEngine.shapesSubmitted.get(),
+                "culledByFrustum" to Fx3DWorldClientEngine.culledByFrustum.get()
+            )
+            return SubsystemLatencySnapshot(
+                subsystemId = subsystemId,
+                displayLabel = displayLabel,
+                windowSamples = snap.windowSamples,
+                totalCalls = snap.totalCalls,
+                avgMs = snap.avgMs,
+                p50Ms = snap.p50Ms,
+                p95Ms = snap.p95Ms,
+                p99Ms = snap.p99Ms,
+                maxMs = snap.maxMs,
+                workloadCounters = counters
+            )
+        }
+    }
+
     fun init(modBus: IEventBus, forgeBus: IEventBus) {
+        Fx3DClientBridgeHooks.enqueueLocalWorldEnvelope = Fx3DWorldClientEngine::enqueueEnvelope
+        Fx3DClientBridgeHooks.clearLocalByNamespace = Fx3DWorldClientEngine::clearByOwnerNamespace
+        Fx3DClientBridgeHooks.clearAllLocal = Fx3DWorldClientEngine::clearAll
+        Fx3DClientBridgeHooks.collectClientWorldStats = Fx3DWorldClientEngine::collectStats
+
         modBus.addListener(::onClientSetup)
         modBus.addListener(::onRegisterReloadListeners)
+        Fx3DWorldClientEngine.initClient(forgeBus)
         forgeBus.addListener(::onRenderTick)
 
         EpiphyConfigSectionRegistry.register(Fx3DConfigContributor)
         EpiphyRenderPerfReporter.registerSubsystem(Fx3DPerfProvider)
+        EpiphyRenderPerfReporter.registerSubsystem(Fx3DWorldPerfProvider)
 
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
             ConfigScreenHandler.ConfigScreenFactory { _, parent -> EpiphyConfigScreen(parent, focusSectionId = "fx3d") }

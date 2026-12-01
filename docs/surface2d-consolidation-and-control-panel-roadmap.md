@@ -188,7 +188,7 @@ flowchart LR
   2. **四大标准治理分区实现**：
      - **分区 A · 模块与功能开关**：自动聚合所有已安装模块的 `CLIENT_LOCAL` 与 `SERVER_GOVERNED` 开关及快捷动作（`epiphy-fx3d` 与 `epiphy-surface2d` 各自通过 `ControlPanelRegistry` 横向注册）；
      - **分区 B · 玩家权限与作用域管理（`core-bus` 专属）**：`epiphy-bus` 在服务端监听治理查询/变更包，校验真实 `STRICT_OP / ADMIN` 身份后返回在线/历史玩家授权快照、可用作用域树与 `allowNameGrant` 状态；支持勾选授予（`grant`）、单节点/子树撤销（`revoke`，同步写入外置 `revocations.json` 墓碑）及 8 位口令二次确认开启按名授权；
-     - **分区 C · 熔断复位、活跃实例/`owner` 清理与预设切换**：展示客户端/服务端熔断器状态、EOM `@EomNode` 节点开关与摘除记录、外部 Mixin 审计摘要，提供一键复位；列出按 `owner` / `programId` / `u:<uuid>` 聚合的活跃实例计数并提供一键清理（`revoke`）与封禁（`denyOwner`）；提供 `PresetRegistry` 预设重定向下拉切换与复原；
+     - **分区 C · 熔断复位、活跃实例/`owner` 清理与预设切换**：展示客户端/服务端熔断器状态、EOM 决策树与 Mixin 织入状态（加载期织入结构在游戏内为只读查看，运行期仅控制已织入的 `@EomNode` 开关槽与熔断复位）、外部 Mixin 审计摘要，提供一键复位；列出按 `owner` / `programId` / `u:<uuid>` 聚合的活跃实例计数并提供一键清理（`revoke`）与封禁（`denyOwner`）；提供 `PresetRegistry` 预设重定向下拉切换与复原；
      - **分区 D · 性能遥测与健康自检**：实时渲染五元组上下文（当前分辨率、`GUI Scale`、ModernUI / 光影状态、活跃实例/字素负载）与各子系统 `Avg / P50 / P95 / P99 / Max` 耗时指标，以及一键运行健康自检列表。
 - **准出验收门禁**：
   - 伪造非 OP 普通玩家身份向服务端发送权限修改、`denyOwner` 或全局开关 C2S 报文的无头安全单测：断言服务端 `NativePermissionValve` 逐一拒绝全部越权测试向量，且外置 JSON 文件字节未发生任何改动；

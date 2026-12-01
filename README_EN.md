@@ -72,9 +72,9 @@ The V7 base (parsing, validation, two-phase load/rollback, gateways) is complete
 | Capability | Executor |
 | :--- | :--- |
 | `object_model@1` | Registered (`epiphy-core`) |
-| `fx3d.item` | Registered (`epiphy-fx3d`) |
+| `fx3d.item` · `fx3d.world` · `fx3d.point_instance` | Registered (`epiphy-fx3d`) |
 | `surface2d.hud` · `surface2d.block` | Registered (`epiphy-surface2d`) |
-| `fx3d.world` · `audio.field` | Not yet registered; use `validateV7Program(...)` for contract checks |
+| `audio.field` | Not yet registered; use `validateV7Program(...)` for contract checks |
 
 ### Example 1: Strongly-typed Kotlin / Java API
 
