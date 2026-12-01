@@ -19,6 +19,7 @@ import dev.epiphy.api.bus.RevokedCoreWindowException
 import dev.epiphy.api.bus.UpwardSignalEnvelope
 import dev.epiphy.api.bus.WindowRequest
 import dev.epiphy.api.objectmodel.EomEngineSpi
+import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7ProgramManifest
 import dev.epiphy.api.v7.V7ValidationReport
@@ -26,6 +27,7 @@ import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.debug.RollingNanoSampler
 import dev.epiphy.objectmodel.DefaultEomEngine
+import dev.epiphy.objectmodel.runtime.EomFastGate
 import net.minecraftforge.eventbus.api.IEventBus
 import java.util.ServiceLoader
 import java.util.concurrent.ConcurrentHashMap
@@ -182,6 +184,10 @@ object CoreKernelBridge {
         val quarantinedBus = QuarantinedSafeModeControlBus(stage, cause)
         ControlBusHolder.bindFromBootstrap(quarantinedBus)
         runCatching {
+            EomFastGate.ensureClasspathDescriptorsLoaded(quarantinedBus.javaClass.classLoader)
+            EomFastGate.setPrimaryEngine(quarantinedBus.eomRegistry)
+        }
+        runCatching {
             EpiphyRuntime.ensureInitialized()
             EpiphyRuntime.logEngine.error(
                 "EpiphyCore",
@@ -235,6 +241,10 @@ object CoreKernelBridge {
         }
         claimedBy = cleanClaimer
         ControlBusHolder.bindFromBootstrap(bus)
+        runCatching {
+            EomFastGate.ensureClasspathDescriptorsLoaded(bus.javaClass.classLoader)
+            EomFastGate.setPrimaryEngine(bus.eomRegistry)
+        }
         return bus
     }
 
@@ -254,6 +264,10 @@ object CoreKernelBridge {
             val liteBus = LitePassthroughControlBus(KernelPrivilegedHandle())
             claimedBy = "epiphy-core-lite"
             ControlBusHolder.bindFromBootstrap(liteBus)
+            runCatching {
+                EomFastGate.ensureClasspathDescriptorsLoaded(liteBus.javaClass.classLoader)
+                EomFastGate.setPrimaryEngine(liteBus.eomRegistry)
+            }
             runCatching {
                 EpiphyRuntime.ensureInitialized()
                 EpiphyRuntime.logEngine.warn(
@@ -292,6 +306,8 @@ object CoreKernelBridge {
         claimed.set(false)
         claimedBy = "<unclaimed>"
         busPresenceOverrideForTest = null
+        ControlBusHolder.currentOrNull()?.eomRegistry?.let { EomFastGate.unbindEngine(it) }
+        PresetRegistry.globalRedirectResolver = null
         ControlBusHolder.resetForTest(null)
     }
 }
@@ -305,7 +321,7 @@ class LitePassthroughControlBus internal constructor(
     override val mode: BusOperatingMode = BusOperatingMode.PASSTHROUGH_CORE_LITE
     override val isDirectEngineAccessAllowed: Boolean = true
     override val coordinationBroker: CoordinationBroker = CoordinationBroker()
-    override val eomRegistry: EomEngineSpi = DefaultEomEngine()
+    override val eomRegistry: EomEngineSpi = DefaultEomEngine(bindFastGateOnInit = false)
 
     private val credentialIssuer = ModuleCredentialIssuer()
     private val windowEpochs = ConcurrentHashMap<String, AtomicInteger>()
@@ -434,7 +450,7 @@ class QuarantinedSafeModeControlBus internal constructor(
     override val mode: BusOperatingMode = BusOperatingMode.FAULT_QUARANTINED
     override val isDirectEngineAccessAllowed: Boolean = false
     override val coordinationBroker: CoordinationBroker = CoordinationBroker()
-    override val eomRegistry: EomEngineSpi = DefaultEomEngine()
+    override val eomRegistry: EomEngineSpi = DefaultEomEngine(bindFastGateOnInit = false)
     private val credentialIssuer = ModuleCredentialIssuer()
 
     private val failureSummary: String =

@@ -12,6 +12,7 @@ import dev.epiphy.api.bus.RevokedCoreWindowException
 import dev.epiphy.api.bus.WindowRequest
 import dev.epiphy.api.objectmodel.EomScope
 import dev.epiphy.api.objectmodel.EomUnitSpec
+import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7CapabilityCatalog
 import dev.epiphy.api.v7.V7OperationMatrix
@@ -64,6 +65,9 @@ class ControlBusAndEomKernelTest {
 
     @Test
     fun `EOM thin contract and object_model@1 V7 capability enforce ISOLATED minimal slots and static matrix`() {
+        assertEquals(EomScope.COMPOSABLE, EomScope.parse(null))
+        assertEquals(EomScope.COMPOSABLE, EomUnitSpec("demo:default_scope", "demo", "tp.default").scope)
+
         assertThrows(IllegalArgumentException::class.java) {
             EomUnitSpec(
                 unitId = "epiphy_fx3d:empty_isolated",
@@ -81,6 +85,31 @@ class ControlBusAndEomKernelTest {
             isolatedSlots = setOf("item_renderer.render")
         )
         assertEquals(EomScope.ISOLATED, valid.scope)
+
+        // PresetRegistry 冷路径重定向与环保护验证
+        val reg = PresetRegistry.domain<String>("test_redirect_domain")
+        reg.register("vanilla_preset", "base_value")
+        reg.register("addon_preset", "override_value")
+        try {
+            PresetRegistry.globalRedirectResolver = { dom, pid ->
+                if (dom == "test_redirect_domain" && pid == "vanilla_preset") "addon_preset" else null
+            }
+            assertEquals("override_value", reg.resolve("vanilla_preset"))
+            assertTrue(reg.has("vanilla_preset"))
+
+            // 成环重定向时安全检测环路并回退原始预设
+            PresetRegistry.globalRedirectResolver = { _, pid ->
+                when (pid) {
+                    "vanilla_preset" -> "cyc_a"
+                    "cyc_a" -> "cyc_b"
+                    else -> "cyc_a"
+                }
+            }
+            assertEquals("base_value", reg.resolve("vanilla_preset"))
+        } finally {
+            PresetRegistry.globalRedirectResolver = null
+            reg.clear()
+        }
 
         assertEquals("object_model", V7Capability.OBJECT_MODEL.id)
         assertNotNull(V7OperationMatrix.resolve("object_model", "register"))

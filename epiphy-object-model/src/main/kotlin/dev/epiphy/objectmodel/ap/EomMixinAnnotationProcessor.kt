@@ -1,9 +1,12 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.ap
 
+import dev.epiphy.api.objectmodel.EomFaultPolicy
+import dev.epiphy.api.objectmodel.EomIntrusiveness
 import dev.epiphy.api.objectmodel.EomNode
 import dev.epiphy.api.objectmodel.EomScope
 import dev.epiphy.api.objectmodel.V7Envelope
+import dev.epiphy.objectmodel.EomV7Codec
 import dev.epiphy.objectmodel.runtime.EomFastGate
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
@@ -17,6 +20,7 @@ import javax.lang.model.element.ElementKind
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
+import javax.lang.model.element.VariableElement
 import javax.tools.Diagnostic
 import javax.tools.StandardLocation
 
@@ -25,12 +29,13 @@ import javax.tools.StandardLocation
  *
  * 编译期强制校验规则与已知边界：
  * 1. `@V7Envelope` 必须标注在顶层封装类上（`format == 7`），且外层类自身不得直接标注 `@Mixin`；
- * 2. 外层信封内部必须至少包含一个声明为 `static` 的 `@Mixin` 宿主内部类；
- * 3. 内部 `@Mixin` 类中严禁出现 `@Overwrite`；
- * 4. 内部 `@Mixin` 类中凡带有 Sponge Mixin 或 MixinExtras 注入注解（`@Inject`、`@Modify*`、`@Redirect`、`@Wrap*`）的方法，
- *    **必须显式标注 `@EomNode`**（纯 `@Shadow`、`@Unique` 私有辅助方法、`@Accessor`、`@Invoker` 无需标注）；
- * 5. 每个 `@EomNode` 在同一信封内的 `id` 必须唯一；当节点有效 `scope == ISOLATED` 时，该节点自身的 `isolatedSlots` 必须非空；
- * 6. 已知边界：本处理器作用于参与 `javac` / KAPT 阶段的源码单元。
+ * 2. 外层信封位于 `mixinPackage` 内且与目标类并非 JVM nestmate，不得声明非编译期常量字段或静态辅助方法；
+ * 3. 外层信封内部必须至少包含一个声明为 `static` 的 `@Mixin` 宿主内部类；
+ * 4. 内部 `@Mixin` 类中严禁出现 `@Overwrite` 与 `@Redirect`（需改用 `@WrapOperation` 或移除出信封外遵守豁免规范）；
+ * 5. 内部 `@Mixin` 类中凡带有 Sponge Mixin 或 MixinExtras 注入注解（`@Inject`、`@Modify*`、`@Wrap*`）的方法，
+ *    **必须显式标注 `@EomNode`**，且同一 `@Mixin` 内 `@EomNode` 源方法名不得同名重载；
+ * 6. 每个 `@EomNode` 在同一信封内的 `id` 必须唯一；仅当节点有效 `scope == ISOLATED` 时强制声明非空 `isolatedSlots`；`COMPOSABLE` 下若含 `REPLACE`/`REWIRE` 且未声明 `sealedSlots` 输出编译期告警；
+ * 7. 已知边界：本处理器作用于参与 `javac` / KAPT 阶段的源码单元。
  */
 @SupportedAnnotationTypes(
     "dev.epiphy.api.objectmodel.V7Envelope",
@@ -41,19 +46,24 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
     companion object {
         private const val MIXIN_ANNOTATION_FQN = "org.spongepowered.asm.mixin.Mixin"
         private const val OVERWRITE_ANNOTATION_FQN = "org.spongepowered.asm.mixin.Overwrite"
+        private const val REDIRECT_ANNOTATION_FQN = "org.spongepowered.asm.mixin.injection.Redirect"
+        private const val WRAP_METHOD_FQN = "com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod"
+        private const val WRAP_OPERATION_FQN = "com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation"
+        private const val WRAP_WITH_CONDITION_FQN = "com.llamalad7.mixinextras.injector.v2.WrapWithCondition"
+        private const val INJECT_FQN = "org.spongepowered.asm.mixin.injection.Inject"
         private val INJECTOR_ANNOTATION_FQNS = setOf(
-            "org.spongepowered.asm.mixin.injection.Inject",
+            INJECT_FQN,
             "org.spongepowered.asm.mixin.injection.ModifyVariable",
             "org.spongepowered.asm.mixin.injection.ModifyArg",
             "org.spongepowered.asm.mixin.injection.ModifyArgs",
             "org.spongepowered.asm.mixin.injection.ModifyConstant",
-            "org.spongepowered.asm.mixin.injection.Redirect",
-            "com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod",
-            "com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation",
+            REDIRECT_ANNOTATION_FQN,
+            WRAP_METHOD_FQN,
+            WRAP_OPERATION_FQN,
             "com.llamalad7.mixinextras.injector.ModifyReturnValue",
             "com.llamalad7.mixinextras.injector.ModifyExpressionValue",
             "com.llamalad7.mixinextras.injector.ModifyReceiver",
-            "com.llamalad7.mixinextras.injector.v2.WrapWithCondition"
+            WRAP_WITH_CONDITION_FQN
         )
         private val ID_TOKEN_REGEX = Regex("^[a-z0-9_.-]{1,64}$")
         private val NODE_ID_REGEX = Regex("^[a-z0-9_.-]{1,96}$")
@@ -151,6 +161,38 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
         var innerMixinCount = 0
         var hasError = false
 
+        // C1 防护：外层 @V7Envelope 位于 mixinPackage 内且与目标类并非 nestmate，禁止声明非常量字段或静态方法
+        for (enclosed in enclosingType.enclosedElements) {
+            when (enclosed) {
+                is VariableElement -> {
+                    val isCompileConstant = enclosed.modifiers.containsAll(listOf(Modifier.STATIC, Modifier.FINAL)) &&
+                        enclosed.constantValue != null
+                    if (!isCompileConstant) {
+                        messager.printMessage(
+                            Diagnostic.Kind.ERROR,
+                            "Outer @V7Envelope '${enclosingType.simpleName}' cannot declare non-constant field '${enclosed.simpleName}': " +
+                                "Mixin package classes cannot be referenced directly from merged target code and are not nestmates of targets. " +
+                                "Move shared mutable state to a non-mixin host class or use @Share.",
+                            enclosed
+                        )
+                        hasError = true
+                    }
+                }
+                is ExecutableElement -> {
+                    if (enclosed.kind == ElementKind.METHOD) {
+                        messager.printMessage(
+                            Diagnostic.Kind.ERROR,
+                            "Outer @V7Envelope '${enclosingType.simpleName}' cannot declare method '${enclosed.simpleName}': " +
+                                "Mixin package classes cannot be referenced directly from merged target code. " +
+                                "Move shared helpers to a utility class outside mixinPackage.",
+                            enclosed
+                        )
+                        hasError = true
+                    }
+                }
+            }
+        }
+
         for (enclosed in enclosingType.enclosedElements) {
             if (enclosed !is TypeElement) continue
             if (!hasAnnotationFqn(enclosed, MIXIN_ANNOTATION_FQN)) continue
@@ -166,6 +208,7 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
             }
 
             val mixinBinaryName = processingEnv.elementUtils.getBinaryName(enclosed).toString()
+            val seenSourceMethodNames = HashSet<String>()
             for (member in enclosed.enclosedElements) {
                 if (member !is ExecutableElement || member.kind != ElementKind.METHOD) continue
 
@@ -174,6 +217,16 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
                         Diagnostic.Kind.ERROR,
                         "@Overwrite is forbidden inside @V7Envelope ('${enclosed.simpleName}.${member.simpleName}'): " +
                             "unconditional overwrites have no fallback original implementation; use an unwrapped raw @Mixin if strictly required.",
+                        member
+                    )
+                    hasError = true
+                    continue
+                }
+                if (hasAnnotationFqn(member, REDIRECT_ANNOTATION_FQN)) {
+                    messager.printMessage(
+                        Diagnostic.Kind.ERROR,
+                        "@Redirect is forbidden inside @V7Envelope ('${enclosed.simpleName}.${member.simpleName}'): " +
+                            "use MixinExtras @WrapOperation so original calls can safely passthrough on bypass.",
                         member
                     )
                     hasError = true
@@ -194,6 +247,18 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
                     continue
                 }
                 if (nodeAnn == null) continue
+
+                val srcMethodName = member.simpleName.toString()
+                if (!seenSourceMethodNames.add(srcMethodName)) {
+                    messager.printMessage(
+                        Diagnostic.Kind.ERROR,
+                        "Duplicate @EomNode source method name '$srcMethodName' inside '${enclosed.simpleName}': " +
+                            "overloaded @EomNode methods in the same @Mixin class must use distinct method names.",
+                        member
+                    )
+                    hasError = true
+                    continue
+                }
 
                 val nodeId = nodeAnn.id.trim().lowercase(Locale.ROOT)
                 if (!NODE_ID_REGEX.matches(nodeId)) {
@@ -218,7 +283,9 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
                 val effectiveScope = nodeAnn.scope.firstOrNull() ?: env.defaultScope
                 val effectiveMissingDep = nodeAnn.onMissingDep.firstOrNull() ?: env.defaultOnMissingDep
                 val effectiveFaultTrip = if (nodeAnn.faultTripThreshold >= 0) nodeAnn.faultTripThreshold else env.defaultFaultTripThreshold
+                val effectiveFaultPolicy = nodeAnn.onFault.firstOrNull() ?: env.defaultOnFault
                 val isolatedClean = nodeAnn.isolatedSlots.map { it.trim() }.filter { it.isNotEmpty() }
+                val sealedClean = nodeAnn.sealedSlots.map { it.trim() }.filter { it.isNotEmpty() }
 
                 if (effectiveScope == EomScope.ISOLATED && isolatedClean.isEmpty()) {
                     messager.printMessage(
@@ -231,6 +298,64 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
                     continue
                 }
 
+                if (effectiveScope == EomScope.COMPOSABLE &&
+                    (nodeAnn.intrusiveness == EomIntrusiveness.REPLACE || nodeAnn.intrusiveness == EomIntrusiveness.REWIRE) &&
+                    sealedClean.isEmpty()
+                ) {
+                    messager.printMessage(
+                        Diagnostic.Kind.WARNING,
+                        "@EomNode '$owner:$programId/$nodeId' uses COMPOSABLE scope with ${nodeAnn.intrusiveness.name} intrusiveness " +
+                            "without declaring sealedSlots; consider sealing critical slots against accidental downstream modification.",
+                        member
+                    )
+                }
+
+                val isCancellableInject = isInjectCancellable(member)
+                if (isCancellableInject && effectiveFaultPolicy == EomFaultPolicy.SWALLOW_AND_FALLBACK) {
+                    messager.printMessage(
+                        Diagnostic.Kind.WARNING,
+                        "@EomNode '$owner:$programId/$nodeId' uses @Inject(cancellable = true) with SWALLOW_AND_FALLBACK; " +
+                            "consider RECORD_AND_RETHROW if the body mutates PoseStack/shared state before ci.cancel().",
+                        member
+                    )
+                }
+
+                val coldFieldsClean = nodeAnn.coldFields.map { it.trim() }.filter { it.isNotEmpty() }
+                val presetRedirectsClean = nodeAnn.presetRedirects.map { it.trim() }.filter { it.isNotEmpty() }
+                val injectionRedirectsClean = nodeAnn.injectionRedirects.map { it.trim() }.filter { it.isNotEmpty() }
+                val relationPatchesClean = nodeAnn.relationPatches.map { it.trim() }.filter { it.isNotEmpty() }
+
+                var coldSpecError = false
+                for (cf in coldFieldsClean) {
+                    runCatching { EomV7Codec.parseColdFieldEntry(cf) }.onFailure { ex ->
+                        messager.printMessage(Diagnostic.Kind.ERROR, "Invalid coldFields entry '$cf': ${ex.message}", member)
+                        coldSpecError = true
+                    }
+                }
+                for (pr in presetRedirectsClean) {
+                    runCatching { EomV7Codec.parsePresetRedirectSpec(pr) }.onFailure { ex ->
+                        messager.printMessage(Diagnostic.Kind.ERROR, "Invalid presetRedirects entry '$pr': ${ex.message}", member)
+                        coldSpecError = true
+                    }
+                }
+                for (ir in injectionRedirectsClean) {
+                    runCatching { EomV7Codec.parseInjectionRedirectEntry(ir) }.onFailure { ex ->
+                        messager.printMessage(Diagnostic.Kind.ERROR, "Invalid injectionRedirects entry '$ir': ${ex.message}", member)
+                        coldSpecError = true
+                    }
+                }
+                for (rp in relationPatchesClean) {
+                    runCatching { EomV7Codec.parseRelationPatchSpec(rp) }.onFailure { ex ->
+                        messager.printMessage(Diagnostic.Kind.ERROR, "Invalid relationPatches entry '$rp': ${ex.message}", member)
+                        coldSpecError = true
+                    }
+                }
+                if (coldSpecError) {
+                    hasError = true
+                    continue
+                }
+
+                val injectorKind = resolveInjectorKind(member)
                 val unitId = "$owner:$programId/$nodeId"
                 val safeStem = "${owner}__${programId}__${nodeId}".replace(Regex("[^a-zA-Z0-9_.-]"), "_")
                 val relPath = "META-INF/epiphy/eom-nodes/$safeStem.properties"
@@ -247,7 +372,7 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
                 props.setProperty("intrusiveness", nodeAnn.intrusiveness.name)
                 props.setProperty("arbitrationPriority", nodeAnn.arbitrationPriority.toString())
                 props.setProperty("isolatedSlots", isolatedClean.joinToString(","))
-                props.setProperty("sealedSlots", nodeAnn.sealedSlots.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
+                props.setProperty("sealedSlots", sealedClean.joinToString(","))
                 props.setProperty("touchedSlots", nodeAnn.touchedSlots.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
                 props.setProperty("exportTag", nodeAnn.exportTag.trim())
                 props.setProperty("optInTags", nodeAnn.optInTags.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
@@ -260,15 +385,23 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
                 props.setProperty("before", nodeAnn.before.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
                 props.setProperty("after", nodeAnn.after.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
                 props.setProperty("around", nodeAnn.around.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
+                props.setProperty("mergeGroup", nodeAnn.mergeGroup.trim())
                 props.setProperty("onMissingDep", effectiveMissingDep.name)
                 props.setProperty("sharedStateKeys", nodeAnn.sharedStateKeys.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(","))
+                props.setProperty("coldParents", nodeAnn.coldParents.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.joinToString(","))
+                props.setProperty("coldFields", coldFieldsClean.joinToString("|"))
+                props.setProperty("presetRedirects", presetRedirectsClean.joinToString("|"))
+                props.setProperty("injectionRedirects", injectionRedirectsClean.joinToString("|"))
+                props.setProperty("relationPatches", relationPatchesClean.joinToString("|"))
                 props.setProperty("faultTripThreshold", effectiveFaultTrip.toString())
+                props.setProperty("faultPolicy", effectiveFaultPolicy.name)
                 props.setProperty("faultGroup", nodeAnn.faultGroup.trim().lowercase(Locale.ROOT))
+                props.setProperty("injectorKind", injectorKind)
                 props.setProperty("isHostBaseline", nodeAnn.isHostBaseline.toString())
                 props.setProperty("side", env.side.name)
                 props.setProperty("enclosingClass", enclosingBinaryName)
                 props.setProperty("mixinClass", mixinBinaryName)
-                props.setProperty("sourceMethodName", member.simpleName.toString())
+                props.setProperty("sourceMethodName", srcMethodName)
 
                 pendingNodeProps.add(relPath to props)
             }
@@ -319,6 +452,29 @@ class EomMixinAnnotationProcessor : AbstractProcessor() {
         for (mirror in element.annotationMirrors) {
             val annType = mirror.annotationType.asElement() as? TypeElement ?: continue
             if (annType.qualifiedName.toString() == targetFqn) return true
+        }
+        return false
+    }
+
+    private fun resolveInjectorKind(member: ExecutableElement): String {
+        return when {
+            hasAnnotationFqn(member, WRAP_WITH_CONDITION_FQN) -> "WRAP_WITH_CONDITION"
+            hasAnnotationFqn(member, WRAP_OPERATION_FQN) -> "WRAP_OPERATION"
+            hasAnnotationFqn(member, WRAP_METHOD_FQN) -> "WRAP_METHOD"
+            hasAnnotationFqn(member, INJECT_FQN) -> "INJECT"
+            else -> "MODIFY"
+        }
+    }
+
+    private fun isInjectCancellable(member: ExecutableElement): Boolean {
+        for (mirror in member.annotationMirrors) {
+            val annType = mirror.annotationType.asElement() as? TypeElement ?: continue
+            if (annType.qualifiedName.toString() != INJECT_FQN) continue
+            for ((k, v) in mirror.elementValues) {
+                if (k.simpleName.toString() == "cancellable" && v.value == true) {
+                    return true
+                }
+            }
         }
         return false
     }

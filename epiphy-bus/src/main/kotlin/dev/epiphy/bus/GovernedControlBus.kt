@@ -62,7 +62,7 @@ class GovernedControlBus(
 
     override val coordinationBroker: CoordinationBroker = CoordinationBroker()
 
-    override val eomRegistry: EomEngineSpi = DefaultEomEngine()
+    override val eomRegistry: EomEngineSpi = DefaultEomEngine(bindFastGateOnInit = false)
 
     private val credentialIssuer = ModuleCredentialIssuer()
     private val deniedOwners = ConcurrentHashMap.newKeySet<String>()

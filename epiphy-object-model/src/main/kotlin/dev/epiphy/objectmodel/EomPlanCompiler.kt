@@ -2,10 +2,15 @@
 package dev.epiphy.objectmodel
 
 import dev.epiphy.api.objectmodel.CompiledDispatchPlan
+import dev.epiphy.api.objectmodel.CompiledObjectGraph
+import dev.epiphy.api.objectmodel.CompiledObjectNode
 import dev.epiphy.api.objectmodel.EomEngineSpi
 import dev.epiphy.api.objectmodel.EomIntrusiveness
 import dev.epiphy.api.objectmodel.EomMissingDepPolicy
+import dev.epiphy.api.objectmodel.EomPresetRedirect
 import dev.epiphy.api.objectmodel.EomRejectionRecord
+import dev.epiphy.api.objectmodel.EomRelationOp
+import dev.epiphy.api.objectmodel.EomRelationPatch
 import dev.epiphy.api.objectmodel.EomScope
 import dev.epiphy.api.objectmodel.EomSovereigntyTier
 import dev.epiphy.api.objectmodel.EomStateSlotLayout
@@ -19,9 +24,107 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 支持从 V7（`object_model@1`）或 Map 对象包装语法解析 [EomUnitSpec] 的编解码器。
+ * 支持从 V7（`object_model@1`）、Map 对象包装或 `@EomNode` 注解字符串解析 [EomUnitSpec] 与冷模型补丁的编解码器。
  */
 object EomV7Codec {
+
+    @JvmStatic
+    fun parsePresetRedirectSpec(raw: String): EomPresetRedirect {
+        val text = raw.trim()
+        val arrowIdx = text.indexOf("->")
+        require(arrowIdx > 0) {
+            "Preset redirect '$raw' must follow format 'domain:fromPresetId->toPresetId'"
+        }
+        val left = text.substring(0, arrowIdx).trim()
+        val toPreset = text.substring(arrowIdx + 2).trim()
+        val colonIdx = left.indexOf(':')
+        require(colonIdx > 0 && toPreset.isNotEmpty()) {
+            "Preset redirect '$raw' must include non-blank domain and target preset (e.g. 'fx3d.material:old->new')"
+        }
+        val domain = left.substring(0, colonIdx).trim()
+        val fromPreset = left.substring(colonIdx + 1).trim()
+        return EomPresetRedirect(domain = domain, fromPresetId = fromPreset, toPresetId = toPreset)
+    }
+
+    @JvmStatic
+    fun parseInjectionRedirectEntry(raw: String): Pair<String, String> {
+        val text = raw.trim()
+        val arrowIdx = text.indexOf("->")
+        require(arrowIdx > 0) {
+            "Injection redirect '$raw' must follow format 'fromTargetPoint->toTargetPoint'"
+        }
+        val fromTarget = text.substring(0, arrowIdx).trim()
+        val toTarget = text.substring(arrowIdx + 2).trim()
+        require(fromTarget.isNotEmpty() && toTarget.isNotEmpty()) {
+            "Injection redirect '$raw' must have non-blank source and target points"
+        }
+        return fromTarget to toTarget
+    }
+
+    @JvmStatic
+    fun parseColdFieldEntry(raw: String): Pair<String, Any?> {
+        val eqIdx = raw.indexOf('=')
+        require(eqIdx > 0) {
+            "Cold field entry '$raw' must follow format 'key=value'"
+        }
+        val key = raw.substring(0, eqIdx).trim()
+        val rawVal = raw.substring(eqIdx + 1).trim()
+        val parsed: Any? = when {
+            rawVal == "null" -> null
+            rawVal.equals("true", ignoreCase = true) -> true
+            rawVal.equals("false", ignoreCase = true) -> false
+            rawVal.toLongOrNull() != null -> {
+                val l = rawVal.toLong()
+                if (l in Int.MIN_VALUE..Int.MAX_VALUE) l.toInt() else l
+            }
+            rawVal.toDoubleOrNull() != null -> rawVal.toDouble()
+            else -> rawVal
+        }
+        return key to parsed
+    }
+
+    @JvmStatic
+    fun parseRelationPatchSpec(raw: String): EomRelationPatch {
+        val text = raw.trim()
+        val firstColon = text.indexOf(':')
+        require(firstColon > 0) {
+            "Relation patch '$raw' must start with '<OP>:<spec>' (OP in ADD_PARENT|REMOVE_PARENT|REPLACE_PARENT|LINK_EDGE|UNLINK_EDGE)"
+        }
+        val opName = text.substring(0, firstColon).trim().uppercase(Locale.ROOT)
+        val op = runCatching { EomRelationOp.valueOf(opName) }.getOrElse {
+            throw IllegalArgumentException("Unknown EomRelationOp '$opName' in '$raw'")
+        }
+        val rest = text.substring(firstColon + 1).trim()
+        val arrowIdx = rest.indexOf("->")
+        require(arrowIdx > 0) { "Relation patch '$raw' must contain '->'" }
+
+        return when (op) {
+            EomRelationOp.ADD_PARENT, EomRelationOp.REMOVE_PARENT -> {
+                val targetObj = rest.substring(0, arrowIdx).trim().lowercase(Locale.ROOT)
+                val parentRef = rest.substring(arrowIdx + 2).trim().lowercase(Locale.ROOT)
+                EomRelationPatch(op = op, targetObjectId = targetObj, primaryRef = parentRef)
+            }
+            EomRelationOp.REPLACE_PARENT -> {
+                val left = rest.substring(0, arrowIdx).trim()
+                val newParent = rest.substring(arrowIdx + 2).trim().lowercase(Locale.ROOT)
+                val lastSep = left.lastIndexOf(':')
+                require(lastSep > 0) {
+                    "REPLACE_PARENT patch '$raw' must follow 'REPLACE_PARENT:<targetObj>:<oldParent>-><newParent>'"
+                }
+                val targetObj = left.substring(0, lastSep).trim().lowercase(Locale.ROOT)
+                val oldParent = left.substring(lastSep + 1).trim().lowercase(Locale.ROOT)
+                EomRelationPatch(op = op, targetObjectId = targetObj, primaryRef = oldParent, secondaryRef = newParent)
+            }
+            EomRelationOp.LINK_EDGE, EomRelationOp.UNLINK_EDGE -> {
+                val targetObj = rest.substring(0, arrowIdx).trim().lowercase(Locale.ROOT)
+                val rhs = rest.substring(arrowIdx + 2).trim()
+                val atIdx = rhs.lastIndexOf('@')
+                val linkedObj = (if (atIdx > 0) rhs.substring(0, atIdx) else rhs).trim().lowercase(Locale.ROOT)
+                val relType = (if (atIdx > 0) rhs.substring(atIdx + 1) else "link").trim().lowercase(Locale.ROOT).ifEmpty { "link" }
+                EomRelationPatch(op = op, targetObjectId = targetObj, primaryRef = linkedObj, relationType = relType)
+            }
+        }
+    }
 
     @JvmStatic
     fun parseUnitFromMap(defaultOwner: String, rawId: String, raw: Map<*, *>): EomUnitSpec {
@@ -50,6 +153,72 @@ object EomV7Codec {
             if (k != null) fieldsMap[k.toString()] = v
         }
 
+        val presetRedirects = ArrayList<EomPresetRedirect>()
+        when (val rawPr = raw["presetRedirects"]) {
+            is Iterable<*> -> {
+                for (item in rawPr) {
+                    when (item) {
+                        is String -> if (item.isNotBlank()) presetRedirects.add(parsePresetRedirectSpec(item))
+                        is Map<*, *> -> {
+                            val d = item["domain"]?.toString()?.trim().orEmpty()
+                            val f = item["from"]?.toString()?.trim() ?: item["fromPresetId"]?.toString()?.trim().orEmpty()
+                            val t = item["to"]?.toString()?.trim() ?: item["toPresetId"]?.toString()?.trim().orEmpty()
+                            presetRedirects.add(EomPresetRedirect(d, f, t))
+                        }
+                    }
+                }
+            }
+            is Map<*, *> -> {
+                rawPr.forEach { (k, v) ->
+                    val left = k?.toString()?.trim().orEmpty()
+                    val to = v?.toString()?.trim().orEmpty()
+                    val cIdx = left.indexOf(':')
+                    if (cIdx > 0 && to.isNotEmpty()) {
+                        presetRedirects.add(EomPresetRedirect(left.substring(0, cIdx), left.substring(cIdx + 1), to))
+                    }
+                }
+            }
+        }
+
+        val injectionRedirects = LinkedHashMap<String, String>()
+        when (val rawIr = raw["injectionRedirects"]) {
+            is Map<*, *> -> {
+                rawIr.forEach { (k, v) ->
+                    val ks = k?.toString()?.trim().orEmpty()
+                    val vs = v?.toString()?.trim().orEmpty()
+                    if (ks.isNotEmpty() && vs.isNotEmpty()) injectionRedirects[ks] = vs
+                }
+            }
+            is Iterable<*> -> {
+                for (item in rawIr) {
+                    if (item is String && item.isNotBlank()) {
+                        val (f, t) = parseInjectionRedirectEntry(item)
+                        injectionRedirects[f] = t
+                    }
+                }
+            }
+        }
+
+        val relationPatches = ArrayList<EomRelationPatch>()
+        when (val rawRp = raw["relationPatches"]) {
+            is Iterable<*> -> {
+                for (item in rawRp) {
+                    when (item) {
+                        is String -> if (item.isNotBlank()) relationPatches.add(parseRelationPatchSpec(item))
+                        is Map<*, *> -> {
+                            val opStr = item["op"]?.toString()?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                            val op = EomRelationOp.valueOf(opStr)
+                            val targetObj = (item["targetObjectId"] ?: item["target"])?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                            val primary = (item["primaryRef"] ?: item["parent"] ?: item["to"])?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                            val secondary = (item["secondaryRef"] ?: item["newParent"])?.toString()?.trim()?.lowercase(Locale.ROOT)
+                            val relType = (item["relationType"] ?: item["type"])?.toString()?.trim()?.lowercase(Locale.ROOT) ?: "link"
+                            relationPatches.add(EomRelationPatch(op, targetObj, primary, secondary, relType))
+                        }
+                    }
+                }
+            }
+        }
+
         return EomUnitSpec(
             unitId = unitId,
             owner = cleanOwner,
@@ -76,6 +245,9 @@ object EomV7Codec {
             sharedStateKeys = strSet("sharedStateKeys"),
             coldParents = parents,
             coldFields = fieldsMap,
+            presetRedirects = presetRedirects,
+            injectionRedirects = injectionRedirects,
+            relationPatches = relationPatches,
             isHostBaseline = (raw["isHostBaseline"] as? Boolean) ?: false
         )
     }
@@ -87,7 +259,8 @@ object EomV7Codec {
  *
  * 已知边界：
  * - 编译复杂度与同一 `targetPoint` 上的候选单元数及边数呈线性至平方级关系，仅限在加载、重载、权限变更或异常熔断摘除等冷路径调用；
- * - 冷路径字段多继承采用拓扑先序合并（后声明父节点在同名键上覆盖先声明父节点，子单元自身字段优先），若父链存在环路将直接报错拒绝。
+ * - 阶段 A 主权由真实宿主归属（`isEffectiveHost`）及协同等级（`HOST_BASELINE > OPT_IN > TARGETED > PEER > GLOBAL`）决定，非宿主模块默认 `COMPOSABLE` 不会越权升格为宿主，亦无法靠注册顺序抢注覆盖宿主或更高主权的槽位；
+ * - 冷路径字段多继承（支持跨 `targetPoint` 查找 `globalCatalog`）、类关系改写（`relationPatches`）、预设重定向与非线性 DAG 拓扑（`mergeGroup`）在冷路径求值编译；引用缺失父节点且 `onMissingDep != FAIL` 时显式记录 `[EOM][WARN]`。
  */
 object EomPlanCompiler {
 
@@ -99,7 +272,8 @@ object EomPlanCompiler {
         epoch: Int = 1,
         revokedOwners: Set<String> = emptySet(),
         revokedUnitIds: Set<String> = emptySet(),
-        tieBreakPolicy: EomTieBreakPolicy = EomTieBreakPolicy.DETERMINISTIC_LEXICAL
+        tieBreakPolicy: EomTieBreakPolicy = EomTieBreakPolicy.DETERMINISTIC_LEXICAL,
+        globalCatalog: Map<String, EomUnitSpec> = emptyMap()
     ): CompiledDispatchPlan {
         val normRevokedOwners = revokedOwners.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
         val normRevokedUnits = revokedUnitIds.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
@@ -120,30 +294,20 @@ object EomPlanCompiler {
         }
 
         // ==================== Stage A: Admission & Conflict Arbitration ====================
-        val hostUnits = dedupCandidates.filter { it.isHostBaseline || it.scope == EomScope.ISOLATED || it.scope == EomScope.COMPOSABLE }
-        val isolatedProtectedSlots = HashMap<String, EomUnitSpec>()
-        val sealedProtectedSlots = HashMap<String, EomUnitSpec>()
         val hostDeniedUnits = HashSet<String>()
         val hostDeniedOwners = HashSet<String>()
         val allOptInTags = HashSet<String>()
         val presentOwners = dedupCandidates.mapTo(HashSet()) { it.owner.lowercase(Locale.ROOT) }
 
         for (u in dedupCandidates) {
-            if (u.owner.lowercase(Locale.ROOT) !in normRevokedOwners && u.unitId.lowercase(Locale.ROOT) !in normRevokedUnits) {
-                allOptInTags.addAll(u.optInTags)
+            val uid = u.unitId.lowercase(Locale.ROOT)
+            val own = u.owner.lowercase(Locale.ROOT)
+            if (own in normRevokedOwners || uid in normRevokedUnits) continue
+            allOptInTags.addAll(u.optInTags)
+            if (u.isEffectiveHost()) {
+                hostDeniedUnits.addAll(u.deniedUnits)
+                hostDeniedOwners.addAll(u.deniedOwners)
             }
-        }
-        for (h in hostUnits) {
-            val hUid = h.unitId.lowercase(Locale.ROOT)
-            if (h.owner.lowercase(Locale.ROOT) in normRevokedOwners || hUid in normRevokedUnits) continue
-            if (h.scope == EomScope.ISOLATED) {
-                for (slot in h.isolatedSlots) isolatedProtectedSlots.putIfAbsent(slot, h)
-            }
-            if (h.scope == EomScope.COMPOSABLE) {
-                for (slot in h.sealedSlots) sealedProtectedSlots.putIfAbsent(slot, h)
-            }
-            hostDeniedUnits.addAll(h.deniedUnits)
-            hostDeniedOwners.addAll(h.deniedOwners)
         }
 
         data class QualifiedNode(
@@ -151,7 +315,45 @@ object EomPlanCompiler {
             val sovereignty: EomSovereigntyTier
         )
 
-        val stageAPassedGates = ArrayList<QualifiedNode>()
+        fun resolveSovereignty(u: EomUnitSpec): EomSovereigntyTier? {
+            if (u.isEffectiveHost()) {
+                return EomSovereigntyTier.HOST_BASELINE
+            }
+            val isOptedIn = u.exportTag != null && u.exportTag in allOptInTags
+            val isTargetedPresent = u.targetModules.any { it in presentOwners }
+            return when (u.scope) {
+                EomScope.SCOPED -> when {
+                    isOptedIn -> EomSovereigntyTier.OPT_IN
+                    isTargetedPresent -> EomSovereigntyTier.TARGETED
+                    else -> {
+                        rejections.add(
+                            EomRejectionRecord(
+                                u.unitId, u.owner, "STAGE_A_SCOPE", "SCOPED_NOT_MATCHED",
+                                "SCOPED unit neither opted-in (tag='${u.exportTag}') nor matched any active targetModules (${u.targetModules})"
+                            )
+                        )
+                        null
+                    }
+                }
+                EomScope.GLOBAL -> {
+                    warnings.add(
+                        "[EOM][WARN] Unit '${u.unitId}' (owner='${u.owner}') uses GLOBAL scope on '$targetPoint'; " +
+                            "SCOPED or COMPOSABLE is recommended for standard cross-module composition."
+                    )
+                    EomSovereigntyTier.GLOBAL
+                }
+                EomScope.ISOLATED, EomScope.COMPOSABLE -> when {
+                    isOptedIn -> EomSovereigntyTier.OPT_IN
+                    isTargetedPresent -> EomSovereigntyTier.TARGETED
+                    else -> EomSovereigntyTier.PEER
+                }
+            }
+        }
+
+        val provisionalNodes = ArrayList<QualifiedNode>()
+        val isolatedGuardsBySlot = HashMap<String, MutableList<QualifiedNode>>()
+        val sealedGuardsBySlot = HashMap<String, MutableList<QualifiedNode>>()
+
         for (u in dedupCandidates) {
             val uid = u.unitId.lowercase(Locale.ROOT)
             val own = u.owner.lowercase(Locale.ROOT)
@@ -160,72 +362,64 @@ object EomPlanCompiler {
                 rejections.add(EomRejectionRecord(u.unitId, u.owner, "STAGE_A_DENY", "REVOKED_BY_BUS", "Revoked by control bus tombstone or owner denylist"))
                 continue
             }
-            if (!u.isHostBaseline && (uid in hostDeniedUnits || own in hostDeniedOwners)) {
+            if (!u.isEffectiveHost() && (uid in hostDeniedUnits || own in hostDeniedOwners)) {
                 rejections.add(EomRejectionRecord(u.unitId, u.owner, "STAGE_A_DENY", "DENIED_BY_TARGET", "Explicitly denied by target module policy"))
                 continue
             }
-            val hitIsolated = u.touchedSlots.firstOrNull { slot ->
-                val guardOwner = isolatedProtectedSlots[slot]
-                guardOwner != null && guardOwner.owner.lowercase(Locale.ROOT) != own
+            val sovereignty = resolveSovereignty(u) ?: continue
+            val qNode = QualifiedNode(u, sovereignty)
+            provisionalNodes.add(qNode)
+
+            if (u.scope == EomScope.ISOLATED) {
+                for (slot in u.isolatedSlots) {
+                    isolatedGuardsBySlot.getOrPut(slot) { ArrayList() }.add(qNode)
+                }
             }
-            if (hitIsolated != null) {
-                val guard = isolatedProtectedSlots.getValue(hitIsolated)
+            if (u.scope == EomScope.COMPOSABLE) {
+                for (slot in u.sealedSlots) {
+                    sealedGuardsBySlot.getOrPut(slot) { ArrayList() }.add(qNode)
+                }
+            }
+        }
+
+        val stageAPassedGates = ArrayList<QualifiedNode>()
+        for (node in provisionalNodes) {
+            val u = node.spec
+            val own = u.owner.lowercase(Locale.ROOT)
+
+            val hitIsolatedGuard = u.touchedSlots.firstNotNullOfOrNull { slot ->
+                isolatedGuardsBySlot[slot]?.firstOrNull { guard ->
+                    guard.spec.owner.lowercase(Locale.ROOT) != own && guard.sovereignty.weight >= node.sovereignty.weight
+                }?.let { slot to it }
+            }
+            if (hitIsolatedGuard != null) {
+                val (slot, guard) = hitIsolatedGuard
                 rejections.add(
                     EomRejectionRecord(
                         u.unitId, u.owner, "STAGE_A_DENY", "ISOLATED_SLOT_PROTECTED",
-                        "Touched slot '$hitIsolated' is isolated by '${guard.unitId}'"
+                        "Touched slot '$slot' is isolated by '${guard.spec.unitId}' (sovereignty=${guard.sovereignty})"
                     )
                 )
                 continue
             }
-            val hitSealed = u.touchedSlots.firstOrNull { slot ->
-                val guardOwner = sealedProtectedSlots[slot]
-                guardOwner != null && guardOwner.owner.lowercase(Locale.ROOT) != own
+
+            val hitSealedGuard = u.touchedSlots.firstNotNullOfOrNull { slot ->
+                sealedGuardsBySlot[slot]?.firstOrNull { guard ->
+                    guard.spec.owner.lowercase(Locale.ROOT) != own && guard.sovereignty.weight >= node.sovereignty.weight
+                }?.let { slot to it }
             }
-            if (hitSealed != null) {
-                val guard = sealedProtectedSlots.getValue(hitSealed)
+            if (hitSealedGuard != null) {
+                val (slot, guard) = hitSealedGuard
                 rejections.add(
                     EomRejectionRecord(
                         u.unitId, u.owner, "STAGE_A_DENY", "SEALED_SLOT_PROTECTED",
-                        "Touched slot '$hitSealed' is sealed by '${guard.unitId}'"
+                        "Touched slot '$slot' is sealed by '${guard.spec.unitId}' (sovereignty=${guard.sovereignty})"
                     )
                 )
                 continue
             }
 
-            val sovereignty = if (u.isHostBaseline) {
-                EomSovereigntyTier.HOST_BASELINE
-            } else {
-                when (u.scope) {
-                    EomScope.ISOLATED, EomScope.COMPOSABLE -> EomSovereigntyTier.HOST_BASELINE
-                    EomScope.SCOPED -> {
-                        val isOptedIn = u.exportTag != null && u.exportTag in allOptInTags
-                        val isTargetedPresent = u.targetModules.any { it in presentOwners }
-                        when {
-                            isOptedIn -> EomSovereigntyTier.OPT_IN
-                            isTargetedPresent -> EomSovereigntyTier.TARGETED
-                            else -> {
-                                rejections.add(
-                                    EomRejectionRecord(
-                                        u.unitId, u.owner, "STAGE_A_SCOPE", "SCOPED_NOT_MATCHED",
-                                        "SCOPED unit neither opted-in (tag='${u.exportTag}') nor matched any active targetModules (${u.targetModules})"
-                                    )
-                                )
-                                null
-                            }
-                        }
-                    }
-                    EomScope.GLOBAL -> {
-                        warnings.add(
-                            "[EOM][WARN] Unit '${u.unitId}' (owner='${u.owner}') uses GLOBAL scope on '$targetPoint'; " +
-                                "SCOPED or COMPOSABLE is recommended for standard cross-module composition."
-                        )
-                        EomSovereigntyTier.GLOBAL
-                    }
-                }
-            } ?: continue
-
-            stageAPassedGates.add(QualifiedNode(u, sovereignty))
+            stageAPassedGates.add(node)
         }
 
         fun compareContenders(a: QualifiedNode, b: QualifiedNode): Int {
@@ -428,12 +622,35 @@ object EomPlanCompiler {
 
         val finalUnits = orderedIds.map { survivingMap.getValue(it) }
 
-        val allKnownSpecsByUid = byUid.mapValues { it.value.spec }
-        val flattenedFields = LinkedHashMap<String, Map<String, Any?>>()
+        val dagPredecessors = LinkedHashMap<String, MutableSet<String>>(finalUnits.size)
+        val dagSuccessors = LinkedHashMap<String, MutableSet<String>>(finalUnits.size)
         for (u in finalUnits) {
             val uid = u.unitId.lowercase(Locale.ROOT)
-            flattenedFields[u.unitId] = flattenColdInheritance(uid, allKnownSpecsByUid, LinkedHashSet())
+            dagPredecessors[uid] = LinkedHashSet()
+            dagSuccessors[uid] = LinkedHashSet()
         }
+        for ((fromUid, toSet) in adjacency) {
+            for (toUid in toSet) {
+                dagSuccessors[fromUid]?.add(toUid)
+                dagPredecessors[toUid]?.add(fromUid)
+            }
+        }
+
+        // ==================== Cold Object Model: Cross-target MI, Class Relation Graph & Redirects ====================
+        val mergedCatalog = LinkedHashMap<String, EomUnitSpec>(globalCatalog.size + survivingMap.size)
+        for ((rawKey, spec) in globalCatalog) {
+            val normKey = rawKey.lowercase(Locale.ROOT)
+            val normOwn = spec.owner.lowercase(Locale.ROOT)
+            if (normOwn in normRevokedOwners || normKey in normRevokedUnits) continue
+            mergedCatalog[normKey] = spec
+        }
+        for ((uid, spec) in survivingMap) {
+            mergedCatalog[uid] = spec
+        }
+
+        val (objectGraph, flattenedFields) = compileColdObjectGraph(finalUnits, mergedCatalog, warnings)
+        val compiledPresetRedirects = compilePresetRedirects(finalUnits, targetPoint)
+        val compiledInjectionRedirects = compileInjectionRedirects(finalUnits, targetPoint)
 
         val globalSlotKeys = LinkedHashMap<String, Int>()
         val ownerIndices = LinkedHashMap<String, IntArray>()
@@ -454,30 +671,195 @@ object EomPlanCompiler {
             rejectedUnits = rejections,
             warnings = warnings,
             flattenedColdFields = flattenedFields,
-            stateLayout = EomStateSlotLayout(globalSlotKeys, ownerIndices)
+            stateLayout = EomStateSlotLayout(globalSlotKeys, ownerIndices),
+            dagPredecessors = dagPredecessors,
+            dagSuccessors = dagSuccessors,
+            objectGraph = objectGraph,
+            presetRedirects = compiledPresetRedirects,
+            injectionRedirects = compiledInjectionRedirects
         )
     }
 
-    private fun flattenColdInheritance(
-        uid: String,
-        lookup: Map<String, EomUnitSpec>,
-        visiting: MutableSet<String>
-    ): Map<String, Any?> {
-        if (!visiting.add(uid)) {
-            throw IllegalStateException("Cyclic cold multiple-inheritance chain detected involving '$uid'")
+    private fun compileColdObjectGraph(
+        finalUnits: List<EomUnitSpec>,
+        catalog: Map<String, EomUnitSpec>,
+        warnings: MutableList<String>
+    ): Pair<CompiledObjectGraph, Map<String, Map<String, Any?>>> {
+        val parentsMap = LinkedHashMap<String, MutableList<String>>()
+        val linksMap = LinkedHashMap<String, MutableMap<String, MutableSet<String>>>()
+
+        for ((uid, spec) in catalog) {
+            parentsMap[uid] = spec.coldParents.mapTo(ArrayList()) { it.trim().lowercase(Locale.ROOT) }
+            linksMap[uid] = LinkedHashMap()
         }
-        try {
-            val spec = lookup[uid] ?: return emptyMap()
-            val merged = LinkedHashMap<String, Any?>()
-            for (parentId in spec.coldParents) {
-                val pFields = flattenColdInheritance(parentId.lowercase(Locale.ROOT), lookup, visiting)
-                merged.putAll(pFields)
+
+        for (u in finalUnits) {
+            for (patch in u.relationPatches) {
+                val objId = patch.targetObjectId.trim().lowercase(Locale.ROOT)
+                val parents = parentsMap.getOrPut(objId) { ArrayList() }
+                val links = linksMap.getOrPut(objId) { LinkedHashMap() }
+                val primary = patch.primaryRef.trim().lowercase(Locale.ROOT)
+                when (patch.op) {
+                    EomRelationOp.ADD_PARENT -> {
+                        val insertIdx = patch.secondaryRef?.toIntOrNull()
+                        if (primary !in parents) {
+                            if (insertIdx != null && insertIdx in 0..parents.size) {
+                                parents.add(insertIdx, primary)
+                            } else {
+                                parents.add(primary)
+                            }
+                        }
+                    }
+                    EomRelationOp.REMOVE_PARENT -> parents.remove(primary)
+                    EomRelationOp.REPLACE_PARENT -> {
+                        val replacement = patch.secondaryRef!!.trim().lowercase(Locale.ROOT)
+                        val idx = parents.indexOf(primary)
+                        if (idx >= 0) {
+                            parents[idx] = replacement
+                        } else if (replacement !in parents) {
+                            parents.add(replacement)
+                        }
+                    }
+                    EomRelationOp.LINK_EDGE -> {
+                        val relType = patch.relationType.trim().lowercase(Locale.ROOT).ifEmpty { "link" }
+                        links.getOrPut(relType) { LinkedHashSet() }.add(primary)
+                    }
+                    EomRelationOp.UNLINK_EDGE -> {
+                        val relType = patch.relationType.trim().lowercase(Locale.ROOT).ifEmpty { "link" }
+                        links[relType]?.remove(primary)
+                    }
+                }
             }
-            merged.putAll(spec.coldFields)
-            return merged
-        } finally {
-            visiting.remove(uid)
         }
+
+        val resolvedCache = HashMap<String, Pair<List<String>, Map<String, Any?>>>()
+
+        fun resolveNode(
+            uid: String,
+            childMissingPolicy: EomMissingDepPolicy,
+            visiting: MutableSet<String>
+        ): Pair<List<String>, Map<String, Any?>> {
+            resolvedCache[uid]?.let { return it }
+            if (!visiting.add(uid)) {
+                throw IllegalStateException("Cyclic cold multiple-inheritance chain detected involving '$uid'")
+            }
+            try {
+                val spec = catalog[uid]
+                val declaredParents = parentsMap[uid].orEmpty()
+                val ancestors = ArrayList<String>()
+                val mergedFields = LinkedHashMap<String, Any?>()
+
+                for (pId in declaredParents) {
+                    if (pId !in catalog && pId !in parentsMap) {
+                        val msg = "Cold MI unit '$uid' references missing/unadmitted parent '$pId'"
+                        if (childMissingPolicy == EomMissingDepPolicy.FAIL) {
+                            throw IllegalStateException("$msg (onMissingDep=FAIL)")
+                        }
+                        warnings.add("[EOM][WARN] $msg")
+                        continue
+                    }
+                    val (pAncestors, pFields) = resolveNode(pId, childMissingPolicy, visiting)
+                    for (a in pAncestors) {
+                        if (a !in ancestors) ancestors.add(a)
+                    }
+                    if (pId !in ancestors) ancestors.add(pId)
+                    mergedFields.putAll(pFields)
+                }
+
+                if (spec != null) {
+                    mergedFields.putAll(spec.coldFields)
+                }
+                val result = ancestors to mergedFields
+                resolvedCache[uid] = result
+                return result
+            } finally {
+                visiting.remove(uid)
+            }
+        }
+
+        val compiledNodes = LinkedHashMap<String, CompiledObjectNode>()
+        val targetObjectIds = LinkedHashSet<String>()
+        for (u in finalUnits) {
+            targetObjectIds.add(u.unitId.lowercase(Locale.ROOT))
+            for (patch in u.relationPatches) {
+                targetObjectIds.add(patch.targetObjectId.trim().lowercase(Locale.ROOT))
+            }
+        }
+        for (uid in parentsMap.keys) {
+            if (uid in targetObjectIds || linksMap[uid]?.values?.any { it.isNotEmpty() } == true) {
+                val policy = catalog[uid]?.onMissingDep ?: EomMissingDepPolicy.DEGRADE
+                val (ancestors, fields) = resolveNode(uid, policy, LinkedHashSet())
+                compiledNodes[uid] = CompiledObjectNode(
+                    objectId = uid,
+                    resolvedParents = parentsMap[uid].orEmpty().toList(),
+                    linearizedAncestors = ancestors,
+                    flattenedFields = fields,
+                    outgoingLinks = linksMap[uid].orEmpty().mapValues { it.value.toSet() }
+                )
+            }
+        }
+
+        val flattenedFields = LinkedHashMap<String, Map<String, Any?>>(finalUnits.size)
+        for (u in finalUnits) {
+            val uid = u.unitId.lowercase(Locale.ROOT)
+            flattenedFields[u.unitId] = compiledNodes[uid]?.flattenedFields ?: emptyMap()
+        }
+
+        return CompiledObjectGraph(compiledNodes) to flattenedFields
+    }
+
+    private fun compilePresetRedirects(
+        finalUnits: List<EomUnitSpec>,
+        targetPoint: String
+    ): Map<String, Map<String, String>> {
+        val rawByDomain = LinkedHashMap<String, LinkedHashMap<String, String>>()
+        for (u in finalUnits) {
+            for (r in u.presetRedirects) {
+                rawByDomain.getOrPut(r.normalizedDomain) { LinkedHashMap() }[r.cleanFrom] = r.cleanTo
+            }
+        }
+        val resolvedByDomain = LinkedHashMap<String, Map<String, String>>(rawByDomain.size)
+        for ((domain, rawMap) in rawByDomain) {
+            val flattened = LinkedHashMap<String, String>(rawMap.size)
+            for (fromKey in rawMap.keys) {
+                var cur = fromKey
+                val visited = LinkedHashSet<String>()
+                while (rawMap.containsKey(cur)) {
+                    if (!visited.add(cur)) {
+                        throw IllegalStateException("Cyclic EOM preset redirect in domain '$domain' on '$targetPoint': $visited")
+                    }
+                    cur = rawMap.getValue(cur)
+                }
+                flattened[fromKey] = cur
+            }
+            resolvedByDomain[domain] = flattened
+        }
+        return resolvedByDomain
+    }
+
+    private fun compileInjectionRedirects(
+        finalUnits: List<EomUnitSpec>,
+        targetPoint: String
+    ): Map<String, String> {
+        val rawMap = LinkedHashMap<String, String>()
+        for (u in finalUnits) {
+            for ((fromTp, toTp) in u.injectionRedirects) {
+                rawMap[fromTp.trim()] = toTp.trim()
+            }
+        }
+        val flattened = LinkedHashMap<String, String>(rawMap.size)
+        for (fromKey in rawMap.keys) {
+            var cur = fromKey
+            val visited = LinkedHashSet<String>()
+            while (rawMap.containsKey(cur)) {
+                if (!visited.add(cur)) {
+                    throw IllegalStateException("Cyclic EOM injection redirect on '$targetPoint': $visited")
+                }
+                cur = rawMap.getValue(cur)
+            }
+            flattened[fromKey] = cur
+        }
+        return flattened
     }
 }
 
@@ -485,7 +867,8 @@ object EomPlanCompiler {
  * [EomEngineSpi] 的默认运行期实现：维护不可变 `volatile` 快照，为功能模块薄 Mixin 跳板提供无锁激活查询与连续异常单节点热摘除。
  *
  * 已知边界：
- * - [isUnitActive] 为无锁读取快照，撤销或异常熔断后在下一次进入跳板时生效，不强行中断正在栈帧中执行的调用。
+ * - [isUnitActive] 为无锁读取快照，撤销或异常熔断后在下一次进入跳板时生效，不强行中断正在栈帧中执行的调用；
+ * - 预设重定向、注入点重定义与冷对象图会在任意目标点重编译后同步刷新全局只读视图。
  */
 class DefaultEomEngine(
     private val tieBreakPolicy: EomTieBreakPolicy = EomTieBreakPolicy.DETERMINISTIC_LEXICAL,
@@ -501,6 +884,15 @@ class DefaultEomEngine(
     @Volatile
     private var compiledSnapshots: Map<String, CompiledDispatchPlan> = emptyMap()
 
+    @Volatile
+    private var globalPresetRedirects: Map<String, Map<String, String>> = emptyMap()
+
+    @Volatile
+    private var globalInjectionRedirects: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var globalObjectGraph: CompiledObjectGraph = CompiledObjectGraph()
+
     init {
         if (bindFastGateOnInit) {
             EomFastGate.ensureClasspathDescriptorsLoaded()
@@ -514,7 +906,7 @@ class DefaultEomEngine(
         faultCounts.remove(uid)
         val bucket = unitsByTarget.getOrPut(unit.targetPoint) { LinkedHashMap() }
         bucket[uid] = unit
-        recompileTargetLocked(unit.targetPoint)
+        recompileAllAffectedLocked(unit.targetPoint)
     }
 
     override fun registerUnitsBatch(units: List<EomUnitSpec>): Map<String, CompiledDispatchPlan> = synchronized(lock) {
@@ -528,9 +920,13 @@ class DefaultEomEngine(
             affected.add(u.targetPoint)
         }
         val out = LinkedHashMap<String, CompiledDispatchPlan>()
-        for (tp in affected) {
-            out[tp] = recompileTargetLocked(tp)
+        for (tp in unitsByTarget.keys.toList()) {
+            val plan = recompileTargetLocked(tp)
+            if (tp in affected) {
+                out[tp] = plan
+            }
         }
+        rebuildGlobalAggregatesLocked()
         out
     }
 
@@ -546,9 +942,14 @@ class DefaultEomEngine(
         var affected = false
         for ((tp, bucket) in unitsByTarget) {
             if (bucket.containsKey(uid)) {
-                recompileTargetLocked(tp)
                 affected = true
             }
+        }
+        if (affected) {
+            for (tp in unitsByTarget.keys.toList()) {
+                recompileTargetLocked(tp)
+            }
+            rebuildGlobalAggregatesLocked()
         }
         affected
     }
@@ -558,11 +959,16 @@ class DefaultEomEngine(
         if (own.isEmpty()) return 0
         revokedOwners.add(own)
         var recompiledCount = 0
-        for ((tp, bucket) in unitsByTarget) {
+        for ((_, bucket) in unitsByTarget) {
             if (bucket.values.any { it.owner.lowercase(Locale.ROOT) == own }) {
-                recompileTargetLocked(tp)
                 recompiledCount++
             }
+        }
+        if (recompiledCount > 0) {
+            for (tp in unitsByTarget.keys.toList()) {
+                recompileTargetLocked(tp)
+            }
+            rebuildGlobalAggregatesLocked()
         }
         recompiledCount
     }
@@ -592,6 +998,43 @@ class DefaultEomEngine(
         return out
     }
 
+    override fun resolvePresetRedirect(domain: String, presetId: String): String {
+        val domainMap = globalPresetRedirects[domain.trim().lowercase(Locale.ROOT)] ?: return presetId
+        return domainMap[presetId.trim()] ?: presetId
+    }
+
+    override fun resolveInjectionRedirect(targetPoint: String): String {
+        val clean = targetPoint.trim()
+        return globalInjectionRedirects[clean] ?: clean
+    }
+
+    override fun getObjectGraph(): CompiledObjectGraph = globalObjectGraph
+
+    private fun buildGlobalCatalogLocked(): Map<String, EomUnitSpec> {
+        val catalog = LinkedHashMap<String, EomUnitSpec>()
+        for ((_, bucket) in unitsByTarget) {
+            for ((uid, spec) in bucket) {
+                val own = spec.owner.lowercase(Locale.ROOT)
+                if (own !in revokedOwners && uid !in revokedUnits) {
+                    catalog[uid] = spec
+                }
+            }
+        }
+        return catalog
+    }
+
+    private fun recompileAllAffectedLocked(primaryTargetPoint: String): CompiledDispatchPlan {
+        var primaryPlan: CompiledDispatchPlan? = null
+        for (tp in unitsByTarget.keys.toList()) {
+            val plan = recompileTargetLocked(tp)
+            if (tp == primaryTargetPoint) {
+                primaryPlan = plan
+            }
+        }
+        rebuildGlobalAggregatesLocked()
+        return primaryPlan ?: compiledSnapshots.getValue(primaryTargetPoint)
+    }
+
     private fun recompileTargetLocked(targetPoint: String): CompiledDispatchPlan {
         val candidates = unitsByTarget[targetPoint]?.values?.toList().orEmpty()
         val plan = EomPlanCompiler.compile(
@@ -600,7 +1043,8 @@ class DefaultEomEngine(
             epoch = epochCounter.incrementAndGet(),
             revokedOwners = revokedOwners,
             revokedUnitIds = revokedUnits,
-            tieBreakPolicy = tieBreakPolicy
+            tieBreakPolicy = tieBreakPolicy,
+            globalCatalog = buildGlobalCatalogLocked()
         )
         for (cand in candidates) {
             EomFastGate.syncUnitActiveState(cand.unitId, plan.containsAdmittedUnit(cand.unitId))
@@ -609,5 +1053,22 @@ class DefaultEomEngine(
         nextMap[targetPoint] = plan
         compiledSnapshots = nextMap
         return plan
+    }
+
+    private fun rebuildGlobalAggregatesLocked() {
+        val mergedPresets = LinkedHashMap<String, LinkedHashMap<String, String>>()
+        val mergedInjections = LinkedHashMap<String, String>()
+        val mergedNodes = LinkedHashMap<String, CompiledObjectNode>()
+
+        for (plan in compiledSnapshots.values) {
+            for ((domain, map) in plan.presetRedirects) {
+                mergedPresets.getOrPut(domain) { LinkedHashMap() }.putAll(map)
+            }
+            mergedInjections.putAll(plan.injectionRedirects)
+            mergedNodes.putAll(plan.objectGraph.nodes)
+        }
+        globalPresetRedirects = mergedPresets.mapValues { it.value.toMap() }
+        globalInjectionRedirects = mergedInjections.toMap()
+        globalObjectGraph = CompiledObjectGraph(mergedNodes.toMap())
     }
 }

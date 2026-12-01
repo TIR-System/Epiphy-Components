@@ -31,9 +31,11 @@ object ForeignMixinAuditor {
         "dev.epiphy.core.",
         "dev.epiphy.bus.",
         "dev.epiphy.api.",
+        "dev.epiphy.objectmodel.",
         "dev/epiphy/core/",
         "dev/epiphy/bus/",
-        "dev/epiphy/api/"
+        "dev/epiphy/api/",
+        "dev/epiphy/objectmodel/"
     )
 
     private val SYNTHETIC_MIXIN_METHOD_PREFIXES: List<String> = listOf(

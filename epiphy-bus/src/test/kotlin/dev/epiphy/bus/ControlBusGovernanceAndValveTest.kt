@@ -8,6 +8,8 @@ import dev.epiphy.api.bus.CoreFrameClockView
 import dev.epiphy.api.bus.CorePrimitiveTarget
 import dev.epiphy.api.bus.RevokedCoreWindowException
 import dev.epiphy.api.bus.WindowRequest
+import dev.epiphy.api.module.EpiphyModuleDescriptor
+import dev.epiphy.api.module.EpiphyModuleRegistry
 import dev.epiphy.bus.audit.ForeignMixinAuditor
 import dev.epiphy.bus.valve.NativePermissionValve
 import dev.epiphy.bus.valve.PermissionValveStore
@@ -15,6 +17,7 @@ import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.core.storage.EpiphyDataManager
+import dev.epiphy.objectmodel.runtime.EomFastGate
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -119,6 +122,28 @@ class ControlBusGovernanceAndValveTest {
         val qDiag = quarantined.diagnosticsSnapshot()
         assertEquals(true, qDiag["quarantined"])
         assertEquals("test_handshake", qDiag["failedStage"])
+        // M6: setPrimaryEngine 确保切入 FAULT_QUARANTINED 后 EomFastGate 仅绑定当前隔离引擎
+        assertEquals(1, EomFastGate.activeEngineCount())
+
+        // M4: object_model 能力唯一归属 epiphy，不与 epiphy_bus 双重提供
+        EpiphyModuleRegistry.register(
+            EpiphyModuleDescriptor(
+                moduleId = "epiphy",
+                displayName = "Epiphy Core",
+                version = "0.1.0",
+                capabilities = setOf("core.storage"),
+                capabilityContracts = mapOf("object_model" to setOf(1))
+            )
+        )
+        EpiphyModuleRegistry.register(
+            EpiphyModuleDescriptor(
+                moduleId = EpiphyBusBootstrap.MODULE_ID,
+                displayName = "Epiphy Control Bus",
+                version = "0.1.0",
+                capabilities = setOf("bus.governance", "bus.permission_valve")
+            )
+        )
+        assertEquals("epiphy", EpiphyModuleRegistry.findProviderModule("object_model")?.moduleId)
 
         // 验证纯净 core-lite 直通模式（类路径不含 epiphy-bus 资源时）：默认开放直通引擎获取且明确标记 mode = PASSTHROUGH_CORE_LITE
         CoreKernelBridge.resetForTestOnly()
@@ -226,10 +251,10 @@ class ControlBusGovernanceAndValveTest {
         assertFalse(emptyReport.probeReady)
         assertTrue(emptyReport.errorNote!!.contains("empty"))
 
-        // 2. 准备完成后：外部 Mixin 命中 dev.epiphy.core.* 默认非严格模式不崩溃，记录明细供 /epiphy debug 查看
+        // 2. 准备完成后：外部 Mixin 命中 dev.epiphy.core.* 或 dev.epiphy.objectmodel.* 默认非严格模式记录明细
         val hitSnapshot = mapOf(
             "epiphy.mixins.json" to listOf("com.mojang.blaze3d.vertex.PoseStack"),
-            "pack_compat.mixins.json" to listOf("dev.epiphy.core.EpiphyRuntime", "net.minecraft.world.item.Item")
+            "pack_compat.mixins.json" to listOf("dev.epiphy.core.EpiphyRuntime", "dev.epiphy.objectmodel.EomPlanCompiler", "net.minecraft.world.item.Item")
         )
         val warnReport = ForeignMixinAuditor.evaluateConfigTargetsSnapshot(
             configTargets = hitSnapshot,
@@ -239,7 +264,7 @@ class ControlBusGovernanceAndValveTest {
         assertTrue(warnReport.probeReady)
         assertEquals(1, warnReport.unapprovedHits.size)
         assertEquals("pack_compat.mixins.json", warnReport.unapprovedHits[0].configName)
-        assertEquals(listOf("dev.epiphy.core.EpiphyRuntime"), warnReport.unapprovedHits[0].matchedTargets)
+        assertEquals(listOf("dev.epiphy.core.EpiphyRuntime", "dev.epiphy.objectmodel.EomPlanCompiler"), warnReport.unapprovedHits[0].matchedTargets)
 
         // 3. 加入 allowForeignMixin 逃生舱白名单后标记为已豁免
         val exemptedReport = ForeignMixinAuditor.evaluateConfigTargetsSnapshot(

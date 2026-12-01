@@ -27,7 +27,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
     format = 7,
     owner = "epiphy_surface2d",
     programId = "gui_interception",
-    defaultScope = EomScope.ISOLATED,
+    defaultScope = EomScope.COMPOSABLE,
     defaultFaultTripThreshold = 3,
     side = EomMixinSide.CLIENT
 )
@@ -41,7 +41,7 @@ public final class Surface2DGuiMixins {
         @EomNode(
             id = "slot_before",
             targetPoint = "minecraft.container_screen.render_slot_head",
-            isolatedSlots = {"container_screen.render_slot_head"},
+            sealedSlots = {"container_screen.render_slot_head"},
             intrusiveness = EomIntrusiveness.OBSERVE,
             faultGroup = "slot_sandwich_pair",
             isHostBaseline = true
@@ -58,7 +58,7 @@ public final class Surface2DGuiMixins {
         @EomNode(
             id = "slot_after",
             targetPoint = "minecraft.container_screen.render_slot_return",
-            isolatedSlots = {"container_screen.render_slot_return"},
+            sealedSlots = {"container_screen.render_slot_return"},
             intrusiveness = EomIntrusiveness.OBSERVE,
             faultGroup = "slot_sandwich_pair",
             isHostBaseline = true
@@ -79,7 +79,7 @@ public final class Surface2DGuiMixins {
         @EomNode(
             id = "inner_blit_plain",
             targetPoint = "minecraft.gui_graphics.inner_blit_plain",
-            isolatedSlots = {"gui_graphics.inner_blit_plain"},
+            sealedSlots = {"gui_graphics.inner_blit_plain"},
             intrusiveness = EomIntrusiveness.WRAP,
             faultGroup = "gui_blit_remap",
             isHostBaseline = true
@@ -98,7 +98,7 @@ public final class Surface2DGuiMixins {
         @EomNode(
             id = "inner_blit_tinted",
             targetPoint = "minecraft.gui_graphics.inner_blit_tinted",
-            isolatedSlots = {"gui_graphics.inner_blit_tinted"},
+            sealedSlots = {"gui_graphics.inner_blit_tinted"},
             intrusiveness = EomIntrusiveness.WRAP,
             faultGroup = "gui_blit_remap",
             isHostBaseline = true

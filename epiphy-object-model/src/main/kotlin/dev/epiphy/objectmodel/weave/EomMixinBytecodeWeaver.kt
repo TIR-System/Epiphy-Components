@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.weave
 
+import dev.epiphy.api.objectmodel.EomFaultPolicy
 import dev.epiphy.objectmodel.runtime.EomManagedNodeDescriptor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
@@ -21,17 +22,18 @@ import org.objectweb.asm.tree.VarInsnNode
 import java.util.Locale
 
 /**
- * 在 `IMixinConfigPlugin.postApply` 阶段按单个方法级 `@EomNode` 精确匹配合并方法，并织入独立 `slotId` 门禁与异常熔断回退的 ASM 织入器。
+ * 在 `IMixinConfigPlugin.postApply` 阶段按单个方法级 `@EomNode` 精确匹配合并方法，并织入独立 `slotId` 门禁与节点故障策略的 ASM 织入器。
  *
  * 匹配策略与已知边界：
  * 1. **方法级双重锚点匹配**：优先读取合并进目标类的方法上保留的 `@EomNode(id = ...)` 注解直接匹配节点描述符；若被下游转换器剥离注解，则回退读取 `@MixinRenamed(originalName = ...)` 或合成方法名后缀 `$<sourceMethodName>` 匹配；
- * 2. **独立 `slotId` 隔离**：同一 `static @Mixin` 类下的多个不同 `@EomNode` 方法各自织入自己的 `slotId`（除非显式声明相同 `faultGroup`），实现方法级独立准入旁路与独立异常计数熔断；
- * 3. **已知边界**：对含 `Operation<R>` 参数的 `@WrapMethod` / `@WrapOperation` 方法仅织入首部旁路直通调用，不额外包裹全方法范围的 `catch (Throwable)`，防止原版被包裹方法自身抛出的业务异常被误计为当前节点故障。
+ * 2. **独立 `slotId` 隔离**：同一 `static @Mixin` 类下的多个不同 `@EomNode` 方法各自织入自己的 `slotId`（除非显式声明相同 `faultGroup`），支持按节点配置 `SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW` 故障策略，并显式支持 `@WrapWithCondition`（旁路或回退时返回 `true` 放行原调用）；
+ * 3. **已知边界**：Sponge Mixin 0.8.5 的 `TreeTransformer` 以 `ClassReader.EXPAND_FRAMES` 读取目标类并在写出时开启 `ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES`；本织入器仍保持规范帧结构以兼容离线无重算单测；对含 `Operation<R>` 参数的 `@WrapMethod` / `@WrapOperation` 方法仅织入首部旁路直通调用，不额外包裹全方法范围的 `catch (Throwable)`，防止原版被包裹方法自身抛出的业务异常被误计为当前节点故障。
  */
 object EomMixinBytecodeWeaver {
     const val MIXIN_MERGED_DESC: String = "Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;"
     const val MIXIN_RENAMED_DESC: String = "Lorg/spongepowered/asm/mixin/transformer/meta/MixinRenamed;"
     const val EOM_NODE_DESC: String = "Ldev/epiphy/api/objectmodel/EomNode;"
+    const val WRAP_WITH_CONDITION_DESC: String = "Lcom/llamalad7/mixinextras/injector/v2/WrapWithCondition;"
     const val OPERATION_DESC: String = "Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;"
     const val OPERATION_INTERNAL_NAME: String = "com/llamalad7/mixinextras/injector/wrapoperation/Operation"
     const val FAST_GATE_INTERNAL_NAME: String = "dev/epiphy/objectmodel/runtime/EomFastGate"
@@ -51,7 +53,7 @@ object EomMixinBytecodeWeaver {
         var wovenCount = 0
         for (method in targetClass.methods) {
             val matchedNode = matchNodeForMergedMethod(method, normMixin, byNodeId, bySourceMethod) ?: continue
-            if (weaveSingleMethod(targetClass.name, method, matchedNode.slotId)) {
+            if (weaveSingleMethod(targetClass.name, method, matchedNode)) {
                 markMethodWoven(method)
                 wovenCount++
             }
@@ -108,7 +110,13 @@ object EomMixinBytecodeWeaver {
         return null
     }
 
-    private fun weaveSingleMethod(ownerInternalName: String, method: MethodNode, slotId: Int): Boolean {
+    private fun weaveSingleMethod(
+        ownerInternalName: String,
+        method: MethodNode,
+        descriptor: EomManagedNodeDescriptor
+    ): Boolean {
+        val slotId = descriptor.slotId
+        val faultPolicy = descriptor.faultPolicy
         val isStatic = (method.access and Opcodes.ACC_STATIC) != 0
         val argTypes = Type.getArgumentTypes(method.desc)
         val returnType = Type.getReturnType(method.desc)
@@ -144,8 +152,18 @@ object EomMixinBytecodeWeaver {
             return true
         }
 
+        val hasWrapConditionAnn = (method.visibleAnnotations?.any { it.desc == WRAP_WITH_CONDITION_DESC } == true) ||
+            (method.invisibleAnnotations?.any { it.desc == WRAP_WITH_CONDITION_DESC } == true)
+        if ((descriptor.injectorKind == "WRAP_WITH_CONDITION" || hasWrapConditionAnn) && returnType == Type.BOOLEAN_TYPE) {
+            emitGuardedBodyWithFallback(method, slotId, initialFrameLocals, curLocal, faultPolicy) { insns ->
+                insns.add(InsnNode(Opcodes.ICONST_1))
+                insns.add(InsnNode(Opcodes.IRETURN))
+            }
+            return true
+        }
+
         if (returnType == Type.VOID_TYPE) {
-            emitGuardedBodyWithFallback(method, slotId, initialFrameLocals) { insns ->
+            emitGuardedBodyWithFallback(method, slotId, initialFrameLocals, curLocal, faultPolicy) { insns ->
                 insns.add(InsnNode(Opcodes.RETURN))
             }
             return true
@@ -153,7 +171,7 @@ object EomMixinBytecodeWeaver {
 
         if (argTypes.isNotEmpty() && argTypes[0] == returnType) {
             val firstArgLocal = paramLocalIndices[0]
-            emitGuardedBodyWithFallback(method, slotId, initialFrameLocals) { insns ->
+            emitGuardedBodyWithFallback(method, slotId, initialFrameLocals, curLocal, faultPolicy) { insns ->
                 insns.add(VarInsnNode(returnType.getOpcode(Opcodes.ILOAD), firstArgLocal))
                 insns.add(InsnNode(returnType.getOpcode(Opcodes.IRETURN)))
             }
@@ -167,6 +185,8 @@ object EomMixinBytecodeWeaver {
         method: MethodNode,
         slotId: Int,
         initialFrameLocals: List<Any>,
+        minLocalsAfterParams: Int,
+        faultPolicy: EomFaultPolicy,
         emitFallbackReturn: (InsnList) -> Unit
     ) {
         val bodyStartLabel = LabelNode()
@@ -201,7 +221,7 @@ object EomMixinBytecodeWeaver {
                 arrayOf<Any>("java/lang/Throwable")
             )
         )
-        val errLocal = method.maxLocals
+        val errLocal = maxOf(method.maxLocals, minLocalsAfterParams)
         method.maxLocals = errLocal + 1
         epilogue.add(VarInsnNode(Opcodes.ASTORE, errLocal))
         pushInt(epilogue, slotId)
@@ -215,7 +235,12 @@ object EomMixinBytecodeWeaver {
                 false
             )
         )
-        emitFallbackReturn(epilogue)
+        if (faultPolicy == EomFaultPolicy.RECORD_AND_RETHROW) {
+            epilogue.add(VarInsnNode(Opcodes.ALOAD, errLocal))
+            epilogue.add(InsnNode(Opcodes.ATHROW))
+        } else {
+            emitFallbackReturn(epilogue)
+        }
 
         method.instructions.insert(prelude)
         method.instructions.add(epilogue)

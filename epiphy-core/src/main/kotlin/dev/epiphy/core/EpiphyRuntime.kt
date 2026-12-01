@@ -16,6 +16,7 @@ import net.minecraft.server.MinecraftServer
 import net.minecraft.world.level.storage.LevelResource
 import net.minecraftforge.fml.loading.FMLPaths
 import java.nio.file.Path
+import java.util.Locale
 
 /**
  * Epiphy 原生基础设施运行时总管（统一串联 `EpiphyDataManager`、`EpiphyLogEngine` 与 `EpiphyDebugHub`）。
@@ -90,17 +91,16 @@ object EpiphyRuntime {
                 override fun applyStatic(step: V7ResolvedStep) {
                     val registry = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
                     val rawTarget = step.target?.trim().orEmpty()
+                    val unitId = (if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget").lowercase(Locale.ROOT)
                     when (step.op) {
                         "register" -> {
                             val plan = registry.registerUnitFromMap(step.owner, rawTarget, step.params)
-                            val unitId = if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget"
                             unitsByProgram.computeIfAbsent(step.programId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(unitId)
                             for (w in plan.warnings) {
                                 logEngine.warn("EpiphyEOM", "PlanWarning", w)
                             }
                         }
                         "revoke" -> {
-                            val unitId = if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget"
                             registry.revokeUnit(unitId)
                         }
                     }

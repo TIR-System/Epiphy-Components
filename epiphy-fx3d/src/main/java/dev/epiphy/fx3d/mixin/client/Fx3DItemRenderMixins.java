@@ -4,6 +4,7 @@ package dev.epiphy.fx3d.mixin.client;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.epiphy.api.objectmodel.EomFaultPolicy;
 import dev.epiphy.api.objectmodel.EomIntrusiveness;
 import dev.epiphy.api.objectmodel.EomMixinSide;
 import dev.epiphy.api.objectmodel.EomNode;
@@ -32,7 +33,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
     format = 7,
     owner = "epiphy_fx3d",
     programId = "item_3d_overlay",
-    defaultScope = EomScope.ISOLATED,
+    defaultScope = EomScope.COMPOSABLE,
     defaultFaultTripThreshold = 3,
     side = EomMixinSide.CLIENT
 )
@@ -46,7 +47,7 @@ public final class Fx3DItemRenderMixins {
         @EomNode(
             id = "isolated_buffer_lease",
             targetPoint = "minecraft.item_renderer.render_buffer",
-            isolatedSlots = {"item_renderer.buffer_lease"},
+            sealedSlots = {"item_renderer.buffer_lease"},
             intrusiveness = EomIntrusiveness.WRAP,
             isHostBaseline = true
         )
@@ -79,8 +80,9 @@ public final class Fx3DItemRenderMixins {
         @EomNode(
             id = "base_model_override",
             targetPoint = "minecraft.item_renderer.base_model",
-            isolatedSlots = {"item_renderer.base_model_gate"},
+            sealedSlots = {"item_renderer.base_model_gate"},
             intrusiveness = EomIntrusiveness.REPLACE,
+            onFault = EomFaultPolicy.RECORD_AND_RETHROW,
             isHostBaseline = true
         )
         @Inject(
@@ -118,15 +120,14 @@ public final class Fx3DItemRenderMixins {
                     );
                 } finally {
                     poseStack.popPose();
+                    ci.cancel();
                 }
-                ci.cancel();
             }
         }
 
         @EomNode(
             id = "custom_layer_append",
             targetPoint = "minecraft.item_renderer.tail_overlay",
-            isolatedSlots = {"item_renderer.tail_overlay"},
             intrusiveness = EomIntrusiveness.APPEND,
             isHostBaseline = true
         )

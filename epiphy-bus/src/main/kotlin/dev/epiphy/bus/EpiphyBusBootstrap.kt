@@ -14,6 +14,7 @@ import dev.epiphy.core.debug.HealthCheckItem
 import dev.epiphy.core.kernel.BusBootstrapHook
 import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.objectmodel.EomPlanCompiler
+import dev.epiphy.objectmodel.runtime.EomFastGate
 import net.minecraft.server.level.ServerPlayer
 import net.minecraftforge.event.CommandEvent
 import net.minecraftforge.event.RegisterCommandsEvent
@@ -56,12 +57,7 @@ class EpiphyBusBootstrap : BusBootstrapHook {
                 moduleId = MODULE_ID,
                 displayName = "Epiphy Control Bus",
                 version = EpiphyBridgeRegistry.coreVersion,
-                capabilities = setOf("bus.governance", "bus.permission_valve", "object_model"),
-                capabilityContracts = mapOf(
-                    "bus.signal" to setOf(1),
-                    "bus.coord" to setOf(1),
-                    "object_model" to setOf(1)
-                )
+                capabilities = setOf("bus.governance", "bus.permission_valve")
             )
         )
 
@@ -93,7 +89,8 @@ class EpiphyBusBootstrap : BusBootstrapHook {
                     GovernedControlBus::class.java,
                     NativePermissionValve::class.java,
                     PermissionValveStore::class.java,
-                    EomPlanCompiler::class.java
+                    EomPlanCompiler::class.java,
+                    EomFastGate::class.java
                 )
             )
             if (!report.probeReady) {

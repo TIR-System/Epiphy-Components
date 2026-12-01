@@ -240,7 +240,9 @@ val objectModelMainSourceSet = objectModelProject.extensions.getByType<SourceSet
 tasks.named<Jar>("jar") {
     dependsOn(apiProject.tasks.named("classes"), objectModelProject.tasks.named("classes"), compatSourceSet.classesTaskName)
     from(apiMainSourceSet.output)
-    from(objectModelMainSourceSet.output)
+    from(objectModelMainSourceSet.output) {
+        exclude("META-INF/services/javax.annotation.processing.Processor")
+    }
     from(compatSourceSet.output)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
@@ -260,7 +262,9 @@ tasks.named<Jar>("jar") {
 tasks.named<Jar>("jarJar") {
     dependsOn(apiProject.tasks.named("classes"), objectModelProject.tasks.named("classes"), compatSourceSet.classesTaskName)
     from(apiMainSourceSet.output)
-    from(objectModelMainSourceSet.output)
+    from(objectModelMainSourceSet.output) {
+        exclude("META-INF/services/javax.annotation.processing.Processor")
+    }
     from(compatSourceSet.output)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
@@ -321,6 +325,13 @@ val verifyNoBundledKotlin by tasks.registering {
                     if (decoded.contains('\uFFFD')) {
                         throw GradleException("Corrupted Unicode replacement character (U+FFFD) detected in ${jarFile.name}!/${entry.name}!")
                     }
+                }
+
+                val leakedProcessors = jf.getJarEntry("META-INF/services/javax.annotation.processing.Processor")
+                if (leakedProcessors != null) {
+                    throw GradleException(
+                        "FATAL: META-INF/services/javax.annotation.processing.Processor must not be packaged into runtime JAR ${jarFile.name} (only :epiphy-object-model exports AP SPI)."
+                    )
                 }
 
                 val refmapEntry = jf.getJarEntry("epiphy.refmap.json")

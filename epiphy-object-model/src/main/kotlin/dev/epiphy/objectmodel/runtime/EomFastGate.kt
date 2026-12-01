@@ -2,19 +2,23 @@
 package dev.epiphy.objectmodel.runtime
 
 import dev.epiphy.api.objectmodel.EomEngineSpi
+import dev.epiphy.api.objectmodel.EomFaultPolicy
 import dev.epiphy.api.objectmodel.EomIntrusiveness
 import dev.epiphy.api.objectmodel.EomMissingDepPolicy
 import dev.epiphy.api.objectmodel.EomMixinSide
+import dev.epiphy.api.objectmodel.EomPresetRedirect
+import dev.epiphy.api.objectmodel.EomRelationPatch
 import dev.epiphy.api.objectmodel.EomScope
 import dev.epiphy.api.objectmodel.EomUnitSpec
+import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.objectmodel.EomPlanCompiler
+import dev.epiphy.objectmodel.EomV7Codec
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -30,7 +34,10 @@ data class EomManagedNodeDescriptor(
     val faultGroup: String,
     val faultTripThreshold: Int,
     val side: EomMixinSide,
-    val slotId: Int
+    val slotId: Int,
+    val faultPolicy: EomFaultPolicy = EomFaultPolicy.SWALLOW_AND_FALLBACK,
+    val injectorKind: String = "INJECT",
+    val sourceMethodDesc: String = ""
 )
 
 /**
@@ -38,9 +45,9 @@ data class EomManagedNodeDescriptor(
  *
  * 工作机制与已知边界：
  * - 每个 `@EomNode` 注入方法默认拥有完全独立的整数 `slotId` 与独立故障计数器，单个非关键节点抛错熔断不会连坐同信封或同 `@Mixin` 类下的其他健康方法；
- * - 当同一 `@V7Envelope` 下的成对方法（如 `HEAD` 压栈与 `RETURN` 弹栈）显式声明相同的非空 `faultGroup` 时，它们共享同一 `slotId` 以保证成对共进退；
+ * - 当同一 `@V7Envelope` 下的成对方法（如 `HEAD` 压栈与 `RETURN` 弹栈）显式声明相同的非空 `faultGroup` 时，它们共享同一 `slotId`；槽位有效激活态由组内全部成员激活状态的逻辑与（`allActive`）决定，任意成员撤销或故障熔断后，另一成员所属 `targetPoint` 重编译不会错误重开共享槽；
  * - 热路径 [isSlotActive] 仅对 `volatile BooleanArray` 执行一次边界检查与下标读取，无锁、无字符串哈希、无对象分配；
- * - 已知边界：类加载早期通过 `META-INF/epiphy/eom-nodes.index` 完成静态预加载，待 `DefaultEomEngine` 初始化后自动完成双向状态同步。
+ * - 已知边界：类加载早期通过 `META-INF/epiphy/eom-nodes.index` 完成静态预加载，待控制总线引擎通过 [setPrimaryEngine] 或 [bindEngine] 绑定后完成双向状态同步与冷路径预设重定向挂载。
  */
 object EomFastGate {
     const val INDEX_RESOURCE_PATH: String = "META-INF/epiphy/eom-nodes.index"
@@ -57,11 +64,12 @@ object EomFastGate {
     private val slotByKey = ConcurrentHashMap<String, Int>()
     private val unitIdsBySlot = ConcurrentHashMap<Int, CopyOnWriteArrayList<String>>()
     private val slotByUnitId = ConcurrentHashMap<String, Int>()
+    private val unitActiveByUnitId = ConcurrentHashMap<String, Boolean>()
     private val nodesByMixinBinaryName = ConcurrentHashMap<String, CopyOnWriteArrayList<EomManagedNodeDescriptor>>()
     private val allNodes = CopyOnWriteArrayList<EomManagedNodeDescriptor>()
     private val boundEngines = CopyOnWriteArrayList<EomEngineSpi>()
     private val scannedLoaders = ConcurrentHashMap.newKeySet<Int>()
-    private val reentrancyGuard = AtomicBoolean(false)
+    private val activeFaultSlotsInThread = ThreadLocal.withInitial { HashSet<Int>() }
 
     /**
      * 供 ASM 织入字节码在每次进入受管方法首部直接调用的快速布尔门禁。
@@ -81,9 +89,16 @@ object EomFastGate {
         if (threshold <= 0) return
         val count = faultCounters.computeIfAbsent(slotId) { AtomicInteger(0) }.incrementAndGet()
         if (count >= threshold) {
-            setSlotActiveInternal(slotId, false)
-            val boundUnits = unitIdsBySlot[slotId].orEmpty()
-            if (boundUnits.isNotEmpty() && reentrancyGuard.compareAndSet(false, true)) {
+            val boundUnits: List<String>
+            synchronized(registryLock) {
+                boundUnits = unitIdsBySlot[slotId]?.toList().orEmpty()
+                for (uid in boundUnits) {
+                    unitActiveByUnitId[uid] = false
+                }
+                setSlotActiveInternalLocked(slotId, false)
+            }
+            val inFlight = activeFaultSlotsInThread.get()
+            if (boundUnits.isNotEmpty() && inFlight.add(slotId)) {
                 try {
                     for (engine in boundEngines) {
                         for (uid in boundUnits) {
@@ -91,7 +106,7 @@ object EomFastGate {
                         }
                     }
                 } finally {
-                    reentrancyGuard.set(false)
+                    inFlight.remove(slotId)
                 }
             }
         }
@@ -106,16 +121,13 @@ object EomFastGate {
     ): Int {
         val normUid = unitId.trim().lowercase(Locale.ROOT)
         val normKey = slotShareKey.trim().lowercase(Locale.ROOT).ifEmpty { normUid }
-        val slot = synchronized(registryLock) {
+        return synchronized(registryLock) {
             val existing = slotByKey[normKey]
             val resolved = if (existing != null) {
                 existing
             } else {
                 val created = nextSlotCounter.getAndIncrement()
                 ensureCapacityLocked(created + 1)
-                val nextArr = activeFlags.copyOf()
-                nextArr[created] = initialActive
-                activeFlags = nextArr
                 slotByKey[normKey] = created
                 faultThresholds[created] = faultTripThreshold
                 created
@@ -123,25 +135,29 @@ object EomFastGate {
             slotByUnitId[normUid] = resolved
             val list = unitIdsBySlot.computeIfAbsent(resolved) { CopyOnWriteArrayList() }
             if (normUid !in list) list.add(normUid)
+            unitActiveByUnitId.putIfAbsent(normUid, initialActive)
             if (faultTripThreshold >= 0) {
                 val cur = faultThresholds[resolved]
                 faultThresholds[resolved] = if (cur == null) faultTripThreshold else minOf(cur, faultTripThreshold)
             }
+            val groupActive = list.all { unitActiveByUnitId[it] != false }
+            setSlotActiveInternalLocked(resolved, groupActive)
             resolved
         }
-        return slot
     }
 
     @JvmStatic
     fun syncUnitActiveState(unitId: String, active: Boolean) {
         val normUid = unitId.trim().lowercase(Locale.ROOT)
-        val slot = slotByUnitId[normUid] ?: allocateOrGetSlot(normUid, initialActive = active)
-        if (!active) {
-            // 若单节点或成对 faultGroup 中任一成员被撤销，立即关闭该槽位
-            setSlotActiveInternal(slot, false)
-        } else {
-            setSlotActiveInternal(slot, true)
-            faultCounters[slot]?.set(0)
+        synchronized(registryLock) {
+            unitActiveByUnitId[normUid] = active
+            val slot = slotByUnitId[normUid] ?: allocateOrGetSlot(normUid, initialActive = active)
+            val members = unitIdsBySlot[slot]?.toList().orEmpty()
+            val groupActive = if (members.isEmpty()) active else members.all { unitActiveByUnitId[it] != false }
+            setSlotActiveInternalLocked(slot, groupActive)
+            if (groupActive) {
+                faultCounters[slot]?.set(0)
+            }
         }
     }
 
@@ -209,11 +225,41 @@ object EomFastGate {
         if (!boundEngines.contains(engine)) {
             boundEngines.add(engine)
         }
+        installPresetRedirectResolver(engine)
         val current = allNodes.toList()
         if (current.isNotEmpty()) {
             engine.registerUnitsBatch(current.map { it.spec })
         }
     }
+
+    fun unbindEngine(engine: EomEngineSpi) {
+        boundEngines.remove(engine)
+        val next = boundEngines.lastOrNull()
+        if (next != null) {
+            installPresetRedirectResolver(next)
+        } else {
+            PresetRegistry.globalRedirectResolver = null
+        }
+    }
+
+    fun setPrimaryEngine(engine: EomEngineSpi) {
+        boundEngines.clear()
+        boundEngines.add(engine)
+        installPresetRedirectResolver(engine)
+        val current = allNodes.toList()
+        if (current.isNotEmpty()) {
+            engine.registerUnitsBatch(current.map { it.spec })
+        }
+    }
+
+    private fun installPresetRedirectResolver(engine: EomEngineSpi) {
+        PresetRegistry.globalRedirectResolver = { domain, presetId ->
+            val resolved = engine.resolvePresetRedirect(domain, presetId)
+            if (resolved == presetId) null else resolved
+        }
+    }
+
+    fun activeEngineCount(): Int = boundEngines.size
 
     @JvmStatic
     fun ensureClasspathDescriptorsLoaded(classLoader: ClassLoader = EomFastGate::class.java.classLoader) {
@@ -247,14 +293,15 @@ object EomFastGate {
 
         if (loadedBatch.isEmpty()) return
 
+        val globalCatalog = loadedBatch.associate { it.spec.unitId.lowercase(Locale.ROOT) to it.spec }
         val byTarget = loadedBatch.groupBy { it.spec.targetPoint }
         for ((tp, group) in byTarget) {
             val plan = runCatching {
-                EomPlanCompiler.compile(tp, group.map { it.spec })
+                EomPlanCompiler.compile(tp, group.map { it.spec }, globalCatalog = globalCatalog)
             }.getOrNull()
             for (desc in group) {
                 val admitted = plan?.containsAdmittedUnit(desc.spec.unitId) ?: true
-                setSlotActiveInternal(desc.slotId, admitted)
+                syncUnitActiveState(desc.spec.unitId, admitted)
                 registerNodeDescriptor(desc)
             }
         }
@@ -263,6 +310,9 @@ object EomFastGate {
     fun parseNodeDescriptorFromProperties(props: Properties): EomManagedNodeDescriptor {
         fun splitCsv(raw: String?): List<String> =
             raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+        fun splitList(raw: String?): List<String> =
+            raw?.split('|')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
         val owner = props.getProperty("owner", "").trim().lowercase(Locale.ROOT)
         val programId = props.getProperty("programId", "").trim().lowercase(Locale.ROOT)
@@ -274,11 +324,35 @@ object EomFastGate {
         val prio = props.getProperty("arbitrationPriority", "10").trim().toIntOrNull() ?: 10
         val tripThreshold = props.getProperty("faultTripThreshold", "3").trim().toIntOrNull() ?: 3
         val faultGroup = props.getProperty("faultGroup", "").trim().lowercase(Locale.ROOT)
+        val faultPolicy = runCatching {
+            EomFaultPolicy.valueOf(props.getProperty("faultPolicy", "SWALLOW_AND_FALLBACK").trim().uppercase(Locale.ROOT))
+        }.getOrDefault(EomFaultPolicy.SWALLOW_AND_FALLBACK)
+        val injectorKind = props.getProperty("injectorKind", "INJECT").trim().uppercase(Locale.ROOT).ifEmpty { "INJECT" }
+        val sourceMethodDesc = props.getProperty("sourceMethodDesc", "").trim()
         val side = runCatching { EomMixinSide.valueOf(props.getProperty("side", "AUTO").trim().uppercase(Locale.ROOT)) }
             .getOrDefault(EomMixinSide.AUTO)
         val enclosing = props.getProperty("enclosingClass", "").trim()
         val mixinClass = props.getProperty("mixinClass", "").trim()
         val sourceMethodName = props.getProperty("sourceMethodName", "").trim()
+
+        val coldFields = LinkedHashMap<String, Any?>()
+        for (entry in splitList(props.getProperty("coldFields"))) {
+            val (k, v) = EomV7Codec.parseColdFieldEntry(entry)
+            coldFields[k] = v
+        }
+        val presetRedirects = ArrayList<EomPresetRedirect>()
+        for (entry in splitList(props.getProperty("presetRedirects"))) {
+            presetRedirects.add(EomV7Codec.parsePresetRedirectSpec(entry))
+        }
+        val injectionRedirects = LinkedHashMap<String, String>()
+        for (entry in splitList(props.getProperty("injectionRedirects"))) {
+            val (f, t) = EomV7Codec.parseInjectionRedirectEntry(entry)
+            injectionRedirects[f] = t
+        }
+        val relationPatches = ArrayList<EomRelationPatch>()
+        for (entry in splitList(props.getProperty("relationPatches"))) {
+            relationPatches.add(EomV7Codec.parseRelationPatchSpec(entry))
+        }
 
         val spec = EomUnitSpec(
             unitId = unitId,
@@ -301,8 +375,14 @@ object EomFastGate {
             before = splitCsv(props.getProperty("before")).mapTo(LinkedHashSet()) { it.lowercase(Locale.ROOT) },
             after = splitCsv(props.getProperty("after")).mapTo(LinkedHashSet()) { it.lowercase(Locale.ROOT) },
             around = splitCsv(props.getProperty("around")).mapTo(LinkedHashSet()) { it.lowercase(Locale.ROOT) },
+            mergeGroup = props.getProperty("mergeGroup", "").trim().takeIf { it.isNotEmpty() },
             onMissingDep = EomMissingDepPolicy.parse(props.getProperty("onMissingDep")),
             sharedStateKeys = splitCsv(props.getProperty("sharedStateKeys")).toCollection(LinkedHashSet()),
+            coldParents = splitCsv(props.getProperty("coldParents")).map { it.lowercase(Locale.ROOT) },
+            coldFields = coldFields,
+            presetRedirects = presetRedirects,
+            injectionRedirects = injectionRedirects,
+            relationPatches = relationPatches,
             isHostBaseline = props.getProperty("isHostBaseline", "false").toBoolean()
         )
         val shareKey = if (faultGroup.isNotEmpty()) "$owner:$programId#group:$faultGroup" else unitId
@@ -317,7 +397,10 @@ object EomFastGate {
             faultGroup = faultGroup,
             faultTripThreshold = tripThreshold,
             side = side,
-            slotId = slotId
+            slotId = slotId,
+            faultPolicy = faultPolicy,
+            injectorKind = injectorKind,
+            sourceMethodDesc = sourceMethodDesc
         )
     }
 
@@ -330,21 +413,21 @@ object EomFastGate {
             slotByKey.clear()
             unitIdsBySlot.clear()
             slotByUnitId.clear()
+            unitActiveByUnitId.clear()
             nodesByMixinBinaryName.clear()
             allNodes.clear()
             boundEngines.clear()
             scannedLoaders.clear()
+            PresetRegistry.globalRedirectResolver = null
         }
     }
 
-    private fun setSlotActiveInternal(slotId: Int, active: Boolean) {
-        synchronized(registryLock) {
-            ensureCapacityLocked(slotId + 1)
-            if (activeFlags[slotId] == active) return
-            val next = activeFlags.copyOf()
-            next[slotId] = active
-            activeFlags = next
-        }
+    private fun setSlotActiveInternalLocked(slotId: Int, active: Boolean) {
+        ensureCapacityLocked(slotId + 1)
+        if (activeFlags[slotId] == active) return
+        val next = activeFlags.copyOf()
+        next[slotId] = active
+        activeFlags = next
     }
 
     private fun ensureCapacityLocked(minSize: Int) {

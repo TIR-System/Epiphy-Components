@@ -13,9 +13,8 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo
  * 工作机制与已知边界：
  * - [onLoad]：扫描类路径中的 `META-INF/epiphy/eom-nodes.index`，加载方法级 `@EomNode` 描述符并执行阶段 A/B 预编译；
  * - [getMixins]：根据当前 `mixinPackage` 与 `MixinEnvironment.Side` 自动发现并返回所有属于 `@V7Envelope` 内部的 `static @Mixin` 类，外部 `.mixins.json` 无需重复手抄类名列表；
- * - [shouldApplyMixin]：仅当某个内部 `@Mixin` 类下属的全部 `@EomNode` 均在阶段 A 落选时整类跳过；若类内部分节点胜出、部分节点落选，放行织入并由方法级 `slotId` 精确旁路落选节点；
- * - [postApply]：调用 [EomMixinBytecodeWeaver.weaveMergedNodeMethods] 按单个方法节点织入独立的整数槽开关与异常熔断回退；
- * - 已知边界：未包裹在 `@V7Envelope` 内的传统裸 `@Mixin` 仍须按原版规范声明在 `.mixins.json` 中，并按原版逻辑直通织入。
+ * - [postApply]：调用 [EomMixinBytecodeWeaver.weaveMergedNodeMethods] 按单个方法节点织入独立的整数槽开关与节点故障策略；
+ * - 已知边界：Sponge Mixin 0.8.5 对通过 [getMixins] 自动发现的 Mixin 传入 `ignorePlugin = true` 并不会回调 [shouldApplyMixin]（仅手写在 `.mixins.json` 中的类触发 [shouldApplyMixin]）；因此 `@V7Envelope` 内部类下属的节点即使在阶段 A 落选，依然会交由 [postApply] 织入并在首部由 `EomFastGate` 开关槽（初始 `false`）精确旁路，同时保留运行期控制总线重编译后热激活的能力。
  */
 open class EomMixinPluginBase : IMixinConfigPlugin {
 
