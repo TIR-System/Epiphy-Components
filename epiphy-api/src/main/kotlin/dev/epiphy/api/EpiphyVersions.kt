@@ -3,7 +3,10 @@ package dev.epiphy.api
 
 /**
  * 三段式语义化版本 (`major.minor.patch`) 与闭区间依赖校验器 (`min <= v <= max`)。
- * 对应原 KubeJS `EpiphySpec` 的 `parseSemver` / `compareSemver` / `isVersionInRange`。
+ *
+ * 已知边界：
+ * - 仅接受标准三段非负整数版本号（可选 `-preRelease` 与 `+build` 后缀），省略次/修订号的非标准简写（如 `"1.2"`）在严格模式下返回 `null`；
+ * - 遵循 SemVer 2.0.0 规范，`+build` 构建元数据仅作格式校验，不参与版本先后比较。
  */
 data class SemVer(
     val major: Int,

@@ -26,15 +26,19 @@
     var WORLD_FILE_NAME = 'kubejs_epiphy_tracked_blocks.json'
     var FALLBACK_DIR    = 'kubejs/config/epiphy_tracked_blocks'
 
-    var SPEC   = (typeof global !== 'undefined' && global.EpiphySpec != null) ? global.EpiphySpec : null
-    var E_MATH = (typeof global !== 'undefined' && global.EpiphyMath != null) ? global.EpiphyMath : (SPEC && SPEC.MATH ? SPEC.MATH : null)
+    var NATIVE = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+        ? EpiphyNative
+        : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
+    var E_MATH = (typeof EpiphyMath !== 'undefined' && EpiphyMath != null)
+        ? EpiphyMath
+        : ((typeof global !== 'undefined' && global.EpiphyMath != null) ? global.EpiphyMath : (NATIVE ? NATIVE.MATH : null))
     var TWO_PI = (E_MATH && typeof E_MATH.TWO_PI === 'number') ? E_MATH.TWO_PI : 6.283185307179586
     var BASE = (typeof global !== 'undefined') ? (global.EpiphyServerCore || global.EpiphyServerBase) : null
     if (!BASE) {
         throw new Error('[EpiphyBlockTracker] 缺少硬依赖 global.EpiphyServerBase，请确认 server_scripts/通用组件/Epiphy的-服务端核心.js 已加载')
     }
-    if (SPEC && typeof SPEC.checkDependencyVersion === 'function') {
-        SPEC.checkDependencyVersion('EpiphyServerCore', BASE, '2.5.0', '2.99.99', { caller: 'EpiphyBlockTracker', required: true })
+    if (NATIVE && typeof NATIVE.isVersionInRange === 'function' && BASE.VERSION && !NATIVE.isVersionInRange(BASE.VERSION, '2.5.0', '2.99.99')) {
+        throw new Error('[EpiphyBlockTracker] EpiphyServerCore 版本不兼容: ' + BASE.VERSION)
     }
     var LOGGER = BASE.createLogger('EpiphyBlockTracker', 5000)
 
@@ -1226,8 +1230,8 @@
     // 自适应开销门控球体流体剥离：
     //   - 当总半径 r <= CONFIG.smallSphereDirectRadius 时，直接单帧完成，不分配跨帧热点/未加载队列；
     //   - 当总半径较大时，T+0 同步抽干核心区（受 syncMaxMs 保护），随后进入分帧热点队列与未加载区块挂起队列。
-    var WORLD_OPS_PRESETS = (typeof global !== 'undefined' && global.EpiphySpec && typeof global.EpiphySpec.createPresetRegistry === 'function')
-        ? global.EpiphySpec.createPresetRegistry('world_ops')
+    var WORLD_OPS_PRESETS = (NATIVE && typeof NATIVE.openPresetDomain === 'function')
+        ? NATIVE.openPresetDomain('world_ops')
         : { register: function () { return false }, has: function () { return false }, get: function () { return null }, remove: function () { return false }, list: function () { return [] }, resolve: function () { return null } }
 
     function resolveWorldOpsOpts(rawOpts) {

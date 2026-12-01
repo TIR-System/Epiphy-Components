@@ -48,8 +48,9 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 > [!IMPORTANT]
 > 1. **Forge only**: no Fabric version is planned.
-> 2. **V6 transition**: legacy PROTO v6 syntax is translated onto the single V7 core by a standalone front-end mapping layer, which will be removed after a multi-version transition. Enable `deprecationWarnings` to see migration notices. Incompatible legacy edge features are not patched after the transition ends.
-> 3. **Pure-KubeJS edition is no longer maintained**: legacy scripts and sandbox tests are archived on the `legacy-kubejs` branch (tag `v6.3.0-kubejs-eol`). **Downgrading data back to the script edition is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
+> 2. **V7 as sole native protocol**: `dev.epiphy.api.v7.*` is the single declarative protocol SSOT across the codebase; historical `PROTO v6` documentation is archived under `docs/archive/proto_v6_schema.json` without legacy script-era adapters in native modules.
+> 3. **Per-component localization merged via Control Bus**: all command outputs, error notices, and UI labels live in each component's own `assets/<modid>/lang/{en_us,zh_cn}.json` and merge into `ControlBusSpi.textCatalog` (`BusTextCatalog`) with zero hardcoded single-language strings in source code.
+> 4. **Pure-KubeJS edition is no longer maintained**: legacy scripts and sandbox tests are archived on the `legacy-kubejs` branch (tag `v6.3.0-kubejs-eol`). **Downgrading data back to the script edition is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
 
 ---
 
@@ -273,19 +274,19 @@ Runtime requests flow top-down through the control bus; compile-time dependencie
 
 ```text
 .
-├── epiphy-api/            # Thin contract: V7 base & object_model@1, ControlBusSpi & DirectCoreWindow, EOM declarations, PROTO v6 contract, utilities
-├── epiphy-object-model/   # EOM compiler: five-tier sovereignty arbitration, Kahn DAG topology, cold-path object model, @V7Envelope processor & bytecode weaver
+├── epiphy-api/            # Thin contract: V7 base & object_model@1, ControlBusSpi & BusTextCatalog, DirectCoreWindow, EOM declarations, shared tracks & primitives
+├── epiphy-object-model/   # EOM compiler: five-tier sovereignty arbitration, Kahn DAG topology, cold-path object model, @V7Envelope processor, weaver & Java Mixin plugin base
 ├── epiphy-core/           # Core infrastructure (modId: epiphy); merged with the object-model compiler it forms the core-lite base
-│   ├── src/main/          #   atomic storage, data manager, async logging, config, telemetry, shader registry, audio accessors, kernel claim & handshake isolation
-│   └── src/compat/        #   KubeJS gateway EpiphyNative
+│   ├── src/main/          #   atomic storage, data manager, async logging, config, telemetry, shader registry, audio accessors, level lookup, kernel claim & handshake isolation
+│   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath
 ├── epiphy-bus/            # Control bus; merged with core + object-model at packaging time into the core-bus base
 │   ├── src/main/          #   GovernedControlBus, tri-state permission valve & revocation tombstones, foreign Mixin audit
 │   └── src/compat/        #   KubeJS gateway EpiphyControlBus
-├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins, world-plane interaction
-├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item executor, procedural meshes, world batch primitives
+├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins & Java hooks, world-plane interaction
+├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item / fx3d.world executors, procedural meshes, world batch primitives
 ├── epiphy-bundle/         # Aggregate build: core-bus, core-lite and the Jar-in-Jar bundle
-├── kubejs/                # Transitional scripts not yet native, plus examples
-└── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec, V6 schema
+├── kubejs/                # Transitional scripts not yet native (audio field & world ops), plus downstream examples
+└── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec & historical archive/
 ```
 
 </details>
@@ -324,9 +325,9 @@ Requires **JDK 17** (Gradle detects it under `~/.jdks`):
 
 | Gate | Main checks |
 | :--- | :--- |
-| `epiphy-api:test` | V6 schema & aliases, V7 base contracts (units, two-phase load & rollback, missing-executor rejection, quotas), preset-redirect cycle fallback, `object_model@1` capability matrix |
+| `epiphy-api:test` | V7 base contracts (units, two-phase load & rollback, missing-executor rejection, quotas), max-2 official aliases, `BusTextCatalog` merging, `BinaryWire` & `SphereClusterMerger` primitives, `object_model@1` capability matrix |
 | `epiphy-object-model:test` | Five-tier sovereignty and anti-squatting arbitration, Kahn DAG & `mergeGroup` reduction, cross-target inheritance and relation rewrites, `@V7Envelope` processor checks, per-method switch and fault-policy bytecode weaving |
-| `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, high-risk Mixin annotations, EOM wrapping), storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
+| `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, anti-script-ism, Java 17 Mixin ecosystem, per-component locale symmetry & zero hardcoded CJK literals), storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
 | `epiphy-bus:test` | Permission valve, revocation tombstones, single claim, foreign Mixin audit, single active engine binding |
 | `epiphy-surface2d:test` · `epiphy-fx3d:test` | Pure native module regressions, binary codec & Dedicated Server isolation, `surface2d.*` / `fx3d.item` executor bindings |
 | Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, UTF-8 encoding, valid bundle metadata |

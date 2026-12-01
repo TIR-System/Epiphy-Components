@@ -1,6 +1,9 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy
 
+import dev.epiphy.api.i18n.BusTextCatalog
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
@@ -11,10 +14,12 @@ import java.nio.file.Paths
 
 /**
  * 工程宪章编译期自动化门禁（对应根目录 `AGENTS.md` 与 `.agent/rules/epiphy-engineering-charter.md`）：
- * 1. 校验工程宪章文件存在，且 `epiphy-api`、`epiphy-core`、`epiphy-surface2d`、`epiphy-fx3d` 核心子系统类注释包含「已知边界」说明；
- * 2. 动态扫描下游案例脚本提取专属标识，反向拦截任何案例概念或具象器械部位词汇倒灌进核心层、各功能模块与通用组件；
- * 3. 扫描源码注释与主干文档，拦截自夸修辞、绝对化断言与无测量协议支撑的裸耗时承诺；
- * 4. 校验全仓所有模块的 Mixin 源码不使用未经显式豁免说明的高冲突排他注解（`@Overwrite` / `@Redirect`）。
+ * 1. 校验工程宪章文件存在，且各模块核心子系统类注释如实标注「已知边界」；
+ * 2. 动态扫描下游案例脚本提取专属标识，反向拦截任何案例概念或具象器械部位词汇倒灌进核心层与通用模块；
+ * 3. 扫描源码注释、文档与多模块语言包，拦截宣传修辞、绝对化断言与无测量协议支撑的裸耗时承诺；
+ * 4. 校验全仓各模块的 Mixin 高危排他注解豁免、`@V7Envelope` 包裹，以及 Mixin 生态纯 Java 17 统一规范；
+ * 5. 校验组件级语言包（`epiphy`、`epiphy_bus`、`epiphy_surface2d`、`epiphy_fx3d`）各自独立持有、双语键完全对称、经 `BusTextCatalog` 拼合零冲突，且生产源码零硬编码中文文本；
+ * 6. 拦截脚本时代遗留反模式（如用 `runCatching` 包裹 `withDirectCore` 造成每帧装箱、旧版协议残留符号等）。
  */
 class EngineeringCharterGuardTest {
 
@@ -34,20 +39,29 @@ class EngineeringCharterGuardTest {
             root.resolve("AGENTS.md"),
             root.resolve(".agent/rules/epiphy-engineering-charter.md"),
             root.resolve("README-LLM.md"),
-            root.resolve("docs/archive/kubejs-issue-history.md")
+            root.resolve("docs/archive/kubejs-issue-history.md"),
+            root.resolve("docs/archive/proto_v6_schema.json")
         )
         for (doc in requiredDocs) {
-            assertTrue(Files.isRegularFile(doc) && Files.size(doc) > 100L, "Required charter/guide file missing or empty: $doc")
+            assertTrue(Files.isRegularFile(doc) && Files.size(doc) > 100L, "Required charter/archive file missing or empty: $doc")
         }
 
         val coreClassesRequiringBoundaries = listOf(
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/EpiphyVersions.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/i18n/BusTextCatalog.java",
+            "epiphy-api/src/main/java/dev/epiphy/api/io/BinaryWire.java",
+            "epiphy-api/src/main/java/dev/epiphy/api/math/DeterministicHash.java",
+            "epiphy-api/src/main/java/dev/epiphy/api/math/SphereClusterMerger.java",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/math/FloatPair.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/math/PlaneRayProjector.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bridge/AcceleratorDomain.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/cache/BoundedCache.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/math/PlaneRayProjector.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/module/EpiphyModuleDescriptor.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/preset/PresetRegistry.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/spec/EpiphyProtocolSpec.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/track/TrackInterpolator.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/track/SceneStateModels.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/PureDataGuard.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Capability.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Units.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramModel.kt",
@@ -62,7 +76,13 @@ class EngineeringCharterGuardTest {
             "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/runtime/EomFastGate.kt",
             "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/ap/EomMixinAnnotationProcessor.kt",
             "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.kt",
-            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinPluginBase.kt",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinPluginBase.java",
+            "epiphy-core/src/main/kotlin/dev/epiphy/EpiphyMod.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/EpiphyRuntime.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/bridge/EpiphyBridgeRegistry.kt",
+            "epiphy-core/src/main/java/dev/epiphy/core/i18n/BusMessages.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/world/LevelLookup.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/world/NativeSectionScanner.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/kernel/CoreKernelBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/AtomicJsonStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/EpiphyDataManager.kt",
@@ -70,16 +90,16 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/kotlin/dev/epiphy/core/debug/EpiphyDebugHub.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/config/EpiphyConfig.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyNetwork.kt",
-            "epiphy-core/src/main/java/dev/epiphy/core/world/NativeSectionScanner.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/debug/EpiphyRenderPerfReporter.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/util/PoseStackWatermark.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/util/RenderFaultCircuitBreaker.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/shader/EpiphyCoreShaders.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/audio/NativeAudioClientAccess.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/config/Surface2DConfig.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/fbo/FboCachePool.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/fbo/SurfaceFboCompositor.kt",
-            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt",
+            "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/world/WorldPlaneInteraction.kt",
             "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/NativeSurface2DAccelerator.java",
             "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/text/NativeTextBatchEngine.java",
@@ -92,8 +112,10 @@ class EngineeringCharterGuardTest {
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/scene/Surface2DClientEngine.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/v7/Surface2DV7Executors.kt",
             "epiphy-surface2d/src/compat/kotlin/dev/epiphy/surface2d/compat/modernui/ModernUiGlyphCaptureBackend.kt",
+            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/EpiphyFx3DMod.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/config/Fx3DConfig.kt",
-            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Item3DRenderHooks.kt",
+            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/client/material/Fx3DRenderTypePool.java",
+            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/item/Item3DRenderHooks.java",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/NativeItem3DBridge.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/NativeItem3DEngine.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/ProceduralItemMeshBuilder.kt",
@@ -358,7 +380,13 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-surface2d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-fx3d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/zh_cn.json"),
-            root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/en_us.json")
+            root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/en_us.json"),
+            root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/zh_cn.json"),
+            root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/en_us.json"),
+            root.resolve("epiphy-surface2d/src/main/resources/assets/epiphy_surface2d/lang/zh_cn.json"),
+            root.resolve("epiphy-surface2d/src/main/resources/assets/epiphy_surface2d/lang/en_us.json"),
+            root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/zh_cn.json"),
+            root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/en_us.json")
         )
         for (doc in primaryDocs) {
             if (!Files.isRegularFile(doc)) continue
@@ -454,7 +482,6 @@ class EngineeringCharterGuardTest {
             )
         }
 
-        // 工程宪章 §5.4：功能模块的独立 Mixin 必须使用 @V7Envelope 顶层包装类 + 方法级 @EomNode 封装（严禁裸顶层 @Mixin）
         val featureMixinDirs = listOf(
             root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/mixin"),
             root.resolve("epiphy-fx3d/src/main/java/dev/epiphy/fx3d/mixin")
@@ -482,5 +509,203 @@ class EngineeringCharterGuardTest {
             }
         }
         assertTrue(verifiedEomEnvelopes >= 2, "Expected at least 2 @V7Envelope Mixin files across feature modules, got $verifiedEomEnvelopes")
+    }
+
+    @Test
+    fun `per-component localization bundles stay symmetric, conflict-free on BusTextCatalog, and decoupled from upstream`() {
+        val root = locateRepoRoot()
+        data class ModuleBundleSpec(
+            val moduleDir: String,
+            val ownerId: String,
+            val namespace: String,
+            val requiredKeyPrefix: String
+        )
+
+        val specs = listOf(
+            ModuleBundleSpec("epiphy-core", "epiphy", "epiphy", "epiphy."),
+            ModuleBundleSpec("epiphy-bus", "epiphy_bus", "epiphy_bus", "epiphy_bus."),
+            ModuleBundleSpec("epiphy-surface2d", "epiphy_surface2d", "epiphy_surface2d", "epiphy_surface2d."),
+            ModuleBundleSpec("epiphy-fx3d", "epiphy_fx3d", "epiphy_fx3d", "epiphy_fx3d.")
+        )
+
+        val catalog = BusTextCatalog()
+        for (spec in specs) {
+            val enPath = root.resolve("${spec.moduleDir}/src/main/resources/assets/${spec.namespace}/lang/en_us.json")
+            val zhPath = root.resolve("${spec.moduleDir}/src/main/resources/assets/${spec.namespace}/lang/zh_cn.json")
+            assertTrue(Files.isRegularFile(enPath), "Missing en_us.json for ${spec.moduleDir}: $enPath")
+            assertTrue(Files.isRegularFile(zhPath), "Missing zh_cn.json for ${spec.moduleDir}: $zhPath")
+
+            val enMap = BusTextCatalog.parseFlatLangJson(Files.readString(enPath, StandardCharsets.UTF_8))
+            val zhMap = BusTextCatalog.parseFlatLangJson(Files.readString(zhPath, StandardCharsets.UTF_8))
+            assertTrue(enMap.isNotEmpty(), "Empty en_us.json in ${spec.moduleDir}")
+            assertTrue(zhMap.isNotEmpty(), "Empty zh_cn.json in ${spec.moduleDir}")
+
+            for ((k, v) in enMap) {
+                assertTrue(v.isNotBlank(), "Blank English translation for '$k' in ${spec.moduleDir}")
+                assertTrue(
+                    k.startsWith(spec.requiredKeyPrefix),
+                    "Localization key '$k' in ${spec.moduleDir} violates component ownership boundary (expected prefix '${spec.requiredKeyPrefix}')"
+                )
+            }
+            for ((k, v) in zhMap) {
+                assertTrue(v.isNotBlank(), "Blank Chinese translation for '$k' in ${spec.moduleDir}")
+                assertTrue(
+                    k.startsWith(spec.requiredKeyPrefix),
+                    "Localization key '$k' in ${spec.moduleDir} violates component ownership boundary (expected prefix '${spec.requiredKeyPrefix}')"
+                )
+            }
+
+            catalog.registerDirectEntries(spec.ownerId, "en_us", enMap)
+            catalog.registerDirectEntries(spec.ownerId, "zh_cn", zhMap)
+
+            val symmetryDiffs = catalog.auditLocaleSymmetry(spec.ownerId, "zh_cn")
+            assertEquals(
+                emptyList<String>(),
+                symmetryDiffs,
+                "en_us.json and zh_cn.json key sets drifted in ${spec.moduleDir}: $symmetryDiffs"
+            )
+        }
+
+        assertEquals(
+            emptyList<String>(),
+            catalog.conflictsSnapshot(),
+            "Cross-module key collisions detected when merging into BusTextCatalog: ${catalog.conflictsSnapshot()}"
+        )
+    }
+
+    @Test
+    fun `production mod sources contain zero hardcoded CJK string literals`() {
+        val root = locateRepoRoot()
+        val prodRoots = listOf(
+            root.resolve("epiphy-api/src/main"),
+            root.resolve("epiphy-object-model/src/main"),
+            root.resolve("epiphy-core/src/main"),
+            root.resolve("epiphy-core/src/compat"),
+            root.resolve("epiphy-bus/src/main"),
+            root.resolve("epiphy-bus/src/compat"),
+            root.resolve("epiphy-surface2d/src/main"),
+            root.resolve("epiphy-surface2d/src/compat"),
+            root.resolve("epiphy-fx3d/src/main")
+        )
+
+        val stringLiteralRegex = Regex(""""(?:\\.|[^"\\])*"""")
+        val cjkCharRegex = Regex("""[\u4E00-\u9FFF]""")
+        val violations = ArrayList<String>()
+
+        for (pRoot in prodRoots) {
+            if (!Files.isDirectory(pRoot)) continue
+            Files.walk(pRoot).use { stream ->
+                for (file in stream) {
+                    if (!Files.isRegularFile(file)) continue
+                    val fn = file.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val relPath = root.relativize(file).toString().replace('\\', '/')
+                    val lines = Files.readAllLines(file, StandardCharsets.UTF_8)
+                    var inBlockComment = false
+                    for ((idx, rawLine) in lines.withIndex()) {
+                        val trimmed = rawLine.trim()
+                        if (trimmed.startsWith("/*")) inBlockComment = true
+                        if (inBlockComment) {
+                            if (trimmed.contains("*/")) inBlockComment = false
+                            continue
+                        }
+                        if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue
+
+                        val codePart = rawLine.substringBefore("//")
+                        for (m in stringLiteralRegex.findAll(codePart)) {
+                            if (cjkCharRegex.containsMatchIn(m.value)) {
+                                violations.add("$relPath:${idx + 1} hardcoded CJK literal ${m.value} -> route via BusTextCatalog / lang JSON")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (violations.isNotEmpty()) {
+            fail<Unit>(
+                "Hardcoded single-language CJK string literals are forbidden in production Java/Kotlin code! " +
+                    "Define keys in the owning component's en_us.json + zh_cn.json and query via BusTextCatalog / BusMessages:\n  - " +
+                    violations.take(25).joinToString("\n  - ")
+            )
+        }
+    }
+
+    @Test
+    fun `anti-script-ism and Java 17 Mixin ecosystem guard blocks legacy script crutches`() {
+        val root = locateRepoRoot()
+
+        // 1. 已归档与已退役文件不得残留在活跃目录
+        assertFalse(
+            Files.exists(root.resolve("docs/proto_v6_schema.json")),
+            "Obsolete docs/proto_v6_schema.json must stay archived under docs/archive/"
+        )
+        assertFalse(
+            Files.exists(root.resolve("kubejs/startup_scripts/通用组件/Epiphy的-Spec与通用工具.js")),
+            "Retired KubeJS spec utility script must stay deleted; use native :epiphy-api / :epiphy-core primitives"
+        )
+
+        // 2. Mixin 插件底座与紧耦合分发钩子必须统一为纯 Java 17（无同名 .kt）
+        val requiredJavaMixinCompanions = listOf(
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinPluginBase.java" to
+                "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinPluginBase.kt",
+            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/item/Item3DRenderHooks.java" to
+                "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Item3DRenderHooks.kt",
+            "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java" to
+                "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt"
+        )
+        for ((javaRel, ktRel) in requiredJavaMixinCompanions) {
+            assertTrue(Files.isRegularFile(root.resolve(javaRel)), "Expected Java 17 Mixin ecosystem class missing: $javaRel")
+            assertFalse(Files.exists(root.resolve(ktRel)), "Legacy Kotlin Mixin companion must be removed: $ktRel")
+        }
+
+        // 3. 扫描生产源码拦截脚本化写法与旧版残留符号
+        val prodRoots = listOf(
+            root.resolve("epiphy-api/src/main"),
+            root.resolve("epiphy-object-model/src/main"),
+            root.resolve("epiphy-core/src/main"),
+            root.resolve("epiphy-core/src/compat"),
+            root.resolve("epiphy-bus/src/main"),
+            root.resolve("epiphy-bus/src/compat"),
+            root.resolve("epiphy-surface2d/src/main"),
+            root.resolve("epiphy-surface2d/src/compat"),
+            root.resolve("epiphy-fx3d/src/main")
+        )
+        val forbiddenSymbols = listOf(
+            "ProtoV6SchemaDocument",
+            "ProtoV6EnvelopeHeader",
+            "adaptV5ToV6",
+            "bindCompiledItemFromJs",
+            "\\uE000"
+        )
+        val boxedDirectCoreRegex = Regex("""runCatching\s*\{[^}]*withDirectCore""")
+        val violations = ArrayList<String>()
+
+        for (pRoot in prodRoots) {
+            if (!Files.isDirectory(pRoot)) continue
+            Files.walk(pRoot).use { stream ->
+                for (file in stream) {
+                    if (!Files.isRegularFile(file)) continue
+                    val fn = file.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val relPath = root.relativize(file).toString().replace('\\', '/')
+                    val content = Files.readString(file, StandardCharsets.UTF_8)
+                    for (sym in forbiddenSymbols) {
+                        if (content.contains(sym)) {
+                            violations.add("$relPath contains retired/script-era symbol '$sym'")
+                        }
+                    }
+                    if (boxedDirectCoreRegex.containsMatchIn(content)) {
+                        violations.add("$relPath wraps withDirectCore inside runCatching{} (boxes Result<T> on hot path; use try/catch)")
+                    }
+                }
+            }
+        }
+
+        if (violations.isNotEmpty()) {
+            fail<Unit>(
+                "Anti-script-ism charter guard failed:\n  - " + violations.joinToString("\n  - ")
+            )
+        }
     }
 }

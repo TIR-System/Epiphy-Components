@@ -10,6 +10,7 @@ import dev.epiphy.client.EpiphyClientBootstrap
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.mixin.EpiphyMixinPlugin
@@ -26,6 +27,13 @@ import thedarkcolour.kotlinforforge.forge.FORGE_BUS
 import thedarkcolour.kotlinforforge.forge.MOD_BUS
 import thedarkcolour.kotlinforforge.forge.runForDist
 
+/**
+ * `epiphy-core` 底层运行时底座入口（提供存储、日志、网络、着色器与语言目录基础设施）。
+ *
+ * 已知边界：
+ * - 本类在 Client 与 Dedicated Server 双端同时初始化，`runForDist` 闭包内仅调用无客户端专属参数签名的跳板入口；
+ * - 底座自身仅宣称已落地原生执行器的核心能力，未迁入原生执行器的扩展域（如脚本侧过渡期声场逻辑）不在底座提前宣称。
+ */
 @Mod(EpiphyMod.ID)
 object EpiphyMod {
     const val ID: String = "epiphy"
@@ -35,6 +43,8 @@ object EpiphyMod {
 
     init {
         EpiphyRuntime.ensureInitialized()
+        val ownClassLoader = EpiphyMod::class.java.classLoader
+        BusMessages.registerModuleBundle(ID, ID, ownClassLoader)
         EpiphyBridgeRegistry.markCoreBootstrapped(VERSION, EpiphyMixinPlugin.isMixinBoosterActive())
         EpiphyModuleRegistry.register(
             EpiphyModuleDescriptor(
@@ -46,7 +56,6 @@ object EpiphyMod {
                     AcceleratorDomain.AUDIO_CLIENT_ACCESS.domainId to setOf(AcceleratorDomain.AUDIO_CLIENT_ACCESS.contractMajor),
                     AcceleratorDomain.SHADER_REGISTRY.domainId to setOf(AcceleratorDomain.SHADER_REGISTRY.contractMajor),
                     AcceleratorDomain.DEBUG_RENDER_PERF.domainId to setOf(AcceleratorDomain.DEBUG_RENDER_PERF.contractMajor),
-                    V7Capability.AUDIO_FIELD.id to setOf(1),
                     V7Capability.BUS_SIGNAL.id to setOf(1),
                     V7Capability.BUS_COORD.id to setOf(1),
                     V7Capability.OBJECT_MODEL.id to setOf(1)
@@ -55,7 +64,6 @@ object EpiphyMod {
         )
 
         // 引导嵌合的控制总线（core-bus）；纯净 core-lite 走直通桩；若检测到 epiphy-bus 在场但握手失败则切入 FAULT_QUARANTINED 隔离态
-        val ownClassLoader = EpiphyMod::class.java.classLoader
         CoreKernelBridge.bootstrapBusOrFallback(ownClassLoader, MOD_BUS, FORGE_BUS)
 
         LOGGER.info(

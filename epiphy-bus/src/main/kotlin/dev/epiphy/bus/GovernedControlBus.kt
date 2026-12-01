@@ -169,6 +169,7 @@ class GovernedControlBus(
         if (normOwner.isEmpty()) return 0
         val revokedProgs = EpiphyRuntime.v7Runtime.revokeProgramsByOwner(normOwner).size
         val revokedEom = eomRegistry.revokeOwner(normOwner)
+        textCatalog.revokeOwner(normOwner)
         var revokedWindows = 0
         windowEpochs.forEach { (key, slot) ->
             if (key.startsWith("$normOwner::")) {
@@ -341,6 +342,7 @@ class GovernedControlBus(
                 "errorNote" to (mixinReport.errorNote ?: "")
             ),
             "permissionValve" to permissionValve.getStats(),
+            "textCatalog" to textCatalog.diagnosticsSnapshot(),
             "v7" to EpiphyRuntime.v7Runtime.diagnosticsSnapshot(),
             "eomDecisionTrees" to eomRegistry.exportAllDecisionTrees()
         )

@@ -4,6 +4,7 @@ package dev.epiphy.bus.valve
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.storage.EpiphyDataManager
 import net.minecraft.commands.CommandBuildContext
 import net.minecraft.commands.CommandSource
@@ -38,6 +39,10 @@ class NativePermissionValve(
     companion object {
         const val VERSION: String = "5.4.0"
         const val ROOT_LITERAL: String = "epiphy"
+
+        init {
+            BusMessages.registerModuleBundle("epiphy_bus", "epiphy_bus", NativePermissionValve::class.java.classLoader)
+        }
     }
 
     enum class SourceKind(val wireName: String) {
@@ -50,7 +55,7 @@ class NativePermissionValve(
 
     data class PermissionPolicy(
         @JvmField val mode: String,
-        @JvmField val label: String,
+        @JvmField val labelKey: String,
         @JvmField val requireCheats: Boolean,
         @JvmField val requireOp: Boolean,
         @JvmField val allowAuthorized: Boolean,
@@ -64,20 +69,26 @@ class NativePermissionValve(
         @JvmField val allowSubScopes: Boolean = false,
         val customCheck: ((CommandSourceStack, ServerPlayer, MinecraftServer?, String, String) -> AccessDecision)? = null
     ) {
+        val label: String
+            get() = BusMessages.systemText(labelKey)
+
+        fun localizedLabel(source: CommandSourceStack?): String =
+            BusMessages.textForSource(source, labelKey)
+
         companion object {
-            @JvmField val PUBLIC = PermissionPolicy("public", "公开", false, false, true, 0, true, true, true)
-            @JvmField val CHEATS = PermissionPolicy("cheats", "需开启作弊", true, false, true, 0, true, true, true)
-            @JvmField val AUTHORIZED = PermissionPolicy("authorized", "可作弊 + 管理员/已授权对象", true, true, true, 2, true, true, true)
-            @JvmField val ADMIN = PermissionPolicy("admin", "可作弊 + 仅管理员(OP)", true, true, false, 2, true, true, false)
-            @JvmField val STRICT_OP = PermissionPolicy("strict_op", "仅真实 OP 或控制台（禁止命令方块与脚本代调）", true, true, false, 2, false, true, false)
+            @JvmField val PUBLIC = PermissionPolicy("public", "epiphy_bus.policy.public", false, false, true, 0, true, true, true)
+            @JvmField val CHEATS = PermissionPolicy("cheats", "epiphy_bus.policy.cheats", true, false, true, 0, true, true, true)
+            @JvmField val AUTHORIZED = PermissionPolicy("authorized", "epiphy_bus.policy.authorized", true, true, true, 2, true, true, true)
+            @JvmField val ADMIN = PermissionPolicy("admin", "epiphy_bus.policy.admin", true, true, false, 2, true, true, false)
+            @JvmField val STRICT_OP = PermissionPolicy("strict_op", "epiphy_bus.policy.strict_op", true, true, false, 2, false, true, false)
 
             fun fromPresetName(raw: String?, fallback: PermissionPolicy = ADMIN): PermissionPolicy =
                 when (raw?.trim()?.lowercase(Locale.ROOT)) {
-                    "public", "all", "none", "everyone", "公开" -> PUBLIC
-                    "cheats", "cheat", "仅作弊" -> CHEATS
-                    "authorized", "cheat_or_auth", "授权" -> AUTHORIZED
-                    "admin", "op", "operator", "管理员" -> ADMIN
-                    "strict_op", "strict-op", "strictop", "严格管理员" -> STRICT_OP
+                    "public", "all", "everyone" -> PUBLIC
+                    "cheats", "cheat" -> CHEATS
+                    "authorized", "cheat_or_auth" -> AUTHORIZED
+                    "admin", "op", "operator" -> ADMIN
+                    "strict_op", "strict-op", "strictop" -> STRICT_OP
                     else -> fallback
                 }
         }
@@ -113,10 +124,26 @@ class NativePermissionValve(
     data class AccessDecision(
         @JvmField val allowed: Boolean,
         @JvmField val sourceKind: SourceKind = SourceKind.UNTRUSTED_OTHER,
-        @JvmField val reason: String = "",
+        @JvmField val reasonKey: String = "",
+        @JvmField val reasonArgs: List<Any> = emptyList(),
         @JvmField val callerId: String? = null,
-        @JvmField val player: ServerPlayer? = null
-    )
+        @JvmField val player: ServerPlayer? = null,
+        @JvmField val rawReasonFallback: String = ""
+    ) {
+        val reason: String
+            get() = if (reasonKey.isNotEmpty()) {
+                BusMessages.systemText(reasonKey, *reasonArgs.toTypedArray())
+            } else {
+                rawReasonFallback
+            }
+
+        fun localizedReason(source: CommandSourceStack?): String =
+            if (reasonKey.isNotEmpty()) {
+                BusMessages.textForSource(source, reasonKey, *reasonArgs.toTypedArray())
+            } else {
+                rawReasonFallback
+            }
+    }
 
     data class ActorTierInfo(
         @JvmField val tier: String,
@@ -404,7 +431,9 @@ class NativePermissionValve(
         policyOverride: PermissionPolicy? = null,
         consumeDispatch: Boolean = true
     ): AccessDecision {
-        if (source == null) return AccessDecision(false, reason = "无效的指令执行源。")
+        if (source == null) {
+            return AccessDecision(false, reasonKey = "epiphy_bus.valve.deny.null_source")
+        }
         val subKey = PermissionValveStore.normalizeKey(subCommandName)
         val policy = policyOverride ?: registeredSubcommands[subKey]?.policy ?: PermissionPolicy.ADMIN
         val srcInfo = classifyCommandSource(source)
@@ -412,7 +441,12 @@ class NativePermissionValve(
         return when (srcInfo.kind) {
             SourceKind.COMMAND_BLOCK -> {
                 if (!policy.allowCommandBlock) {
-                    AccessDecision(false, SourceKind.COMMAND_BLOCK, "子命令 /$ROOT_LITERAL $subKey 不允许由命令方块调用。")
+                    AccessDecision(
+                        allowed = false,
+                        sourceKind = SourceKind.COMMAND_BLOCK,
+                        reasonKey = "epiphy_bus.valve.deny.command_block",
+                        reasonArgs = listOf(ROOT_LITERAL, subKey)
+                    )
                 } else {
                     AccessDecision(true, SourceKind.COMMAND_BLOCK)
                 }
@@ -421,14 +455,28 @@ class NativePermissionValve(
             SourceKind.DECLARED_FUNCTION -> {
                 val effScope = PermissionValveStore.normalizeScope(policy.scope.ifBlank { subKey })
                 if (subKey.isEmpty() || PermissionValveStore.isReservedScope(effScope) || !policy.allowDeclaredCallers) {
-                    return AccessDecision(false, SourceKind.DECLARED_FUNCTION, "子命令 /$ROOT_LITERAL $subKey 禁止通过脚本声明代调。")
+                    return AccessDecision(
+                        allowed = false,
+                        sourceKind = SourceKind.DECLARED_FUNCTION,
+                        reasonKey = "epiphy_bus.valve.deny.declared_forbidden",
+                        reasonArgs = listOf(ROOT_LITERAL, subKey)
+                    )
                 }
                 if (srcInfo.isConsoleCarrier && !policy.allowConsole) {
-                    return AccessDecision(false, SourceKind.DECLARED_FUNCTION, "子命令 /$ROOT_LITERAL $subKey 不允许由控制台载体调用。")
+                    return AccessDecision(
+                        allowed = false,
+                        sourceKind = SourceKind.DECLARED_FUNCTION,
+                        reasonKey = "epiphy_bus.valve.deny.declared_console",
+                        reasonArgs = listOf(ROOT_LITERAL, subKey)
+                    )
                 }
                 val frames = declarationStack.get()
                 if (frames.isEmpty()) {
-                    return AccessDecision(false, SourceKind.DECLARED_FUNCTION, "缺少有效的声明调用栈上下文。")
+                    return AccessDecision(
+                        allowed = false,
+                        sourceKind = SourceKind.DECLARED_FUNCTION,
+                        reasonKey = "epiphy_bus.valve.deny.missing_decl_stack"
+                    )
                 }
                 for (f in frames) {
                     val regSet = registeredCallers[f.callerId]
@@ -436,13 +484,28 @@ class NativePermissionValve(
                         !scopeMatchesSet(regSet, effScope, policy.exactScopeOnly) ||
                         !scopeMatchesSet(f.effectiveScopes, effScope, policy.exactScopeOnly)
                     ) {
-                        return AccessDecision(false, SourceKind.DECLARED_FUNCTION, "调用方 \"${f.callerId}\" 未获准调用作用域 [$effScope]。")
+                        return AccessDecision(
+                            allowed = false,
+                            sourceKind = SourceKind.DECLARED_FUNCTION,
+                            reasonKey = "epiphy_bus.valve.deny.caller_scope",
+                            reasonArgs = listOf(f.callerId, effScope)
+                        )
                     }
                     if (policy.allowedCallers != null && f.callerId !in policy.allowedCallers) {
-                        return AccessDecision(false, SourceKind.DECLARED_FUNCTION, "子命令 /$ROOT_LITERAL $subKey 白名单未包含调用方 \"${f.callerId}\"。")
+                        return AccessDecision(
+                            allowed = false,
+                            sourceKind = SourceKind.DECLARED_FUNCTION,
+                            reasonKey = "epiphy_bus.valve.deny.caller_not_whitelisted",
+                            reasonArgs = listOf(ROOT_LITERAL, subKey, f.callerId)
+                        )
                     }
                     if (f.maxDispatches > 0 && f.dispatchesUsed >= f.maxDispatches) {
-                        return AccessDecision(false, SourceKind.DECLARED_FUNCTION, "声明调用 (\"${f.callerId}\") 的单次指令配额已耗尽，禁止二次链式派发。")
+                        return AccessDecision(
+                            allowed = false,
+                            sourceKind = SourceKind.DECLARED_FUNCTION,
+                            reasonKey = "epiphy_bus.valve.deny.dispatch_quota",
+                            reasonArgs = listOf(f.callerId)
+                        )
                     }
                 }
                 if (consumeDispatch) {
@@ -455,11 +518,21 @@ class NativePermissionValve(
 
             SourceKind.CONSOLE -> {
                 if (!policy.allowConsole) {
-                    AccessDecision(false, SourceKind.CONSOLE, "子命令 /$ROOT_LITERAL $subKey 不允许由控制台直接调用。")
+                    AccessDecision(
+                        allowed = false,
+                        sourceKind = SourceKind.CONSOLE,
+                        reasonKey = "epiphy_bus.valve.deny.console_forbidden",
+                        reasonArgs = listOf(ROOT_LITERAL, subKey)
+                    )
                 } else {
                     val reqLv = if (policy.requireOp && policy.opLevel > 0) policy.opLevel else 0
                     if (reqLv > 0 && !source.hasPermission(reqLv)) {
-                        AccessDecision(false, SourceKind.CONSOLE, "控制台源未达到子命令要求的权限等级 ($reqLv)。")
+                        AccessDecision(
+                            allowed = false,
+                            sourceKind = SourceKind.CONSOLE,
+                            reasonKey = "epiphy_bus.valve.deny.console_level",
+                            reasonArgs = listOf(reqLv)
+                        )
                     } else {
                         AccessDecision(true, SourceKind.CONSOLE)
                     }
@@ -467,16 +540,31 @@ class NativePermissionValve(
             }
 
             SourceKind.PLAYER -> {
-                val player = srcInfo.player ?: return AccessDecision(false, SourceKind.PLAYER, "缺少有效玩家实体。")
+                val player = srcInfo.player
+                    ?: return AccessDecision(false, SourceKind.PLAYER, reasonKey = "epiphy_bus.valve.deny.missing_player")
                 val srv = source.server
                 val playerScope = PermissionValveStore.normalizeScope(policy.scope.ifBlank { subKey })
                 val custom = policy.customCheck
                 if (custom != null) {
                     return runCatching { custom(source, player, srv, subKey, playerScope) }
-                        .getOrElse { AccessDecision(false, SourceKind.PLAYER, "权限校验异常: ${it.message}", player = player) }
+                        .getOrElse {
+                            AccessDecision(
+                                allowed = false,
+                                sourceKind = SourceKind.PLAYER,
+                                reasonKey = "epiphy_bus.valve.deny.check_error",
+                                reasonArgs = listOf(it.message ?: "unknown"),
+                                player = player
+                            )
+                        }
                 }
                 if (policy.requireCheats && !isWorldCheatsEnabled(srv, player)) {
-                    return AccessDecision(false, SourceKind.PLAYER, "当前世界未开启作弊（Allow Cheats），无法执行 /$ROOT_LITERAL $subKey。", player = player)
+                    return AccessDecision(
+                        allowed = false,
+                        sourceKind = SourceKind.PLAYER,
+                        reasonKey = "epiphy_bus.valve.deny.cheats_disabled",
+                        reasonArgs = listOf(ROOT_LITERAL, subKey),
+                        player = player
+                    )
                 }
                 if (policy.requireOp) {
                     val isAdmin = isPlayerRealAdmin(srv, player, policy.opLevel)
@@ -488,8 +576,22 @@ class NativePermissionValve(
                         allowSubScopes = policy.allowSubScopes
                     )
                     if (!isAdmin && !isAuth) {
-                        val reqDesc = if (policy.allowAuthorized) "管理员 (OP) 或已被授权作用域 [$playerScope] 的对象" else "管理员 (OP)"
-                        return AccessDecision(false, SourceKind.PLAYER, "权限不足：需要【$reqDesc】方可执行。", player = player)
+                        return if (policy.allowAuthorized) {
+                            AccessDecision(
+                                allowed = false,
+                                sourceKind = SourceKind.PLAYER,
+                                reasonKey = "epiphy_bus.valve.deny.require_op_or_scope",
+                                reasonArgs = listOf(playerScope),
+                                player = player
+                            )
+                        } else {
+                            AccessDecision(
+                                allowed = false,
+                                sourceKind = SourceKind.PLAYER,
+                                reasonKey = "epiphy_bus.valve.deny.require_op_only",
+                                player = player
+                            )
+                        }
                     }
                 }
                 AccessDecision(true, SourceKind.PLAYER, player = player)
@@ -498,7 +600,8 @@ class NativePermissionValve(
             SourceKind.UNTRUSTED_OTHER -> AccessDecision(
                 allowed = false,
                 sourceKind = SourceKind.UNTRUSTED_OTHER,
-                reason = "已拦截未声明的非交互式调用源 (${srcInfo.className})。其他模块调用 /epiphy 系列功能时须先通过 declareCaller 与 withDeclaration 声明。"
+                reasonKey = "epiphy_bus.valve.deny.untrusted_source",
+                reasonArgs = listOf(srcInfo.className)
             )
         }
     }
@@ -510,7 +613,9 @@ class NativePermissionValve(
     ): Boolean {
         val dec = evaluateSourceAccess(source, subCommandName, policyOverride, consumeDispatch = true)
         if (!dec.allowed) {
-            source?.sendSuccess({ Component.literal("§c[Epiphy 权限阀] ${dec.reason}") }, false)
+            if (source != null) {
+                BusMessages.send(source, "epiphy_bus.valve.prefix_denied", dec.localizedReason(source))
+            }
             return false
         }
         return true
@@ -560,58 +665,70 @@ class NativePermissionValve(
     }
 
     fun sendAggregatedHelp(source: CommandSourceStack, targetSubName: String?): Int {
-        fun tell(line: String) {
+        fun tellRaw(line: String) {
             source.sendSuccess({ Component.literal(line) }, false)
         }
         if (!targetSubName.isNullOrBlank()) {
             val key = PermissionValveStore.normalizeKey(targetSubName)
             if (key == "auth" || key == "core" || key == "valve") {
-                tell("§3§l----------------------------------------------------")
-                tell("§b§l  [ Epiphy 控制总线权限阀 // /epiphy auth 帮助手册 ]")
-                tell("§3§l----------------------------------------------------")
-                tell("§e1. 查看状态与作用域：   §f/epiphy auth list | scopes [模块] | where | reload")
-                tell("§e2. 授予玩家全部权限：   §f/epiphy auth grant <玩家> §7(默认按在线 UUID)")
-                tell("§e3. 授予模块/子命令权：  §f/epiphy auth grant <玩家> <作用域(如 audio 或 audio.broadcast)>")
-                tell("§e4. 撤销玩家全部/细分权： §f/epiphy auth revoke <玩家> [作用域] §7(同步写外置撤销墓碑)")
-                tell("§e5. 按名字授权备用模式： §f/epiphy auth namegrant <status|enable|confirm <code>|disable> §7(仅真OP/控制台)")
-                tell("§e6. 文本名/离线授权操作： §f/epiphy auth grantname <名> [作用域] | /epiphy auth revokename <名> [作用域]")
-                tell("§3§l----------------------------------------------------")
+                BusMessages.send(source, "epiphy_bus.help.auth.header")
+                BusMessages.send(source, "epiphy_bus.help.auth.line1")
+                BusMessages.send(source, "epiphy_bus.help.auth.line2")
+                BusMessages.send(source, "epiphy_bus.help.auth.line3")
+                BusMessages.send(source, "epiphy_bus.help.auth.line4")
+                BusMessages.send(source, "epiphy_bus.help.auth.line5")
+                BusMessages.send(source, "epiphy_bus.help.auth.line6")
+                BusMessages.send(source, "epiphy_bus.help.auth.footer")
                 return 1
             }
             val target = registeredSubcommands[key]
             if (target == null) {
-                tell("§c[Epiphy 指令中心] 未找到名为 [$key] 的子模块。输入 §f/epiphy help §c查看已加载模块列表。")
+                BusMessages.send(source, "epiphy_bus.help.unknown_sub", key)
                 return 0
             }
             val access = evaluateSourceAccess(source, key, target.policy.copy(allowSubScopes = true), consumeDispatch = false)
-            val statusTag = if (access.allowed) "§a[已就绪/可执行]" else "§c[受限: ${access.reason}]"
-            tell("§e• 模块 [${target.name}] $statusTag §7(权限策略: §b${target.policy.label}§7)")
+            val statusTag = if (access.allowed) {
+                BusMessages.textForSource(source, "epiphy_bus.help.status.ready")
+            } else {
+                BusMessages.textForSource(source, "epiphy_bus.help.status.restricted", access.localizedReason(source))
+            }
+            BusMessages.send(
+                source,
+                "epiphy_bus.help.module_header",
+                target.name,
+                statusTag,
+                target.policy.localizedLabel(source)
+            )
             for (line in runCatching { target.helpLinesProvider() }.getOrDefault(emptyList())) {
-                tell(line)
+                tellRaw(line)
             }
             return 1
         }
 
         val authOk = evaluateSourceAccess(source, "auth", PermissionPolicy.ADMIN, consumeDispatch = false).allowed
-        val authStatus = if (authOk) "§a[可执行]" else "§8[仅管理员]"
-        tell("§3§l====================================================")
-        tell("§b§l  [ Epiphy 控制总线指令中心 // 已挂载模块总览 ]")
-        tell("§3§l====================================================")
-        tell("§e• 查看指定模块详细语法： §f/epiphy help <模块名>")
-        tell("§6【内置核心控制总线模块】：")
-        tell("§b  ▸ §f/epiphy auth $authStatus §7- 权限阀与玩家授权管理 §8(详情: /epiphy help auth)")
-        tell("§6【已挂载业务模块 (${subcmdOrder.size})】：")
+        val authStatus = BusMessages.textForSource(
+            source,
+            if (authOk) "epiphy_bus.help.root.badge_exec" else "epiphy_bus.help.root.badge_admin"
+        )
+        BusMessages.send(source, "epiphy_bus.help.root.banner")
+        BusMessages.send(source, "epiphy_bus.help.root.usage")
+        BusMessages.send(source, "epiphy_bus.help.root.core_section")
+        BusMessages.send(source, "epiphy_bus.help.root.auth_entry", authStatus)
+        BusMessages.send(source, "epiphy_bus.help.root.sub_section", subcmdOrder.size)
         if (subcmdOrder.isEmpty()) {
-            tell("§7  （当前暂无已注册的业务子模块）")
+            BusMessages.send(source, "epiphy_bus.help.root.sub_empty")
         } else {
             for (sName in subcmdOrder) {
                 val entry = registeredSubcommands[sName] ?: continue
                 val subOk = evaluateSourceAccess(source, sName, entry.policy.copy(allowSubScopes = true), consumeDispatch = false).allowed
-                val badge = if (subOk) "§a[可用]" else "§c[未授权]"
-                tell("§a  ▸ §f/epiphy $sName $badge §7- ${entry.summary} §8(详情: /epiphy help $sName)")
+                val badge = BusMessages.textForSource(
+                    source,
+                    if (subOk) "epiphy_bus.help.root.badge_exec" else "epiphy_bus.help.root.badge_unauth"
+                )
+                BusMessages.send(source, "epiphy_bus.help.root.sub_entry", sName, badge, entry.summary, sName)
             }
         }
-        tell("§3§l====================================================")
+        BusMessages.send(source, "epiphy_bus.help.root.footer")
         return 1
     }
 
@@ -625,7 +742,7 @@ class NativePermissionValve(
             val bound = dataManager.activeWorldContext
             if (bound != null && bound.forkedOnThisLoad && forkNotifiedWorlds.add(bound.folderName)) {
                 player.sendSystemMessage(
-                    Component.literal("§e[Epiphy 数据分叉提示] 检测到当前存档路径已变更，已自动分叉独立外部目录：§f${bound.folderName}")
+                    BusMessages.forPlayer(player, "epiphy_bus.fork.notice", bound.folderName)
                 )
             }
         }
@@ -674,13 +791,19 @@ class NativePermissionValve(
             rt.ensureInitialized()
             val busMode = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.mode?.name ?: "UNINITIALIZED"
             val audit = dev.epiphy.bus.audit.ForeignMixinAuditor.latestReport
-            source.sendSuccess(
-                { Component.literal("§b[Epiphy 诊断中心] §7底座模式: §e$busMode §7| Mixin审计就绪: §f${audit.probeReady} §7(外部命中=${audit.foreignHits.size})") },
-                false
+            BusMessages.send(
+                source,
+                "epiphy_bus.debug.status_header",
+                busMode,
+                audit.probeReady,
+                audit.foreignHits.size
             )
             for (hit in audit.foreignHits) {
-                val tag = if (hit.allowedByEscapeHatch) "§a[已豁免]" else "§e[WARN]"
-                source.sendSuccess({ Component.literal("§7  • 外部Mixin $tag §f${hit.configName} §7-> §8${hit.matchedTargets}") }, false)
+                val tag = BusMessages.textForSource(
+                    source,
+                    if (hit.allowedByEscapeHatch) "epiphy_bus.debug.foreign_allowed" else "epiphy_bus.debug.foreign_warn"
+                )
+                BusMessages.send(source, "epiphy_bus.debug.foreign_item", tag, hit.configName, hit.matchedTargets)
             }
             val summaries = rt.debugHub.collectSummaries()
             for ((pid, summary) in summaries) {
@@ -707,10 +830,15 @@ class NativePermissionValve(
                         Commands.argument("moduleId", StringArgumentType.word())
                             .executes { ctx ->
                                 if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
-                                val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase()
+                                val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
                                 val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
                                 if (p == null) {
-                                    ctx.source.sendSuccess({ Component.literal("§c[Epiphy Debug] 未找到诊断模块 '$modId'，可用: ${dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()}") }, false)
+                                    BusMessages.send(
+                                        ctx.source,
+                                        "epiphy_bus.debug.provider_not_found",
+                                        modId,
+                                        dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()
+                                    )
                                     return@executes 0
                                 }
                                 ctx.source.sendSuccess({ Component.literal("§b[Epiphy Debug // ${p.label}] §7${p.summary()}") }, false)
@@ -732,7 +860,12 @@ class NativePermissionValve(
                                         val target = StringArgumentType.getString(ctx, "target").trim()
                                         val on = StringArgumentType.getString(ctx, "state").equals("on", ignoreCase = true)
                                         dev.epiphy.core.EpiphyRuntime.logEngine.setModuleDebug(target, on)
-                                        ctx.source.sendSuccess({ Component.literal("§a[Epiphy Debug] 模块 '$target' 调试日志已设为 ${if (on) "ON" else "OFF"}。") }, false)
+                                        BusMessages.send(
+                                            ctx.source,
+                                            "epiphy_bus.debug.log_toggled",
+                                            target,
+                                            if (on) "ON" else "OFF"
+                                        )
                                         1
                                     }
                             )
@@ -746,11 +879,12 @@ class NativePermissionValve(
                                 Commands.argument("actionName", StringArgumentType.word())
                                     .executes { ctx ->
                                         if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
-                                        val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase()
-                                        val act = StringArgumentType.getString(ctx, "actionName").trim().lowercase()
+                                        val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
+                                        val act = StringArgumentType.getString(ctx, "actionName").trim().lowercase(Locale.ROOT)
                                         val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
                                             ?: return@executes 0
-                                        val reply = p.invokeAction(act) ?: "动作未注册或无输出"
+                                        val reply = p.invokeAction(act)
+                                            ?: BusMessages.textForSource(ctx.source, "epiphy_bus.debug.action_unregistered")
                                         ctx.source.sendSuccess({ Component.literal("§a[Epiphy Debug] $modId/$act -> $reply") }, false)
                                         1
                                     }
@@ -761,10 +895,8 @@ class NativePermissionValve(
 
     private fun sendHealthChecks(source: CommandSourceStack, checks: List<dev.epiphy.core.debug.HealthCheckItem>): Int {
         val failed = checks.count { !it.ok }
-        source.sendSuccess(
-            { Component.literal("§b[Epiphy 健康自检] §7共 ${checks.size} 项，异常: ${if (failed == 0) "§a0" else "§c$failed"}") },
-            false
-        )
+        val failStr = if (failed == 0) "§a0" else "§c$failed"
+        BusMessages.send(source, "epiphy_bus.debug.health_header", checks.size, failStr)
         for (c in checks) {
             val icon = if (c.ok) "§a✔" else "§c✘"
             source.sendSuccess({ Component.literal("  $icon §f[${c.providerId}/${c.checkName}] §7${c.detail}") }, false)
@@ -789,20 +921,27 @@ class NativePermissionValve(
                 Commands.literal("list")
                     .executes { ctx ->
                         if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.ADMIN)) return@executes 0
+                        val src = ctx.source
                         val entry = store.getOrLoadWorld()
-                        val entries = store.listGrantedSummaries()
-                        val cheats = isWorldCheatsEnabled(ctx.source.server, ctx.source.player)
-                        val modeStr = if (entry.allowNameGrant) "§e按名备用已开启" else "§a严格UUID模式"
-                        ctx.source.sendSuccess(
-                            { Component.literal("§b[Epiphy 权限阀] §7作弊: ${if (cheats) "§a开" else "§c关"} §7| 模式: $modeStr §7| 授权条目: §e${entries.size}") },
-                            false
+                        val entries = store.listGrantedSummaries(locale = BusMessages.localeOf(src))
+                        val cheats = isWorldCheatsEnabled(src.server, src.player)
+                        val cheatsStr = BusMessages.textForSource(
+                            src,
+                            if (cheats) "epiphy_bus.auth.bool_on" else "epiphy_bus.auth.bool_off"
                         )
-                        ctx.source.sendSuccess(
-                            { Component.literal("§7权限文件: §8${entry.externalDir.resolve("permissions.json")} §7| 墓碑: §8${entry.externalDir.resolve("revocations.json")}") },
-                            false
+                        val modeStr = BusMessages.textForSource(
+                            src,
+                            if (entry.allowNameGrant) "epiphy_bus.auth.mode_name_on" else "epiphy_bus.auth.mode_uuid_strict"
+                        )
+                        BusMessages.send(src, "epiphy_bus.auth.list_header", cheatsStr, modeStr, entries.size)
+                        BusMessages.send(
+                            src,
+                            "epiphy_bus.auth.list_files",
+                            entry.externalDir.resolve("permissions.json"),
+                            entry.externalDir.resolve("revocations.json")
                         )
                         for (line in entries) {
-                            ctx.source.sendSuccess({ Component.literal("§7  • §f$line") }, false)
+                            src.sendSuccess({ Component.literal("§7  • §f$line") }, false)
                         }
                         1
                     }
@@ -825,12 +964,13 @@ class NativePermissionValve(
                 Commands.literal("where")
                     .executes { ctx ->
                         if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.ADMIN)) return@executes 0
+                        val src = ctx.source
                         val entry = store.getOrLoadWorld()
-                        ctx.source.sendSuccess({ Component.literal("§b[Epiphy 数据定位] §7worldKey=§f${entry.worldKey}") }, false)
-                        ctx.source.sendSuccess({ Component.literal("§7  • 数据目录: §8${entry.externalDir}") }, false)
-                        ctx.source.sendSuccess({ Component.literal("§7  • 授权表: §8${entry.externalDir.resolve("permissions.json")}") }, false)
-                        ctx.source.sendSuccess({ Component.literal("§7  • 撤销墓碑: §8${entry.externalDir.resolve("revocations.json")}") }, false)
-                        ctx.source.sendSuccess({ Component.literal("§7  • 认证开关: §8${entry.externalDir.resolve("auth_mode.json")}") }, false)
+                        BusMessages.send(src, "epiphy_bus.auth.where_header", entry.worldKey)
+                        BusMessages.send(src, "epiphy_bus.auth.where_dir", entry.externalDir)
+                        BusMessages.send(src, "epiphy_bus.auth.where_perm", entry.externalDir.resolve("permissions.json"))
+                        BusMessages.send(src, "epiphy_bus.auth.where_rev", entry.externalDir.resolve("revocations.json"))
+                        BusMessages.send(src, "epiphy_bus.auth.where_mode", entry.externalDir.resolve("auth_mode.json"))
                         1
                     }
             )
@@ -841,10 +981,7 @@ class NativePermissionValve(
                         if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.STRICT_OP)) return@executes 0
                         val reloaded = store.reloadWorld()
                         ctx.source.server.playerList.players.forEach { ctx.source.server.playerList.sendPlayerPermissionLevel(it) }
-                        ctx.source.sendSuccess(
-                            { Component.literal("§a[Epiphy 权限阀] 已从 epiphy-data 重新加载当前世界权限与开关：授权记录 §f${reloaded.grants.size} §a条。") },
-                            false
-                        )
+                        BusMessages.send(ctx.source, "epiphy_bus.auth.reloaded", reloaded.grants.size)
                         1
                     }
             )
@@ -939,9 +1076,19 @@ class NativePermissionValve(
                         Commands.literal("status")
                             .executes { ctx ->
                                 if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.STRICT_OP)) return@executes 0
+                                val src = ctx.source
                                 val entry = store.getOrLoadWorld()
-                                val status = if (entry.allowNameGrant) "§e已开启 (uuid_with_name_fallback)" else "§a已关闭 (默认严格 uuid_only)"
-                                ctx.source.sendSuccess({ Component.literal("§b[Epiphy 按名授权备用模式] §7当前状态: $status §8(最后修改: ${entry.authUpdatedBy} @ ${entry.authUpdatedAt})") }, false)
+                                val status = BusMessages.textForSource(
+                                    src,
+                                    if (entry.allowNameGrant) "epiphy_bus.auth.namegrant_status_on" else "epiphy_bus.auth.namegrant_status_off"
+                                )
+                                BusMessages.send(
+                                    src,
+                                    "epiphy_bus.auth.namegrant_status",
+                                    status,
+                                    entry.authUpdatedBy,
+                                    entry.authUpdatedAt
+                                )
                                 1
                             }
                     )
@@ -949,13 +1096,19 @@ class NativePermissionValve(
                         Commands.literal("enable")
                             .executes { ctx ->
                                 if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.STRICT_OP)) return@executes 0
-                                val req = store.requestNameGrantEnable(resolveActorKey(ctx.source))
+                                val src = ctx.source
+                                val req = store.requestNameGrantEnable(resolveActorKey(src))
                                 if (!req.ok) {
-                                    ctx.source.sendSuccess({ Component.literal("§c[Epiphy 按名授权] ${req.error}") }, false)
+                                    val err = if (req.errorKey.isNotEmpty()) {
+                                        BusMessages.textForSource(src, req.errorKey)
+                                    } else {
+                                        req.error.orEmpty()
+                                    }
+                                    BusMessages.send(src, "epiphy_bus.auth.namegrant_error", err)
                                     return@executes 0
                                 }
-                                ctx.source.sendSuccess({ Component.literal("§e§l[安全确认] 请在 §c${req.ttlSeconds} 秒 §e§l内执行以下命令完成二次确认（区分大小写）：") }, false)
-                                ctx.source.sendSuccess({ Component.literal("§a  /epiphy auth namegrant confirm §l§e${req.code}") }, false)
+                                BusMessages.send(src, "epiphy_bus.auth.namegrant_prompt", req.ttlSeconds)
+                                src.sendSuccess({ Component.literal("§a  /epiphy auth namegrant confirm §l§e${req.code}") }, false)
                                 1
                             }
                     )
@@ -965,17 +1118,23 @@ class NativePermissionValve(
                                 Commands.argument("code", StringArgumentType.word())
                                     .executes { ctx ->
                                         if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.STRICT_OP)) return@executes 0
+                                        val src = ctx.source
                                         val res = store.confirmNameGrantEnable(
-                                            actorKey = resolveActorKey(ctx.source),
-                                            actorLabel = ctx.source.textName ?: "CONSOLE",
+                                            actorKey = resolveActorKey(src),
+                                            actorLabel = src.textName ?: "CONSOLE",
                                             inputCode = StringArgumentType.getString(ctx, "code")
                                         )
                                         if (!res.ok) {
-                                            ctx.source.sendSuccess({ Component.literal("§c[Epiphy 按名授权] ${res.error}") }, false)
+                                            val err = if (res.errorKey.isNotEmpty()) {
+                                                BusMessages.textForSource(src, res.errorKey)
+                                            } else {
+                                                res.error.orEmpty()
+                                            }
+                                            BusMessages.send(src, "epiphy_bus.auth.namegrant_error", err)
                                             return@executes 0
                                         }
-                                        ctx.source.server.playerList.players.forEach { ctx.source.server.playerList.sendPlayerPermissionLevel(it) }
-                                        ctx.source.sendSuccess({ Component.literal("§a[Epiphy 按名授权] 二次确认通过，已开启按名字授权备用模式（配置文件: §8${res.authModePath}§a）。") }, false)
+                                        src.server.playerList.players.forEach { src.server.playerList.sendPlayerPermissionLevel(it) }
+                                        BusMessages.send(src, "epiphy_bus.auth.namegrant_confirmed", res.authModePath)
                                         1
                                     }
                             )
@@ -984,9 +1143,10 @@ class NativePermissionValve(
                         Commands.literal("disable")
                             .executes { ctx ->
                                 if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.STRICT_OP)) return@executes 0
-                                val paused = store.disableNameGrantMode(resolveActorKey(ctx.source), ctx.source.textName ?: "CONSOLE")
-                                ctx.source.server.playerList.players.forEach { ctx.source.server.playerList.sendPlayerPermissionLevel(it) }
-                                ctx.source.sendSuccess({ Component.literal("§a[Epiphy 按名授权] 已关闭备用模式并回退严格 UUID 模式（保留 $paused 条未迁移文本名记录为暂停状态）。") }, false)
+                                val src = ctx.source
+                                val paused = store.disableNameGrantMode(resolveActorKey(src), src.textName ?: "CONSOLE")
+                                src.server.playerList.players.forEach { src.server.playerList.sendPlayerPermissionLevel(it) }
+                                BusMessages.send(src, "epiphy_bus.auth.namegrant_disabled", paused)
                                 1
                             }
                     )
@@ -995,11 +1155,11 @@ class NativePermissionValve(
 
     private fun sendScopesList(source: CommandSourceStack, filterMod: String?): Int {
         val filter = filterMod?.let { PermissionValveStore.normalizeKey(it) }.orEmpty()
-        source.sendSuccess({ Component.literal("§b[Epiphy 权限阀 // 可授权作用域列表]") }, false)
+        BusMessages.send(source, "epiphy_bus.auth.scopes_header")
         for (mName in subcmdOrder) {
             if (filter.isNotEmpty() && mName != filter) continue
             val mSpec = registeredSubcommands[mName] ?: continue
-            source.sendSuccess({ Component.literal("§6  ▸ §f$mName §8(${mSpec.policy.label})") }, false)
+            source.sendSuccess({ Component.literal("§6  ▸ §f$mName §8(${mSpec.policy.localizedLabel(source)})") }, false)
             for ((sc, desc) in mSpec.scopes) {
                 val suffix = if (desc.isNotBlank()) " §8: $desc" else ""
                 source.sendSuccess({ Component.literal("§7     - §b$sc$suffix") }, false)
@@ -1017,14 +1177,11 @@ class NativePermissionValve(
         if (!checkSourceOrReject(source, "auth", PermissionPolicy.STRICT_OP)) return 0
         val spec = PermissionValveStore.parseScopeSpec(rawScope)
         if (PermissionValveStore.isReservedScope(spec.base)) {
-            source.sendSuccess({ Component.literal("§c[Epiphy 权限阀] \"${spec.base}\" 为系统保留子命令，禁止修改授权。") }, false)
+            BusMessages.send(source, "epiphy_bus.auth.reserved_scope", spec.base)
             return 0
         }
         if (isGrant && !store.isNameGrantEnabled() && !PermissionValveStore.isUuidKeyFormat(targetName)) {
-            source.sendSuccess(
-                { Component.literal("§c[Epiphy 权限阀] 默认严格 UUID 模式下禁止新建按名字授权；请对在线玩家使用 /epiphy auth grant，或先开启 /epiphy auth namegrant enable。") },
-                false
-            )
+            BusMessages.send(source, "epiphy_bus.auth.namegrant_blocked")
             return 0
         }
         val actor = source.textName ?: "CONSOLE"
@@ -1036,12 +1193,14 @@ class NativePermissionValve(
         }
         if (ok) {
             if (online != null) source.server.playerList.sendPlayerPermissionLevel(online)
-            val msg = if (isGrant) "§a[Epiphy 权限阀] 已写入授权 [$targetName] -> [${spec.base}]。"
-            else "§e[Epiphy 权限阀] 已撤销 [$targetName] 的 [${spec.rawNorm}] 授权并写入外部撤销墓碑。"
-            source.sendSuccess({ Component.literal(msg) }, false)
+            if (isGrant) {
+                BusMessages.send(source, "epiphy_bus.auth.name_granted", targetName, spec.base)
+            } else {
+                BusMessages.send(source, "epiphy_bus.auth.name_revoked", targetName, spec.rawNorm)
+            }
             return 1
         }
-        source.sendSuccess({ Component.literal("§c[Epiphy 权限阀] 操作未生效，请检查参数或权限模式。") }, false)
+        BusMessages.send(source, "epiphy_bus.auth.noop_failed")
         return 0
     }
 
@@ -1054,7 +1213,7 @@ class NativePermissionValve(
         if (!checkSourceOrReject(source, "auth", PermissionPolicy.STRICT_OP)) return 0
         val spec = PermissionValveStore.parseScopeSpec(rawScope)
         if (PermissionValveStore.isReservedScope(spec.base)) {
-            source.sendSuccess({ Component.literal("§c[Epiphy 权限阀] \"${spec.base}\" 为系统保留子命令。") }, false)
+            BusMessages.send(source, "epiphy_bus.auth.reserved_scope", spec.base)
             return 0
         }
         val actor = source.textName ?: "SYSTEM"
@@ -1070,8 +1229,8 @@ class NativePermissionValve(
                 p.server.playerList.sendPlayerPermissionLevel(p)
             }
         }
-        val verb = if (isGrant) "授予" else "撤销"
-        source.sendSuccess({ Component.literal("§a[Epiphy 权限阀] 已$verb $count 名玩家 [${spec.rawNorm}] 权限。") }, false)
+        val msgKey = if (isGrant) "epiphy_bus.auth.players_granted" else "epiphy_bus.auth.players_revoked"
+        BusMessages.send(source, msgKey, spec.rawNorm, count)
         return count
     }
 

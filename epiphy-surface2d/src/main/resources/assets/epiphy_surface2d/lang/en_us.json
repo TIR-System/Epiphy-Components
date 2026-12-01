@@ -1,0 +1,20 @@
+{
+  "epiphy_surface2d.config.category": "2D Declarative Surface & Rich-Text Batch Engine",
+  "epiphy_surface2d.config.enableSurface2D": "Enable 2D Surface & Danmaku Rendering",
+  "epiphy_surface2d.config.enableSurface2D.tooltip": "Master switch for screen overlays, custom HUD panels, container sandwich layers, slot badges, and world 2D planes.",
+  "epiphy_surface2d.config.enableNativeTextBatcher": "Native Atlas-Bucketed Per-Char Text Batcher",
+  "epiphy_surface2d.config.enableNativeTextBatcher.tooltip": "Captures glyph quads once and groups per-character draws by font atlas RenderType in native Java bytecode, reducing cross-atlas batch breaks.",
+  "epiphy_surface2d.config.textOutlineQuality": "Rich-Text Stroke & Glow Quality",
+  "epiphy_surface2d.config.textOutlineQuality.tooltip": "Controls outline tap count:\n• High: 8-tap outer ring + 4-tap inner bridge\n• Balanced: Standard 8-tap ring\n• Performance: Lightweight 4-tap ring\n• Off: Core glyph & shadow only",
+  "epiphy_surface2d.config.enableFboCache": "Off-Screen FBO Cache Pool",
+  "epiphy_surface2d.config.enableFboCache.tooltip": "Allows complex static declarative UI subtrees to reuse off-screen TextureTarget FBOs.",
+  "epiphy_surface2d.config.enableGuiTextureRemap": "Screen-Scoped GUI Texture Remapping",
+  "epiphy_surface2d.config.enableGuiTextureRemap.tooltip": "Redirects specified GUI texture locations while the target Screen is open without mutating the global TextureManager.",
+  "epiphy_surface2d.config.surface2DFrameBudgetMs": "Low-Priority Overlay Frame Budget",
+  "epiphy_surface2d.config.surface2DFrameBudgetMs.tooltip": "Per-frame CPU budget (ms) before throttling low-priority danmaku; high-priority overlays and HUD/GUI panels remain active.",
+  "epiphy_surface2d.config.enum.outline.high": "High (8+4 Taps)",
+  "epiphy_surface2d.config.enum.outline.balanced": "Balanced (8 Taps)",
+  "epiphy_surface2d.config.enum.outline.performance": "Performance (4 Taps)",
+  "epiphy_surface2d.config.enum.outline.off": "Off",
+  "epiphy_surface2d.debug.cleared": "Cleared active Surface2D world planes and local client overlays."
+}

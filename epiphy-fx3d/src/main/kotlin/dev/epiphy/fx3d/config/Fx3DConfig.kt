@@ -21,32 +21,32 @@ object Fx3DConfig {
         val enableWorld3D: ForgeConfigSpec.BooleanValue
 
         init {
-            builder.comment("Epiphy 3DFX Item & Spatial FX Pipeline | 3D 物品与空间特效管线")
+            builder.comment("Epiphy 3DFX Item & Spatial FX Pipeline")
                 .push("fx3d")
 
             enableItem3D = builder
-                .comment("Master switch for native 3D item rendering layers | 启用原生物品三维渲染总开关")
-                .translation("epiphy.config.client.enableItem3D")
+                .comment("Master switch for native 3D item rendering layers")
+                .translation("epiphy_fx3d.config.enableItem3D")
                 .define("enableItem3D", true)
 
             enableItem3DOverlays = builder
-                .comment("Enable custom shader surface overlays on bound 3D items | 启用物品表面着色器覆层")
-                .translation("epiphy.config.client.enableItem3DOverlays")
+                .comment("Enable custom shader surface overlays on bound 3D items")
+                .translation("epiphy_fx3d.config.enableItem3DOverlays")
                 .define("enableItem3DOverlays", true)
 
             enableItem3DGeometry = builder
-                .comment("Enable 3D procedural geometry layers (ribbons, helices, sprite clusters) on bound items | 启用物品三维环绕几何图层")
-                .translation("epiphy.config.client.enableItem3DGeometry")
+                .comment("Enable 3D procedural geometry layers (ribbons, helices, sprite clusters) on bound items")
+                .translation("epiphy_fx3d.config.enableItem3DGeometry")
                 .define("enableItem3DGeometry", true)
 
             item3DGuiScale = builder
-                .comment("Global scale multiplier for 3D item geometry layers inside GUI slots | 背包/快捷栏槽位内物品 3D 几何层全局缩放倍率")
-                .translation("epiphy.config.client.item3DGuiScale")
+                .comment("Global scale multiplier for 3D item geometry layers inside GUI slots")
+                .translation("epiphy_fx3d.config.item3DGuiScale")
                 .defineInRange("item3DGuiScale", 1.0, 0.25, 2.0)
 
             enableWorld3D = builder
-                .comment("Enable world-space 3D spatial FX rendering | 启用世界空间三维特效渲染")
-                .translation("epiphy.config.client.enableWorld3D")
+                .comment("Enable world-space 3D spatial FX rendering")
+                .translation("epiphy_fx3d.config.enableWorld3D")
                 .define("enableWorld3D", true)
 
             builder.pop()

@@ -8,7 +8,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 声明式状态通道插值器（对齐 `PROTO v6` 的 `tracks` 机制：`lerp` / `trail` / `impulse`）。
+ * 声明式状态通道插值器（对齐原生 `V7` 场景的 `tracks` 机制：`lerp` / `trail` / `impulse`）。
  *
  * 工作机制：
  * - 接收单调时钟毫秒读数 `nowMs`，将单步时间增量钳制在 `[0.0, 100.0]` ms 范围内，避免游戏窗口失焦或短时卡顿恢复瞬间导致延迟拖影条直接跳变；

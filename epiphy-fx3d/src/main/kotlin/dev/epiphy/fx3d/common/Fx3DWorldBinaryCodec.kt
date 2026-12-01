@@ -1,6 +1,9 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.common
 
+import dev.epiphy.api.io.BinaryWire
+import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarValue
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -9,13 +12,12 @@ import java.io.DataOutputStream
 /**
  * `epiphy-fx3d` 世界 3D 空间特效紧凑二进制帧编解码器（运行于 `epiphy:main` 子通道 `fx3d/s2c_world`）。
  *
- * 工作机制：
- * 1. 基于纯 JDK 字节流编码 [Fx3DWorldEnvelope]，消除过渡期 NBT 包装与反射访问开销；
- * 2. 对高频控制动作（`PATCH`、`DEACTIVATE`、`CLEAR`）走短帧分支，仅序列化寻址键、增量 `vars` 与可选坐标覆写；
- * 3. 解码侧校验魔数 `0x45504633`、协议版本及集合元素上限。
+ * 原生化安全改进：
+ * 1. 所有字符串与浮点数全部经由 [BinaryWire] 读写，避免 `writeUTF` 超过 65535 字节抛异常以及 `Float.NaN.coerceIn` 原样透传 `NaN` 的问题；
+ * 2. 变量与插值轨道复用 [SceneVarValue] 与 [SceneTrackSpec] 二进制协议；[Fx3DBlendMode] 与 [PointInstanceShape] 以单字节枚举编码传输。
  *
  * 已知边界：
- * - 单字符串 UTF-8 长度上限为 32 KB，图元数上限受 [Fx3DWorldConstants.MAX_SHAPES_PER_ENVELOPE] 约束。
+ * - 单字段字符串 UTF-8 字节上限受 `BinaryWire.readBoundedUtf8` 有界检查保护，超限报文立即抛错丢弃。
  */
 object Fx3DWorldBinaryCodec {
 
@@ -26,16 +28,14 @@ object Fx3DWorldBinaryCodec {
             out.writeInt(Fx3DWorldConstants.BINARY_MAGIC)
             out.writeByte(Fx3DWorldConstants.BINARY_VERSION)
             out.writeByte(env.action.code.toInt())
-            out.writeUTF(env.namespace)
-            out.writeUTF(env.group)
-            out.writeUTF(env.slotId)
-            out.writeUTF(env.key)
+            BinaryWire.writeBoundedUtf8(out, env.namespace, 96)
+            BinaryWire.writeBoundedUtf8(out, env.group, 96)
+            BinaryWire.writeBoundedUtf8(out, env.slotId, 96)
+            BinaryWire.writeBoundedUtf8(out, env.key, 96)
             out.writeByte(env.priority)
 
             when (env.action) {
-                Fx3DWorldAction.CLEAR -> {
-                    // 仅需寻址键与优先级门限
-                }
+                Fx3DWorldAction.CLEAR -> Unit
                 Fx3DWorldAction.DEACTIVATE -> {
                     out.writeInt(env.fadeOutMs)
                     out.writeBoolean(env.includeOnce)
@@ -44,35 +44,35 @@ object Fx3DWorldBinaryCodec {
                     out.writeInt(env.activeHoldMs)
                     out.writeBoolean(env.hasWorldPos)
                     if (env.hasWorldPos) {
-                        out.writeDouble(env.worldX)
-                        out.writeDouble(env.worldY)
-                        out.writeDouble(env.worldZ)
+                        BinaryWire.writeFiniteDouble(out, env.worldX, 0.0)
+                        BinaryWire.writeFiniteDouble(out, env.worldY, 0.0)
+                        BinaryWire.writeFiniteDouble(out, env.worldZ, 0.0)
                     }
-                    writeVars(out, env.vars)
+                    SceneVarValue.writeVarsMap(out, env.vars, Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
                 }
                 Fx3DWorldAction.PUSH -> {
-                    out.writeUTF(env.tier)
-                    out.writeUTF(env.dimension)
+                    BinaryWire.writeBoundedUtf8(out, env.tier, 16)
+                    BinaryWire.writeBoundedUtf8(out, env.dimension, 128)
                     out.writeBoolean(env.hasWorldPos)
                     if (env.hasWorldPos) {
-                        out.writeDouble(env.worldX)
-                        out.writeDouble(env.worldY)
-                        out.writeDouble(env.worldZ)
+                        BinaryWire.writeFiniteDouble(out, env.worldX, 0.0)
+                        BinaryWire.writeFiniteDouble(out, env.worldY, 0.0)
+                        BinaryWire.writeFiniteDouble(out, env.worldZ, 0.0)
                     }
-                    out.writeUTF(env.followEntityUuid)
-                    out.writeFloat(env.offsetX)
-                    out.writeFloat(env.offsetY)
-                    out.writeFloat(env.offsetZ)
+                    BinaryWire.writeBoundedUtf8(out, env.followEntityUuid, 64)
+                    BinaryWire.writeFiniteFloat(out, env.offsetX, 0f)
+                    BinaryWire.writeFiniteFloat(out, env.offsetY, 0f)
+                    BinaryWire.writeFiniteFloat(out, env.offsetZ, 0f)
                     out.writeByte(env.lifeMode.code.toInt())
                     out.writeInt(env.stayMs)
                     out.writeInt(env.activeHoldMs)
                     out.writeInt(env.fadeInMs)
                     out.writeInt(env.fadeOutMs)
-                    out.writeFloat(env.maxDistance)
+                    BinaryWire.writeFiniteFloat(out, env.maxDistance, 96f)
                     out.writeBoolean(env.restart)
                     out.writeInt(env.estimatedCost)
-                    writeVars(out, env.vars)
-                    writeTracks(out, env.tracks)
+                    SceneVarValue.writeVarsMap(out, env.vars, Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
+                    SceneTrackSpec.writeTracksList(out, env.tracks, Fx3DWorldConstants.MAX_TRACKS_PER_ENVELOPE)
                     val shapes = env.shapes.take(Fx3DWorldConstants.MAX_SHAPES_PER_ENVELOPE)
                     out.writeShort(shapes.size)
                     for (s in shapes) {
@@ -96,10 +96,10 @@ object Fx3DWorldBinaryCodec {
                 "Unsupported Fx3DWorld binary version: $ver"
             }
             val action = Fx3DWorldAction.fromCode(inp.readByte())
-            val namespace = inp.readUTF()
-            val group = inp.readUTF()
-            val slotId = inp.readUTF()
-            val key = inp.readUTF()
+            val namespace = BinaryWire.readBoundedUtf8(inp, 384)
+            val group = BinaryWire.readBoundedUtf8(inp, 384)
+            val slotId = BinaryWire.readBoundedUtf8(inp, 384)
+            val key = BinaryWire.readBoundedUtf8(inp, 384)
             val priority = inp.readByte().toInt().coerceIn(0, 10)
 
             return when (action) {
@@ -124,10 +124,10 @@ object Fx3DWorldBinaryCodec {
                 Fx3DWorldAction.PATCH -> {
                     val holdMs = inp.readInt().coerceIn(0, 3_600_000)
                     val hasPos = inp.readBoolean()
-                    val wx = if (hasPos) inp.readDouble() else 0.0
-                    val wy = if (hasPos) inp.readDouble() else 0.0
-                    val wz = if (hasPos) inp.readDouble() else 0.0
-                    val vars = readVars(inp)
+                    val wx = if (hasPos) BinaryWire.readFiniteDouble(inp, 0.0) else 0.0
+                    val wy = if (hasPos) BinaryWire.readFiniteDouble(inp, 0.0) else 0.0
+                    val wz = if (hasPos) BinaryWire.readFiniteDouble(inp, 0.0) else 0.0
+                    val vars = SceneVarValue.readVarsMap(inp, Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
                     Fx3DWorldEnvelope(
                         action = action,
                         namespace = namespace,
@@ -144,26 +144,26 @@ object Fx3DWorldBinaryCodec {
                     )
                 }
                 Fx3DWorldAction.PUSH -> {
-                    val tier = inp.readUTF()
-                    val dim = inp.readUTF()
+                    val tier = BinaryWire.readBoundedUtf8(inp, 64)
+                    val dim = BinaryWire.readBoundedUtf8(inp, 512)
                     val hasPos = inp.readBoolean()
-                    val wx = if (hasPos) inp.readDouble() else 0.0
-                    val wy = if (hasPos) inp.readDouble() else 0.0
-                    val wz = if (hasPos) inp.readDouble() else 0.0
-                    val followUuid = inp.readUTF()
-                    val ox = inp.readFloat()
-                    val oy = inp.readFloat()
-                    val oz = inp.readFloat()
+                    val wx = if (hasPos) BinaryWire.readFiniteDouble(inp, 0.0) else 0.0
+                    val wy = if (hasPos) BinaryWire.readFiniteDouble(inp, 0.0) else 0.0
+                    val wz = if (hasPos) BinaryWire.readFiniteDouble(inp, 0.0) else 0.0
+                    val followUuid = BinaryWire.readBoundedUtf8(inp, 256)
+                    val ox = BinaryWire.readClampedFloat(inp, -128f, 128f, 0f)
+                    val oy = BinaryWire.readClampedFloat(inp, -128f, 128f, 0f)
+                    val oz = BinaryWire.readClampedFloat(inp, -128f, 128f, 0f)
                     val lifeMode = Fx3DWorldLifeMode.fromCode(inp.readByte())
                     val stayMs = inp.readInt().coerceIn(100, 3_600_000)
                     val holdMs = inp.readInt().coerceIn(100, 3_600_000)
                     val fadeInMs = inp.readInt().coerceIn(0, 60_000)
                     val fadeOutMs = inp.readInt().coerceIn(0, 60_000)
-                    val maxDist = inp.readFloat().coerceIn(4f, 256f)
+                    val maxDist = BinaryWire.readClampedFloat(inp, 4f, 256f, 96f)
                     val restart = inp.readBoolean()
                     val cost = inp.readInt().coerceAtLeast(1)
-                    val vars = readVars(inp)
-                    val tracks = readTracks(inp)
+                    val vars = SceneVarValue.readVarsMap(inp, Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
+                    val tracks = SceneTrackSpec.readTracksList(inp, Fx3DWorldConstants.MAX_TRACKS_PER_ENVELOPE)
                     val shapeCount = inp.readUnsignedShort().coerceIn(0, Fx3DWorldConstants.MAX_SHAPES_PER_ENVELOPE)
                     val shapes = ArrayList<Fx3DWorldShapeSpec>(shapeCount)
                     repeat(shapeCount) {
@@ -203,145 +203,63 @@ object Fx3DWorldBinaryCodec {
         }
     }
 
-    private fun writeVars(out: DataOutputStream, vars: Map<String, Fx3DVarValue>) {
-        val entries = vars.entries.take(Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
-        out.writeShort(entries.size)
-        for ((k, v) in entries) {
-            out.writeUTF(k)
-            when (v) {
-                is Fx3DVarValue.Num -> {
-                    out.writeByte(1)
-                    out.writeDouble(v.value)
-                }
-                is Fx3DVarValue.Bool -> {
-                    out.writeByte(2)
-                    out.writeBoolean(v.value)
-                }
-                is Fx3DVarValue.Str -> {
-                    out.writeByte(3)
-                    out.writeUTF(v.value)
-                }
-            }
-        }
-    }
-
-    private fun readVars(inp: DataInputStream): Map<String, Fx3DVarValue> {
-        val count = inp.readUnsignedShort().coerceIn(0, Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
-        if (count == 0) return emptyMap()
-        val out = LinkedHashMap<String, Fx3DVarValue>(count)
-        repeat(count) {
-            val k = inp.readUTF()
-            val tag = inp.readByte().toInt()
-            val v: Fx3DVarValue = when (tag) {
-                1 -> Fx3DVarValue.Num(inp.readDouble())
-                2 -> Fx3DVarValue.Bool(inp.readBoolean())
-                else -> Fx3DVarValue.Str(inp.readUTF())
-            }
-            out[k] = v
-        }
-        return out
-    }
-
-    private fun writeTracks(out: DataOutputStream, tracks: Map<String, Fx3DTrackSpec>) {
-        val entries = tracks.entries.take(Fx3DWorldConstants.MAX_TRACKS_PER_ENVELOPE)
-        out.writeShort(entries.size)
-        for ((k, spec) in entries) {
-            out.writeUTF(k)
-            when (spec) {
-                is Fx3DTrackSpec.Lerp -> {
-                    out.writeByte(1)
-                    out.writeUTF(spec.sourceVar)
-                    out.writeDouble(spec.durationMs)
-                    out.writeUTF(spec.easing)
-                }
-                is Fx3DTrackSpec.Trail -> {
-                    out.writeByte(2)
-                    out.writeUTF(spec.sourceVar)
-                    out.writeDouble(spec.delayMs)
-                    out.writeDouble(spec.speedPerSec)
-                }
-                is Fx3DTrackSpec.Impulse -> {
-                    out.writeByte(3)
-                    out.writeUTF(spec.sourceVar)
-                    out.writeDouble(spec.decayMs)
-                }
-            }
-        }
-    }
-
-    private fun readTracks(inp: DataInputStream): Map<String, Fx3DTrackSpec> {
-        val count = inp.readUnsignedShort().coerceIn(0, Fx3DWorldConstants.MAX_TRACKS_PER_ENVELOPE)
-        if (count == 0) return emptyMap()
-        val out = LinkedHashMap<String, Fx3DTrackSpec>(count)
-        repeat(count) {
-            val k = inp.readUTF()
-            val spec: Fx3DTrackSpec = when (inp.readByte().toInt()) {
-                2 -> Fx3DTrackSpec.Trail(inp.readUTF(), inp.readDouble(), inp.readDouble())
-                3 -> Fx3DTrackSpec.Impulse(inp.readUTF(), inp.readDouble())
-                else -> Fx3DTrackSpec.Lerp(inp.readUTF(), inp.readDouble(), inp.readUTF())
-            }
-            out[k] = spec
-        }
-        return out
-    }
-
     private fun writeShape(out: DataOutputStream, s: Fx3DWorldShapeSpec) {
-        out.writeUTF(s.id)
+        BinaryWire.writeBoundedUtf8(out, s.id, 64)
         out.writeByte(s.kind.code.toInt())
-        out.writeFloat(s.radius)
-        out.writeFloat(s.height)
-        out.writeFloat(s.width)
+        BinaryWire.writeFiniteFloat(out, s.radius, 1.5f)
+        BinaryWire.writeFiniteFloat(out, s.height, 0.25f)
+        BinaryWire.writeFiniteFloat(out, s.width, 0.14f)
         out.writeInt(s.colorRgb)
-        out.writeFloat(s.alpha)
-        out.writeFloat(s.speed)
-        out.writeFloat(s.tiltXDeg)
-        out.writeFloat(s.tiltYDeg)
-        out.writeFloat(s.tiltZDeg)
+        BinaryWire.writeFiniteFloat(out, s.alpha, 0.85f)
+        BinaryWire.writeFiniteFloat(out, s.speed, 1.0f)
+        BinaryWire.writeFiniteFloat(out, s.tiltXDeg, 0f)
+        BinaryWire.writeFiniteFloat(out, s.tiltYDeg, 0f)
+        BinaryWire.writeFiniteFloat(out, s.tiltZDeg, 0f)
         out.writeShort(s.segments)
-        out.writeFloat(s.turns)
-        out.writeFloat(s.offsetX)
-        out.writeFloat(s.offsetY)
-        out.writeFloat(s.offsetZ)
-        out.writeUTF(s.texture)
-        out.writeUTF(s.blendMode)
+        BinaryWire.writeFiniteFloat(out, s.turns, 2.0f)
+        BinaryWire.writeFiniteFloat(out, s.offsetX, 0f)
+        BinaryWire.writeFiniteFloat(out, s.offsetY, 0f)
+        BinaryWire.writeFiniteFloat(out, s.offsetZ, 0f)
+        BinaryWire.writeBoundedUtf8(out, s.texture, 128)
+        out.writeByte(s.blendMode.code.toInt())
         out.writeBoolean(s.seeThrough)
-        out.writeFloat(s.expandFromRatio)
+        BinaryWire.writeFiniteFloat(out, s.expandFromRatio, 0.15f)
         out.writeByte(s.polySides)
         out.writeByte(s.starStep)
-        out.writeUTF(s.pointShape)
+        out.writeByte(s.pointShape.code.toInt())
         out.writeByte(s.pointCount)
         out.writeInt(s.seed)
-        out.writeUTF(s.radiusVar)
-        out.writeUTF(s.alphaVar)
+        BinaryWire.writeBoundedUtf8(out, s.radiusVar, 64)
+        BinaryWire.writeBoundedUtf8(out, s.alphaVar, 64)
     }
 
     private fun readShape(inp: DataInputStream): Fx3DWorldShapeSpec = Fx3DWorldShapeSpec(
-        id = inp.readUTF(),
+        id = BinaryWire.readBoundedUtf8(inp, 256),
         kind = Fx3DShapeKind.fromCode(inp.readByte()),
-        radius = inp.readFloat(),
-        height = inp.readFloat(),
-        width = inp.readFloat(),
-        colorRgb = inp.readInt(),
-        alpha = inp.readFloat(),
-        speed = inp.readFloat(),
-        tiltXDeg = inp.readFloat(),
-        tiltYDeg = inp.readFloat(),
-        tiltZDeg = inp.readFloat(),
+        radius = BinaryWire.readClampedFloat(inp, 0.05f, 128f, 1.5f),
+        height = BinaryWire.readClampedFloat(inp, 0f, 256f, 0.25f),
+        width = BinaryWire.readClampedFloat(inp, 0.02f, 32f, 0.14f),
+        colorRgb = inp.readInt() and 0x00FFFFFF,
+        alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.85f),
+        speed = BinaryWire.readClampedFloat(inp, -32f, 32f, 1.0f),
+        tiltXDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f),
+        tiltYDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f),
+        tiltZDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f),
         segments = inp.readUnsignedShort().coerceIn(4, 64),
-        turns = inp.readFloat(),
-        offsetX = inp.readFloat(),
-        offsetY = inp.readFloat(),
-        offsetZ = inp.readFloat(),
-        texture = inp.readUTF(),
-        blendMode = inp.readUTF(),
+        turns = BinaryWire.readClampedFloat(inp, 0.25f, 16f, 2.0f),
+        offsetX = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f),
+        offsetY = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f),
+        offsetZ = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f),
+        texture = BinaryWire.readBoundedUtf8(inp, 512),
+        blendMode = Fx3DBlendMode.fromCode(inp.readByte()),
         seeThrough = inp.readBoolean(),
-        expandFromRatio = inp.readFloat(),
+        expandFromRatio = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.15f),
         polySides = inp.readByte().toInt().coerceIn(3, 24),
         starStep = inp.readByte().toInt().coerceIn(0, 11),
-        pointShape = inp.readUTF(),
+        pointShape = PointInstanceShape.fromCode(inp.readByte()),
         pointCount = inp.readByte().toInt().coerceIn(1, 64),
         seed = inp.readInt(),
-        radiusVar = inp.readUTF(),
-        alphaVar = inp.readUTF()
+        radiusVar = BinaryWire.readBoundedUtf8(inp, 256),
+        alphaVar = BinaryWire.readBoundedUtf8(inp, 256)
     )
 }

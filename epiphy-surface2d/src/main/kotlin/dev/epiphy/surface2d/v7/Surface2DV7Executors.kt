@@ -34,60 +34,71 @@ object Surface2DClientBridgeHooks {
  * 原生 V7 `surface2d.hud` 运行期能力执行器与 `surface2d.block` 静态绑定执行器。
  *
  * 工作机制：
- * 1. `Surface2DHudV7Executor` 消费 `open / push / patch / close` 四个标准 V7 操作，合并清单公共默认值、运行期元信息与 `runtimeContext` 覆盖项：
- *    - 当 `runtimeContext` 提供服务端目标（`player`、`players` 或 `level` + 空间坐标半径）时，交由 [Surface2DServerDispatcher] 编码二进制帧下发；
- *    - 当未携带服务端实体且当前处于客户端环境时，直接投递至客户端本地渲染队列；
+ * 1. `Surface2DHudV7Executor` 在 [registerRuntimeTemplate] 阶段对不含随机采样的静态步骤预编译 [Surface2DFrameEnvelope] 模板；
+ *    当触发运行期步骤且无数据字段覆盖时直接复用预编译信封，消除每次触发重新解析 `Map` 的开销；
  * 2. `Surface2DBlockV7Executor` 消费 `bind / unbind` 静态操作，托管世界内匹配方块的渐进扫描与周期广播；
- * 3. 在程序卸载或 `revokeOwner` 时，同步清理关联的方块绑定、服务端持久化世界平面与客户端活跃实例。
+ * 3. 在程序卸载或 `revokeOwner` 时，同步清理预编译缓存、方块绑定、服务端持久化世界平面与客户端活跃实例。
  *
  * 已知边界：
  * - 所有输入严格限定为不可变纯数据与原版 `ServerPlayer` / `ServerLevel` 目标引用，拒绝任何外部脚本可执行回调；
- * - 在专用服务端触发 `surface2d.hud` 时必须提供有效的服务端玩家或维度上下文，否则无法确定网络收包目标而返回跳过。
+ * - 在专用服务端触发 `surface2d.hud` 时必须提供有效的服务端玩家或维度上下文，否则无法确定网络收包目标而跳过。
  */
 object Surface2DHudV7Executor : V7CapabilityExecutor {
+    private data class StepKey(val programId: String, val stepIndex: Int)
+
+    private data class PrecompiledHudStep(
+        val baseMap: Map<String, Any?>,
+        val defaultForcedAction: SurfaceAction,
+        val staticEnvelope: Surface2DFrameEnvelope?
+    )
+
     private val namespacesByProgram = ConcurrentHashMap<String, MutableSet<String>>()
+    private val precompiledSteps = ConcurrentHashMap<StepKey, PrecompiledHudStep>()
 
     override fun registerRuntimeTemplate(step: V7ResolvedStep) {
         namespacesByProgram.computeIfAbsent(step.programId) { ConcurrentHashMap.newKeySet() }
             .add(step.common.namespace)
+        val defaultAction = resolveForcedAction(step.op, step.params["closeMode"]?.toString())
+        val baseMap = buildBaseStepMap(step)
+        val staticEnv = if (!hasDynamicSampling(baseMap)) {
+            Surface2DEnvelopeParser.parsePureEnvelope(baseMap, defaultAction)
+        } else {
+            null
+        }
+        precompiledSteps[StepKey(step.programId, step.stepIndex)] = PrecompiledHudStep(baseMap, defaultAction, staticEnv)
     }
 
     override fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?>) {
-        val forcedAction = when (step.op) {
-            "open", "push" -> SurfaceAction.PUSH
-            "patch" -> SurfaceAction.PATCH
-            "close" -> {
-                val closeMode = (runtimeContext["closeMode"] ?: step.params["closeMode"])?.toString()
-                if (closeMode.equals("immediate", ignoreCase = true) || closeMode.equals("clear", ignoreCase = true)) {
-                    SurfaceAction.CLEAR
-                } else {
-                    SurfaceAction.DEACTIVATE
-                }
-            }
-            else -> SurfaceAction.PUSH
+        val cached = precompiledSteps[StepKey(step.programId, step.stepIndex)]
+        val closeModeOverride = runtimeContext["closeMode"]?.toString()
+        val forcedAction = if (step.op == "close" && closeModeOverride != null) {
+            resolveForcedAction(step.op, closeModeOverride)
+        } else {
+            cached?.defaultForcedAction ?: resolveForcedAction(step.op, step.params["closeMode"]?.toString())
         }
 
-        val merged = LinkedHashMap<String, Any?>()
-        merged["namespace"] = step.common.namespace
-        merged["group"] = step.common.group
-        merged["tier"] = step.runtimeMeta["tier"] ?: "system"
-        merged["lifeMode"] = step.runtimeMeta["lifeMode"] ?: "timed"
-        step.runtimeMeta["priority"]?.let { merged["priority"] = it }
-        step.runtimeMeta["renderPriority"]?.let { merged["renderPriority"] = it }
-        step.runtimeMeta["restart"]?.let { merged["restart"] = it }
-        if (!step.target.isNullOrBlank()) {
-            merged["slotId"] = step.target
-        }
-        merged.putAll(step.params)
-
-        // 合并 runtimeContext 中的纯数据覆盖字段（排除服务端实体引用键）
+        var hasDataOverride = false
         for ((rk, rv) in runtimeContext) {
             if (rk !in SERVER_TARGET_KEYS && rv != null) {
-                merged[rk] = rv
+                hasDataOverride = true
+                break
             }
         }
 
-        val env = Surface2DEnvelopeParser.parsePureEnvelope(merged, forcedAction)
+        val env: Surface2DFrameEnvelope = if (!hasDataOverride && cached?.staticEnvelope != null && forcedAction == cached.defaultForcedAction) {
+            cached.staticEnvelope
+        } else {
+            val merged = LinkedHashMap<String, Any?>(cached?.baseMap ?: buildBaseStepMap(step))
+            if (hasDataOverride) {
+                for ((rk, rv) in runtimeContext) {
+                    if (rk !in SERVER_TARGET_KEYS && rv != null) {
+                        merged[rk] = rv
+                    }
+                }
+            }
+            Surface2DEnvelopeParser.parsePureEnvelope(merged, forcedAction)
+        }
+
         namespacesByProgram.computeIfAbsent(step.programId) { ConcurrentHashMap.newKeySet() }.add(env.namespace)
 
         val singlePlayer = runtimeContext["player"] as? ServerPlayer
@@ -122,11 +133,57 @@ object Surface2DHudV7Executor : V7CapabilityExecutor {
     }
 
     override fun onProgramRevoked(programId: String) {
+        precompiledSteps.keys.removeIf { it.programId == programId }
         val namespaces = namespacesByProgram.remove(programId) ?: return
         for (ns in namespaces) {
             Surface2DServerDispatcher.clearByOwnerNamespace(ns)
             Surface2DClientBridgeHooks.clearLocalByNamespace?.invoke(ns)
         }
+    }
+
+    private fun resolveForcedAction(op: String, closeMode: String?): SurfaceAction = when (op) {
+        "open", "push" -> SurfaceAction.PUSH
+        "patch" -> SurfaceAction.PATCH
+        "close" -> {
+            if (closeMode.equals("immediate", ignoreCase = true) || closeMode.equals("clear", ignoreCase = true)) {
+                SurfaceAction.CLEAR
+            } else {
+                SurfaceAction.DEACTIVATE
+            }
+        }
+        else -> SurfaceAction.PUSH
+    }
+
+    private fun buildBaseStepMap(step: V7ResolvedStep): Map<String, Any?> {
+        val merged = LinkedHashMap<String, Any?>()
+        merged["namespace"] = step.common.namespace
+        merged["group"] = step.common.group
+        merged["tier"] = step.runtimeMeta["tier"] ?: "system"
+        merged["lifeMode"] = step.runtimeMeta["lifeMode"] ?: "timed"
+        step.runtimeMeta["priority"]?.let { merged["priority"] = it }
+        step.runtimeMeta["renderPriority"]?.let { merged["renderPriority"] = it }
+        step.runtimeMeta["restart"]?.let { merged["restart"] = it }
+        if (!step.target.isNullOrBlank()) {
+            merged["slotId"] = step.target
+        }
+        merged.putAll(step.params)
+        return merged
+    }
+
+    private fun hasDynamicSampling(map: Map<String, Any?>): Boolean {
+        if (map["scale"] is List<*> || map["size"] is List<*> || map["angle"] is List<*> || map["tilt"] is List<*> || map["charShakeFreq"] is List<*>) {
+            return true
+        }
+        if (map["fadeStyle"]?.toString().equals("random", ignoreCase = true) || map["fade"]?.toString().equals("random", ignoreCase = true)) {
+            return true
+        }
+        if (map["shakeMode"]?.toString().equals("random", ignoreCase = true) || map["shake"]?.toString().equals("random", ignoreCase = true)) {
+            return true
+        }
+        if (map["color"]?.toString().equals("random", ignoreCase = true) || map["subColor"]?.toString().equals("random", ignoreCase = true)) {
+            return true
+        }
+        return false
     }
 
     private val SERVER_TARGET_KEYS = setOf("player", "players", "level", "x", "y", "z", "radius", "closeMode")
@@ -156,8 +213,6 @@ object Surface2DBlockV7Executor : V7CapabilityExecutor {
 
 /**
  * 面向原生外部调用或脚本单向提交纯数据的精简门面（`EpiphySurface2D`）。
- *
- * 严格遵循单向数据原则：仅接受纯数据 `Map` 与服务端目标实体，绝不接受或回调任何脚本可执行闭包，亦不伪装旧版退役脚本接口。
  */
 object Surface2DFacade {
     fun pushToPlayer(player: ServerPlayer?, rawEnvelope: Map<*, *>): Boolean {

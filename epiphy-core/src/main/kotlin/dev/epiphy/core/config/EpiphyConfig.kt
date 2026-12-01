@@ -24,16 +24,16 @@ object EpiphyConfig {
         val logDeprecationWarnings: ForgeConfigSpec.BooleanValue
 
         init {
-            builder.comment("Epiphy Core Common Infrastructure Settings | 通用底座与日志设置")
+            builder.comment("Epiphy Core Common Infrastructure Settings")
                 .push("infrastructure")
 
             enableAsyncFileLogging = builder
-                .comment("Enable asynchronous file logging under <gameDir>/epiphy-data/ | 启用 epiphy-data/ 异步运行日志落盘")
+                .comment("Enable asynchronous file logging under <gameDir>/epiphy-data/")
                 .translation("epiphy.config.common.enableAsyncFileLogging")
                 .define("enableAsyncFileLogging", true)
 
             logDeprecationWarnings = builder
-                .comment("Log one-time migration hints when legacy protocol aliases are encountered | 记录旧版协议别名一次性迁移提示")
+                .comment("Log one-time migration hints when legacy protocol aliases are encountered")
                 .translation("epiphy.config.common.logDeprecationWarnings")
                 .define("logDeprecationWarnings", false)
 
@@ -47,21 +47,21 @@ object EpiphyConfig {
         val debugPerfSampling: ForgeConfigSpec.BooleanValue
 
         init {
-            builder.comment("Spatial Audio & Diagnostics | 空间音频与性能诊断")
+            builder.comment("Spatial Audio & Diagnostics")
                 .push("audio_and_debug")
 
             enableSpatialAudio = builder
-                .comment("Enable client spatial audio controller | 启用客户端三维空间音频控制")
+                .comment("Enable client spatial audio controller")
                 .translation("epiphy.config.client.enableSpatialAudio")
                 .define("enableSpatialAudio", true)
 
             enableVanillaMusicDucking = builder
-                .comment("Gently duck vanilla background music while active Epiphy music streams play | 播放受管音乐声源时自动温和避让原版背景音乐")
+                .comment("Gently duck vanilla background music while active Epiphy music streams play")
                 .translation("epiphy.config.client.enableVanillaMusicDucking")
                 .define("enableVanillaMusicDucking", true)
 
             debugPerfSampling = builder
-                .comment("Collect microsecond-level native render performance telemetry | 启用客户端微秒级渲染耗时遥测采样")
+                .comment("Collect microsecond-level native render performance telemetry")
                 .translation("epiphy.config.client.debugPerfSampling")
                 .define("debugPerfSampling", false)
 

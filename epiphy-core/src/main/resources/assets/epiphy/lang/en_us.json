@@ -1,33 +1,7 @@
 {
-  "epiphy.config.title": "Epiphy Core Configuration",
+  "epiphy.config.title": "Epiphy Configuration Center",
   "epiphy.config.subtitle": "Stored under <gameDir>/config/epiphy-*.toml (outside world saves; changes apply immediately)",
-  "epiphy.config.category.surface2d": "1. 2D Declarative Surface & Rich-Text Batch Engine",
-  "epiphy.config.category.fx3d": "2. 3D Item Layers & Spatial FX Pipeline",
-  "epiphy.config.category.audio_debug": "3. Spatial Audio, Logging & Telemetry",
-
-  "epiphy.config.client.enableSurface2D": "Enable 2D Surface & Danmaku Rendering",
-  "epiphy.config.client.enableSurface2D.tooltip": "Master switch for screen overlays, custom HUD panels, container sandwich layers, slot badges, and world 2D planes.",
-  "epiphy.config.client.enableNativeTextBatcher": "Native Atlas-Bucketed Per-Char Text Batcher",
-  "epiphy.config.client.enableNativeTextBatcher.tooltip": "Captures glyph quads once and groups per-character draws by font atlas RenderType in native Java bytecode, reducing cross-atlas batch breaks.",
-  "epiphy.config.client.textOutlineQuality": "Rich-Text Stroke & Glow Quality",
-  "epiphy.config.client.textOutlineQuality.tooltip": "Controls outline tap count:\n• High: 8-tap outer ring + 4-tap inner bridge\n• Balanced: Standard 8-tap ring\n• Performance: Lightweight 4-tap ring\n• Off: Core glyph & shadow only",
-  "epiphy.config.client.enableFboCache": "Off-Screen FBO Cache Pool",
-  "epiphy.config.client.enableFboCache.tooltip": "Allows complex static declarative UI subtrees to reuse off-screen TextureTarget FBOs.",
-  "epiphy.config.client.enableGuiTextureRemap": "Screen-Scoped GUI Texture Remapping",
-  "epiphy.config.client.enableGuiTextureRemap.tooltip": "Redirects specified GUI texture locations while the target Screen is open without mutating the global TextureManager.",
-  "epiphy.config.client.surface2DFrameBudgetMs": "Low-Priority Overlay Frame Budget",
-  "epiphy.config.client.surface2DFrameBudgetMs.tooltip": "Per-frame CPU budget (ms) before throttling low-priority danmaku; high-priority overlays and HUD/GUI panels are never throttled.",
-
-  "epiphy.config.client.enableItem3D": "Enable Native 3D Item Pipeline",
-  "epiphy.config.client.enableItem3D.tooltip": "Master switch for declarative 3D shader overlays and procedural geometry layers bound to items.",
-  "epiphy.config.client.enableItem3DOverlays": "3D Item Surface Shader Overlays",
-  "epiphy.config.client.enableItem3DOverlays.tooltip": "Controls custom GLSL surface overlays flush with item base geometry.",
-  "epiphy.config.client.enableItem3DGeometry": "3D Item Procedural Geometry Layers",
-  "epiphy.config.client.enableItem3DGeometry.tooltip": "Controls orbiting ribbon rings, helices, and orthogonal sprite clusters around bound items.",
-  "epiphy.config.client.item3DGuiScale": "3D Item GUI Slot Scale",
-  "epiphy.config.client.item3DGuiScale.tooltip": "Global scale multiplier for 3D item geometry layers inside hotbar and inventory slots.",
-  "epiphy.config.client.enableWorld3D": "Enable World Spatial 3D FX",
-  "epiphy.config.client.enableWorld3D.tooltip": "Controls client rendering of world-space 3D rings, beams, helices, and spheres.",
+  "epiphy.config.category.audio_debug": "Core Infrastructure, Spatial Audio & Telemetry",
 
   "epiphy.config.client.enableSpatialAudio": "Enable 3D Spatial Audio Controller",
   "epiphy.config.client.enableSpatialAudio.tooltip": "Enables real-time 3D source tracking, distance attenuation, and stream pause preservation.",
@@ -40,12 +14,7 @@
   "epiphy.config.common.enableAsyncFileLogging": "Enable Async File Logging",
   "epiphy.config.common.enableAsyncFileLogging.tooltip": "Writes diagnostic and audit logs asynchronously under <gameDir>/epiphy-data/.",
   "epiphy.config.common.logDeprecationWarnings": "Log Legacy Alias Warnings",
-  "epiphy.config.common.logDeprecationWarnings.tooltip": "Logs one-time migration hints when deprecated protocol field aliases are encountered.",
-
-  "epiphy.config.enum.outline.high": "High (8+4 Taps)",
-  "epiphy.config.enum.outline.balanced": "Balanced (8 Taps)",
-  "epiphy.config.enum.outline.performance": "Performance (4 Taps)",
-  "epiphy.config.enum.outline.off": "Off",
+  "epiphy.config.common.logDeprecationWarnings.tooltip": "Logs one-time migration hints when legacy field aliases are encountered.",
 
   "epiphy.config.value.on": "ON",
   "epiphy.config.value.off": "OFF",
@@ -54,5 +23,7 @@
   "epiphy.config.button.save": "Save & Apply",
   "epiphy.config.button.exportReport": "Export Report",
   "epiphy.config.button.exportedOk": "Saved to logs/",
-  "epiphy.config.button.exportFailed": "Export Failed"
+  "epiphy.config.button.exportFailed": "Export Failed",
+
+  "epiphy.core.error.missing_mixin_booster": "[Epiphy] Missing required dependency Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)! Install MixinBooster for Forge 1.20.1."
 }

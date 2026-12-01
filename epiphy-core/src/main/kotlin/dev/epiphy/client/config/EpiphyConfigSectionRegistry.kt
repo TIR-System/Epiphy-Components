@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.client.config
 
+import dev.epiphy.core.i18n.BusMessages
 import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.components.AbstractSliderButton
 import net.minecraft.client.gui.components.AbstractWidget
@@ -39,8 +40,8 @@ class EpiphyConfigSectionBuilder internal constructor(val controlWidth: Int) {
         }.bounds(0, 0, controlWidth, 20).build()
         entries.add(
             BuiltOptionEntry(
-                label = Component.translatable(translationKey),
-                tooltip = Component.translatable("$translationKey.tooltip"),
+                label = BusMessages.ui(translationKey),
+                tooltip = BusMessages.ui("$translationKey.tooltip"),
                 widget = btn
             )
         )
@@ -60,8 +61,8 @@ class EpiphyConfigSectionBuilder internal constructor(val controlWidth: Int) {
         }.bounds(0, 0, controlWidth, 20).build()
         entries.add(
             BuiltOptionEntry(
-                label = Component.translatable(translationKey),
-                tooltip = Component.translatable("$translationKey.tooltip"),
+                label = BusMessages.ui(translationKey),
+                tooltip = BusMessages.ui("$translationKey.tooltip"),
                 widget = btn
             )
         )
@@ -99,8 +100,8 @@ class EpiphyConfigSectionBuilder internal constructor(val controlWidth: Int) {
         }
         entries.add(
             BuiltOptionEntry(
-                label = Component.translatable(translationKey),
-                tooltip = Component.translatable("$translationKey.tooltip"),
+                label = BusMessages.ui(translationKey),
+                tooltip = BusMessages.ui("$translationKey.tooltip"),
                 widget = slider
             )
         )
@@ -116,8 +117,8 @@ class EpiphyConfigSectionBuilder internal constructor(val controlWidth: Int) {
             .build()
         entries.add(
             BuiltOptionEntry(
-                label = Component.translatable(translationKey),
-                tooltip = Component.translatable("$translationKey.tooltip"),
+                label = BusMessages.ui(translationKey),
+                tooltip = BusMessages.ui("$translationKey.tooltip"),
                 widget = btn
             )
         )
@@ -126,9 +127,9 @@ class EpiphyConfigSectionBuilder internal constructor(val controlWidth: Int) {
     companion object {
         fun formatBoolLabel(v: Boolean): Component =
             if (v) {
-                Component.translatable("epiphy.config.value.on").withStyle(ChatFormatting.GREEN)
+                BusMessages.ui("epiphy.config.value.on").withStyle(ChatFormatting.GREEN)
             } else {
-                Component.translatable("epiphy.config.value.off").withStyle(ChatFormatting.GRAY)
+                BusMessages.ui("epiphy.config.value.off").withStyle(ChatFormatting.GRAY)
             }
     }
 }

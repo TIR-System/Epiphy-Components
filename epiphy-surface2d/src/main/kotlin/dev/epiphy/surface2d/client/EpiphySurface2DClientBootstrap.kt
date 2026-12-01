@@ -15,6 +15,7 @@ import dev.epiphy.client.shader.EpiphyCoreShaders
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.RollingNanoSampler
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.surface2d.EpiphySurface2DMod
 import dev.epiphy.surface2d.client.compat.Surface2DCompatModule
 import dev.epiphy.surface2d.client.fbo.FboCachePool
@@ -59,7 +60,7 @@ object EpiphySurface2DClientBootstrap {
     private object Surface2DConfigContributor : EpiphyConfigSectionContributor {
         override val sectionId: String = "surface2d"
         override val sortOrder: Int = 100
-        override val categoryTitleKey: String = "epiphy.config.category.surface2d"
+        override val categoryTitleKey: String = "epiphy_surface2d.config.category"
 
         private var draftSurface2D: Boolean = true
         private var draftNativeTextBatcher: Boolean = true
@@ -88,19 +89,19 @@ object EpiphySurface2DClientBootstrap {
         }
 
         override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy.config.client.enableSurface2D", { draftSurface2D }) { draftSurface2D = it }
-            builder.addBoolean("epiphy.config.client.enableNativeTextBatcher", { draftNativeTextBatcher }) { draftNativeTextBatcher = it }
+            builder.addBoolean("epiphy_surface2d.config.enableSurface2D", { draftSurface2D }) { draftSurface2D = it }
+            builder.addBoolean("epiphy_surface2d.config.enableNativeTextBatcher", { draftNativeTextBatcher }) { draftNativeTextBatcher = it }
             builder.addCycle(
-                translationKey = "epiphy.config.client.textOutlineQuality",
+                translationKey = "epiphy_surface2d.config.textOutlineQuality",
                 getter = { draftOutlineQuality },
                 nextValue = { it.next() },
                 formatter = ::formatOutlineQualityLabel,
                 setter = { draftOutlineQuality = it }
             )
-            builder.addBoolean("epiphy.config.client.enableFboCache", { draftFboCache }) { draftFboCache = it }
-            builder.addBoolean("epiphy.config.client.enableGuiTextureRemap", { draftGuiTextureRemap }) { draftGuiTextureRemap = it }
+            builder.addBoolean("epiphy_surface2d.config.enableFboCache", { draftFboCache }) { draftFboCache = it }
+            builder.addBoolean("epiphy_surface2d.config.enableGuiTextureRemap", { draftGuiTextureRemap }) { draftGuiTextureRemap = it }
             builder.addRangeSlider(
-                translationKey = "epiphy.config.client.surface2DFrameBudgetMs",
+                translationKey = "epiphy_surface2d.config.surface2DFrameBudgetMs",
                 minVal = 0.5,
                 maxVal = 16.0,
                 step = 0.25,
@@ -138,7 +139,7 @@ object EpiphySurface2DClientBootstrap {
                 TextOutlineQuality.PERFORMANCE -> ChatFormatting.YELLOW
                 TextOutlineQuality.OFF -> ChatFormatting.GRAY
             }
-            return Component.translatable(q.translationKey).withStyle(color)
+            return BusMessages.ui(q.translationKey).withStyle(color)
         }
     }
 
@@ -233,7 +234,7 @@ object EpiphySurface2DClientBootstrap {
 
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO, sharedFboPool)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO_COMPOSITOR, sharedFboCompositor)
-        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS, GuiInterceptionHooks)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS, GuiInterceptionHooks.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL, NativeSurface2DAccelerator.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_WORLD_RAYCAST, WorldPlaneInteraction)
     }

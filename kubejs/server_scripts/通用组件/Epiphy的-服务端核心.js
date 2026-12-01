@@ -4,9 +4,8 @@
 //   许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 //   放置位置：kubejs/server_scripts/通用组件/Epiphy的-服务端核心.js
 //   所属阶段：server_scripts
-//   可选依赖：
-//     - global.EpiphySpec (Epiphy的-Spec与通用工具.js)：缺失时维度/数组工具自动使用内置精简降级实现
-//     - EpiphyNative / EpiphyControlBus：原生异步日志引擎与受控子命令网关（缺失时自动退回内置限频 console 输出）
+//   原生底座依赖：
+//     - EpiphyNative / EpiphyControlBus：原生异步日志引擎、维度归一化、有界缓存与受控子命令网关（缺失时自动退回内置精简实现）
 //   第三方 Mod 可选特例（原则见 README-LLM.md §3.3）：
 //     - Curios API（可选工具：`CuriosApi`）：仅用于 `findPlayerCurio` 等饰品槽位检索助手；缺失时静默跳过饰品栏扫描，不影响主副手与背包检索。
 //   定位    ：收拢服务端日志包装与降级、Java 类缓存、MC 对象访问器（`resolveLevel` 无效维度 fail-closed 拒绝回落主世界）、
@@ -22,23 +21,11 @@
     'use strict';
 
     var VERSION = '2.6.0';
-    var spec = (typeof global !== 'undefined' && global.EpiphySpec != null) ? global.EpiphySpec : null;
-    if (spec && typeof spec.ensureMathConstants === 'function') {
-        spec.ensureMathConstants(typeof Math !== 'undefined' ? Math : null);
-    }
-    if (!spec) {
-        try {
-            console.warn('[EpiphyServerBase] 未检测到 global.EpiphySpec (Epiphy的-Spec与通用工具.js)，维度归一化与类数组判断将启用内置降级。');
-        } catch (eSpecWarn) { }
-    } else if (typeof spec.checkDependencyVersion === 'function') {
-        spec.checkDependencyVersion('EpiphySpec', spec, '2.5.0', '2.99.99', {
-            caller: 'EpiphyServerCore',
-            onWarn: function (msg) { try { console.warn(msg); } catch (eW) { } }
-        });
-    }
+    var nativeCore = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+        ? EpiphyNative
+        : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null);
 
     function safeTypeOf(x) {
-        if (spec && typeof spec.safeTypeOf === 'function') return spec.safeTypeOf(x);
         if (x === null) return 'object';
         if (x === undefined) return 'undefined';
         try {
@@ -49,12 +36,10 @@
     }
 
     function isObjectLike(x) {
-        if (spec && typeof spec.isObjectLike === 'function') return spec.isObjectLike(x);
         return x != null && safeTypeOf(x) === 'object';
     }
 
     function isJavaMapLike(x) {
-        if (spec && typeof spec.isJavaMapLike === 'function') return spec.isJavaMapLike(x);
         if (!isObjectLike(x)) return false;
         try {
             return typeof x.entrySet === 'function' || typeof x.containsKey === 'function' || typeof x.put === 'function';
@@ -82,7 +67,6 @@
     }
 
     function isArrayLike(x) {
-        if (spec && typeof spec.isArrayLike === 'function') return spec.isArrayLike(x);
         if (x == null) return false;
         if (Array.isArray(x)) return true;
         if (!isObjectLike(x)) return false;
@@ -95,10 +79,12 @@
     }
 
     function normalizeDim(dimOrKey) {
-        if (spec && typeof spec.normalizeDim === 'function') return spec.normalizeDim(dimOrKey);
+        if (nativeCore && typeof nativeCore.normalizeDim === 'function') {
+            return nativeCore.normalizeDim(dimOrKey);
+        }
         if (dimOrKey == null) return null;
-        var s = String(dimOrKey).trim();
-        if (!s) return null;
+        var s = String(dimOrKey).trim().toLowerCase();
+        if (!s || s.indexOf('serverlevel') >= 0) return null;
         var slashIdx = s.lastIndexOf('/');
         if (slashIdx >= 0 && s.charAt(s.length - 1) === ']') {
             s = s.slice(slashIdx + 1, -1).trim();
@@ -1557,8 +1543,8 @@
         return { status: 'missing', data: null, error: null };
     }
 
-    var LAST_WRITTEN_JSON_CACHE = (spec && typeof spec.createBoundedCache === 'function')
-        ? spec.createBoundedCache(64)
+    var LAST_WRITTEN_JSON_CACHE = (nativeCore && typeof nativeCore.createBoundedCache === 'function')
+        ? nativeCore.createBoundedCache(64)
         : (function () {
             var m = Object.create(null);
             var ks = [];

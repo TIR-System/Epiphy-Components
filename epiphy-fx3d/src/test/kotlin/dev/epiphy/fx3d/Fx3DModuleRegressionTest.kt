@@ -5,11 +5,14 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
+import dev.epiphy.fx3d.client.material.Fx3DRenderTypePool
 import dev.epiphy.fx3d.client.world.Fx3DWorldClientEngine
+import dev.epiphy.fx3d.common.Fx3DBlendMode
 import dev.epiphy.fx3d.common.Fx3DShapeKind
 import dev.epiphy.fx3d.common.Fx3DWorldAction
 import dev.epiphy.fx3d.common.Fx3DWorldBinaryCodec
 import dev.epiphy.fx3d.common.Fx3DWorldEnvelopeParser
+import dev.epiphy.fx3d.common.PointInstanceShape
 import dev.epiphy.fx3d.item.NativeItem3DBridge
 import dev.epiphy.fx3d.item.NativeItem3DEngine
 import dev.epiphy.fx3d.v7.Fx3DClientBridgeHooks
@@ -384,25 +387,26 @@ class Fx3DModuleRegressionTest {
             assertEquals(DefaultVertexFormat.NEW_ENTITY, capturedWorldRt!!.format())
 
             // 3. renderTypeCache 受 LRU 容量上限（256）约束，不会随动态贴图路径无限增长
-            NativeItem3DEngine.clearRenderTypeCache()
+            Fx3DRenderTypePool.clearCache()
             for (i in 0 until 320) {
-                NativeItem3DEngine.getOrCreateRenderType(
-                    shaderId = null,
-                    textureStr = "epiphy:textures/effect/dyn_$i.png",
-                    blendMode = NativeItem3DEngine.BlendMode.ADDITIVE,
-                    blur = true,
-                    cull = false,
-                    depthWrite = false,
-                    depthTest = true
+                Fx3DRenderTypePool.getOrCreateRenderType(
+                    null,
+                    "epiphy:textures/effect/dyn_$i.png",
+                    Fx3DBlendMode.ADDITIVE,
+                    true,
+                    false,
+                    false,
+                    true,
+                    Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
                 )
             }
             assertTrue(
-                NativeItem3DEngine.renderTypeCacheSize() <= NativeItem3DEngine.MAX_RENDER_TYPE_CACHE_SIZE,
-                "renderTypeCache must stay bounded at <= ${NativeItem3DEngine.MAX_RENDER_TYPE_CACHE_SIZE}"
+                Fx3DRenderTypePool.cacheSize() <= Fx3DRenderTypePool.MAX_RENDER_TYPE_CACHE_SIZE,
+                "renderTypeCache must stay bounded at <= ${Fx3DRenderTypePool.MAX_RENDER_TYPE_CACHE_SIZE}"
             )
         } finally {
             NativeItem3DBridge.unregisterMaterial("test_glow_preset")
-            NativeItem3DEngine.clearRenderTypeCache()
+            Fx3DRenderTypePool.clearCache()
         }
     }
 
@@ -543,7 +547,7 @@ class Fx3DModuleRegressionTest {
         assertEquals(Fx3DShapeKind.SHOCKWAVE, decoded.shapes[4].kind)
         assertEquals(Fx3DShapeKind.POLY_RING, decoded.shapes[5].kind)
         assertEquals(Fx3DShapeKind.POINT_INSTANCE, decoded.shapes[6].kind)
-        assertEquals("octa", decoded.shapes[6].pointShape)
+        assertEquals(PointInstanceShape.OCTA, decoded.shapes[6].pointShape)
         assertEquals("rad_smooth", decoded.shapes[0].radiusVar)
 
         // 3. 新增图元批发射有限性校验
@@ -630,7 +634,7 @@ class Fx3DModuleRegressionTest {
             Fx3DWorldClientEngine.pumpQueueAndLifecycle(1000.0)
             assertEquals(1, Fx3DWorldClientEngine.activeCount())
             val active = Fx3DWorldClientEngine.activeSnapshotsForTest().single()
-            assertEquals(0.8, active.vars["charge"]?.asDouble() ?: 0.0, 1e-5)
+            assertEquals(0.8, active.vars["charge"]?.asDoubleOr(0.0) ?: 0.0, 1e-5)
 
             assertTrue(rt.revokeProgram("world_fx_demo"))
             assertEquals(0, Fx3DWorldClientEngine.activeCount())

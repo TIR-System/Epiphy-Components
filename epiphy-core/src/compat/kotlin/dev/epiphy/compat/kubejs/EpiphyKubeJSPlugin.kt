@@ -5,6 +5,7 @@ import com.mojang.logging.LogUtils
 import dev.epiphy.api.SemVer
 import dev.epiphy.api.cache.BoundedCache
 import dev.epiphy.api.cache.EvictionPolicy
+import dev.epiphy.api.math.SphereClusterMerger
 import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.spec.EpiphyProtocolSpec
 import dev.epiphy.core.EpiphyRuntime
@@ -12,38 +13,48 @@ import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.RollingNanoSampler
 import dev.epiphy.core.storage.RawJsonFileStore
+import dev.epiphy.core.world.LevelLookup
 import dev.epiphy.core.world.NativeSectionScanner
 import dev.latvian.mods.kubejs.BuiltinKubeJSPlugin
 import dev.latvian.mods.kubejs.KubeJSPlugin
 import dev.latvian.mods.kubejs.script.BindingsEvent
 import net.minecraft.world.level.chunk.LevelChunkSection
 import java.nio.file.Path
+import kotlin.math.E
+import kotlin.math.PI
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 /**
  * KubeJS 软兼容桥接插件（独立 `compat` SourceSet，仅在安装 KubeJS 时激活）。
  *
- * 保持顶层命名空间高度克制：顶层仅暴露单一总入口 `EpiphyNative`，
- * 供现有 KubeJS 脚本像外挂 `CodeChickenLib` 一样非侵入地将高消耗/高危操作挂载到原生 Mod 上。
+ * 设计说明与已知边界：
+ * - 顶层仅暴露原生能力网关 `EpiphyNative`、受控组件门面以及修补 Rhino `NativeMath` 缺失常量的不可变表 `EpiphyMath`；
+ * - 已知边界：客户端专属加速句柄仅通过 `Any?` 间接返回且受 `core-bus` 治理开关约束，专用服务端加载本类时不会触发任何客户端类验证。
  */
 class EpiphyKubeJSPlugin : KubeJSPlugin() {
     private val logger = LogUtils.getLogger()
 
     override fun init() {
         EpiphyRuntime.ensureInitialized()
+        BuiltinKubeJSPlugin.GLOBAL["EpiphyMath"] = EpiphyMathConstants
         EpiphyBridgeRegistry.onGlobalExportRegistered = { name, facade ->
             BuiltinKubeJSPlugin.GLOBAL[name] = facade
         }
         for ((name, facade) in EpiphyBridgeRegistry.snapshotGlobalComponents()) {
             BuiltinKubeJSPlugin.GLOBAL[name] = facade
         }
-        logger.info("[EpiphyCompat] EpiphyKubeJSPlugin ready (exposing single root 'EpiphyNative' accelerator gateway).")
+        logger.info("[EpiphyCompat] EpiphyKubeJSPlugin ready (exposing native V7 gateway 'EpiphyNative' and 'EpiphyMath').")
     }
 
     override fun registerBindings(event: BindingsEvent) {
         event.add("EpiphyNative", EpiphyNativeJsFacade)
+        event.add("EpiphyMath", EpiphyMathConstants)
 
         val globalMap = BuiltinKubeJSPlugin.GLOBAL
         globalMap["EpiphyNative"] = EpiphyNativeJsFacade
+        globalMap["EpiphyMath"] = EpiphyMathConstants
         for ((name, facade) in EpiphyBridgeRegistry.snapshotGlobalComponents()) {
             event.add(name, facade)
             globalMap[name] = facade
@@ -52,7 +63,25 @@ class EpiphyKubeJSPlugin : KubeJSPlugin() {
 }
 
 /**
- * 与脚本层 `EpiphySpec.createBoundedCache` 方法签名对齐的有界缓存包装器。
+ * 规避上游 `kube-mods/rhino` `NativeMath` 遗漏 `PI / E` 等 8 个标准常量导致脚本侧读取返回 `undefined` 的只读数学常量表。
+ */
+object EpiphyMathConstants {
+    @JvmField val E: Double = kotlin.math.E
+    @JvmField val PI: Double = kotlin.math.PI
+    @JvmField val TWO_PI: Double = kotlin.math.PI * 2.0
+    @JvmField val HALF_PI: Double = kotlin.math.PI * 0.5
+    @JvmField val DEG_TO_RAD: Double = kotlin.math.PI / 180.0
+    @JvmField val RAD_TO_DEG: Double = 180.0 / kotlin.math.PI
+    @JvmField val LN2: Double = ln(2.0)
+    @JvmField val LN10: Double = ln(10.0)
+    @JvmField val LOG2E: Double = 1.0 / ln(2.0)
+    @JvmField val LOG10E: Double = log10(kotlin.math.E)
+    @JvmField val SQRT1_2: Double = sqrt(0.5)
+    @JvmField val SQRT2: Double = sqrt(2.0)
+}
+
+/**
+ * 面向脚本层暴露的有界缓存适配器（包装原生 [BoundedCache]）。
  */
 class JsBoundedCacheAdapter(
     private val limitCount: Int,
@@ -78,14 +107,67 @@ class JsBoundedCacheAdapter(
 }
 
 /**
- * 面向 KubeJS 脚本暴露的原生高性能内核与阻塞原语网关（`EpiphyNative`）。
- * 注意：所有客户端加速对象均通过 `EpiphyBridgeRegistry` 以 `Any?` 返回，确保专用服务端零客户端类加载。
+ * 面向跨阶段脚本预设（如过渡期 `audio`、`world_ops`）包装原生 [PresetRegistry] 的轻量适配器，支持覆写键浅合并。
+ */
+class JsPresetDomainAdapter(private val registry: PresetRegistry<Any>) {
+    fun register(id: String?, preset: Any?): Boolean {
+        val clean = id?.trim().orEmpty()
+        if (clean.isEmpty() || preset == null) return false
+        registry.register(clean, preset)
+        return true
+    }
+
+    fun has(id: String?): Boolean = !id.isNullOrBlank() && registry.has(id.trim())
+
+    fun get(id: String?): Any? = if (id.isNullOrBlank()) null else registry.resolve(id.trim())
+
+    fun remove(id: String?): Boolean = !id.isNullOrBlank() && registry.unregister(id.trim())
+
+    fun list(): List<String> = registry.listIds()
+
+    @JvmOverloads
+    fun resolve(id: String?, overrides: Map<*, *>? = null): Any? {
+        if (id.isNullOrBlank()) return null
+        val params = LinkedHashMap<String, Any?>()
+        if (overrides != null) {
+            for ((k, v) in overrides) {
+                val ks = k?.toString() ?: continue
+                if (ks != "preset") params[ks] = v
+            }
+        }
+        val base = registry.resolve(id.trim(), params) ?: return null
+        if (base is Map<*, *> && params.isNotEmpty()) {
+            val merged = LinkedHashMap<String, Any?>(base.size + params.size)
+            for ((k, v) in base) {
+                if (k != null) merged[k.toString()] = v
+            }
+            merged.putAll(params)
+            return merged
+        }
+        return base
+    }
+}
+
+/**
+ * 面向 KubeJS 脚本暴露的原生高性能内核与 V7 网关（`EpiphyNative`）。
  */
 object EpiphyNativeJsFacade {
     private val T0_NANOS: Long = System.nanoTime()
 
     @JvmField
-    val VERSION: String = EpiphyProtocolSpec.SCHEMA_VERSION
+    val V7_FORMAT: Int = EpiphyProtocolSpec.V7_PROTOCOL_VERSION
+
+    @JvmField
+    val AUDIO_CHANNEL: String = EpiphyProtocolSpec.AUDIO_CHANNEL
+
+    @JvmField
+    val AUDIO_PROTO_VERSION: Int = EpiphyProtocolSpec.AUDIO_PROTO_VERSION
+
+    @JvmField
+    val PRIORITY_MAP: Map<String, Int> = EpiphyProtocolSpec.PRIORITY_MAP
+
+    @JvmField
+    val MATH: EpiphyMathConstants = EpiphyMathConstants
 
     fun getCoreVersion(): String = EpiphyBridgeRegistry.coreVersion
 
@@ -97,6 +179,15 @@ object EpiphyNativeJsFacade {
 
     fun isVersionInRange(actual: String?, min: String?, max: String?): Boolean =
         SemVer.isInClosedRange(actual, min, max)
+
+    fun normalizeDim(raw: Any?): String? = LevelLookup.normalizeDimensionId(raw)
+
+    @JvmOverloads
+    fun resolvePriority(raw: Any?, defaultLevel: Int = 2): Int =
+        EpiphyProtocolSpec.resolvePriorityLevel(raw, defaultLevel)
+
+    fun mergeSphereClusters(rawNodes: List<Map<*, *>>?): List<Map<String, Any>> =
+        SphereClusterMerger.mergeMapClusters(rawNodes)
 
     @JvmOverloads
     fun createBoundedCache(maxSize: Int, mode: String = "lru"): JsBoundedCacheAdapter {
@@ -111,6 +202,8 @@ object EpiphyNativeJsFacade {
         RollingNanoSampler(capacity.coerceIn(8, 16384))
 
     fun getPresetDomain(domain: String): PresetRegistry<Any> = PresetRegistry.domain(domain)
+
+    fun openPresetDomain(domain: String): JsPresetDomainAdapter = JsPresetDomainAdapter(PresetRegistry.domain(domain))
 
     fun getLogEngine() = run {
         EpiphyRuntime.ensureInitialized()
@@ -127,9 +220,6 @@ object EpiphyNativeJsFacade {
         EpiphyRuntime.debugHub
     }
 
-    /**
-     * 安全校验：检查某路径是否误落在 `saves/<world>/` 世界存档内部（权限配置严禁落入存档内部）。
-     */
     fun isPathInsideWorldSave(rawPath: String?): Boolean {
         if (rawPath.isNullOrBlank()) return false
         EpiphyRuntime.ensureInitialized()
@@ -142,9 +232,6 @@ object EpiphyNativeJsFacade {
         return RawJsonFileStore(Path.of(rawPath.trim()), lockOnCorrupt, maxQuarantineBackups)
     }
 
-    /**
-     * 调用原生 16x16x16 区块段调色板预筛与匹配方块坐标扫描。
-     */
     fun scanChunkSection(
         section: LevelChunkSection?,
         sx: Int,
@@ -297,7 +384,6 @@ object EpiphyNativeJsFacade {
 
     fun getConfigSnapshot(): Map<String, Any> = EpiphyConfig.snapshotMap()
 
-    // 客户端外挂可选探测入口（在 core-bus 标准模式下默认关闭返回 null，在 core-lite 或 -Depiphy.devMode=true 下开放）
     fun getSurface2D(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
     fun getFboPool(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
     fun getGuiHooks(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
@@ -305,7 +391,6 @@ object EpiphyNativeJsFacade {
     fun getItem3D(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
     fun getAudioClient(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
 
-    // 客户端外挂强依赖入口（在 core-bus 非 devMode 下显式拒绝裸引用获取；在开放模式下缺失对应模块时指明缺失 modId）
     fun requireSurface2D(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
     fun requireFboPool(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
     fun requireGuiHooks(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)

@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.bus.valve
 
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.storage.AtomicJsonStore
 import dev.epiphy.core.storage.EpiphyDataManager
 import kotlinx.serialization.Serializable
@@ -42,6 +43,10 @@ class PermissionValveStore(
         private val UUID_COMPACT_REGEX = Regex("^[0-9a-f]{32}$", RegexOption.IGNORE_CASE)
         private val TS_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault())
+
+        init {
+            BusMessages.registerModuleBundle("epiphy_bus", "epiphy_bus", PermissionValveStore::class.java.classLoader)
+        }
 
         fun normalizeKey(raw: String?): String = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
 
@@ -129,7 +134,7 @@ class PermissionValveStore(
 
     @Serializable
     data class RevocationsFilePayload(
-        val _description: String = "Epiphy 外置授权撤销墓碑（独立于 saves/ 存档目录，防止世界回滚复活已撤销授权）",
+        val _description: String = BusMessages.systemText("epiphy_bus.store.revocations_desc"),
         val version: Int = 1,
         val updatedAt: String = "",
         val revoked: Map<String, Map<String, RevocationTombstone>> = emptyMap()
@@ -137,7 +142,7 @@ class PermissionValveStore(
 
     @Serializable
     data class AuthModeFilePayload(
-        val _warning: String = "【安全警告】开启 allowNameGrant 后，服务器将允许按玩家文本名授权，并在首个同名玩家上线时将其迁入 UUID。",
+        val _warning: String = BusMessages.systemText("epiphy_bus.store.auth_mode_warning"),
         val allowNameGrant: JsonElement = JsonPrimitive(false),
         val mode: String = "uuid_only",
         val updatedBy: String = "SYSTEM",
@@ -158,6 +163,7 @@ class PermissionValveStore(
         val ttlSeconds: Int = 0,
         val alreadyEnabled: Boolean = false,
         val authModePath: String = "",
+        val errorKey: String = "",
         val error: String? = null
     )
 
@@ -167,6 +173,7 @@ class PermissionValveStore(
         val expired: Boolean = false,
         val mismatch: Boolean = false,
         val authModePath: String = "",
+        val errorKey: String = "",
         val error: String? = null
     )
 
@@ -429,7 +436,14 @@ class PermissionValveStore(
         val entry = getOrLoadWorld(explicitWorldKey)
         val modePath = entry.externalDir.resolve("auth_mode.json").toString()
         if (entry.allowNameGrant) {
-            return NameGrantRequestResult(ok = false, alreadyEnabled = true, authModePath = modePath, error = "当前世界已开启按名字授权备用模式。")
+            val errKey = "epiphy_bus.store.namegrant.already_enabled"
+            return NameGrantRequestResult(
+                ok = false,
+                alreadyEnabled = true,
+                authModePath = modePath,
+                errorKey = errKey,
+                error = BusMessages.systemText(errKey)
+            )
         }
         val cleanActor = actorKey.trim().ifEmpty { "console" }
         val code = generateConfirmCode()
@@ -461,15 +475,37 @@ class PermissionValveStore(
         val cleanActor = actorKey.trim().ifEmpty { "console" }
         val tokenKey = "${entry.worldKey}|$cleanActor"
         val pending = pendingTokens[tokenKey]
-            ?: return NameGrantConfirmResult(ok = false, authModePath = modePath, error = "没有待确认的开启请求，请先执行 /epiphy auth namegrant enable。")
+            ?: run {
+                val errKey = "epiphy_bus.store.namegrant.no_pending"
+                return NameGrantConfirmResult(
+                    ok = false,
+                    authModePath = modePath,
+                    errorKey = errKey,
+                    error = BusMessages.systemText(errKey)
+                )
+            }
 
         val now = clockMs()
         if (now > pending.expiresAtMs) {
             pendingTokens.remove(tokenKey)
-            return NameGrantConfirmResult(ok = false, expired = true, authModePath = modePath, error = "确认口令已超过 2 分钟有效期，请重新申请。")
+            val errKey = "epiphy_bus.store.namegrant.expired"
+            return NameGrantConfirmResult(
+                ok = false,
+                expired = true,
+                authModePath = modePath,
+                errorKey = errKey,
+                error = BusMessages.systemText(errKey)
+            )
         }
         if (inputCode?.trim() != pending.code) {
-            return NameGrantConfirmResult(ok = false, mismatch = true, authModePath = modePath, error = "确认口令不匹配，请区分大小写重试。")
+            val errKey = "epiphy_bus.store.namegrant.mismatch"
+            return NameGrantConfirmResult(
+                ok = false,
+                mismatch = true,
+                authModePath = modePath,
+                errorKey = errKey,
+                error = BusMessages.systemText(errKey)
+            )
         }
 
         pendingTokens.remove(tokenKey)
@@ -492,9 +528,11 @@ class PermissionValveStore(
         pausedCount
     }
 
-    fun listGrantedSummaries(explicitWorldKey: String? = null): List<String> = synchronized(lock) {
+    @JvmOverloads
+    fun listGrantedSummaries(explicitWorldKey: String? = null, locale: String? = null): List<String> = synchronized(lock) {
         val entry = getOrLoadWorld(explicitWorldKey)
         val out = ArrayList<String>()
+        val pausedText = BusMessages.text(locale, "epiphy_bus.store.badge.name_paused")
         for ((k, rec) in entry.grants) {
             val isUuid = rec.keyKind == "uuid" || isUuidKeyFormat(k)
             val activeItems = rec.scopes.entries
@@ -502,7 +540,7 @@ class PermissionValveStore(
                 .map { (sc, meta) -> "$sc (by ${meta.by} @ ${meta.at})" }
             if (activeItems.isNotEmpty()) {
                 val label = if (rec.displayName.isNotBlank() && normalizeKey(rec.displayName) != k) "${rec.displayName}/$k" else k
-                val pausedBadge = if (!isUuid && !entry.allowNameGrant) " [按名记录-已暂停]" else ""
+                val pausedBadge = if (!isUuid && !entry.allowNameGrant) pausedText else ""
                 out.add("$label$pausedBadge -> [${activeItems.joinToString(", ")}]")
             }
         }

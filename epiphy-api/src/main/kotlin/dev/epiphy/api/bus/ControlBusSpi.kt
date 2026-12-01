@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.api.bus
 
+import dev.epiphy.api.i18n.BusTextCatalog
 import dev.epiphy.api.objectmodel.EomEngineSpi
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7OperationMatrix
@@ -166,6 +167,10 @@ interface ControlBusSpi {
     val coordinationBroker: CoordinationBroker
 
     val eomRegistry: EomEngineSpi
+
+    /** 跨模块独立语言包统一拼合与查询中心。 */
+    val textCatalog: BusTextCatalog
+        get() = BusTextCatalog.sharedBootstrapCatalog()
 
     fun checkAvailability(domainId: String, requiredMajor: Int? = null): CapabilityAvailability
 

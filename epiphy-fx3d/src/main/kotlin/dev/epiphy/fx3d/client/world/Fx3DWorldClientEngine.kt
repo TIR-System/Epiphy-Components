@@ -10,15 +10,15 @@ import dev.epiphy.api.bus.DirectCoreWindow
 import dev.epiphy.api.bus.InternalModuleCredential
 import dev.epiphy.api.bus.WindowRequest
 import dev.epiphy.api.bus.withDirectCore
+import dev.epiphy.api.math.FloatPair
+import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.track.TrackInterpolator
 import dev.epiphy.client.util.PoseStackWatermark
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
-import dev.epiphy.client.util.withPose
 import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.fx3d.EpiphyFx3DMod
 import dev.epiphy.fx3d.common.Fx3DShapeKind
-import dev.epiphy.fx3d.common.Fx3DTrackSpec
-import dev.epiphy.fx3d.common.Fx3DVarValue
 import dev.epiphy.fx3d.common.Fx3DWorldAction
 import dev.epiphy.fx3d.common.Fx3DWorldBinaryCodec
 import dev.epiphy.fx3d.common.Fx3DWorldConstants
@@ -35,26 +35,26 @@ import net.minecraftforge.client.event.RenderLevelStageEvent
 import net.minecraftforge.eventbus.api.IEventBus
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 /**
- * `epiphy-fx3d` 客户端世界空间 3D 特效生命周期管理、视锥剔除与按材质分桶合批渲染引擎（接替已退役脚本 `Epiphy的-空间特效渲染器.js`）。
+ * `epiphy-fx3d` 客户端世界空间 3D 特效生命周期管理、视锥剔除与按材质分桶合批渲染引擎。
  *
- * 工作机制：
- * 1. 通过 `epiphy:main` 子通道 `fx3d/s2c_world` 或本地直投接收 [Fx3DWorldEnvelope]，在有界待处理队列内原地合并同槽位未消费 `PATCH`；
- * 2. 维护 `'player'`（单命名空间上限 [Fx3DWorldConstants.PLAYER_NAMESPACE_MAX_ACTIVE]）与 `'system'`（总上限 [Fx3DWorldConstants.SYSTEM_TOTAL_MAX_ACTIVE]）隔离淘汰、`TIMED / ACTIVE / PERSISTENT` 淡入淡出包络与 [TrackInterpolator] 连续变量插值；
- * 3. 在 `RenderLevelStageEvent.Stage.AFTER_PARTICLES` 阶段执行维度过滤、实体平滑插值追踪、距离裁剪与 `Frustum` 视锥包围盒剔除，
- *    将当帧全部可见图元按目标 `RenderType` 归入材质桶集中发射，每个 `RenderType` 全帧仅获取一次缓冲并统一刷写；
- * 4. 通过控制总线签发的 [DirectCoreWindow] 读取共享无装箱时钟、上报采样耗时，并在连续异常熔断时经 `bus.signal (op="trip")` 上报总线。
+ * 原生化性能优化：
+ * 1. `withDirectCore` 调用不再包裹 `runCatching`（避免每帧将 `long` 装箱为 `kotlin.Result<Long>`），改用直通 `try / catch`；
+ * 2. 维护 `(namespace, resolvedKey)` 双键索引表与 `sourceVar -> channelNames` 反向索引，使高频 `PATCH` 定位与通道更新降为 `O(1)`；
+ * 3. `computeEnvelopeAlpha` 返回内联值类 [FloatPair]（64 位 `Long` 打包），消除每帧每个实例分配 `Pair<Float, Float>`。
  *
  * 已知边界：
- * - 待处理队列容量上界为 [MAX_PENDING_QUEUE]，超出容量时优先保留控制动作（`CLEAR / DEACTIVATE / PATCH`）并淘汰最早的普通 `PUSH`；
+ * - 待处理队列容量上界为 [MAX_PENDING_QUEUE]，超出容量时优先保留控制动作并淘汰最早的普通 `PUSH`；
  * - 跟随实体在客户端视距外或已销毁时保留最后一次已知世界坐标直至生命周期自然结束。
  */
 object Fx3DWorldClientEngine {
     const val MAX_PENDING_QUEUE: Int = 128
     const val MAX_CONSUME_PER_FRAME: Int = 32
+
+    private data class SlotIndexKey(val namespace: String, val slotKey: String)
 
     class ActiveWorldEffect(
         var env: Fx3DWorldEnvelope,
@@ -62,8 +62,9 @@ object Fx3DWorldClientEngine {
         val bornMs: Double,
         var lastRenewMs: Double
     ) {
-        val vars = LinkedHashMap<String, Fx3DVarValue>(env.vars)
+        val vars = LinkedHashMap<String, SceneVarValue>(env.vars)
         val tracks = TrackInterpolator()
+        private var sourceVarIndex: Map<String, List<String>> = emptyMap()
         var hasLastPos: Boolean = env.hasWorldPos
         var lastX: Double = env.worldX
         var lastY: Double = env.worldY
@@ -76,44 +77,25 @@ object Fx3DWorldClientEngine {
         }
 
         fun rebuildTracks() {
-            for ((tName, spec) in env.tracks) {
-                val initVal = vars[spec.sourceVar]?.asDouble(0.0) ?: 0.0
-                val ch = when (spec) {
-                    is Fx3DTrackSpec.Lerp -> TrackInterpolator.ChannelState(
-                        name = tName,
-                        mode = TrackInterpolator.Mode.LERP,
-                        durationMs = spec.durationMs,
-                        easing = when (spec.easing) {
-                            "linear" -> TrackInterpolator.Easing.LINEAR
-                            "out_quad" -> TrackInterpolator.Easing.OUT_QUAD
-                            else -> TrackInterpolator.Easing.OUT_CUBIC
-                        },
-                        initialValue = initVal
-                    )
-                    is Fx3DTrackSpec.Trail -> TrackInterpolator.ChannelState(
-                        name = tName,
-                        mode = TrackInterpolator.Mode.TRAIL,
-                        delayMs = spec.delayMs,
-                        speedPerSec = spec.speedPerSec,
-                        initialValue = initVal
-                    )
-                    is Fx3DTrackSpec.Impulse -> TrackInterpolator.ChannelState(
-                        name = tName,
-                        mode = TrackInterpolator.Mode.IMPULSE,
-                        durationMs = spec.decayMs,
-                        initialValue = 0.0
-                    )
+            sourceVarIndex = SceneTrackSpec.buildSourceVarIndex(env.tracks)
+            for (spec in env.tracks) {
+                val initVal = if (spec.mode == TrackInterpolator.Mode.IMPULSE) {
+                    0.0
+                } else {
+                    vars[spec.sourceVar]?.asDoubleOr(0.0) ?: 0.0
                 }
-                tracks.defineChannel(ch)
+                tracks.defineChannel(spec.toChannelState(initVal))
             }
         }
 
         fun applyPatch(patch: Fx3DWorldEnvelope, nowMs: Double) {
             for ((k, v) in patch.vars) {
                 vars[k] = v
-                for ((tName, spec) in env.tracks) {
-                    if (spec.sourceVar == k) {
-                        tracks.updateTarget(tName, v.asDouble(0.0))
+                val linkedChannels = sourceVarIndex[k]
+                if (linkedChannels != null) {
+                    val targetNum = v.asDoubleOr(0.0)
+                    for (chName in linkedChannels) {
+                        tracks.updateTarget(chName, targetNum)
                     }
                 }
             }
@@ -123,7 +105,7 @@ object Fx3DWorldClientEngine {
                 lastY = patch.worldY
                 lastZ = patch.worldZ
             }
-            if (patch.activeHoldMs > 0) {
+            if (patch.activeHoldMs > 0 && patch.activeHoldMs != env.activeHoldMs) {
                 env = env.copy(activeHoldMs = patch.activeHoldMs)
             }
             lastRenewMs = nowMs
@@ -133,12 +115,11 @@ object Fx3DWorldClientEngine {
             if (name.isEmpty()) return fallback
             val trVal = tracks.getValue(name, Double.NaN)
             if (trVal.isFinite()) return trVal.toFloat()
-            return vars[name]?.asDouble(fallback.toDouble())?.toFloat() ?: fallback
+            return vars[name]?.asDoubleOr(fallback.toDouble())?.toFloat() ?: fallback
         }
     }
 
-    private data class QueuedShapeDraw(
-        val inst: ActiveWorldEffect,
+    private class QueuedShapeDraw(
         val shape: Fx3DWorldShapeSpec,
         val relX: Float,
         val relY: Float,
@@ -151,6 +132,7 @@ object Fx3DWorldClientEngine {
 
     private val pendingQueue = ConcurrentLinkedDeque<Fx3DWorldEnvelope>()
     private val activeEffects = ArrayList<ActiveWorldEffect>(24)
+    private val activeBySlot = HashMap<SlotIndexKey, ActiveWorldEffect>(24)
     private val entityPosScratch = DoubleArray(3)
     private val frameDrawBuckets = LinkedHashMap<RenderType, ArrayList<QueuedShapeDraw>>(8)
 
@@ -186,7 +168,7 @@ object Fx3DWorldClientEngine {
     fun bindControlBusWindows() {
         val bus = ControlBusHolder.currentOrNull() ?: return
         if (bus.isQuarantined) return
-        runCatching {
+        try {
             if (moduleCredential == null) {
                 moduleCredential = bus.issueModuleCredential(EpiphyFx3DMod.ID)
             }
@@ -212,6 +194,7 @@ object Fx3DWorldClientEngine {
                     CoreTelemetryWriteView::class.java
                 )
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -219,8 +202,11 @@ object Fx3DWorldClientEngine {
         val bus = ControlBusHolder.currentOrNull()
         val win = clockWindow
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            return runCatching { bus.withDirectCore(win) { it.nowNano() } }
-                .getOrElse { System.nanoTime() }
+            try {
+                return bus.withDirectCore(win) { it.nowNano() }
+            } catch (_: Throwable) {
+                return System.nanoTime()
+            }
         }
         return System.nanoTime()
     }
@@ -230,13 +216,14 @@ object Fx3DWorldClientEngine {
     private fun onWorldCompositorTripped() {
         val bus = ControlBusHolder.currentOrNull() ?: return
         val cred = moduleCredential ?: return
-        runCatching {
+        try {
             bus.emitModuleSignal(
                 credential = cred,
                 op = "trip",
                 target = "fx3d.world",
                 params = mapOf("channel" to "Fx3DWorldCompositor", "suspend" to false)
             )
+        } catch (_: Throwable) {
         }
     }
 
@@ -289,6 +276,7 @@ object Fx3DWorldClientEngine {
     fun clearAll() {
         synchronized(pendingQueue) { pendingQueue.clear() }
         activeEffects.clear()
+        activeBySlot.clear()
         frameDrawBuckets.clear()
         circuitBreaker.reset()
     }
@@ -296,7 +284,14 @@ object Fx3DWorldClientEngine {
     fun clearByOwnerNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean.isEmpty()) return
-        activeEffects.removeIf { it.env.namespace == clean }
+        val iter = activeEffects.iterator()
+        while (iter.hasNext()) {
+            val inst = iter.next()
+            if (inst.env.namespace == clean) {
+                unindexEffect(inst)
+                iter.remove()
+            }
+        }
     }
 
     fun activeCount(): Int = activeEffects.size
@@ -314,15 +309,44 @@ object Fx3DWorldClientEngine {
         "circuitTripped" to circuitBreaker.isTripped
     )
 
+    private fun indexEffect(inst: ActiveWorldEffect) {
+        if (inst.resolvedKey.isNotEmpty()) {
+            activeBySlot[SlotIndexKey(inst.env.namespace, inst.resolvedKey)] = inst
+        }
+        if (inst.env.slotId.isNotEmpty() && inst.env.slotId != inst.resolvedKey) {
+            activeBySlot[SlotIndexKey(inst.env.namespace, inst.env.slotId)] = inst
+        }
+    }
+
+    private fun unindexEffect(inst: ActiveWorldEffect) {
+        if (inst.resolvedKey.isNotEmpty()) {
+            activeBySlot.remove(SlotIndexKey(inst.env.namespace, inst.resolvedKey), inst)
+        }
+        if (inst.env.slotId.isNotEmpty()) {
+            activeBySlot.remove(SlotIndexKey(inst.env.namespace, inst.env.slotId), inst)
+        }
+    }
+
+    private fun removeEffectInstance(inst: ActiveWorldEffect) {
+        unindexEffect(inst)
+        activeEffects.remove(inst)
+    }
+
     private fun applyEnvelopeNow(env: Fx3DWorldEnvelope, nowMs: Double) {
         val targetSlot = env.slotId.ifEmpty { env.key }
         when (env.action) {
             Fx3DWorldAction.CLEAR -> {
-                activeEffects.removeIf { inst ->
-                    inst.env.namespace == env.namespace &&
+                val iter = activeEffects.iterator()
+                while (iter.hasNext()) {
+                    val inst = iter.next()
+                    if (inst.env.namespace == env.namespace &&
                         (env.group.isEmpty() || env.group == "*" || env.group == "default" || inst.env.group == env.group) &&
                         (targetSlot.isEmpty() || targetSlot == "*" || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
                         inst.env.priority <= env.priority
+                    ) {
+                        unindexEffect(inst)
+                        iter.remove()
+                    }
                 }
             }
             Fx3DWorldAction.DEACTIVATE -> {
@@ -343,9 +367,7 @@ object Fx3DWorldClientEngine {
             }
             Fx3DWorldAction.PATCH -> {
                 if (targetSlot.isEmpty()) return
-                val hit = activeEffects.firstOrNull {
-                    it.env.namespace == env.namespace && (it.resolvedKey == targetSlot || it.env.slotId == targetSlot)
-                } ?: return
+                val hit = activeBySlot[SlotIndexKey(env.namespace, targetSlot)] ?: return
                 hit.applyPatch(env, nowMs)
             }
             Fx3DWorldAction.PUSH -> {
@@ -358,46 +380,61 @@ object Fx3DWorldClientEngine {
                     }
                 }
                 val existing = if (resolvedKey.isNotEmpty()) {
-                    activeEffects.firstOrNull { it.env.namespace == env.namespace && it.resolvedKey == resolvedKey }
+                    activeBySlot[SlotIndexKey(env.namespace, resolvedKey)]
                 } else {
                     null
                 }
                 if (existing != null) {
-                    val nextBorn = if (env.restart) nowMs else existing.bornMs
-                    existing.env = env
-                    existing.lastRenewMs = nowMs
-                    existing.forceDeactivatedAtMs = Double.NaN
-                    existing.maxExtentRadius = computeMaxExtent(env)
-                    existing.applyPatch(env, nowMs)
                     if (env.restart) {
-                        activeEffects.remove(existing)
-                        activeEffects.add(ActiveWorldEffect(env, resolvedKey, nextBorn, nowMs))
+                        removeEffectInstance(existing)
+                        val fresh = ActiveWorldEffect(env, resolvedKey, nowMs, nowMs)
+                        activeEffects.add(fresh)
+                        indexEffect(fresh)
+                    } else {
+                        unindexEffect(existing)
+                        existing.env = env
+                        existing.lastRenewMs = nowMs
+                        existing.forceDeactivatedAtMs = Double.NaN
+                        existing.maxExtentRadius = computeMaxExtent(env)
+                        existing.rebuildTracks()
+                        existing.applyPatch(env, nowMs)
+                        indexEffect(existing)
                     }
                     return
                 }
 
-                // 玩家级与全局配额淘汰
                 if (env.tier == "player" || env.namespace.startsWith("u:")) {
-                    val sameNs = activeEffects.filter { it.env.namespace == env.namespace }
-                    if (sameNs.size >= Fx3DWorldConstants.PLAYER_NAMESPACE_MAX_ACTIVE) {
-                        sameNs.minByOrNull { it.bornMs }?.let { activeEffects.remove(it) }
+                    var nsCount = 0
+                    var oldestInNs: ActiveWorldEffect? = null
+                    for (inst in activeEffects) {
+                        if (inst.env.namespace == env.namespace) {
+                            nsCount++
+                            if (oldestInNs == null || inst.bornMs < oldestInNs.bornMs) {
+                                oldestInNs = inst
+                            }
+                        }
+                    }
+                    if (nsCount >= Fx3DWorldConstants.PLAYER_NAMESPACE_MAX_ACTIVE && oldestInNs != null) {
+                        removeEffectInstance(oldestInNs)
                     }
                 }
                 if (activeEffects.size >= Fx3DWorldConstants.SYSTEM_TOTAL_MAX_ACTIVE) {
                     val lowest = activeEffects.minWithOrNull(compareBy<ActiveWorldEffect> { it.env.priority }.thenBy { it.bornMs })
                     if (lowest != null && lowest.env.priority <= env.priority) {
-                        activeEffects.remove(lowest)
+                        removeEffectInstance(lowest)
                     } else {
                         return
                     }
                 }
 
-                activeEffects.add(ActiveWorldEffect(env, resolvedKey, nowMs, nowMs))
+                val added = ActiveWorldEffect(env, resolvedKey, nowMs, nowMs)
+                activeEffects.add(added)
+                indexEffect(added)
             }
         }
     }
 
-    private fun computeEnvelopeAlpha(inst: ActiveWorldEffect, nowMs: Double): Pair<Float, Float> {
+    private fun computeEnvelopeAlpha(inst: ActiveWorldEffect, nowMs: Double): FloatPair {
         val env = inst.env
         val ageMs = max(0.0, nowMs - inst.bornMs)
         val fadeStartMs = when {
@@ -414,26 +451,30 @@ object Fx3DWorldClientEngine {
         } else {
             1f
         }
-        if (ageMs < fadeStartMs) return inFactor to progress
-        if (env.fadeOutMs <= 0) return -1f to 1f
+        if (ageMs < fadeStartMs) return FloatPair(inFactor, progress)
+        if (env.fadeOutMs <= 0) return FloatPair(-1f, 1f)
         val outProg = ((ageMs - fadeStartMs) / env.fadeOutMs.toDouble()).toFloat()
-        if (outProg >= 1f) return -1f to 1f
-        return (inFactor * (1f - outProg)).coerceIn(0f, 1f) to progress
+        if (outProg >= 1f) return FloatPair(-1f, 1f)
+        return FloatPair((inFactor * (1f - outProg)).coerceIn(0f, 1f), progress)
     }
 
     private fun pruneExpired(nowMs: Double) {
         if (activeEffects.isEmpty()) return
         val iter = activeEffects.iterator()
         while (iter.hasNext()) {
-            val (alpha, _) = computeEnvelopeAlpha(iter.next(), nowMs)
-            if (alpha < 0f) iter.remove()
+            val inst = iter.next()
+            val alpha = computeEnvelopeAlpha(inst, nowMs).x
+            if (alpha < 0f) {
+                unindexEffect(inst)
+                iter.remove()
+            }
         }
     }
 
     private fun computeMaxExtent(env: Fx3DWorldEnvelope): Double {
         var maxR = 1.0
         for (s in env.shapes) {
-            val ext = max(s.radius, s.height) + max(kotlin.math.abs(s.offsetX), max(kotlin.math.abs(s.offsetY), kotlin.math.abs(s.offsetZ))) + 1.0f
+            val ext = max(s.radius, s.height) + max(abs(s.offsetX), max(abs(s.offsetY), abs(s.offsetZ))) + 1.0f
             if (ext > maxR) maxR = ext.toDouble()
         }
         return maxR
@@ -468,7 +509,6 @@ object Fx3DWorldClientEngine {
             val env = inst.env
             if (env.dimension.isNotEmpty() && env.dimension != dimStr) continue
 
-            // 解析实体平滑位置或固定世界位置
             var wx = inst.lastX
             var wy = inst.lastY
             var wz = inst.lastZ
@@ -501,7 +541,9 @@ object Fx3DWorldClientEngine {
                 continue
             }
 
-            val (envAlpha, progress) = computeEnvelopeAlpha(inst, nowMs)
+            val alphaAndProg = computeEnvelopeAlpha(inst, nowMs)
+            val envAlpha = alphaAndProg.x
+            val progress = alphaAndProg.y
             if (envAlpha <= 0.004f) continue
             inst.tracks.step(nowMs)
             val ageSec = (max(0.0, nowMs - inst.bornMs) * 0.001).toFloat()
@@ -515,7 +557,6 @@ object Fx3DWorldClientEngine {
                 val bucket = frameDrawBuckets.getOrPut(rt) { ArrayList(16) }
                 bucket.add(
                     QueuedShapeDraw(
-                        inst = inst,
                         shape = sh,
                         relX = (dx + sh.offsetX).toFloat(),
                         relY = (dy + sh.offsetY).toFloat(),
@@ -593,7 +634,10 @@ object Fx3DWorldClientEngine {
         val bus = ControlBusHolder.currentOrNull()
         val win = telemetryWindow
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            runCatching { bus.withDirectCore(win) { it.recordSampleNanos("fx3d.world", dtNs) } }
+            try {
+                bus.withDirectCore(win) { it.recordSampleNanos("fx3d.world", dtNs) }
+            } catch (_: Throwable) {
+            }
         }
     }
 }

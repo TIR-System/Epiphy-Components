@@ -1,0 +1,14 @@
+{
+  "epiphy_fx3d.config.category": "3D 物品图层与世界空间特效管线",
+  "epiphy_fx3d.config.enableItem3D": "启用原生物品 3D 渲染管线",
+  "epiphy_fx3d.config.enableItem3D.tooltip": "控制所有通过声明式 V7 规范绑定在物品上的自定义着色器覆层与三维几何图层。",
+  "epiphy_fx3d.config.enableItem3DOverlays": "物品表面自定义着色器覆层",
+  "epiphy_fx3d.config.enableItem3DOverlays.tooltip": "控制绑定物品表面紧贴基底模型的动态着色器材质覆层。",
+  "epiphy_fx3d.config.enableItem3DGeometry": "物品三维环绕几何图层",
+  "epiphy_fx3d.config.enableItem3DGeometry.tooltip": "控制环绕物品旋转的丝带光环、双螺旋流光带与三正交精灵簇等三维几何图层。",
+  "epiphy_fx3d.config.item3DGuiScale": "GUI 槽位内物品 3D 缩放倍率",
+  "epiphy_fx3d.config.item3DGuiScale.tooltip": "调整快捷栏与背包容器槽位内物品 3D 环绕几何层的整体视觉尺寸倍率（1.00x 为标准比例）。",
+  "epiphy_fx3d.config.enableWorld3D": "启用世界空间 3D 特效渲染",
+  "epiphy_fx3d.config.enableWorld3D.tooltip": "控制世界中光环、光柱、螺旋、球壳、半球冲击波、多边形星弦环与锚点几何簇的客户端渲染。",
+  "epiphy_fx3d.debug.cleared": "已清理全部活跃的 Fx3D 世界空间特效。"
+}

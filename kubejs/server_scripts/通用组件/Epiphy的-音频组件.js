@@ -9,7 +9,7 @@
 //
 //  依赖与缺失降级行为：
 //    - 必需配套：kubejs/client_scripts/通用组件/Epiphy的-音频播放器.js（缺失时服务端可正常调度句柄，但客户端无声音输出）
-//    - 前置底座：kubejs/startup_scripts/通用组件/Epiphy的-Spec与通用工具.js (EpiphySpec / EpiphyProtocol, priority: 1200)
+//    - 原生底座：EpiphyNative（提供协议常量、预设注册表与球域连通聚类算子）
 //               与 kubejs/server_scripts/通用组件/Epiphy的-服务端核心.js (EpiphyServerCore / EpiphyServerBase, priority: 1080)
 //    - 可选依赖：kubejs/server_scripts/通用组件/Epiphy的-日志.js (EpiphyLog, priority: 1100)
 //      缺失时由 EpiphyServerBase 自动回退至 console 限频降级输出（核心功能不受影响）
@@ -52,21 +52,19 @@
 // ============================================================================
 
 ;(() => {
-    var SPEC  = (typeof global !== 'undefined') ? global.EpiphySpec : null
-    var BASE  = (typeof global !== 'undefined') ? global.EpiphyServerBase : null
-    var PROTO = (typeof global !== 'undefined' && global.EpiphyProtocol != null)
-        ? global.EpiphyProtocol
-        : (SPEC && SPEC.PROTOCOL ? SPEC.PROTOCOL : null)
-    if (!SPEC || !PROTO || !BASE) {
-        throw new Error('[EpiphyAudio] 缺少硬依赖 (EpiphySpec / EpiphyServerBase)，请确认基础脚本已加载')
+    var NATIVE = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+        ? EpiphyNative
+        : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
+    var BASE   = (typeof global !== 'undefined') ? global.EpiphyServerBase : null
+    if (!NATIVE || !BASE) {
+        throw new Error('[EpiphyAudio] 缺少硬依赖 (EpiphyNative / EpiphyServerBase)，请确认基础模组与服务端核心脚本已加载')
     }
-    if (typeof SPEC.checkDependencyVersion === 'function') {
-        SPEC.checkDependencyVersion('EpiphySpec', SPEC, '2.5.0', '2.99.99', { caller: 'EpiphyAudio', required: true })
-        SPEC.checkDependencyVersion('EpiphyServerCore', BASE, '2.5.0', '2.99.99', { caller: 'EpiphyAudio', required: true })
+    if (typeof NATIVE.isVersionInRange === 'function' && BASE.VERSION && !NATIVE.isVersionInRange(BASE.VERSION, '2.5.0', '2.99.99')) {
+        throw new Error('[EpiphyAudio] EpiphyServerCore 版本不兼容: ' + BASE.VERSION)
     }
     var LOGGER        = BASE.createLogger('EpiphyAudio', 5000)
-    var CHANNEL       = PROTO.AUDIO_CHANNEL
-    var PROTO_VERSION = PROTO.AUDIO_PROTO_VERSION
+    var CHANNEL       = NATIVE.AUDIO_CHANNEL || 'epiphy:audio'
+    var PROTO_VERSION = NATIVE.AUDIO_PROTO_VERSION || 5
     var VERSION       = '5.8.0'
 
     var CONFIG = {
@@ -94,7 +92,7 @@
         errorLogIntervalMs:  5000            // 限频警告日志最小间隔 (ms)
     }
 
-    var PRIORITY_MAP = PROTO.PRIORITY_MAP
+    var PRIORITY_MAP = NATIVE.PRIORITY_MAP
 
     var CATEGORY_ALIASES = {
         master: 'MASTER', music: 'MUSIC', record: 'RECORDS', records: 'RECORDS',
@@ -128,11 +126,15 @@
     var pendingReset       = true
     var nextHandleId       = 1
     var listenerTriggerSeq = 0
-    // ======================================================================== 基础工具与限频告警（复用 L1/L2 EpiphySpec / EpiphyServerCore）
+    // ======================================================================== 基础工具与限频告警（对接 EpiphyNative / EpiphyServerCore）
 
-    var min2          = SPEC.min2
-    var max2          = SPEC.max2
-    var clampNum      = (v, lo, hi) => SPEC.clampNum(v, lo, hi, lo)
+    var min2          = (a, b) => (a < b ? a : b)
+    var max2          = (a, b) => (a > b ? a : b)
+    var clampNum      = (v, lo, hi) => {
+        var n = Number(v)
+        if (isNaN(n) || !isFinite(n)) return lo
+        return n < lo ? lo : (n > hi ? hi : n)
+    }
     var safeTypeOf    = BASE.safeTypeOf
     var isObjectLike  = BASE.isObjectLike
     var safeReadProp  = BASE.safeReadProp
@@ -141,8 +143,25 @@
     var reportWarning = (where, msg, notifyPlayer) => LOGGER.warn(where, msg, notifyPlayer, CONFIG.errorLogIntervalMs)
     var reportCatch   = (tag, err) => LOGGER.catchWarn(tag, err, null, CONFIG.errorLogIntervalMs)
 
+    var parseStrictNumOrNull = (val) => {
+        if (val === null || val === undefined || val === '' || typeof val === 'boolean' || Array.isArray(val)) return null
+        if (typeof val === 'string' && val.trim() === '') return null
+        var n = Number(val)
+        return (typeof n === 'number' && !isNaN(n) && isFinite(n)) ? n : null
+    }
+
+    var parseStrictBoolOrNull = (val) => {
+        if (val === true || val === false) return val
+        if (typeof val === 'number') return val === 1 ? true : (val === 0 ? false : null)
+        if (typeof val !== 'string') return null
+        var s = val.trim().toLowerCase()
+        if (s === 'true' || s === '1' || s === 'on' || s === 'yes') return true
+        if (s === 'false' || s === '0' || s === 'off' || s === 'no') return false
+        return null
+    }
+
     var parseFiniteNum = (val, defVal) => {
-        var n = SPEC.parseFiniteNum(val)
+        var n = parseStrictNumOrNull(val)
         return n !== null ? n : defVal
     }
 
@@ -150,13 +169,36 @@
         if (val === undefined || val === null || val === '') return defVal
         if (typeof val === 'number') return !isNaN(val) && val !== 0
         if (typeof val === 'string' && val.trim().toLowerCase() === 'none') return false
-        var b = SPEC.parseBoolStrict(val)
+        var b = parseStrictBoolOrNull(val)
         return b !== null ? b : defVal
     }
 
-    var parsePriority = (val, defVal) => SPEC.parsePriority(val, defVal, { map: PRIORITY_MAP, min: 0, max: 10 })
+    var parsePriority = (val, defVal) => {
+        var def = (defVal !== undefined && defVal !== null) ? defVal : 2
+        if (val === null || val === undefined || val === '') return def
+        return NATIVE.resolvePriority(val, def)
+    }
 
-    var parseTicks = SPEC.parseTicks
+    var parseTicks = (val, allowZero) => {
+        if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null
+        if (typeof val === 'number') {
+            if (!isFinite(val)) return null
+            if (allowZero ? val < 0 : val <= 0) return null
+            return Math.ceil(val)
+        }
+        var s = String(val).trim().toLowerCase()
+        if (!s) return null
+        var m = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*(ms|t|tick|ticks|s|sec|secs|second|seconds|m|min|mins|minute|minutes)?$/.exec(s)
+        if (!m) return null
+        var n = Number(m[1])
+        if (!isFinite(n) || (allowZero ? n < 0 : n <= 0)) return null
+        var unit = m[2] || 't'
+        var ticks = n
+        if (unit === 's' || unit === 'sec' || unit === 'secs' || unit === 'second' || unit === 'seconds') ticks = n * 20
+        else if (unit === 'm' || unit === 'min' || unit === 'mins' || unit === 'minute' || unit === 'minutes') ticks = n * 1200
+        else if (unit === 'ms') ticks = n / 50
+        return n === 0 ? 0 : Math.max(1, Math.ceil(ticks))
+    }
 
     var normalizeSoundId = (v) => {
         if (v == null) return null
@@ -174,7 +216,7 @@
         return /^[a-z0-9_.\-]+:[a-z0-9_.\-\/]+$/.test(s) ? s : null
     }
 
-    var normalizeDim = SPEC.normalizeDim
+    var normalizeDim = (v) => NATIVE.normalizeDim(v)
 
     var normalizeCategory = (v) => {
         if (v == null || v === '') return DEFAULT_CATEGORY
@@ -1775,9 +1817,7 @@
         return existing.id
     }
 
-    var AUDIO_PRESETS = (SPEC && typeof SPEC.createPresetRegistry === 'function')
-        ? SPEC.createPresetRegistry('audio')
-        : { register: function () { return false }, has: function () { return false }, get: function () { return null }, remove: function () { return false }, list: function () { return [] }, resolve: function () { return null } }
+    var AUDIO_PRESETS = NATIVE.openPresetDomain('audio')
 
     var registerPreset = (name, specOrFn) => AUDIO_PRESETS.register(name, specOrFn)
     var resolvePreset  = (name, overrides) => AUDIO_PRESETS.resolve(name, overrides)
@@ -2296,7 +2336,7 @@
             }
         }
         if (nodes.length === 0) return []
-        return SPEC.computeSphereMergeClusters(nodes).map((c) => c.members.map((m) => m.src))
+        return NATIVE.mergeSphereClusters(nodes).map((c) => c.members.map((m) => m.src))
     }
 
     var startMergedClusterHandle = (comp, scopeKey, snap) => {
@@ -2953,15 +2993,43 @@
         }
     }
 
+    var AUDIO_CMD_TOKEN_RE = /([A-Za-z_]+)=(?:"([^"]*)"|'([^']*)'|(\S+))|(\S+)/g
+
     var parseOptions = (str) => {
         if (str == null || String(str).trim().length === 0) return { opts: {} }
-        var res = SPEC.parseCommandSpec(str, AUDIO_SPEC_SCHEMA)
-        if (!res.ok) return { error: res.error }
-        if (res.opts != null) {
-            delete res.opts._sourceTier
-            delete res.opts._ownerUuid
+        var opts = {}
+        AUDIO_CMD_TOKEN_RE.lastIndex = 0
+        var m
+        while ((m = AUDIO_CMD_TOKEN_RE.exec(String(str))) !== null) {
+            if (m[1] !== undefined) {
+                var rawK = m[1].toLowerCase()
+                var canonK = AUDIO_SPEC_SCHEMA.aliases[rawK] || m[1]
+                if (!(canonK in AUDIO_SPEC_SCHEMA.fields)) {
+                    for (var fk in AUDIO_SPEC_SCHEMA.fields) {
+                        if (fk.toLowerCase() === rawK) { canonK = fk; break }
+                    }
+                }
+                var fType = AUDIO_SPEC_SCHEMA.fields[canonK]
+                if (!fType) return { error: '未知参数: ' + m[1] }
+                var rawV = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : m[4])
+                if (fType === 'strictNum') {
+                    var nv = parseStrictNumOrNull(rawV)
+                    if (nv === null) return { error: '无效数字参数 ' + canonK + '=' + rawV }
+                    opts[canonK] = nv
+                } else if (fType === 'strictBool') {
+                    var bv = parseStrictBoolOrNull(rawV)
+                    if (bv === null) return { error: '无效布尔参数 ' + canonK + '=' + rawV }
+                    opts[canonK] = bv
+                } else {
+                    opts[canonK] = String(rawV)
+                }
+            } else if (m[5] !== undefined) {
+                var bw = AUDIO_SPEC_SCHEMA.bareWords[m[5].toLowerCase()]
+                if (!bw) return { error: '未知参数: ' + m[5] }
+                opts[bw.key] = bw.value
+            }
         }
-        return { opts: res.opts }
+        return { opts: opts }
     }
 
     var resolveControlBus = () => {

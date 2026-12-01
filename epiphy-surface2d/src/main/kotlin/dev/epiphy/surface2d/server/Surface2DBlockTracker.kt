@@ -1,8 +1,13 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.server
 
+import dev.epiphy.api.math.SphereClusterMerger
+import dev.epiphy.api.v7.PureDataGuard
+import dev.epiphy.api.v7.V7UnitContext
+import dev.epiphy.core.world.LevelLookup
 import dev.epiphy.core.world.NativeSectionScanner
 import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
+import dev.epiphy.surface2d.common.Surface2DFrameEnvelope
 import net.minecraft.core.BlockPos
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
@@ -26,20 +31,22 @@ import java.util.concurrent.ThreadLocalRandom
 import kotlin.math.roundToInt
 
 /**
- * 原生 `surface2d.block` 静态绑定与区块段渐进扫描调度器（接替已退役旧脚本中的方块绑定平面广播逻辑）。
+ * 原生 `surface2d.block` 静态绑定与区块段渐进扫描调度器。
  *
  * 工作机制：
  * 1. 通过 [bindBlock] 注册目标方块 ID 与纯数据发射参数（半径、周期 tick、同组球簇合并策略 `merge | overlap`、固定文本或纯数据文本池 `textPool`）；
+ *    当不含动态 `textPool` 时直接预构建静态 [Surface2DFrameEnvelope] 复用；
  * 2. 在区块加载（`ChunkEvent.Load`）时将区块压入有界待扫队列，每服务端 tick 限额扫描最多 [MAX_CHUNK_SCANS_PER_TICK] 个区块，调用核心 [NativeSectionScanner] 提取匹配坐标；
- * 3. 监听方块放置与破坏事件实时更新坐标集合，并在周期发射前复核世界内该坐标真实 `BlockState` 是否仍匹配目标方块（被爆炸、活塞或指令移除时自动摘除）。
+ * 3. 在 `mergeClusters == true` 时复用 `:epiphy-api` 的 [SphereClusterMerger] 将相连通的影响球归并为簇，向簇内玩家单次下发，避免相邻多块同种方块重复刷屏。
  *
  * 已知边界：
- * - 待扫区块队列容量上界为 [MAX_PENDING_CHUNK_QUEUE]，极端高速飞图超出队列容量的远端区块将在下次重新加载或靠近放置时纳入；
- * - 若机器模组在不触发 `BlockEvent.EntityPlaceEvent` 的情况下静默凭空生成目标方块，需等待该区块下一次重加载扫描感知（破坏与替换则在下次发射复核时即时感知）。
+ * - 待扫区块队列容量上界为 [MAX_PENDING_CHUNK_QUEUE]，高速飞图超出队列容量的远端区块将在下次重新加载或靠近放置时纳入；
+ * - 若机器模组在不触发 `BlockEvent.EntityPlaceEvent` 的情况下静默凭空生成目标方块，需等待该区块下一次重加载扫描感知。
  */
 object Surface2DBlockTracker {
     private const val MAX_PENDING_CHUNK_QUEUE: Int = 2048
     private const val MAX_CHUNK_SCANS_PER_TICK: Int = 8
+    private val TICK_UNIT_CTX = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
 
     data class BlockSurfaceBinding(
         val programId: String,
@@ -53,7 +60,8 @@ object Surface2DBlockTracker {
         val mergeClusters: Boolean,
         val clearOnBreak: Boolean,
         val textPool: List<String>,
-        val baseEnvelopeParams: Map<String, Any?>
+        val baseEnvelopeParams: Map<String, Any?>,
+        val prebuiltStaticEnvelope: Surface2DFrameEnvelope?
     )
 
     private data class PendingChunkRef(
@@ -93,16 +101,14 @@ object Surface2DBlockTracker {
         forgeBus.addListener(::onServerStopped)
     }
 
-    /**
-     * 安全解析已注册方块实例：Forge `ForgeRegistries.BLOCKS.getValue(rl)` 对尚未完成注册的自定义方块会返回默认占位 `Blocks.AIR`，
-     * 此处显式校验 `containsKey` 与非空气状态（除非目标本身即 `minecraft:air`），防止早期绑定阶段将 `targetBlock` 误锁为 `Blocks.AIR`。
-     */
     private fun resolveRegisteredBlockOrNull(rl: ResourceLocation): Block? {
-        return runCatching {
+        return try {
             if (!ForgeRegistries.BLOCKS.containsKey(rl)) return null
             val b = ForgeRegistries.BLOCKS.getValue(rl) ?: return null
             if (b === Blocks.AIR && rl.toString() != "minecraft:air") null else b
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun addTrackedPosition(tk: TrackedPosKey) {
@@ -143,11 +149,12 @@ object Surface2DBlockTracker {
         defaultGroup: String,
         params: Map<String, Any?>
     ): Boolean {
-        val rl = ResourceLocation.tryParse(rawBlockId.trim()) ?: return false
+        val rl = LevelLookup.parseResourceLocationCached(rawBlockId) ?: return false
         val normBlockId = rl.toString()
 
-        val radius = numDouble(params["radius"], 24.0).coerceIn(1.0, 192.0)
-        val intervalTicks = parseIntervalTicks(params["interval"] ?: params["intervalTicks"], 100).coerceIn(5, 24_000)
+        val radius = PureDataGuard.readWorldBlocks(params["radius"], 24f).toDouble().coerceIn(1.0, 192.0)
+        val intervalMs = PureDataGuard.readDurationMillis(params["interval"] ?: params["intervalTicks"], TICK_UNIT_CTX, 5000.0)
+        val intervalTicks = (intervalMs / 50.0).roundToInt().coerceIn(5, 24_000)
         val conflictMode = params["conflictMode"]?.toString()?.trim()?.lowercase(Locale.ROOT) ?: "merge"
         val mergeClusters = conflictMode != "overlap"
         val clearOnBreak = (params["clearOnBreak"] as? Boolean) ?: true
@@ -161,12 +168,18 @@ object Surface2DBlockTracker {
 
         val cleanParams = LinkedHashMap<String, Any?>()
         for ((k, v) in params) {
-            if (k !in setOf("radius", "interval", "intervalTicks", "conflictMode", "clearOnBreak", "textPool")) {
+            if (k !in BINDING_META_KEYS) {
                 cleanParams[k] = v
             }
         }
         cleanParams.putIfAbsent("namespace", effNamespace)
         cleanParams.putIfAbsent("group", group)
+
+        val prebuiltStatic = if (textPool.isEmpty()) {
+            Surface2DEnvelopeParser.parsePureEnvelope(cleanParams)
+        } else {
+            null
+        }
 
         val resolvedBlock = resolveRegisteredBlockOrNull(rl)
         val binding = BlockSurfaceBinding(
@@ -181,7 +194,8 @@ object Surface2DBlockTracker {
             mergeClusters = mergeClusters,
             clearOnBreak = clearOnBreak,
             textPool = textPool,
-            baseEnvelopeParams = cleanParams
+            baseEnvelopeParams = cleanParams,
+            prebuiltStaticEnvelope = prebuiltStatic
         )
         bindingsByBlockId[normBlockId] = binding
         boundBlocksByProgram.computeIfAbsent(programId) { ConcurrentHashMap.newKeySet() }.add(normBlockId)
@@ -189,7 +203,7 @@ object Surface2DBlockTracker {
     }
 
     fun unbindBlock(rawBlockId: String): Boolean {
-        val norm = ResourceLocation.tryParse(rawBlockId.trim())?.toString() ?: rawBlockId.trim()
+        val norm = LevelLookup.parseResourceLocationCached(rawBlockId)?.toString() ?: rawBlockId.trim()
         val removed = bindingsByBlockId.remove(norm) != null
         if (removed) {
             removeTrackedByBlockId(norm)
@@ -240,7 +254,7 @@ object Surface2DBlockTracker {
             for (dz in -chunkRadius..chunkRadius) {
                 val cx = centerCx + dx
                 val cz = centerCz + dz
-                if (level.hasChunk(cx, cz)) {
+                if (LevelLookup.isChunkLoadedNow(level, cx, cz)) {
                     enqueueChunkForScan(dimKey, cx, cz)
                 }
             }
@@ -328,12 +342,11 @@ object Surface2DBlockTracker {
         val activeIds = bindingsByBlockId.keys.toSet()
         if (activeIds.isEmpty()) return
 
-        val levelsByDim = server.allLevels.associateBy { it.dimension().location().toString() }
         var scanned = 0
         while (scanned < MAX_CHUNK_SCANS_PER_TICK) {
             val ref = pendingChunks.pollFirst() ?: break
             pendingChunkDedup.remove(ref)
-            val level = levelsByDim[ref.dimensionKey] ?: continue
+            val level = LevelLookup.resolveServerLevel(server, ref.dimensionKey) ?: continue
             val chunk: LevelChunk = level.chunkSource.getChunkNow(ref.chunkX, ref.chunkZ) ?: continue
             val sections = chunk.sections
             val minSectionY = chunk.minSection
@@ -359,20 +372,19 @@ object Surface2DBlockTracker {
         val dueBindings = bindingsByBlockId.values.filter { serverTickCounter % it.intervalTicks.toLong() == 0L }
         if (dueBindings.isEmpty()) return
         val dueByBlockId = dueBindings.associateBy { it.blockId }
-        val levelsByDim = server.allLevels.associateBy { it.dimension().location().toString() }
 
         val staleKeys = ArrayList<TrackedPosKey>()
         val validEmittersByBinding = HashMap<String, MutableList<Pair<ServerLevel, BlockPos>>>()
 
         for (tk in trackedPositions) {
             val binding = dueByBlockId[tk.blockId] ?: continue
-            val level = levelsByDim[tk.dimensionKey] ?: continue
+            val level = LevelLookup.resolveServerLevel(server, tk.dimensionKey) ?: continue
             val pos = BlockPos.of(tk.posLong)
-            if (!level.isLoaded(pos)) continue
+            if (!LevelLookup.isChunkLoadedNow(level, pos.x shr 4, pos.z shr 4)) continue
             val stateBlock = level.getBlockState(pos).block
             var expectedBlock = binding.targetBlock
             if (expectedBlock == null) {
-                ResourceLocation.tryParse(binding.blockId)?.let { rl ->
+                LevelLookup.parseResourceLocationCached(binding.blockId)?.let { rl ->
                     expectedBlock = resolveRegisteredBlockOrNull(rl)
                     if (expectedBlock != null) {
                         binding.targetBlock = expectedBlock
@@ -400,20 +412,33 @@ object Surface2DBlockTracker {
         for ((blockId, emitters) in validEmittersByBinding) {
             val binding = dueByBlockId[blockId] ?: continue
             if (binding.mergeClusters) {
-                // 按维度对球形影响域取并集，避免相邻多块同种方块向同一玩家刷出重复弹幕
                 val byLevel = emitters.groupBy({ it.first }, { it.second })
                 for ((level, positions) in byLevel) {
-                    val recipients = level.players().filter { pl ->
-                        !pl.isRemoved && positions.any { bp ->
-                            val dx = pl.x - (bp.x + 0.5)
-                            val dy = pl.y - (bp.y + 0.5)
-                            val dz = pl.z - (bp.z + 0.5)
-                            dx * dx + dy * dy + dz * dz <= binding.radius * binding.radius
-                        }
+                    val spheres = positions.mapIndexed { idx, bp ->
+                        SphereClusterMerger.SphereNode(
+                            bp,
+                            bp.x + 0.5,
+                            bp.y + 0.5,
+                            bp.z + 0.5,
+                            binding.radius,
+                            idx.toLong()
+                        )
                     }
-                    if (recipients.isNotEmpty()) {
-                        val env = buildEmissionEnvelope(binding, onlineNames)
-                        Surface2DServerDispatcher.sendToPlayers(recipients, env)
+                    val clusters = SphereClusterMerger.mergeClusters(spheres)
+                    for (cluster in clusters) {
+                        val members = cluster.members()
+                        val recipients = level.players().filter { pl ->
+                            !pl.isRemoved && members.any { bp ->
+                                val dx = pl.x - (bp.x + 0.5)
+                                val dy = pl.y - (bp.y + 0.5)
+                                val dz = pl.z - (bp.z + 0.5)
+                                dx * dx + dy * dy + dz * dz <= binding.radius * binding.radius
+                            }
+                        }
+                        if (recipients.isNotEmpty()) {
+                            val env = buildEmissionEnvelope(binding, onlineNames)
+                            Surface2DServerDispatcher.sendToPlayers(recipients, env)
+                        }
                     }
                 }
             } else {
@@ -432,7 +457,10 @@ object Surface2DBlockTracker {
         }
     }
 
-    private fun buildEmissionEnvelope(binding: BlockSurfaceBinding, onlinePlayerNames: List<String>): dev.epiphy.surface2d.common.Surface2DFrameEnvelope {
+    private fun buildEmissionEnvelope(binding: BlockSurfaceBinding, onlinePlayerNames: List<String>): Surface2DFrameEnvelope {
+        if (binding.prebuiltStaticEnvelope != null) {
+            return binding.prebuiltStaticEnvelope
+        }
         val map = LinkedHashMap<String, Any?>(binding.baseEnvelopeParams)
         if (binding.textPool.isNotEmpty()) {
             var chosen = binding.textPool[ThreadLocalRandom.current().nextInt(binding.textPool.size)]
@@ -449,38 +477,9 @@ object Surface2DBlockTracker {
         return Surface2DEnvelopeParser.parsePureEnvelope(map)
     }
 
-    private fun onServerStopped(event: ServerStoppedEvent) {
+    private fun onServerStopped(@Suppress("UNUSED_PARAMETER") event: ServerStoppedEvent) {
         clearRuntimeWorldState()
     }
 
-    private fun parseIntervalTicks(raw: Any?, fallback: Int): Int {
-        if (raw == null) return fallback
-        if (raw is dev.epiphy.api.v7.V7TypedValue.Duration) {
-            return (raw.millis / 50.0).roundToInt()
-        }
-        if (raw is Number) {
-            val d = raw.toDouble()
-            return if (d.isFinite()) d.roundToInt() else fallback
-        }
-        val s = raw.toString().trim().lowercase(Locale.ROOT)
-        return when {
-            s.endsWith("ms") -> ((s.removeSuffix("ms").trim().toDoubleOrNull() ?: (fallback * 50.0)) / 50.0).roundToInt()
-            s.endsWith("tick") || s.endsWith("ticks") -> s.removeSuffix("ticks").removeSuffix("tick").trim().toDoubleOrNull()?.roundToInt() ?: fallback
-            s.endsWith("s") -> ((s.removeSuffix("s").trim().toDoubleOrNull() ?: (fallback / 20.0)) * 20.0).roundToInt()
-            else -> s.toDoubleOrNull()?.roundToInt() ?: fallback
-        }
-    }
-
-    private fun numDouble(raw: Any?, fallback: Double): Double {
-        if (raw is dev.epiphy.api.v7.V7TypedValue.WorldLength) return raw.blocks
-        if (raw is Number) {
-            val d = raw.toDouble()
-            return if (d.isFinite()) d else fallback
-        }
-        if (raw is String) {
-            val s = raw.trim().lowercase(Locale.ROOT).removeSuffix("blocks").removeSuffix("block").removeSuffix("m").trim()
-            s.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { return it }
-        }
-        return fallback
-    }
+    private val BINDING_META_KEYS = setOf("radius", "interval", "intervalTicks", "conflictMode", "clearOnBreak", "textPool")
 }

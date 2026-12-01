@@ -11,6 +11,7 @@ import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.EpiphyDebugProvider
 import dev.epiphy.core.debug.HealthCheckItem
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.fx3d.client.EpiphyFx3DClientBootstrap
 import dev.epiphy.fx3d.config.Fx3DConfig
 import dev.epiphy.fx3d.server.Fx3DWorldServerDispatcher
@@ -25,6 +26,13 @@ import thedarkcolour.kotlinforforge.forge.FORGE_BUS
 import thedarkcolour.kotlinforforge.forge.MOD_BUS
 import thedarkcolour.kotlinforforge.forge.runForDist
 
+/**
+ * `epiphy-fx3d` 独立 3D 物品覆层/环绕几何与世界空间三维特效模块入口。
+ *
+ * 已知边界：
+ * - 服务端仅负责世界空间三维特效生命周期演进、视距裁剪与二进制增量下发，物品三维渲染与世界特效几何发射器仅在客户端挂载；
+ * - 本模块独立维护 `assets/epiphy_fx3d/lang/{en_us,zh_cn}.json` 并登记至控制总线文本目录，不向 `epiphy-core` 上游注入模块私有文案。
+ */
 @Mod(EpiphyFx3DMod.ID)
 object EpiphyFx3DMod {
     const val ID: String = "epiphy_fx3d"
@@ -34,6 +42,7 @@ object EpiphyFx3DMod {
 
     init {
         EpiphyRuntime.ensureInitialized()
+        BusMessages.registerModuleBundle(ID, ID, EpiphyFx3DMod::class.java.classLoader)
         EpiphyModuleRegistry.register(
             EpiphyModuleDescriptor(
                 moduleId = ID,
@@ -118,7 +127,7 @@ object EpiphyFx3DMod {
                 "clear", "clear_world" -> {
                     Fx3DWorldServerDispatcher.clearAll()
                     Fx3DClientBridgeHooks.clearAllLocal?.invoke()
-                    "Cleared all Fx3D world spatial effects."
+                    BusMessages.systemText("epiphy_fx3d.debug.cleared")
                 }
                 else -> null
             }

@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7Program
 import dev.epiphy.api.v7.V7Values
@@ -18,14 +19,15 @@ import dev.epiphy.surface2d.client.scene.Surface2DClientEngine
 import dev.epiphy.surface2d.client.text.GlyphCaptureBackend
 import dev.epiphy.surface2d.client.text.NativeTextBatchEngine
 import dev.epiphy.surface2d.common.FillSpec
+import dev.epiphy.surface2d.common.ParallaxLayer
 import dev.epiphy.surface2d.common.Surface2DBinaryCodec
 import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
 import dev.epiphy.surface2d.common.SurfaceAction
 import dev.epiphy.surface2d.common.SurfaceCarrier
 import dev.epiphy.surface2d.common.SurfaceLifeMode
 import dev.epiphy.surface2d.common.SurfaceNode
-import dev.epiphy.surface2d.common.SurfaceVarValue
 import dev.epiphy.surface2d.common.WorldPlaneClickPayload
+import java.util.function.Supplier
 import dev.epiphy.surface2d.server.Surface2DBlockTracker
 import dev.epiphy.surface2d.server.Surface2DServerDispatcher
 import dev.epiphy.surface2d.v7.Surface2DBlockV7Executor
@@ -182,7 +184,7 @@ class Surface2DModuleRegressionTest {
         val repB = ResourceLocation("epiphy", "textures/gui/remap_b.png")
 
         var currentScreen: Any? = null
-        GuiInterceptionHooks.activeScreenSupplierForTest = { currentScreen }
+        GuiInterceptionHooks.activeScreenSupplierForTest = Supplier { currentScreen }
 
         GuiInterceptionHooks.setTextureRemap(origTex, repA)
         assertFalse(GuiInterceptionHooks.hasTextureRemaps)
@@ -414,6 +416,18 @@ class Surface2DModuleRegressionTest {
                                 )
                             )
                         ),
+                        mapOf(
+                            "kind" to "rect",
+                            "id" to "shd_box",
+                            "w" to 48,
+                            "h" to 12,
+                            "fill" to mapOf(
+                                "mode" to "shader",
+                                "shaderId" to "epiphy:ui_masked_fill",
+                                "texture" to "epiphy:textures/effect/white_pixel.png",
+                                "uniforms" to mapOf("MaskThreshold" to listOf(0.45, 0.55))
+                            )
+                        ),
                         mapOf("kind" to "text", "id" to "lbl", "x" to 4, "y" to 2, "text" to "\$label", "tint" to "#4DD0E1")
                     )
                 )
@@ -429,8 +443,13 @@ class Surface2DModuleRegressionTest {
         assertEquals(12.5, parsed.worldX, 1e-6)
         assertEquals(1, parsed.nodes.size)
         val grp = parsed.nodes.first() as SurfaceNode.Group
-        assertEquals(2, grp.children.size)
-        assertTrue((grp.children[0] as SurfaceNode.Rect).fill is FillSpec.Parallax)
+        assertEquals(3, grp.children.size)
+        val pFill = (grp.children[0] as SurfaceNode.Rect).fill as FillSpec.Parallax
+        assertTrue(pFill.layers[0] is ParallaxLayer.Gradient)
+        assertTrue(pFill.layers[1] is ParallaxLayer.Ripples)
+        val sFill = (grp.children[1] as SurfaceNode.Rect).fill as FillSpec.Shader
+        assertEquals("epiphy:ui_masked_fill", sFill.shaderId)
+        assertEquals(listOf(0.45f, 0.55f), sFill.uniforms["MaskThreshold"])
 
         val encoded = Surface2DBinaryCodec.encodeFrame(parsed)
         val decoded = Surface2DBinaryCodec.decodeFrame(encoded)
@@ -522,8 +541,8 @@ class Surface2DModuleRegressionTest {
             val snaps = Surface2DClientEngine.activeSnapshotsForTest()
             assertEquals(1, snaps.size)
             val inst = snaps.first()
-            assertEquals(SurfaceVarValue.Num(0.30), inst.vars["hp"])
-            assertEquals(SurfaceVarValue.Str("S1"), inst.vars["tag"])
+            assertEquals(SceneVarValue.Num(0.30), inst.vars["hp"])
+            assertEquals(SceneVarValue.Text("S1"), inst.vars["tag"])
             assertNotNull(inst.textCompiled?.mainScene)
             assertEquals(13, inst.textCompiled?.mainVisCount) // "SYSTEM ONLINE" = 6 + 1 + 6 = 13
 

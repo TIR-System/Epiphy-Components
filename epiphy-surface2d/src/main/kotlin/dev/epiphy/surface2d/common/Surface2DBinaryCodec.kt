@@ -1,39 +1,42 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.common
 
+import dev.epiphy.api.io.BinaryWire
+import dev.epiphy.api.math.PlaneRayProjector
+import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarValue
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.nio.charset.StandardCharsets
 
 /**
- * `epiphy-surface2d` 紧凑二进制帧编解码器（基于纯 JDK `DataOutputStream` / `DataInputStream`，零客户端与零 Netty 强依赖，可直接无头单测）。
+ * `epiphy-surface2d` 紧凑二进制帧编解码器（协议版本 `CODEC_VERSION = 2`，复用 `:epiphy-api` 的 [BinaryWire]、[SceneVarValue] 与 [SceneTrackSpec]）。
  *
  * 工作机制：
  * - 对 `PATCH`、`DEACTIVATE`、`CLEAR` 动作采用按动作裁剪的短帧格式，仅传输目标定位字段与变更的 `vars`；
- * - 对完整 `PUSH` 动作序列化全部布局、动效、载体属性与图元树节点，在解码侧强制检查魔数、协议版本、集合长度上限与递归深度上限。
+ * - 对完整 `PUSH` 帧按强类型枚举序号与紧凑 [ParallaxLayer] 分支字段编码，解码端强制校验魔数、协议版本、UTF-8 长度上界、有限浮点数与节点递归深度。
  *
  * 已知边界：
- * - 单个 UTF-8 字符串字段编码字节上限为 32767 字节，超长文本会在编码前按 UTF-8 边界安全截断；
- * - 版本号不匹配或帧魔数损坏时直接抛出 `IllegalArgumentException` 由外层收包器丢弃。
+ * - 单个字符串字段在编码端按 UTF-8 码点边界安全截断，解码端超出上界或魔数/版本不匹配时直接抛出 `IllegalArgumentException` 由收包器丢弃。
  */
 object Surface2DBinaryCodec {
     private const val FRAME_MAGIC: Int = 0x45505332 // "EPS2"
-    private const val CODEC_VERSION: Int = 1
+    const val CODEC_VERSION: Int = 2
+    private const val MAX_UTF8_FIELD_BYTES: Int = 16_384
 
     fun encodeFrame(env: Surface2DFrameEnvelope): ByteArray {
-        val bos = ByteArrayOutputStream(if (env.action == Surface2DShortPath.PATCH_ACTION) 160 else 512)
+        val bos = ByteArrayOutputStream(if (env.action == SurfaceAction.PATCH) 160 else 512)
         DataOutputStream(bos).use { out ->
             out.writeInt(FRAME_MAGIC)
             out.writeByte(CODEC_VERSION)
             out.writeByte(env.action.ordinal)
             out.writeByte(env.surface.ordinal)
-            writeStr(out, env.tier)
-            writeStr(out, env.namespace)
-            writeStr(out, env.group)
-            writeStr(out, env.slotId)
-            writeStr(out, env.key)
+            writeStr(out, env.tier, 32)
+            writeStr(out, env.namespace, Surface2DConstants.MAX_ID_CHARS)
+            writeStr(out, env.group, Surface2DConstants.MAX_ID_CHARS)
+            writeStr(out, env.slotId, Surface2DConstants.MAX_ID_CHARS)
+            writeStr(out, env.key, Surface2DConstants.MAX_ID_CHARS)
             out.writeInt(env.priority)
             out.writeInt(env.fadeMs)
 
@@ -41,51 +44,50 @@ object Surface2DBinaryCodec {
                 return bos.toByteArray()
             }
 
-            writeVars(out, env.vars)
+            SceneVarValue.writeVarsMap(out, env.vars, Surface2DConstants.MAX_VARS_PER_FRAME)
             if (env.action == SurfaceAction.PATCH) {
                 out.writeInt(env.activeHoldMs)
                 return bos.toByteArray()
             }
 
-            // 完整 PUSH 帧
             out.writeByte(env.lifeMode.ordinal)
             out.writeInt(env.renderPriority)
             out.writeByte(env.cachePolicy.ordinal)
-            writeStr(out, env.posPreset)
+            writeStr(out, env.posPreset, 64)
             out.writeBoolean(env.hasExplicitPos)
-            out.writeFloat(env.rx)
-            out.writeFloat(env.ry)
-            out.writeFloat(env.ox)
-            out.writeFloat(env.oy)
-            out.writeFloat(env.scale)
-            out.writeFloat(env.angleDeg)
-            writeStr(out, env.title)
-            writeStr(out, env.sub)
+            BinaryWire.writeFiniteFloat(out, env.rx, 0.5f)
+            BinaryWire.writeFiniteFloat(out, env.ry, 0.32f)
+            BinaryWire.writeFiniteFloat(out, env.ox, 0f)
+            BinaryWire.writeFiniteFloat(out, env.oy, 0f)
+            BinaryWire.writeFiniteFloat(out, env.scale, 1f)
+            BinaryWire.writeFiniteFloat(out, env.angleDeg, 0f)
+            writeStr(out, env.title, Surface2DConstants.MAX_TITLE_CHARS)
+            writeStr(out, env.sub, Surface2DConstants.MAX_SUB_CHARS)
             out.writeInt(env.colorRgb)
             out.writeInt(env.subColorRgb)
             out.writeBoolean(env.typewriter)
             out.writeInt(env.charMs)
-            writeStr(out, env.cursor)
+            writeStr(out, env.cursor, 16)
             out.writeInt(env.stayMs)
             out.writeInt(env.activeHoldMs)
-            writeStr(out, env.fadeStyle)
-            writeStr(out, env.shakeMode)
-            out.writeFloat(env.shakeAmp)
-            writeStr(out, env.charShakeStyle)
-            out.writeFloat(env.charShakePeriodMs)
-            out.writeFloat(env.charShakeShiftX)
-            out.writeFloat(env.charShakeShiftY)
-            out.writeFloat(env.charShakeSwayX)
-            out.writeFloat(env.charShakeSwayY)
-            out.writeFloat(env.charShakeRotDeg)
-            out.writeFloat(env.charShakeWin)
+            writeStr(out, env.fadeStyle, 32)
+            writeStr(out, env.shakeMode, 32)
+            BinaryWire.writeFiniteFloat(out, env.shakeAmp, 2.5f)
+            writeStr(out, env.charShakeStyle, 32)
+            BinaryWire.writeFiniteFloat(out, env.charShakePeriodMs, 800f)
+            BinaryWire.writeFiniteFloat(out, env.charShakeShiftX, 0.32f)
+            BinaryWire.writeFiniteFloat(out, env.charShakeShiftY, 0.24f)
+            BinaryWire.writeFiniteFloat(out, env.charShakeSwayX, 0.88f)
+            BinaryWire.writeFiniteFloat(out, env.charShakeSwayY, 0f)
+            BinaryWire.writeFiniteFloat(out, env.charShakeRotDeg, 0f)
+            BinaryWire.writeFiniteFloat(out, env.charShakeWin, 0.38f)
             out.writeBoolean(env.charShakeSnap)
-            out.writeFloat(env.charShakeTransWin)
-            writeStr(out, env.outlineMode)
+            BinaryWire.writeFiniteFloat(out, env.charShakeTransWin, 0.16f)
+            out.writeByte(env.outlineMode.ordinal)
             out.writeInt(env.outlineColor)
-            out.writeFloat(env.outlineWidth)
+            BinaryWire.writeFiniteFloat(out, env.outlineWidth, 0.75f)
             out.writeBoolean(env.shadow)
-            out.writeFloat(env.letterSpacing)
+            BinaryWire.writeFiniteFloat(out, env.letterSpacing, 0f)
             out.writeBoolean(env.relativeLetterSpacing)
             out.writeInt(env.maxWidth)
             out.writeBoolean(env.wrap)
@@ -93,33 +95,33 @@ object Surface2DBinaryCodec {
             out.writeBoolean(env.showInGui)
             out.writeBoolean(env.avoidHud)
             out.writeBoolean(env.avoidOverlap)
-            out.writeFloat(env.minSepX)
-            out.writeFloat(env.minSepY)
+            BinaryWire.writeFiniteFloat(out, env.minSepX, 0.26f)
+            BinaryWire.writeFiniteFloat(out, env.minSepY, 0.18f)
             out.writeInt(env.maxGroup)
             out.writeBoolean(env.movable)
             out.writeBoolean(env.restart)
             out.writeBoolean(env.normalizeKey)
 
-            writeStr(out, env.targetScreenMatch)
+            writeStr(out, env.targetScreenMatch, Surface2DConstants.MAX_ID_CHARS)
             out.writeInt(env.slotIndex)
-            writeStr(out, env.targetItemId)
+            writeStr(out, env.targetItemId, Surface2DConstants.MAX_ID_CHARS)
 
-            writeStr(out, env.worldDimension)
-            out.writeDouble(env.worldX)
-            out.writeDouble(env.worldY)
-            out.writeDouble(env.worldZ)
-            writeStr(out, env.billboard)
-            out.writeFloat(env.yawDeg)
-            out.writeFloat(env.pitchDeg)
-            out.writeFloat(env.rollDeg)
-            out.writeFloat(env.blocksPerPixel)
-            out.writeFloat(env.maxDistance)
+            writeStr(out, env.worldDimension, Surface2DConstants.MAX_ID_CHARS)
+            BinaryWire.writeFiniteDouble(out, env.worldX, 0.0)
+            BinaryWire.writeFiniteDouble(out, env.worldY, 0.0)
+            BinaryWire.writeFiniteDouble(out, env.worldZ, 0.0)
+            out.writeByte(env.billboard.ordinal)
+            BinaryWire.writeFiniteFloat(out, env.yawDeg, 0f)
+            BinaryWire.writeFiniteFloat(out, env.pitchDeg, 0f)
+            BinaryWire.writeFiniteFloat(out, env.rollDeg, 0f)
+            BinaryWire.writeFiniteFloat(out, env.blocksPerPixel, 0.015625f)
+            BinaryWire.writeFiniteFloat(out, env.maxDistance, 64f)
             out.writeBoolean(env.seeThrough)
             out.writeBoolean(env.doubleSided)
             out.writeBoolean(env.interactive)
             out.writeInt(env.estimatedCost)
 
-            writeTracks(out, env.tracks)
+            SceneTrackSpec.writeTracksList(out, env.tracks, Surface2DConstants.MAX_TRACKS_PER_FRAME)
             writeNodeList(out, env.nodes, 0)
             writeNodeList(out, env.bgNodes, 0)
             writeNodeList(out, env.fgNodes, 0)
@@ -127,8 +129,8 @@ object Surface2DBinaryCodec {
             val remaps = env.replaceTextures.entries.take(Surface2DConstants.MAX_TEXTURE_REMAPS)
             out.writeShort(remaps.size)
             for ((orig, rep) in remaps) {
-                writeStr(out, orig)
-                writeStr(out, rep)
+                writeStr(out, orig, 256)
+                writeStr(out, rep, 256)
             }
         }
         return bos.toByteArray()
@@ -165,7 +167,7 @@ object Surface2DBinaryCodec {
                 )
             }
 
-            val vars = readVars(inp)
+            val vars = SceneVarValue.readVarsMap(inp, Surface2DConstants.MAX_VARS_PER_FRAME)
             if (action == SurfaceAction.PATCH) {
                 val holdMs = inp.readInt().coerceIn(100, 600_000)
                 return Surface2DFrameEnvelope(
@@ -188,12 +190,12 @@ object Surface2DBinaryCodec {
             val cachePolicy = SurfaceCachePolicy.entries.getOrElse(inp.readUnsignedByte()) { SurfaceCachePolicy.NONE }
             val posPreset = readStr(inp)
             val hasExplicitPos = inp.readBoolean()
-            val rx = safeFloat(inp.readFloat(), 0.5f)
-            val ry = safeFloat(inp.readFloat(), 0.32f)
-            val ox = safeFloat(inp.readFloat(), 0f)
-            val oy = safeFloat(inp.readFloat(), 0f)
-            val scale = safeFloat(inp.readFloat(), 1f).coerceIn(0.15f, 8f)
-            val angleDeg = safeFloat(inp.readFloat(), 0f).coerceIn(-360f, 360f)
+            val rx = BinaryWire.readFiniteFloat(inp, 0.5f)
+            val ry = BinaryWire.readFiniteFloat(inp, 0.32f)
+            val ox = BinaryWire.readFiniteFloat(inp, 0f)
+            val oy = BinaryWire.readFiniteFloat(inp, 0f)
+            val scale = BinaryWire.readClampedFloat(inp, 0.15f, 8f, 1f)
+            val angleDeg = BinaryWire.readClampedFloat(inp, -360f, 360f, 0f)
             val title = readStr(inp)
             val sub = readStr(inp)
             val colorRgb = inp.readInt() and 0xFFFFFF
@@ -205,22 +207,22 @@ object Surface2DBinaryCodec {
             val activeHoldMs = inp.readInt().coerceIn(100, 600_000)
             val fadeStyle = readStr(inp)
             val shakeMode = readStr(inp)
-            val shakeAmp = safeFloat(inp.readFloat(), 2.5f).coerceIn(0f, 16f)
+            val shakeAmp = BinaryWire.readClampedFloat(inp, 0f, 16f, 2.5f)
             val charShakeStyle = readStr(inp)
-            val charShakePeriodMs = safeFloat(inp.readFloat(), 800f).coerceIn(60f, 10_000f)
-            val charShakeShiftX = safeFloat(inp.readFloat(), 0.32f)
-            val charShakeShiftY = safeFloat(inp.readFloat(), 0.24f)
-            val charShakeSwayX = safeFloat(inp.readFloat(), 0.88f)
-            val charShakeSwayY = safeFloat(inp.readFloat(), 0f)
-            val charShakeRotDeg = safeFloat(inp.readFloat(), 0f)
-            val charShakeWin = safeFloat(inp.readFloat(), 0.38f).coerceIn(0.05f, 1f)
+            val charShakePeriodMs = BinaryWire.readClampedFloat(inp, 60f, 10_000f, 800f)
+            val charShakeShiftX = BinaryWire.readFiniteFloat(inp, 0.32f)
+            val charShakeShiftY = BinaryWire.readFiniteFloat(inp, 0.24f)
+            val charShakeSwayX = BinaryWire.readFiniteFloat(inp, 0.88f)
+            val charShakeSwayY = BinaryWire.readFiniteFloat(inp, 0f)
+            val charShakeRotDeg = BinaryWire.readFiniteFloat(inp, 0f)
+            val charShakeWin = BinaryWire.readClampedFloat(inp, 0.05f, 1f, 0.38f)
             val charShakeSnap = inp.readBoolean()
-            val charShakeTransWin = safeFloat(inp.readFloat(), 0.16f).coerceIn(0.05f, 1f)
-            val outlineMode = readStr(inp)
+            val charShakeTransWin = BinaryWire.readClampedFloat(inp, 0.05f, 1f, 0.16f)
+            val outlineMode = TextOutlineMode.entries.getOrElse(inp.readUnsignedByte()) { TextOutlineMode.NONE }
             val outlineColor = inp.readInt()
-            val outlineWidth = safeFloat(inp.readFloat(), 0.75f).coerceIn(0f, 6f)
+            val outlineWidth = BinaryWire.readClampedFloat(inp, 0f, 6f, 0.75f)
             val shadow = inp.readBoolean()
-            val letterSpacing = safeFloat(inp.readFloat(), 0f).coerceIn(-2f, 24f)
+            val letterSpacing = BinaryWire.readClampedFloat(inp, -2f, 24f, 0f)
             val relativeLetterSpacing = inp.readBoolean()
             val maxWidth = inp.readInt().coerceIn(0, 4096)
             val wrap = inp.readBoolean()
@@ -228,8 +230,8 @@ object Surface2DBinaryCodec {
             val showInGui = inp.readBoolean()
             val avoidHud = inp.readBoolean()
             val avoidOverlap = inp.readBoolean()
-            val minSepX = safeFloat(inp.readFloat(), 0.26f)
-            val minSepY = safeFloat(inp.readFloat(), 0.18f)
+            val minSepX = BinaryWire.readFiniteFloat(inp, 0.26f)
+            val minSepY = BinaryWire.readFiniteFloat(inp, 0.18f)
             val maxGroup = inp.readInt().coerceIn(0, 120)
             val movable = inp.readBoolean()
             val restart = inp.readBoolean()
@@ -240,21 +242,21 @@ object Surface2DBinaryCodec {
             val targetItemId = readStr(inp)
 
             val worldDimension = readStr(inp)
-            val worldX = safeDouble(inp.readDouble(), 0.0)
-            val worldY = safeDouble(inp.readDouble(), 0.0)
-            val worldZ = safeDouble(inp.readDouble(), 0.0)
-            val billboard = readStr(inp)
-            val yawDeg = safeFloat(inp.readFloat(), 0f)
-            val pitchDeg = safeFloat(inp.readFloat(), 0f)
-            val rollDeg = safeFloat(inp.readFloat(), 0f)
-            val blocksPerPixel = safeFloat(inp.readFloat(), 0.015625f).coerceIn(0.001f, 1f)
-            val maxDistance = safeFloat(inp.readFloat(), 64f).coerceIn(1f, 256f)
+            val worldX = BinaryWire.readFiniteDouble(inp, 0.0)
+            val worldY = BinaryWire.readFiniteDouble(inp, 0.0)
+            val worldZ = BinaryWire.readFiniteDouble(inp, 0.0)
+            val billboard = PlaneRayProjector.BillboardMode.entries.getOrElse(inp.readUnsignedByte()) { PlaneRayProjector.BillboardMode.FIXED }
+            val yawDeg = BinaryWire.readFiniteFloat(inp, 0f)
+            val pitchDeg = BinaryWire.readFiniteFloat(inp, 0f)
+            val rollDeg = BinaryWire.readFiniteFloat(inp, 0f)
+            val blocksPerPixel = BinaryWire.readClampedFloat(inp, 0.001f, 1f, 0.015625f)
+            val maxDistance = BinaryWire.readClampedFloat(inp, 1f, 256f, 64f)
             val seeThrough = inp.readBoolean()
             val doubleSided = inp.readBoolean()
             val interactive = inp.readBoolean()
             val estimatedCost = inp.readInt().coerceIn(1, 600)
 
-            val tracks = readTracks(inp)
+            val tracks = SceneTrackSpec.readTracksList(inp, Surface2DConstants.MAX_TRACKS_PER_FRAME)
             val budget = intArrayOf(Surface2DConstants.MAX_TOTAL_NODES_PER_FRAME)
             val nodes = readNodeList(inp, 0, budget)
             val bgNodes = readNodeList(inp, 0, budget)
@@ -363,10 +365,10 @@ object Surface2DBinaryCodec {
         DataOutputStream(bos).use { out ->
             out.writeInt(FRAME_MAGIC)
             out.writeByte(CODEC_VERSION)
-            writeStr(out, click.namespace)
-            writeStr(out, click.slotId)
-            out.writeFloat(click.localX)
-            out.writeFloat(click.localY)
+            writeStr(out, click.namespace, Surface2DConstants.MAX_ID_CHARS)
+            writeStr(out, click.slotId, Surface2DConstants.MAX_ID_CHARS)
+            BinaryWire.writeFiniteFloat(out, click.localX, 0f)
+            BinaryWire.writeFiniteFloat(out, click.localY, 0f)
             out.writeInt(click.button)
         }
         return bos.toByteArray()
@@ -378,109 +380,11 @@ object Surface2DBinaryCodec {
             require(inp.readUnsignedByte() == CODEC_VERSION) { "Unsupported click codec version" }
             val ns = readStr(inp)
             val slot = readStr(inp)
-            val lx = safeFloat(inp.readFloat(), 0f)
-            val ly = safeFloat(inp.readFloat(), 0f)
+            val lx = BinaryWire.readFiniteFloat(inp, 0f)
+            val ly = BinaryWire.readFiniteFloat(inp, 0f)
             val btn = inp.readInt()
             return WorldPlaneClickPayload(ns, slot, lx, ly, btn)
         }
-    }
-
-    private object Surface2DShortPath {
-        val PATCH_ACTION = SurfaceAction.PATCH
-    }
-
-    private fun writeVars(out: DataOutputStream, vars: Map<String, SurfaceVarValue>) {
-        val entries = vars.entries.take(Surface2DConstants.MAX_VARS_PER_FRAME)
-        out.writeShort(entries.size)
-        for ((k, v) in entries) {
-            writeStr(out, k)
-            when (v) {
-                is SurfaceVarValue.Num -> {
-                    out.writeByte(0)
-                    out.writeDouble(v.value)
-                }
-                is SurfaceVarValue.Str -> {
-                    out.writeByte(1)
-                    writeStr(out, v.value)
-                }
-                is SurfaceVarValue.Bool -> {
-                    out.writeByte(2)
-                    out.writeBoolean(v.value)
-                }
-            }
-        }
-    }
-
-    private fun readVars(inp: DataInputStream): Map<String, SurfaceVarValue> {
-        val count = inp.readUnsignedShort().coerceAtMost(Surface2DConstants.MAX_VARS_PER_FRAME)
-        if (count == 0) return emptyMap()
-        val out = LinkedHashMap<String, SurfaceVarValue>(count)
-        repeat(count) {
-            val k = readStr(inp)
-            val sv = when (inp.readUnsignedByte()) {
-                0 -> SurfaceVarValue.Num(safeDouble(inp.readDouble(), 0.0))
-                1 -> SurfaceVarValue.Str(readStr(inp))
-                else -> SurfaceVarValue.Bool(inp.readBoolean())
-            }
-            if (k.isNotEmpty()) out[k] = sv
-        }
-        return out
-    }
-
-    private fun writeTracks(out: DataOutputStream, tracks: Map<String, SurfaceTrackSpec>) {
-        val entries = tracks.entries.take(Surface2DConstants.MAX_TRACKS_PER_FRAME)
-        out.writeShort(entries.size)
-        for ((k, t) in entries) {
-            writeStr(out, k)
-            when (t) {
-                is SurfaceTrackSpec.Lerp -> {
-                    out.writeByte(0)
-                    writeStr(out, t.sourceVar)
-                    out.writeDouble(t.durationMs)
-                    writeStr(out, t.easing)
-                }
-                is SurfaceTrackSpec.Trail -> {
-                    out.writeByte(1)
-                    writeStr(out, t.sourceVar)
-                    out.writeDouble(t.delayMs)
-                    out.writeDouble(t.speedPerSec)
-                }
-                is SurfaceTrackSpec.Impulse -> {
-                    out.writeByte(2)
-                    writeStr(out, t.sourceVar)
-                    out.writeDouble(t.initPeak)
-                    out.writeDouble(t.decayMs)
-                }
-            }
-        }
-    }
-
-    private fun readTracks(inp: DataInputStream): Map<String, SurfaceTrackSpec> {
-        val count = inp.readUnsignedShort().coerceAtMost(Surface2DConstants.MAX_TRACKS_PER_FRAME)
-        if (count == 0) return emptyMap()
-        val out = LinkedHashMap<String, SurfaceTrackSpec>(count)
-        repeat(count) {
-            val k = readStr(inp)
-            val spec = when (inp.readUnsignedByte()) {
-                1 -> SurfaceTrackSpec.Trail(
-                    sourceVar = readStr(inp),
-                    delayMs = safeDouble(inp.readDouble(), 260.0),
-                    speedPerSec = safeDouble(inp.readDouble(), 0.85)
-                )
-                2 -> SurfaceTrackSpec.Impulse(
-                    sourceVar = readStr(inp),
-                    initPeak = safeDouble(inp.readDouble(), 0.90),
-                    decayMs = safeDouble(inp.readDouble(), 400.0)
-                )
-                else -> SurfaceTrackSpec.Lerp(
-                    sourceVar = readStr(inp),
-                    durationMs = safeDouble(inp.readDouble(), 220.0),
-                    easing = readStr(inp)
-                )
-            }
-            if (k.isNotEmpty()) out[k] = spec
-        }
-        return out
     }
 
     private fun writeNodeList(out: DataOutputStream, nodes: List<SurfaceNode>, depth: Int) {
@@ -515,53 +419,53 @@ object Surface2DBinaryCodec {
             is SurfaceNode.Text -> out.writeByte(4)
             is SurfaceNode.Group -> out.writeByte(5)
         }
-        writeStr(out, n.id)
-        out.writeFloat(n.x)
-        out.writeFloat(n.y)
+        writeStr(out, n.id, Surface2DConstants.MAX_ID_CHARS)
+        BinaryWire.writeFiniteFloat(out, n.x, 0f)
+        BinaryWire.writeFiniteFloat(out, n.y, 0f)
         out.writeByte(n.anchor.ordinal)
-        out.writeFloat(n.angleDeg)
-        out.writeFloat(n.scale)
-        out.writeFloat(n.alpha)
+        BinaryWire.writeFiniteFloat(out, n.angleDeg, 0f)
+        BinaryWire.writeFiniteFloat(out, n.scale, 1f)
+        BinaryWire.writeFiniteFloat(out, n.alpha, 1f)
         writeBind(out, n.bind)
         writeClip(out, n.clip)
 
         when (n) {
             is SurfaceNode.Rect -> {
-                out.writeFloat(n.w)
-                out.writeFloat(n.h)
+                BinaryWire.writeFiniteFloat(out, n.w, 16f)
+                BinaryWire.writeFiniteFloat(out, n.h, 16f)
                 writeFill(out, n.fill)
             }
             is SurfaceNode.Sprite -> {
-                out.writeFloat(n.w)
-                out.writeFloat(n.h)
-                writeStr(out, n.texture)
-                out.writeFloat(n.u)
-                out.writeFloat(n.v)
-                out.writeFloat(n.uw)
-                out.writeFloat(n.vh)
-                out.writeFloat(n.texW)
-                out.writeFloat(n.texH)
+                BinaryWire.writeFiniteFloat(out, n.w, 16f)
+                BinaryWire.writeFiniteFloat(out, n.h, 16f)
+                writeStr(out, n.texture, 256)
+                BinaryWire.writeFiniteFloat(out, n.u, 0f)
+                BinaryWire.writeFiniteFloat(out, n.v, 0f)
+                BinaryWire.writeFiniteFloat(out, n.uw, 16f)
+                BinaryWire.writeFiniteFloat(out, n.vh, 16f)
+                BinaryWire.writeFiniteFloat(out, n.texW, 16f)
+                BinaryWire.writeFiniteFloat(out, n.texH, 16f)
                 out.writeInt(n.tintArgb)
             }
             is SurfaceNode.NineSlice -> {
-                out.writeFloat(n.w)
-                out.writeFloat(n.h)
-                writeStr(out, n.texture)
+                BinaryWire.writeFiniteFloat(out, n.w, 32f)
+                BinaryWire.writeFiniteFloat(out, n.h, 32f)
+                writeStr(out, n.texture, 256)
                 out.writeInt(n.border)
                 out.writeInt(n.texW)
                 out.writeInt(n.texH)
                 out.writeInt(n.tintArgb)
             }
             is SurfaceNode.ItemIcon -> {
-                writeStr(out, n.itemId)
+                writeStr(out, n.itemId, 256)
             }
             is SurfaceNode.Text -> {
-                writeStr(out, n.textTemplate)
+                writeStr(out, n.textTemplate, Surface2DConstants.MAX_TITLE_CHARS)
                 out.writeInt(n.colorArgb)
                 out.writeBoolean(n.shadow)
-                writeStr(out, n.outlineMode)
+                out.writeByte(n.outlineMode.ordinal)
                 out.writeInt(n.outlineColor)
-                out.writeFloat(n.outlineWidth)
+                BinaryWire.writeFiniteFloat(out, n.outlineWidth, 0.75f)
             }
             is SurfaceNode.Group -> {
                 writeNodeList(out, n.children, depth + 1)
@@ -572,12 +476,12 @@ object Surface2DBinaryCodec {
     private fun readSingleNode(inp: DataInputStream, depth: Int, budget: IntArray): SurfaceNode? {
         val kind = inp.readUnsignedByte()
         val id = readStr(inp)
-        val x = safeFloat(inp.readFloat(), 0f)
-        val y = safeFloat(inp.readFloat(), 0f)
+        val x = BinaryWire.readFiniteFloat(inp, 0f)
+        val y = BinaryWire.readFiniteFloat(inp, 0f)
         val anchor = NodeAnchor.entries.getOrElse(inp.readUnsignedByte()) { NodeAnchor.TOP_LEFT }
-        val angleDeg = safeFloat(inp.readFloat(), 0f)
-        val scale = safeFloat(inp.readFloat(), 1f)
-        val alpha = safeFloat(inp.readFloat(), 1f)
+        val angleDeg = BinaryWire.readFiniteFloat(inp, 0f)
+        val scale = BinaryWire.readFiniteFloat(inp, 1f)
+        val alpha = BinaryWire.readFiniteFloat(inp, 1f)
         val bind = readBind(inp)
         val clip = readClip(inp)
 
@@ -587,22 +491,22 @@ object Surface2DBinaryCodec {
         val parsed: SurfaceNode = when (kind) {
             1 -> SurfaceNode.Sprite(
                 id = id, x = x, y = y,
-                w = safeFloat(inp.readFloat(), 16f),
-                h = safeFloat(inp.readFloat(), 16f),
+                w = BinaryWire.readFiniteFloat(inp, 16f),
+                h = BinaryWire.readFiniteFloat(inp, 16f),
                 texture = readStr(inp),
-                u = safeFloat(inp.readFloat(), 0f),
-                v = safeFloat(inp.readFloat(), 0f),
-                uw = safeFloat(inp.readFloat(), 16f),
-                vh = safeFloat(inp.readFloat(), 16f),
-                texW = safeFloat(inp.readFloat(), 16f).coerceAtLeast(1f),
-                texH = safeFloat(inp.readFloat(), 16f).coerceAtLeast(1f),
+                u = BinaryWire.readFiniteFloat(inp, 0f),
+                v = BinaryWire.readFiniteFloat(inp, 0f),
+                uw = BinaryWire.readFiniteFloat(inp, 16f),
+                vh = BinaryWire.readFiniteFloat(inp, 16f),
+                texW = BinaryWire.readFiniteFloat(inp, 16f).coerceAtLeast(1f),
+                texH = BinaryWire.readFiniteFloat(inp, 16f).coerceAtLeast(1f),
                 tintArgb = inp.readInt(),
                 anchor = anchor, angleDeg = angleDeg, scale = scale, alpha = alpha, bind = bind, clip = clip
             )
             2 -> SurfaceNode.NineSlice(
                 id = id, x = x, y = y,
-                w = safeFloat(inp.readFloat(), 32f),
-                h = safeFloat(inp.readFloat(), 32f),
+                w = BinaryWire.readFiniteFloat(inp, 32f),
+                h = BinaryWire.readFiniteFloat(inp, 32f),
                 texture = readStr(inp),
                 border = inp.readInt().coerceIn(1, 256),
                 texW = inp.readInt().coerceAtLeast(3),
@@ -620,9 +524,9 @@ object Surface2DBinaryCodec {
                 textTemplate = readStr(inp),
                 colorArgb = inp.readInt(),
                 shadow = inp.readBoolean(),
-                outlineMode = readStr(inp),
+                outlineMode = TextOutlineMode.entries.getOrElse(inp.readUnsignedByte()) { TextOutlineMode.NONE },
                 outlineColor = inp.readInt(),
-                outlineWidth = safeFloat(inp.readFloat(), 0.75f),
+                outlineWidth = BinaryWire.readFiniteFloat(inp, 0.75f),
                 anchor = anchor, angleDeg = angleDeg, scale = scale, alpha = alpha, bind = bind, clip = clip
             )
             5 -> SurfaceNode.Group(
@@ -632,8 +536,8 @@ object Surface2DBinaryCodec {
             )
             else -> SurfaceNode.Rect(
                 id = id, x = x, y = y,
-                w = safeFloat(inp.readFloat(), 16f),
-                h = safeFloat(inp.readFloat(), 16f),
+                w = BinaryWire.readFiniteFloat(inp, 16f),
+                h = BinaryWire.readFiniteFloat(inp, 16f),
                 anchor = anchor, angleDeg = angleDeg, scale = scale, alpha = alpha,
                 fill = readFill(inp),
                 bind = bind, clip = clip
@@ -651,119 +555,241 @@ object Surface2DBinaryCodec {
             is FillSpec.Outline -> {
                 out.writeByte(1)
                 out.writeInt(fill.argb)
-                out.writeFloat(fill.thickness)
+                BinaryWire.writeFiniteFloat(out, fill.thickness, 1f)
             }
             is FillSpec.Gradient -> {
                 out.writeByte(2)
-                writeStr(out, fill.dir)
+                out.writeByte(fill.dir.ordinal)
                 out.writeInt(fill.fromArgb)
                 out.writeInt(fill.toArgb)
                 out.writeBoolean(fill.hasMid)
                 out.writeInt(fill.midArgb)
-                out.writeFloat(fill.midPos)
+                BinaryWire.writeFiniteFloat(out, fill.midPos, 0.5f)
             }
             is FillSpec.Parallax -> {
                 out.writeByte(3)
                 out.writeInt(fill.bgArgb)
-                out.writeFloat(fill.bloomWidth)
+                BinaryWire.writeFiniteFloat(out, fill.bloomWidth, 0f)
                 out.writeInt(fill.bloomArgb)
                 val ls = fill.layers.take(16)
                 out.writeByte(ls.size)
                 for (l in ls) {
-                    writeStr(out, l.kind)
-                    writeStr(out, l.texture)
-                    out.writeFloat(l.u); out.writeFloat(l.v); out.writeFloat(l.uw); out.writeFloat(l.vh)
-                    out.writeFloat(l.scale); out.writeFloat(l.speedX); out.writeFloat(l.speedY); out.writeFloat(l.alpha)
-                    out.writeInt(l.color); out.writeInt(l.altColor)
-                    out.writeInt(l.fromColor); out.writeInt(l.midColor); out.writeInt(l.toColor); out.writeFloat(l.midPos)
-                    out.writeInt(l.rows); out.writeFloat(l.rowGap); out.writeFloat(l.offsetY)
-                    out.writeInt(l.segments); out.writeFloat(l.baseLen); out.writeFloat(l.ampLen)
-                    out.writeInt(l.count); out.writeFloat(l.minW); out.writeFloat(l.maxW)
-                    out.writeFloat(l.stepPx); out.writeFloat(l.stripeWidth); out.writeFloat(l.skew)
-                    out.writeFloat(l.stepHz); out.writeBoolean(l.risers); out.writeFloat(l.thickness); out.writeInt(l.seed)
+                    writeParallaxLayer(out, l)
                 }
             }
             is FillSpec.Shader -> {
                 out.writeByte(4)
-                writeStr(out, fill.shaderId)
+                writeStr(out, fill.shaderId, 128)
                 out.writeInt(fill.fallbackArgb)
+                writeStr(out, fill.texture, 256)
+                val uEntries = fill.uniforms.entries.take(Surface2DConstants.MAX_SHADER_UNIFORMS)
+                out.writeByte(uEntries.size)
+                for ((uName, uVec) in uEntries) {
+                    writeStr(out, uName, 64)
+                    val vCount = uVec.size.coerceIn(1, 4)
+                    out.writeByte(vCount)
+                    for (i in 0 until vCount) {
+                        BinaryWire.writeFiniteFloat(out, uVec[i], 0f)
+                    }
+                }
             }
             is FillSpec.Mask -> {
                 out.writeByte(5)
-                writeStr(out, fill.baseTexture)
-                writeStr(out, fill.maskTexture)
+                writeStr(out, fill.baseTexture, 256)
+                writeStr(out, fill.maskTexture, 256)
                 out.writeInt(fill.tintArgb)
-                out.writeFloat(fill.threshold)
-                out.writeFloat(fill.feather)
+                BinaryWire.writeFiniteFloat(out, fill.threshold, 0.5f)
+                BinaryWire.writeFiniteFloat(out, fill.feather, 0.025f)
             }
         }
     }
 
     private fun readFill(inp: DataInputStream): FillSpec = when (inp.readUnsignedByte()) {
-        1 -> FillSpec.Outline(inp.readInt(), safeFloat(inp.readFloat(), 1f))
+        1 -> FillSpec.Outline(inp.readInt(), BinaryWire.readFiniteFloat(inp, 1f))
         2 -> FillSpec.Gradient(
-            dir = readStr(inp),
+            dir = GradientDir.entries.getOrElse(inp.readUnsignedByte()) { GradientDir.HORIZONTAL },
             fromArgb = inp.readInt(),
             toArgb = inp.readInt(),
             hasMid = inp.readBoolean(),
             midArgb = inp.readInt(),
-            midPos = safeFloat(inp.readFloat(), 0.5f)
+            midPos = BinaryWire.readClampedFloat(inp, 0.05f, 0.95f, 0.5f)
         )
         3 -> {
             val bg = inp.readInt()
-            val bw = safeFloat(inp.readFloat(), 0f)
+            val bw = BinaryWire.readFiniteFloat(inp, 0f)
             val bc = inp.readInt()
             val cnt = inp.readUnsignedByte().coerceAtMost(16)
-            val layers = ArrayList<ParallaxLayerSpec>(cnt)
+            val layers = ArrayList<ParallaxLayer>(cnt)
             repeat(cnt) {
-                layers.add(
-                    ParallaxLayerSpec(
-                        kind = readStr(inp),
-                        texture = readStr(inp),
-                        u = safeFloat(inp.readFloat(), 0f),
-                        v = safeFloat(inp.readFloat(), 0f),
-                        uw = safeFloat(inp.readFloat(), 64f),
-                        vh = safeFloat(inp.readFloat(), 64f),
-                        scale = safeFloat(inp.readFloat(), 1f),
-                        speedX = safeFloat(inp.readFloat(), 0f),
-                        speedY = safeFloat(inp.readFloat(), 0f),
-                        alpha = safeFloat(inp.readFloat(), 1f),
-                        color = inp.readInt(),
-                        altColor = inp.readInt(),
-                        fromColor = inp.readInt(),
-                        midColor = inp.readInt(),
-                        toColor = inp.readInt(),
-                        midPos = safeFloat(inp.readFloat(), 0.5f),
-                        rows = inp.readInt().coerceIn(1, 16),
-                        rowGap = safeFloat(inp.readFloat(), 4f),
-                        offsetY = safeFloat(inp.readFloat(), 1f),
-                        segments = inp.readInt().coerceIn(1, 32),
-                        baseLen = safeFloat(inp.readFloat(), 24f),
-                        ampLen = safeFloat(inp.readFloat(), 12f),
-                        count = inp.readInt().coerceIn(1, 64),
-                        minW = safeFloat(inp.readFloat(), 1f),
-                        maxW = safeFloat(inp.readFloat(), 4f),
-                        stepPx = safeFloat(inp.readFloat(), 18f),
-                        stripeWidth = safeFloat(inp.readFloat(), 6f),
-                        skew = safeFloat(inp.readFloat(), 6f),
-                        stepHz = safeFloat(inp.readFloat(), 0f),
-                        risers = inp.readBoolean(),
-                        thickness = safeFloat(inp.readFloat(), 1f),
-                        seed = inp.readInt()
-                    )
-                )
+                layers.add(readParallaxLayer(inp))
             }
             FillSpec.Parallax(bg, bw, bc, layers)
         }
-        4 -> FillSpec.Shader(readStr(inp), inp.readInt())
+        4 -> {
+            val shaderId = readStr(inp)
+            val fallbackArgb = inp.readInt()
+            val tex = readStr(inp)
+            val uCount = inp.readUnsignedByte().coerceAtMost(Surface2DConstants.MAX_SHADER_UNIFORMS)
+            val uniforms = if (uCount == 0) emptyMap() else LinkedHashMap<String, List<Float>>(uCount)
+            if (uniforms is LinkedHashMap) {
+                repeat(uCount) {
+                    val uName = readStr(inp)
+                    val vLen = inp.readUnsignedByte().coerceIn(1, 4)
+                    val vec = ArrayList<Float>(vLen)
+                    repeat(vLen) {
+                        vec.add(BinaryWire.readFiniteFloat(inp, 0f))
+                    }
+                    if (uName.isNotEmpty()) {
+                        uniforms[uName] = vec
+                    }
+                }
+            }
+            FillSpec.Shader(shaderId, fallbackArgb, tex, uniforms)
+        }
         5 -> FillSpec.Mask(
             baseTexture = readStr(inp),
             maskTexture = readStr(inp),
             tintArgb = inp.readInt(),
-            threshold = safeFloat(inp.readFloat(), 0.5f),
-            feather = safeFloat(inp.readFloat(), 0.025f)
+            threshold = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.5f),
+            feather = BinaryWire.readClampedFloat(inp, 0.0005f, 0.5f, 0.025f)
         )
         else -> FillSpec.Solid(inp.readInt())
+    }
+
+    private fun writeParallaxLayer(out: DataOutputStream, l: ParallaxLayer) {
+        when (l) {
+            is ParallaxLayer.Texture -> {
+                out.writeByte(0)
+                writeStr(out, l.texture, 256)
+                BinaryWire.writeFiniteFloat(out, l.u, 0f)
+                BinaryWire.writeFiniteFloat(out, l.v, 0f)
+                BinaryWire.writeFiniteFloat(out, l.uw, 64f)
+                BinaryWire.writeFiniteFloat(out, l.vh, 64f)
+                BinaryWire.writeFiniteFloat(out, l.scale, 1f)
+                BinaryWire.writeFiniteFloat(out, l.speedX, 0f)
+                BinaryWire.writeFiniteFloat(out, l.speedY, 0f)
+                BinaryWire.writeFiniteFloat(out, l.alpha, 1f)
+                out.writeInt(l.color)
+            }
+            is ParallaxLayer.Gradient -> {
+                out.writeByte(1)
+                out.writeInt(l.fromColor)
+                out.writeInt(l.midColor)
+                out.writeInt(l.toColor)
+                BinaryWire.writeFiniteFloat(out, l.midPos, 0.5f)
+                BinaryWire.writeFiniteFloat(out, l.alpha, 1f)
+            }
+            is ParallaxLayer.Stripes -> {
+                out.writeByte(2)
+                BinaryWire.writeFiniteFloat(out, l.stepPx, 18f)
+                BinaryWire.writeFiniteFloat(out, l.stripeWidth, 6f)
+                BinaryWire.writeFiniteFloat(out, l.speedX, 0f)
+                out.writeInt(l.color)
+                BinaryWire.writeFiniteFloat(out, l.alpha, 1f)
+            }
+            is ParallaxLayer.Ripples -> {
+                out.writeByte(3)
+                out.writeInt(l.rows)
+                BinaryWire.writeFiniteFloat(out, l.rowGap, 4f)
+                BinaryWire.writeFiniteFloat(out, l.offsetY, 1f)
+                out.writeInt(l.segments)
+                BinaryWire.writeFiniteFloat(out, l.baseLen, 24f)
+                BinaryWire.writeFiniteFloat(out, l.ampLen, 12f)
+                BinaryWire.writeFiniteFloat(out, l.speedX, 0f)
+                BinaryWire.writeFiniteFloat(out, l.thickness, 1f)
+                out.writeInt(l.seed)
+                out.writeInt(l.color)
+                out.writeInt(l.altColor)
+                BinaryWire.writeFiniteFloat(out, l.alpha, 1f)
+            }
+            is ParallaxLayer.Particles -> {
+                out.writeByte(4)
+                out.writeInt(l.count)
+                BinaryWire.writeFiniteFloat(out, l.minW, 1f)
+                BinaryWire.writeFiniteFloat(out, l.maxW, 4f)
+                BinaryWire.writeFiniteFloat(out, l.speedX, 0f)
+                BinaryWire.writeFiniteFloat(out, l.thickness, 1f)
+                out.writeInt(l.seed)
+                out.writeInt(l.color)
+                out.writeInt(l.altColor)
+                BinaryWire.writeFiniteFloat(out, l.alpha, 1f)
+            }
+            is ParallaxLayer.Steps -> {
+                out.writeByte(5)
+                out.writeInt(l.count)
+                BinaryWire.writeFiniteFloat(out, l.stepHz, 0f)
+                out.writeBoolean(l.risers)
+                BinaryWire.writeFiniteFloat(out, l.thickness, 1f)
+                out.writeInt(l.seed)
+                out.writeInt(l.color)
+                out.writeInt(l.altColor)
+                BinaryWire.writeFiniteFloat(out, l.alpha, 1f)
+            }
+        }
+    }
+
+    private fun readParallaxLayer(inp: DataInputStream): ParallaxLayer = when (inp.readUnsignedByte()) {
+        0 -> ParallaxLayer.Texture(
+            texture = readStr(inp),
+            u = BinaryWire.readFiniteFloat(inp, 0f),
+            v = BinaryWire.readFiniteFloat(inp, 0f),
+            uw = BinaryWire.readFiniteFloat(inp, 64f),
+            vh = BinaryWire.readFiniteFloat(inp, 64f),
+            scale = BinaryWire.readClampedFloat(inp, 0.1f, 16f, 1f),
+            speedX = BinaryWire.readFiniteFloat(inp, 0f),
+            speedY = BinaryWire.readFiniteFloat(inp, 0f),
+            alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 1f),
+            color = inp.readInt()
+        )
+        1 -> ParallaxLayer.Gradient(
+            fromColor = inp.readInt(),
+            midColor = inp.readInt(),
+            toColor = inp.readInt(),
+            midPos = BinaryWire.readClampedFloat(inp, 0.05f, 0.95f, 0.5f),
+            alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 1f)
+        )
+        2 -> ParallaxLayer.Stripes(
+            stepPx = BinaryWire.readClampedFloat(inp, 2f, 256f, 18f),
+            stripeWidth = BinaryWire.readClampedFloat(inp, 0.5f, 128f, 6f),
+            speedX = BinaryWire.readFiniteFloat(inp, 0f),
+            color = inp.readInt(),
+            alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 1f)
+        )
+        4 -> ParallaxLayer.Particles(
+            count = inp.readInt().coerceIn(1, 64),
+            minW = BinaryWire.readFiniteFloat(inp, 1f),
+            maxW = BinaryWire.readFiniteFloat(inp, 4f),
+            speedX = BinaryWire.readFiniteFloat(inp, 0f),
+            thickness = BinaryWire.readClampedFloat(inp, 0.5f, 16f, 1f),
+            seed = inp.readInt(),
+            color = inp.readInt(),
+            altColor = inp.readInt(),
+            alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 1f)
+        )
+        5 -> ParallaxLayer.Steps(
+            count = inp.readInt().coerceIn(1, 64),
+            stepHz = BinaryWire.readClampedFloat(inp, 0f, 60f, 0f),
+            risers = inp.readBoolean(),
+            thickness = BinaryWire.readClampedFloat(inp, 0.5f, 16f, 1f),
+            seed = inp.readInt(),
+            color = inp.readInt(),
+            altColor = inp.readInt(),
+            alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 1f)
+        )
+        else -> ParallaxLayer.Ripples(
+            rows = inp.readInt().coerceIn(1, 16),
+            rowGap = BinaryWire.readClampedFloat(inp, 0.5f, 64f, 4f),
+            offsetY = BinaryWire.readFiniteFloat(inp, 1f),
+            segments = inp.readInt().coerceIn(1, 32),
+            baseLen = BinaryWire.readFiniteFloat(inp, 24f),
+            ampLen = BinaryWire.readFiniteFloat(inp, 12f),
+            speedX = BinaryWire.readFiniteFloat(inp, 0f),
+            thickness = BinaryWire.readClampedFloat(inp, 0.5f, 16f, 1f),
+            seed = inp.readInt(),
+            color = inp.readInt(),
+            altColor = inp.readInt(),
+            alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 1f)
+        )
     }
 
     private fun writeBind(out: DataOutputStream, bind: NodeBindSpec?) {
@@ -778,19 +804,19 @@ object Surface2DBinaryCodec {
         writeAffine(out, bind.h)
         writeAffine(out, bind.alpha)
         writeAffine(out, bind.angle)
-        out.writeFloat(bind.rotSpeedDegPerSec)
-        out.writeFloat(bind.stepHz)
+        BinaryWire.writeFiniteFloat(out, bind.rotSpeedDegPerSec, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.stepHz, 0f)
         out.writeInt(bind.seed)
-        out.writeFloat(bind.jitterX)
-        out.writeFloat(bind.jitterY)
-        out.writeFloat(bind.jitterW)
-        out.writeFloat(bind.jitterH)
-        writeStr(out, bind.impulseVar)
-        out.writeFloat(bind.shakeX)
-        out.writeFloat(bind.shakeY)
-        out.writeFloat(bind.vibHz)
-        out.writeFloat(bind.vibX)
-        out.writeFloat(bind.vibY)
+        BinaryWire.writeFiniteFloat(out, bind.jitterX, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.jitterY, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.jitterW, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.jitterH, 0f)
+        writeStr(out, bind.impulseVar, 96)
+        BinaryWire.writeFiniteFloat(out, bind.shakeX, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.shakeY, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.vibHz, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.vibX, 0f)
+        BinaryWire.writeFiniteFloat(out, bind.vibY, 0f)
     }
 
     private fun readBind(inp: DataInputStream): NodeBindSpec? {
@@ -802,19 +828,19 @@ object Surface2DBinaryCodec {
             h = readAffine(inp),
             alpha = readAffine(inp),
             angle = readAffine(inp),
-            rotSpeedDegPerSec = safeFloat(inp.readFloat(), 0f),
-            stepHz = safeFloat(inp.readFloat(), 0f),
+            rotSpeedDegPerSec = BinaryWire.readFiniteFloat(inp, 0f),
+            stepHz = BinaryWire.readFiniteFloat(inp, 0f),
             seed = inp.readInt(),
-            jitterX = safeFloat(inp.readFloat(), 0f),
-            jitterY = safeFloat(inp.readFloat(), 0f),
-            jitterW = safeFloat(inp.readFloat(), 0f),
-            jitterH = safeFloat(inp.readFloat(), 0f),
+            jitterX = BinaryWire.readFiniteFloat(inp, 0f),
+            jitterY = BinaryWire.readFiniteFloat(inp, 0f),
+            jitterW = BinaryWire.readFiniteFloat(inp, 0f),
+            jitterH = BinaryWire.readFiniteFloat(inp, 0f),
             impulseVar = readStr(inp),
-            shakeX = safeFloat(inp.readFloat(), 0f),
-            shakeY = safeFloat(inp.readFloat(), 0f),
-            vibHz = safeFloat(inp.readFloat(), 0f),
-            vibX = safeFloat(inp.readFloat(), 0f),
-            vibY = safeFloat(inp.readFloat(), 0f)
+            shakeX = BinaryWire.readFiniteFloat(inp, 0f),
+            shakeY = BinaryWire.readFiniteFloat(inp, 0f),
+            vibHz = BinaryWire.readFiniteFloat(inp, 0f),
+            vibX = BinaryWire.readFiniteFloat(inp, 0f),
+            vibY = BinaryWire.readFiniteFloat(inp, 0f)
         )
     }
 
@@ -824,21 +850,21 @@ object Surface2DBinaryCodec {
             return
         }
         out.writeBoolean(true)
-        writeStr(out, aff.varName)
-        out.writeFloat(aff.mult)
-        out.writeFloat(aff.offset)
-        out.writeFloat(aff.min)
-        out.writeFloat(aff.max)
+        writeStr(out, aff.varName, 96)
+        BinaryWire.writeFiniteFloat(out, aff.mult, 1f)
+        BinaryWire.writeFiniteFloat(out, aff.offset, 0f)
+        BinaryWire.writeFiniteFloat(out, aff.min, 0f)
+        BinaryWire.writeFiniteFloat(out, aff.max, 1f)
     }
 
     private fun readAffine(inp: DataInputStream): AffineVarBinding? {
         if (!inp.readBoolean()) return null
         return AffineVarBinding(
             varName = readStr(inp),
-            mult = safeFloat(inp.readFloat(), 1f),
-            offset = safeFloat(inp.readFloat(), 0f),
-            min = safeFloat(inp.readFloat(), 0f),
-            max = safeFloat(inp.readFloat(), 1f)
+            mult = BinaryWire.readFiniteFloat(inp, 1f),
+            offset = BinaryWire.readFiniteFloat(inp, 0f),
+            min = BinaryWire.readFiniteFloat(inp, 0f),
+            max = BinaryWire.readFiniteFloat(inp, 1f)
         )
     }
 
@@ -848,46 +874,35 @@ object Surface2DBinaryCodec {
             return
         }
         out.writeBoolean(true)
-        writeStr(out, clip.dir)
-        writeStr(out, clip.ratioVarOrLiteral)
-        writeStr(out, clip.mode)
+        out.writeByte(clip.dir.ordinal)
+        when (val r = clip.ratio) {
+            is ScalarOrVar.Const -> {
+                out.writeByte(0)
+                BinaryWire.writeFiniteFloat(out, r.value, 1f)
+            }
+            is ScalarOrVar.Var -> {
+                out.writeByte(1)
+                writeStr(out, r.varName, 96)
+            }
+        }
+        out.writeByte(clip.mode.ordinal)
     }
 
     private fun readClip(inp: DataInputStream): ClipSpec? {
         if (!inp.readBoolean()) return null
-        return ClipSpec(
-            dir = readStr(inp),
-            ratioVarOrLiteral = readStr(inp),
-            mode = readStr(inp)
-        )
-    }
-
-    private fun writeStr(out: DataOutputStream, s: String) {
-        if (s.isEmpty()) {
-            out.writeShort(0)
-            return
+        val dir = ClipDir.entries.getOrElse(inp.readUnsignedByte()) { ClipDir.LEFT }
+        val ratio = when (inp.readUnsignedByte()) {
+            1 -> ScalarOrVar.Var(readStr(inp))
+            else -> ScalarOrVar.Const(BinaryWire.readClampedFloat(inp, 0f, 1f, 1f))
         }
-        var bytes = s.toByteArray(StandardCharsets.UTF_8)
-        if (bytes.size > 32767) {
-            var cut = 32767
-            while (cut > 0 && (bytes[cut].toInt() and 0xC0) == 0x80) {
-                cut--
-            }
-            bytes = bytes.copyOf(cut)
-        }
-        out.writeShort(bytes.size)
-        out.write(bytes)
+        val mode = ClipMode.entries.getOrElse(inp.readUnsignedByte()) { ClipMode.LOCAL }
+        return ClipSpec(dir, ratio, mode)
     }
 
-    private fun readStr(inp: DataInputStream): String {
-        val len = inp.readUnsignedShort()
-        if (len == 0) return ""
-        require(len <= 32767) { "String byte length $len exceeds 32767" }
-        val buf = ByteArray(len)
-        inp.readFully(buf)
-        return String(buf, StandardCharsets.UTF_8)
+    private fun writeStr(out: DataOutputStream, s: String, maxChars: Int) {
+        BinaryWire.writeBoundedUtf8(out, s, maxChars)
     }
 
-    private fun safeFloat(v: Float, fallback: Float): Float = if (v.isFinite()) v else fallback
-    private fun safeDouble(v: Double, fallback: Double): Double = if (v.isFinite()) v else fallback
+    private fun readStr(inp: DataInputStream): String =
+        BinaryWire.readBoundedUtf8(inp, MAX_UTF8_FIELD_BYTES)
 }

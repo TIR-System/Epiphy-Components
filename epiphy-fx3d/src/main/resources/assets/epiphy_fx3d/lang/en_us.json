@@ -1,0 +1,14 @@
+{
+  "epiphy_fx3d.config.category": "3D Item Layers & Spatial FX Pipeline",
+  "epiphy_fx3d.config.enableItem3D": "Enable Native 3D Item Pipeline",
+  "epiphy_fx3d.config.enableItem3D.tooltip": "Master switch for declarative 3D shader overlays and procedural geometry layers bound to items.",
+  "epiphy_fx3d.config.enableItem3DOverlays": "3D Item Surface Shader Overlays",
+  "epiphy_fx3d.config.enableItem3DOverlays.tooltip": "Controls custom GLSL surface overlays flush with item base geometry.",
+  "epiphy_fx3d.config.enableItem3DGeometry": "3D Item Procedural Geometry Layers",
+  "epiphy_fx3d.config.enableItem3DGeometry.tooltip": "Controls orbiting ribbon rings, helices, and orthogonal sprite clusters around bound items.",
+  "epiphy_fx3d.config.item3DGuiScale": "3D Item GUI Slot Scale",
+  "epiphy_fx3d.config.item3DGuiScale.tooltip": "Global scale multiplier for 3D item geometry layers inside hotbar and inventory slots.",
+  "epiphy_fx3d.config.enableWorld3D": "Enable World Spatial 3D FX",
+  "epiphy_fx3d.config.enableWorld3D.tooltip": "Controls client rendering of world-space 3D rings, beams, helices, spheres, shockwaves, and point clusters.",
+  "epiphy_fx3d.debug.cleared": "Cleared all Fx3D world spatial effects."
+}

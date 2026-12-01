@@ -10,7 +10,7 @@ import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 
 /**
- * 客户端世界悬浮 2D 平面（`surface = world_plane`）准星视线求交与方块遮挡复核辅助器（落地路线图 §5.2.4）。
+ * 客户端世界悬浮 2D 平面（`surface = world_plane`）准星视线求交与方块遮挡复核辅助器。
  *
  * 工作机制：
  * 1. 读取客户端玩家当前帧插值眼部坐标与视线单位方向向量；
@@ -28,7 +28,7 @@ object WorldPlaneInteraction {
         planeX: Double,
         planeY: Double,
         planeZ: Double,
-        billboardWire: String?,
+        mode: BillboardMode,
         yawDeg: Double,
         pitchDeg: Double,
         rollDeg: Double,
@@ -49,7 +49,6 @@ object WorldPlaneInteraction {
         val eyePos = player.getEyePosition(partialTick)
         val viewVec = player.getViewVector(partialTick)
 
-        val mode = BillboardMode.fromWire(billboardWire)
         val basis = PlaneRayProjector.computeBasis(
             mode = mode,
             planeX = planeX, planeY = planeY, planeZ = planeZ,
@@ -91,4 +90,41 @@ object WorldPlaneInteraction {
 
         return hit
     }
+
+    @JvmOverloads
+    fun raycastFromClientCamera(
+        planeX: Double,
+        planeY: Double,
+        planeZ: Double,
+        billboardWire: String?,
+        yawDeg: Double,
+        pitchDeg: Double,
+        rollDeg: Double,
+        minLocalX: Double,
+        maxLocalX: Double,
+        minLocalY: Double,
+        maxLocalY: Double,
+        blocksPerPixel: Double = PlaneRayProjector.DEFAULT_BLOCKS_PER_PIXEL,
+        maxDistance: Double = 64.0,
+        seeThrough: Boolean = false,
+        doubleSided: Boolean = true,
+        partialTick: Float = 1.0f
+    ): RayHitResult? = raycastFromClientCamera(
+        planeX = planeX,
+        planeY = planeY,
+        planeZ = planeZ,
+        mode = BillboardMode.fromWire(billboardWire),
+        yawDeg = yawDeg,
+        pitchDeg = pitchDeg,
+        rollDeg = rollDeg,
+        minLocalX = minLocalX,
+        maxLocalX = maxLocalX,
+        minLocalY = minLocalY,
+        maxLocalY = maxLocalY,
+        blocksPerPixel = blocksPerPixel,
+        maxDistance = maxDistance,
+        seeThrough = seeThrough,
+        doubleSided = doubleSided,
+        partialTick = partialTick
+    )
 }

@@ -2,21 +2,16 @@
 package dev.epiphy.fx3d.item
 
 import dev.epiphy.client.shader.EpiphyCoreShaders
+import dev.epiphy.core.world.LevelLookup
+import dev.epiphy.fx3d.client.material.Fx3DRenderTypePool
+import dev.epiphy.fx3d.common.Fx3DBlendMode
 import net.minecraft.client.renderer.RenderType
-import net.minecraft.resources.ResourceLocation
 
 /**
- * 面向原生调用方与脚本层暴露的物品 3D 动态绑定桥接门面（仅在客户端注册至 `EpiphyBridgeRegistry`）。
- *
- * 工作机制：
- * 1. 支持两种输入形态：
- *    - 预编译紧凑顶点面片（`xyzUv` + `rgba`，兼容 KubeJS 脚本层 `EpiphyItem3DRenderer`）；
- *    - 声明式几何类型（`proceduralType`：`surface_overlay` / `ribbon_ring` / `ribbon_helix` / `sprite_cluster`），由原生 [ProceduralItemMeshBuilder] 直接烘焙顶点，无需外部脚本预先生成网格；
- * 2. 通过 [bindCompiledItemWithStatus] 如实返回挂载结果（`"BOUND"`、`"PENDING_REGISTRY"`、`"EMPTY_PASSES"`、`"INVALID_ID"`）；
- * 3. 混合模式交由 [NativeItem3DEngine.BlendMode.parseOrWarn] 显式解析，未知字符串输出一次性告警并回退至 `"translucent"`。
+ * 面向原生模块与受控纯数据调用方暴露的物品 3D 绑定与材质注册桥接服务。
  *
  * 已知边界：
- * - 在注册早期阶段调用时，若目标物品尚未完成 Forge 注册表注入，方法会返回 `"PENDING_REGISTRY"`（布尔入口返回 `false`），待 `FMLClientSetupEvent` 触发 `rebindAllPending()` 完成挂载。
+ * - 在注册表尚未完成物品注入的早期阶段调用时，返回 `PENDING_REGISTRY` 并在 `FMLClientSetupEvent` 时统一完成补挂。
  */
 object NativeItem3DBridge {
 
@@ -25,7 +20,7 @@ object NativeItem3DBridge {
     internal var renderTypeFactoryOverrideForTest: ((
         shaderId: String?,
         texStr: String,
-        blendMode: NativeItem3DEngine.BlendMode,
+        blendMode: Fx3DBlendMode,
         blur: Boolean,
         cull: Boolean,
         depthWrite: Boolean,
@@ -44,43 +39,58 @@ object NativeItem3DBridge {
         return EpiphyCoreShaders.registerDynamicShader(shaderId, vertexFormat, names)
     }
 
-    /**
-     * 向脚本层开放的受控声明式材质预设注册入口（不暴露原生 `RenderStateShard` / 裸 GL 回调）。
-     */
     fun registerMaterial(id: String, spec: Map<*, *>): Boolean {
         val shaderId = spec["shader"]?.toString()?.takeIf { it.isNotBlank() }
-        val texStr = spec["texture"]?.toString() ?: "epiphy:textures/effect/white_pixel.png"
-        val blendMode = NativeItem3DEngine.BlendMode.parseOrWarn(spec["blend"]?.toString(), "material:$id")
+        val texStr = spec["texture"]?.toString() ?: Fx3DRenderTypePool.DEFAULT_WHITE_TEXTURE
+        val blendMode = Fx3DBlendMode.parseOrWarn(spec["blend"]?.toString(), "material:$id")
         val blur = (spec["blur"] as? Boolean) ?: true
         val cull = (spec["cull"] as? Boolean) ?: false
         val depthTest = (spec["depthTest"] as? Boolean) ?: true
         val depthWrite = (spec["depthWrite"] as? Boolean) ?: false
-        val vertexFormat = NativeItem3DEngine.MaterialVertexFormat.parseOrDefault(
+        val vertexFormat = Fx3DRenderTypePool.MaterialVertexFormat.parseOrDefault(
             spec["vertexFormat"]?.toString(),
-            NativeItem3DEngine.MaterialVertexFormat.POSITION_COLOR_TEX
+            Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
         )
-        return NativeItem3DEngine.registerMaterial(
-            id = id,
-            shaderId = shaderId,
-            texture = texStr,
-            blendMode = blendMode,
-            blur = blur,
-            cull = cull,
-            depthTest = depthTest,
-            depthWrite = depthWrite,
-            vertexFormat = vertexFormat
+        return Fx3DRenderTypePool.registerMaterial(
+            id, shaderId, texStr, blendMode, blur, cull, depthTest, depthWrite, vertexFormat
         )
     }
 
-    fun unregisterMaterial(id: String): Boolean = NativeItem3DEngine.unregisterMaterial(id)
+    fun unregisterMaterial(id: String): Boolean = Fx3DRenderTypePool.unregisterMaterial(id)
 
-    fun listMaterials(): List<String> = NativeItem3DEngine.listRegisteredMaterials()
+    fun listMaterials(): List<String> = Fx3DRenderTypePool.listRegisteredMaterials()
 
     fun getShaderDiagnostics(): Map<String, Map<String, Any?>> = EpiphyCoreShaders.getShaderDiagnostics()
 
     fun unbindItem(itemId: String): Boolean = NativeItem3DEngine.unregisterItem(itemId)
 
     fun getStats(): Map<String, Any?> = NativeItem3DEngine.collectStats()
+
+    internal fun resolvePassRenderType(
+        shaderId: String?,
+        texStr: String,
+        blendMode: Fx3DBlendMode,
+        blur: Boolean,
+        cull: Boolean,
+        depthWrite: Boolean,
+        depthTest: Boolean
+    ): RenderType {
+        val overrideFactory = renderTypeFactoryOverrideForTest
+        return if (overrideFactory != null) {
+            overrideFactory(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest)
+        } else {
+            Fx3DRenderTypePool.getOrCreateRenderType(
+                shaderId,
+                texStr,
+                blendMode,
+                blur,
+                cull,
+                depthWrite,
+                depthTest,
+                Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
+            )
+        }
+    }
 
     @JvmOverloads
     fun bindCompiledItemWithStatus(
@@ -93,7 +103,7 @@ object NativeItem3DBridge {
         renderBase: Boolean = true
     ): String {
         val cleanId = itemId.trim()
-        if (cleanId.isEmpty() || ResourceLocation.tryParse(cleanId) == null) {
+        if (cleanId.isEmpty() || LevelLookup.parseResourceLocationCached(cleanId) == null) {
             return NativeItem3DEngine.BindStatus.INVALID_ID.name
         }
         val model = parseCompiledItemModel(cleanId, speedMul, attackExpand, guiScale, rawPasses, flushBase, renderBase)
@@ -102,19 +112,6 @@ object NativeItem3DBridge {
         }
         return NativeItem3DEngine.registerCompiledItemWithStatus(model).name
     }
-
-    @JvmOverloads
-    fun bindCompiledItemFromJs(
-        itemId: String,
-        speedMul: Double,
-        attackExpand: Double,
-        guiScale: Double,
-        rawPasses: List<*>,
-        flushBase: Boolean = true,
-        renderBase: Boolean = true
-    ): Boolean =
-        bindCompiledItemWithStatus(itemId, speedMul, attackExpand, guiScale, rawPasses, flushBase, renderBase) ==
-            NativeItem3DEngine.BindStatus.BOUND.name
 
     internal fun parseCompiledItemModel(
         cleanId: String,
@@ -137,33 +134,32 @@ object NativeItem3DBridge {
             val category = map["category"]?.toString()
                 ?: if (procType == "surface_overlay") "overlay" else "geometry"
             val isOverlay = (category == "overlay")
-            val visibleIn = map["visibleIn"]?.toString() ?: "all"
+            val visibleScope = NativeItem3DEngine.VisibleScope.fromWire(map["visibleIn"]?.toString())
 
             val rawMat = map["material"]
             val matMap = rawMat as? Map<*, *> ?: emptyMap<Any?, Any?>()
             val presetId = (rawMat as? String)?.takeIf { it.isNotBlank() }
                 ?: matMap["preset"]?.toString()?.takeIf { it.isNotBlank() }
-            val preset = NativeItem3DEngine.getMaterialSpec(presetId)
+            val preset = Fx3DRenderTypePool.getMaterialSpec(presetId)
 
-            val shaderId = matMap["shader"]?.toString()?.takeIf { it.isNotBlank() } ?: preset?.shaderId
+            val shaderId = matMap["shader"]?.toString()?.takeIf { it.isNotBlank() } ?: preset?.shaderId()
             val texStr = matMap["texture"]?.toString()?.takeIf { it.isNotBlank() }
-                ?: preset?.texture
-                ?: "epiphy:textures/effect/white_pixel.png"
-            val defaultBlend = if (isOverlay) NativeItem3DEngine.BlendMode.TRANSLUCENT else NativeItem3DEngine.BlendMode.ADDITIVE
+                ?: preset?.texture()
+                ?: Fx3DRenderTypePool.DEFAULT_WHITE_TEXTURE
+            val defaultBlend = if (isOverlay) Fx3DBlendMode.TRANSLUCENT else Fx3DBlendMode.ADDITIVE
             val blendMode = if (matMap.containsKey("blend")) {
-                NativeItem3DEngine.BlendMode.parseOrWarn(matMap["blend"]?.toString(), "$cleanId/$passId")
+                Fx3DBlendMode.parseOrWarn(matMap["blend"]?.toString(), "$cleanId/$passId", defaultBlend)
             } else {
-                preset?.blendMode ?: defaultBlend
+                preset?.blendMode() ?: defaultBlend
             }
-            // 表面贴合覆层默认采用点采样（blur=false）与深度写入/即时刷写，防止像素遮罩双线性晕染溢出并保证后方轨道层被深度正确遮挡
-            val blur = (matMap["blur"] as? Boolean) ?: preset?.blur ?: !isOverlay
-            val cull = (matMap["cull"] as? Boolean) ?: preset?.cull ?: false
-            val depthTest = (matMap["depthTest"] as? Boolean) ?: preset?.depthTest ?: true
-            val depthWrite = (matMap["depthWrite"] as? Boolean) ?: preset?.depthWrite ?: isOverlay
+            val blur = (matMap["blur"] as? Boolean) ?: preset?.blur() ?: !isOverlay
+            val cull = (matMap["cull"] as? Boolean) ?: preset?.cull() ?: false
+            val depthTest = (matMap["depthTest"] as? Boolean) ?: preset?.depthTest() ?: true
+            val depthWrite = (matMap["depthWrite"] as? Boolean) ?: preset?.depthWrite() ?: isOverlay
             val flushAfter = (matMap["flushAfter"] as? Boolean) ?: (isOverlay && (shaderId != null || depthWrite))
 
             val trMap = map["transform"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
-            val trMode = trMap["mode"]?.toString() ?: "identity"
+            val trMode = NativeItem3DEngine.ItemTransformMode.fromWire(trMap["mode"]?.toString())
 
             val xyzUv: FloatArray
             val rgba: IntArray
@@ -193,7 +189,11 @@ object NativeItem3DBridge {
                 xyzUv = parsedXyzUv
                 rgba = parsedRgba
             } else if (!procType.isNullOrEmpty()) {
-                val baked = bakeProceduralMeshFromMap(procType, map, bakeAroundOrigin = (trMode != "identity")) ?: continue
+                val baked = bakeProceduralMeshFromMap(
+                    procType,
+                    map,
+                    bakeAroundOrigin = (trMode != NativeItem3DEngine.ItemTransformMode.IDENTITY)
+                ) ?: continue
                 xyzUv = baked.vertexXyzUv
                 rgba = baked.vertexRgba
             } else {
@@ -214,30 +214,17 @@ object NativeItem3DBridge {
                 bobAmp = numF(trMap["bobAmp"], 0.0f),
                 bobFreq = numF(trMap["bobFreq"], 0.0f),
                 bobPhase = numF(trMap["bobPhase"], 0.0f),
-                scaleWithAttack = trMap["scaleWithAttack"]?.toString() ?: "uniform"
+                scaleWithAttack = NativeItem3DEngine.AttackScaleMode.fromWire(trMap["scaleWithAttack"]?.toString())
             )
 
-            val uniformList = ArrayList<Pair<String, NativeItem3DEngine.UniformBinding>>()
-            val uMap = map["uniforms"] as? Map<*, *>
-            if (uMap != null) {
-                for ((uk, uv) in uMap) {
-                    val uName = uk?.toString() ?: continue
-                    val parsed = parseUniformBinding(uv) ?: continue
-                    uniformList.add(uName to parsed)
-                }
-            }
+            val uniformList = parseUniformMap(map["uniforms"] as? Map<*, *>)
+            val rt = resolvePassRenderType(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest)
 
-            val overrideFactory = renderTypeFactoryOverrideForTest
-            val rt = if (overrideFactory != null) {
-                overrideFactory(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest)
-            } else {
-                NativeItem3DEngine.getOrCreateRenderType(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest)
-            }
             bakedPasses.add(
                 NativeItem3DEngine.BakedPass(
                     id = passId,
                     isOverlay = isOverlay,
-                    visibleIn = visibleIn,
+                    visibleScope = visibleScope,
                     renderType = rt,
                     shaderId = shaderId,
                     depthTest = depthTest,
@@ -264,6 +251,17 @@ object NativeItem3DBridge {
             geometryCount = geomCount,
             totalVertices = totalVerts
         )
+    }
+
+    internal fun parseUniformMap(uMap: Map<*, *>?): List<Pair<String, NativeItem3DEngine.UniformBinding>> {
+        if (uMap.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<Pair<String, NativeItem3DEngine.UniformBinding>>(uMap.size)
+        for ((uk, uv) in uMap) {
+            val uName = uk?.toString() ?: continue
+            val parsed = parseUniformBinding(uv) ?: continue
+            out.add(uName to parsed)
+        }
+        return out
     }
 
     private fun bakeProceduralMeshFromMap(

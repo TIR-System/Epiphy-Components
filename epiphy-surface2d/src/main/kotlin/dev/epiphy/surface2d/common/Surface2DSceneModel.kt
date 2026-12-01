@@ -1,28 +1,33 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.common
 
-import dev.epiphy.api.preset.PresetRegistry
+import dev.epiphy.api.io.BinaryWire
+import dev.epiphy.api.math.PlaneRayProjector
 import dev.epiphy.api.spec.EpiphyProtocolSpec
-import dev.epiphy.api.v7.V7DefineKind
+import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarValue
+import dev.epiphy.api.v7.PureDataGuard
+import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7TypedValue
+import dev.epiphy.api.v7.V7UnitContext
 import dev.epiphy.core.EpiphyRuntime
+import dev.epiphy.core.world.LevelLookup
 import java.util.Locale
 import java.util.concurrent.ThreadLocalRandom
 import kotlin.math.PI
 import kotlin.math.roundToInt
 
 /**
- * `epiphy-surface2d` 双端共享的纯数据场景模型与单点归一化解析器（零客户端类依赖、零脚本引擎依赖）。
+ * `epiphy-surface2d` 双端共享的纯数据强类型场景模型与单点归一化解析器（零客户端类依赖、零脚本引擎依赖）。
  *
- * 设计契约：
- * 1. 统一承载四大投影载体（`screen`、`gui`、`slot`、`world_plane`）、6 类声明式 2D 图元树、插值轨道与富文本动效参数；
- * 2. 在入口单点执行官方别名归一化（调用 [EpiphyProtocolSpec.normalizeEnvelopeMap] 与 [EpiphyProtocolSpec.normalizeNodeMap]）、
- *    纯数据预设合并、范围数组随机采样与数值有限性钳制；
- * 3. 严格拒绝任何非纯数据的可执行闭包对象，确保模组内部只消费不可变纯数据结构。
+ * 原生化收敛设计：
+ * 1. 变量与插值通道直接复用 `:epiphy-api` 的 [SceneVarValue] 与 [SceneTrackSpec]，预设查找与纯数据树守卫复用 [EpiphyRuntime.resolvePresetMap] 与 [PureDataGuard]；
+ * 2. 裁剪方向/模式、渐变方向、描边模式、世界平面朝向（[PlaneRayProjector.BillboardMode]）以及裁剪比例（[ScalarOrVar]）全部收敛为编译期强类型，消除渲染热路径字符串匹配；
+ * 3. 视差填充层拆解为密封代数数据类型 [ParallaxLayer]，按图层类别仅持有自身所需字段，替代宽表平铺结构。
  *
  * 已知边界：
- * - 图元节点树最大嵌套深度钳制为 [MAX_NODE_TREE_DEPTH] 层，单帧最大子节点总数钳制为 [MAX_TOTAL_NODES_PER_FRAME]，超出部分在解析入口直接截断以防畸形树耗尽栈或带宽；
- * - 预设合并仅读取已注册为纯数据 `Map` 的静态预设定义，不支持动态脚本回调。
+ * - 图元节点树最大嵌套深度钳制为 [Surface2DConstants.MAX_NODE_TREE_DEPTH] 层，单帧最大节点数钳制为 [Surface2DConstants.MAX_TOTAL_NODES_PER_FRAME]，超出上限的节点在入口直接截断；
+ * - 预设合并仅读取已注册为纯数据 `Map` 的静态预设定义，拒绝任何外部可执行回调对象。
  */
 object Surface2DConstants {
     const val SUBCHANNEL_S2C_FRAME: String = "surface2d:frame"
@@ -33,6 +38,7 @@ object Surface2DConstants {
     const val MAX_VARS_PER_FRAME: Int = 128
     const val MAX_TRACKS_PER_FRAME: Int = 32
     const val MAX_TEXTURE_REMAPS: Int = 32
+    const val MAX_SHADER_UNIFORMS: Int = 16
     const val MAX_TITLE_CHARS: Int = 2048
     const val MAX_SUB_CHARS: Int = 1024
     const val MAX_ID_CHARS: Int = 128
@@ -121,44 +127,84 @@ enum class NodeAnchor(val wire: String) {
     }
 }
 
-sealed interface SurfaceVarValue {
-    data class Num(val value: Double) : SurfaceVarValue
-    data class Str(val value: String) : SurfaceVarValue
-    data class Bool(val value: Boolean) : SurfaceVarValue
+enum class ClipDir {
+    LEFT,
+    RIGHT,
+    TOP,
+    BOTTOM;
 
-    fun asDouble(fallback: Double = 0.0): Double = when (this) {
-        is Num -> if (value.isFinite()) value else fallback
-        is Bool -> if (value) 1.0 else 0.0
-        is Str -> value.toDoubleOrNull()?.takeIf { it.isFinite() } ?: fallback
-    }
-
-    fun asString(): String = when (this) {
-        is Str -> value
-        is Bool -> value.toString()
-        is Num -> if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+    companion object {
+        fun fromWire(raw: String?): ClipDir = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "right" -> RIGHT
+            "top" -> TOP
+            "bottom" -> BOTTOM
+            else -> LEFT
+        }
     }
 }
 
-sealed interface SurfaceTrackSpec {
-    val sourceVar: String
+enum class ClipMode {
+    LOCAL,
+    SCISSOR;
 
-    data class Lerp(
-        override val sourceVar: String,
-        val durationMs: Double = 220.0,
-        val easing: String = "out_cubic"
-    ) : SurfaceTrackSpec
+    companion object {
+        fun fromWire(raw: String?): ClipMode =
+            if (raw?.trim()?.equals("scissor", ignoreCase = true) == true) SCISSOR else LOCAL
+    }
+}
 
-    data class Trail(
-        override val sourceVar: String,
-        val delayMs: Double = 260.0,
-        val speedPerSec: Double = 0.85
-    ) : SurfaceTrackSpec
+enum class GradientDir {
+    HORIZONTAL,
+    VERTICAL;
 
-    data class Impulse(
-        override val sourceVar: String,
-        val initPeak: Double = 0.90,
-        val decayMs: Double = 400.0
-    ) : SurfaceTrackSpec
+    companion object {
+        fun fromWire(raw: String?): GradientDir = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "v", "vertical" -> VERTICAL
+            else -> HORIZONTAL
+        }
+    }
+}
+
+enum class TextOutlineMode(val wireName: String) {
+    NONE("none"),
+    STROKE("stroke"),
+    GLOW("glow"),
+    MUI_STROKE("mui_stroke");
+
+    companion object {
+        fun fromWire(raw: String?): TextOutlineMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "stroke" -> STROKE
+            "glow" -> GLOW
+            "mui_stroke" -> MUI_STROKE
+            else -> NONE
+        }
+    }
+}
+
+sealed interface ScalarOrVar {
+    data class Const(val value: Float) : ScalarOrVar
+    data class Var(val varName: String) : ScalarOrVar
+
+    companion object {
+        fun parse(raw: Any?, defaultConst: Float = 1.0f): ScalarOrVar {
+            if (raw == null) return Const(defaultConst)
+            if (raw is Number) {
+                val f = raw.toFloat()
+                return Const(if (f.isFinite()) f else defaultConst)
+            }
+            val s = raw.toString().trim()
+            if (s.isEmpty()) return Const(defaultConst)
+            if (s.startsWith("$")) {
+                val key = s.removePrefix("\$vars.").removePrefix("\$").trim()
+                return if (key.isNotEmpty()) Var(key) else Const(defaultConst)
+            }
+            val parsedFloat = s.toFloatOrNull()
+            if (parsedFloat != null && parsedFloat.isFinite()) {
+                return Const(parsedFloat)
+            }
+            return Var(s.removePrefix("vars.").trim())
+        }
+    }
 }
 
 data class AffineVarBinding(
@@ -192,45 +238,81 @@ data class NodeBindSpec(
 )
 
 data class ClipSpec(
-    val dir: String = "left",
-    val ratioVarOrLiteral: String = "1.0",
-    val mode: String = "local"
+    val dir: ClipDir = ClipDir.LEFT,
+    val ratio: ScalarOrVar = ScalarOrVar.Const(1.0f),
+    val mode: ClipMode = ClipMode.LOCAL
 )
 
-data class ParallaxLayerSpec(
-    val kind: String = "texture",
-    val texture: String = "",
-    val u: Float = 0f,
-    val v: Float = 0f,
-    val uw: Float = 64f,
-    val vh: Float = 64f,
-    val scale: Float = 1.0f,
-    val speedX: Float = 0f,
-    val speedY: Float = 0f,
-    val alpha: Float = 1.0f,
-    val color: Int = 0xFFFFFFFF.toInt(),
-    val altColor: Int = 0x88FFFFFF.toInt(),
-    val fromColor: Int = 0xFF174A5A.toInt(),
-    val midColor: Int = 0xFF26A69A.toInt(),
-    val toColor: Int = 0xFF80DEEA.toInt(),
-    val midPos: Float = 0.5f,
-    val rows: Int = 3,
-    val rowGap: Float = 4.0f,
-    val offsetY: Float = 1.0f,
-    val segments: Int = 6,
-    val baseLen: Float = 24.0f,
-    val ampLen: Float = 12.0f,
-    val count: Int = 16,
-    val minW: Float = 1.0f,
-    val maxW: Float = 4.0f,
-    val stepPx: Float = 18.0f,
-    val stripeWidth: Float = 6.0f,
-    val skew: Float = 6.0f,
-    val stepHz: Float = 0.0f,
-    val risers: Boolean = true,
-    val thickness: Float = 1.0f,
-    val seed: Int = 7
-)
+sealed interface ParallaxLayer {
+    val alpha: Float
+
+    data class Texture(
+        val texture: String,
+        val u: Float = 0f,
+        val v: Float = 0f,
+        val uw: Float = 64f,
+        val vh: Float = 64f,
+        val scale: Float = 1.0f,
+        val speedX: Float = 0f,
+        val speedY: Float = 0f,
+        override val alpha: Float = 1.0f,
+        val color: Int = 0xFFFFFFFF.toInt()
+    ) : ParallaxLayer
+
+    data class Gradient(
+        val fromColor: Int = 0xFF174A5A.toInt(),
+        val midColor: Int = 0xFF26A69A.toInt(),
+        val toColor: Int = 0xFF80DEEA.toInt(),
+        val midPos: Float = 0.5f,
+        override val alpha: Float = 1.0f
+    ) : ParallaxLayer
+
+    data class Stripes(
+        val stepPx: Float = 18.0f,
+        val stripeWidth: Float = 6.0f,
+        val speedX: Float = 0f,
+        val color: Int = 0xFFFFFFFF.toInt(),
+        override val alpha: Float = 1.0f
+    ) : ParallaxLayer
+
+    data class Ripples(
+        val rows: Int = 3,
+        val rowGap: Float = 4.0f,
+        val offsetY: Float = 1.0f,
+        val segments: Int = 6,
+        val baseLen: Float = 24.0f,
+        val ampLen: Float = 12.0f,
+        val speedX: Float = 0f,
+        val thickness: Float = 1.0f,
+        val seed: Int = 7,
+        val color: Int = 0xFFFFFFFF.toInt(),
+        val altColor: Int = 0x88FFFFFF.toInt(),
+        override val alpha: Float = 1.0f
+    ) : ParallaxLayer
+
+    data class Particles(
+        val count: Int = 16,
+        val minW: Float = 1.0f,
+        val maxW: Float = 4.0f,
+        val speedX: Float = 0f,
+        val thickness: Float = 1.0f,
+        val seed: Int = 7,
+        val color: Int = 0xFFFFFFFF.toInt(),
+        val altColor: Int = 0x88FFFFFF.toInt(),
+        override val alpha: Float = 1.0f
+    ) : ParallaxLayer
+
+    data class Steps(
+        val count: Int = 16,
+        val stepHz: Float = 0.0f,
+        val risers: Boolean = true,
+        val thickness: Float = 1.0f,
+        val seed: Int = 7,
+        val color: Int = 0xFFFFFFFF.toInt(),
+        val altColor: Int = 0x88FFFFFF.toInt(),
+        override val alpha: Float = 1.0f
+    ) : ParallaxLayer
+}
 
 sealed interface FillSpec {
     data class Solid(val argb: Int) : FillSpec
@@ -238,7 +320,7 @@ sealed interface FillSpec {
     data class Outline(val argb: Int, val thickness: Float = 1.0f) : FillSpec
 
     data class Gradient(
-        val dir: String = "h",
+        val dir: GradientDir = GradientDir.HORIZONTAL,
         val fromArgb: Int,
         val toArgb: Int,
         val hasMid: Boolean = false,
@@ -250,12 +332,14 @@ sealed interface FillSpec {
         val bgArgb: Int = 0,
         val bloomWidth: Float = 0f,
         val bloomArgb: Int = 0,
-        val layers: List<ParallaxLayerSpec> = emptyList()
+        val layers: List<ParallaxLayer> = emptyList()
     ) : FillSpec
 
     data class Shader(
         val shaderId: String,
-        val fallbackArgb: Int = 0xFF090418.toInt()
+        val fallbackArgb: Int = 0xFF090418.toInt(),
+        val texture: String = "",
+        val uniforms: Map<String, List<Float>> = emptyMap()
     ) : FillSpec
 
     data class Mask(
@@ -354,7 +438,7 @@ sealed interface SurfaceNode {
         val textTemplate: String,
         val colorArgb: Int = 0xFFFFFFFF.toInt(),
         val shadow: Boolean = true,
-        val outlineMode: String = "none",
+        val outlineMode: TextOutlineMode = TextOutlineMode.NONE,
         val outlineColor: Int = -1,
         val outlineWidth: Float = 0.75f,
         override val anchor: NodeAnchor = NodeAnchor.TOP_LEFT,
@@ -422,7 +506,7 @@ data class Surface2DFrameEnvelope(
     val charShakeWin: Float = 0.38f,
     val charShakeSnap: Boolean = false,
     val charShakeTransWin: Float = 0.16f,
-    val outlineMode: String = "none",
+    val outlineMode: TextOutlineMode = TextOutlineMode.NONE,
     val outlineColor: Int = -1,
     val outlineWidth: Float = 0.75f,
     val shadow: Boolean = true,
@@ -447,7 +531,7 @@ data class Surface2DFrameEnvelope(
     val worldX: Double = 0.0,
     val worldY: Double = 0.0,
     val worldZ: Double = 0.0,
-    val billboard: String = "fixed",
+    val billboard: PlaneRayProjector.BillboardMode = PlaneRayProjector.BillboardMode.FIXED,
     val yawDeg: Float = 0f,
     val pitchDeg: Float = 0f,
     val rollDeg: Float = 0f,
@@ -457,8 +541,8 @@ data class Surface2DFrameEnvelope(
     val doubleSided: Boolean = true,
     val interactive: Boolean = false,
     val estimatedCost: Int = 1,
-    val vars: Map<String, SurfaceVarValue> = emptyMap(),
-    val tracks: Map<String, SurfaceTrackSpec> = emptyMap(),
+    val vars: Map<String, SceneVarValue> = emptyMap(),
+    val tracks: List<SceneTrackSpec> = emptyList(),
     val nodes: List<SurfaceNode> = emptyList(),
     val bgNodes: List<SurfaceNode> = emptyList(),
     val fgNodes: List<SurfaceNode> = emptyList(),
@@ -474,50 +558,33 @@ data class WorldPlaneClickPayload(
 )
 
 /**
- * 纯数据入口解析器：将 V7 `params` 或外部纯数据 `Map` 归一化为 [Surface2DFrameEnvelope]。
+ * 纯数据入口解析器：将 V7 `params` 或外部纯数据 `Map` 归一化为强类型 [Surface2DFrameEnvelope]。
  */
 object Surface2DEnvelopeParser {
 
-    private val NAMED_COLORS: Map<String, Int> = mapOf(
-        "black" to 0x000000,
-        "dark_blue" to 0x0000AA,
-        "dark_green" to 0x00AA00,
-        "dark_aqua" to 0x00AAAA,
-        "dark_red" to 0xAA0000,
-        "dark_purple" to 0xAA00AA,
-        "gold" to 0xFFAA00,
-        "gray" to 0xAAAAAA,
-        "dark_gray" to 0x555555,
-        "blue" to 0x5555FF,
-        "green" to 0x55FF55,
-        "aqua" to 0x55FFFF,
-        "cyan" to 0x4DD0E1,
-        "red" to 0xFF5555,
-        "light_purple" to 0xFF55FF,
-        "yellow" to 0xFFFF55,
-        "white" to 0xFFFFFF
-    )
-
     private val SHAKE_RANDOM_POOL = arrayOf("none", "constant", "decay", "fade_in", "pulse")
     private val FADE_RANDOM_POOL = arrayOf("shrink", "char_first", "char_last", "blink", "shatter", "blur", "split")
+    private val TICK_DURATION_CONTEXT = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
 
     @JvmStatic
     fun parsePureEnvelope(rawInput: Map<*, *>, forcedAction: SurfaceAction? = null): Surface2DFrameEnvelope {
-        assertPureDataTree(rawInput, 0, "envelope")
+        PureDataGuard.assertPureDataTree(rawInput, "surface2d.envelope")
 
-        @Suppress("UNCHECKED_CAST")
         val stringKeyed = LinkedHashMap<String, Any?>(rawInput.size)
         for ((k, v) in rawInput) {
-            if (k != null) stringKeyed[k.toString()] = unwrapV7Typed(v)
+            if (k != null) stringKeyed[k.toString()] = unwrapV7TypedForEnvelope(v)
         }
 
-        // 1. 若引用了静态纯数据预设，先提取预设底表并与当前输入合并（输入字段覆盖预设字段）
         val presetName = stringKeyed["preset"]?.toString()?.trim().orEmpty()
         val mergedRaw: Map<String, Any?> = if (presetName.isNotEmpty()) {
-            val presetMap = resolvePurePresetMap(presetName)
+            val presetMap = EpiphyRuntime.resolvePresetMap("surface", V7Capability.SURFACE2D_HUD, presetName)
             if (presetMap != null) {
-                val combined = LinkedHashMap<String, Any?>(presetMap.size + stringKeyed.size)
-                combined.putAll(EpiphyProtocolSpec.normalizeEnvelopeMap(presetMap))
+                val unwrappedPreset = LinkedHashMap<String, Any?>(presetMap.size)
+                for ((pk, pv) in presetMap) {
+                    unwrappedPreset[pk] = unwrapV7TypedForEnvelope(pv)
+                }
+                val combined = LinkedHashMap<String, Any?>(unwrappedPreset.size + stringKeyed.size)
+                combined.putAll(EpiphyProtocolSpec.normalizeEnvelopeMap(unwrappedPreset))
                 combined.putAll(EpiphyProtocolSpec.normalizeEnvelopeMap(stringKeyed))
                 combined
             } else {
@@ -527,7 +594,6 @@ object Surface2DEnvelopeParser {
             EpiphyProtocolSpec.normalizeEnvelopeMap(stringKeyed)
         }
 
-        // 展开可选的结构化分组子表（layout / life / motion / data）
         val layoutMap = mergedRaw["layout"] as? Map<*, *>
         val lifeMap = mergedRaw["life"] as? Map<*, *>
         val motionMap = mergedRaw["motion"] as? Map<*, *>
@@ -558,7 +624,6 @@ object Surface2DEnvelopeParser {
         val renderPriority = numInt(mergedRaw["renderPriority"], defaultRenderPrio).coerceIn(-1000, 2000)
         val cachePolicy = SurfaceCachePolicy.fromWire(mergedRaw["cachePolicy"]?.toString())
 
-        // 位置与命名锚点解析
         val rawPos = mergedRaw["pos"] ?: layoutMap?.get("pos")
         var posPreset = "center"
         var hasExplicitPos = false
@@ -586,8 +651,8 @@ object Surface2DEnvelopeParser {
         val angleDeg = sampleRangeOrFloat(mergedRaw["angle"] ?: layoutMap?.get("tilt") ?: layoutMap?.get("angle"), 0.0f)
             .coerceIn(-360f, 360f)
 
-        val title = clipText(mergedRaw["title"]?.toString(), Surface2DConstants.MAX_TITLE_CHARS)
-        val sub = clipText(mergedRaw["sub"]?.toString(), Surface2DConstants.MAX_SUB_CHARS)
+        val title = BinaryWire.truncateAtCodePointBoundary(mergedRaw["title"]?.toString().orEmpty(), Surface2DConstants.MAX_TITLE_CHARS)
+        val sub = BinaryWire.truncateAtCodePointBoundary(mergedRaw["sub"]?.toString().orEmpty(), Surface2DConstants.MAX_SUB_CHARS)
         val colorRgb = parseRgbColor(mergedRaw["color"], 0xFF5555)
         val subColorRgb = parseRgbColor(mergedRaw["subColor"], 0xFFCC44)
 
@@ -599,11 +664,14 @@ object Surface2DEnvelopeParser {
             else -> false
         }
         val charMs = numInt(mergedRaw["charMs"], 30).coerceIn(8, 2000)
-        val cursor = clipText(mergedRaw["cursor"]?.toString() ?: "▌", 16)
+        val cursor = BinaryWire.truncateAtCodePointBoundary(mergedRaw["cursor"]?.toString() ?: "▌", 16)
 
-        val stayMs = parseDurationToMs(mergedRaw["stay"] ?: lifeMap?.get("stay"), defaultTicks = 65).coerceIn(100, 600_000)
-        val activeHoldMs = parseDurationToMs(mergedRaw["activeHold"] ?: lifeMap?.get("hold"), defaultTicks = 28).coerceIn(100, 600_000)
-        val fadeMs = parseDurationToMs(mergedRaw["fadeOut"] ?: lifeMap?.get("fadeOut"), defaultTicks = 10).coerceIn(0, 60_000)
+        val rawStay = rawInput["stay"] ?: rawInput["duration"] ?: lifeMap?.get("stay") ?: mergedRaw["stay"]
+        val rawHold = rawInput["activeHold"] ?: rawInput["hold"] ?: lifeMap?.get("hold") ?: mergedRaw["activeHold"]
+        val rawFadeOut = rawInput["fadeOut"] ?: rawInput["fadeTicks"] ?: lifeMap?.get("fadeOut") ?: mergedRaw["fadeOut"]
+        val stayMs = parseDurationToMs(rawStay, defaultTicks = 65).coerceIn(100, 600_000)
+        val activeHoldMs = parseDurationToMs(rawHold, defaultTicks = 28).coerceIn(100, 600_000)
+        val fadeMs = parseDurationToMs(rawFadeOut, defaultTicks = 10).coerceIn(0, 60_000)
 
         val rawFade = (mergedRaw["fadeStyle"] ?: lifeMap?.get("fade"))?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val fadeStyle = when {
@@ -641,15 +709,10 @@ object Surface2DEnvelopeParser {
         val charShakeSnap = (mergedRaw["charShakeSnap"] as? Boolean) == true || transStr == "snap" || transStr == "instant"
         val charShakeTransWin = transStr?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.05f, 1.0f) ?: 0.16f
 
-        val outlineMode = when (mergedRaw["outlineMode"]?.toString()?.trim()?.lowercase(Locale.ROOT)) {
-            "stroke" -> "stroke"
-            "glow" -> "glow"
-            "mui_stroke" -> "mui_stroke"
-            else -> "none"
-        }
+        val outlineMode = TextOutlineMode.fromWire(mergedRaw["outlineMode"]?.toString())
         val outlineColor = if (mergedRaw["outlineColor"] != null) parseRgbColor(mergedRaw["outlineColor"], 0x050A10) else -1
         val outlineWidth = numFloat(mergedRaw["outlineWidth"], 0.75f).coerceIn(0f, 6f)
-        val shadow = (mergedRaw["shadow"] as? Boolean) ?: (outlineMode == "none")
+        val shadow = (mergedRaw["shadow"] as? Boolean) ?: (outlineMode == TextOutlineMode.NONE)
         val letterSpacing = numFloat(mergedRaw["letterSpacing"], 0.0f).coerceIn(-2f, 24f)
         val relativeLetterSpacing = mergedRaw["letterSpacingMode"]?.toString()?.equals("relative", ignoreCase = true) == true
 
@@ -674,8 +737,13 @@ object Surface2DEnvelopeParser {
         val worldX = if (worldPosList != null && worldPosList.size >= 3) numDouble(worldPosList[0], 0.0) else numDouble(mergedRaw["worldX"], 0.0)
         val worldY = if (worldPosList != null && worldPosList.size >= 3) numDouble(worldPosList[1], 0.0) else numDouble(mergedRaw["worldY"], 0.0)
         val worldZ = if (worldPosList != null && worldPosList.size >= 3) numDouble(worldPosList[2], 0.0) else numDouble(mergedRaw["worldZ"], 0.0)
-        val worldDimension = clipId(mergedRaw["dimension"]?.toString(), "")
-        val billboard = mergedRaw["billboard"]?.toString()?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "fixed" } ?: "fixed"
+        val rawDim = mergedRaw["dimension"]?.toString()?.trim().orEmpty()
+        val worldDimension = if (rawDim.isEmpty()) "" else (LevelLookup.normalizeDimensionId(rawDim) ?: clipId(rawDim, ""))
+        val billboard = if (mergedRaw["billboard"] == null) {
+            PlaneRayProjector.BillboardMode.FIXED
+        } else {
+            PlaneRayProjector.BillboardMode.fromWire(mergedRaw["billboard"]?.toString())
+        }
         val yawDeg = numFloat(mergedRaw["yaw"], 0f).coerceIn(-360f, 360f)
         val pitchDeg = numFloat(mergedRaw["pitch"], 0f).coerceIn(-180f, 180f)
         val rollDeg = numFloat(mergedRaw["roll"], 0f).coerceIn(-360f, 360f)
@@ -685,9 +753,11 @@ object Surface2DEnvelopeParser {
         val doubleSided = (mergedRaw["doubleSided"] as? Boolean) ?: true
         val interactive = (mergedRaw["interactive"] as? Boolean) ?: false
 
-        val varsSource = (mergedRaw["vars"] as? Map<*, *>) ?: (mergedRaw["data"] as? Map<*, *>)
-        val vars = parseVarsMap(varsSource)
-        val tracks = parseTracksMap(mergedRaw["tracks"] as? Map<*, *>)
+        val varsSource = (rawInput["vars"] as? Map<*, *>)
+            ?: (mergedRaw["vars"] as? Map<*, *>)
+            ?: (mergedRaw["data"] as? Map<*, *>)
+        val vars = SceneVarValue.parseVarsMap(varsSource, Surface2DConstants.MAX_VARS_PER_FRAME)
+        val tracks = SceneTrackSpec.parseTracksList(mergedRaw["tracks"], Surface2DConstants.MAX_TRACKS_PER_FRAME)
 
         val budget = intArrayOf(Surface2DConstants.MAX_TOTAL_NODES_PER_FRAME)
         val nodes = parseNodeList(mergedRaw["nodes"] as? List<*>, 0, budget)
@@ -704,7 +774,7 @@ object Surface2DEnvelopeParser {
         }
 
         val totalNodes = Surface2DConstants.MAX_TOTAL_NODES_PER_FRAME - budget[0]
-        val rawCost = (1 + totalNodes / 6 + (if (shakeMode == "per_char") 2 else 0) + (if (outlineMode != "none") 1 else 0))
+        val rawCost = 1 + totalNodes / 6 + (if (shakeMode == "per_char") 2 else 0) + (if (outlineMode != TextOutlineMode.NONE) 1 else 0)
         val capCost = if (tier == "player") EpiphyProtocolSpec.PLAYER_SINGLE_OVERLAY_MAX_COST else EpiphyProtocolSpec.SYSTEM_SINGLE_OVERLAY_MAX_COST
         val estimatedCost = rawCost.coerceIn(1, capCost)
 
@@ -795,84 +865,6 @@ object Surface2DEnvelopeParser {
         )
     }
 
-    private fun resolvePurePresetMap(presetId: String): Map<String, Any?>? {
-        val fromDomain = PresetRegistry.domain<Any>("surface").resolve(presetId)
-        if (fromDomain is Map<*, *>) {
-            return copyPureStringMap(fromDomain)
-        }
-        val fromV7 = runCatching { EpiphyRuntime.v7Runtime.getDefined(V7DefineKind.PRESET, presetId)?.body }.getOrNull()
-        if (fromV7 != null) {
-            return copyPureStringMap(fromV7)
-        }
-        return null
-    }
-
-    private fun copyPureStringMap(raw: Map<*, *>): Map<String, Any?> {
-        val out = LinkedHashMap<String, Any?>(raw.size)
-        for ((k, v) in raw) {
-            if (k != null && k.toString() != "capability") {
-                out[k.toString()] = unwrapV7Typed(v)
-            }
-        }
-        return out
-    }
-
-    private fun parseVarsMap(raw: Map<*, *>?): Map<String, SurfaceVarValue> {
-        if (raw == null || raw.isEmpty()) return emptyMap()
-        val out = LinkedHashMap<String, SurfaceVarValue>()
-        for ((k, v) in raw) {
-            if (out.size >= Surface2DConstants.MAX_VARS_PER_FRAME) break
-            val name = k?.toString()?.trim().orEmpty()
-            if (name.isEmpty()) continue
-            val unwrapped = unwrapV7Typed(v)
-            val sv = when (unwrapped) {
-                is Boolean -> SurfaceVarValue.Bool(unwrapped)
-                is Number -> {
-                    val d = unwrapped.toDouble()
-                    SurfaceVarValue.Num(if (d.isFinite()) d else 0.0)
-                }
-                null -> continue
-                else -> SurfaceVarValue.Str(clipText(unwrapped.toString(), 512))
-            }
-            out[name] = sv
-        }
-        return out
-    }
-
-    private fun parseTracksMap(raw: Map<*, *>?): Map<String, SurfaceTrackSpec> {
-        if (raw == null || raw.isEmpty()) return emptyMap()
-        val out = LinkedHashMap<String, SurfaceTrackSpec>()
-        for ((k, v) in raw) {
-            if (out.size >= Surface2DConstants.MAX_TRACKS_PER_FRAME) break
-            val trackKey = k?.toString()?.trim().orEmpty()
-            val m = v as? Map<*, *> ?: continue
-            if (trackKey.isEmpty()) continue
-            val mode = m["mode"]?.toString()?.trim()?.lowercase(Locale.ROOT)
-                ?: (if (m.containsKey("onChange") || m.containsKey("decayMs")) "impulse" else if (m.containsKey("delayMs")) "trail" else "lerp")
-            val rawSrc = (m["source"] ?: m["from"] ?: m["onChange"])?.toString()?.trim().orEmpty().removePrefix("$")
-            val srcVar = rawSrc.ifEmpty { trackKey }
-            val spec = when (mode) {
-                "trail" -> SurfaceTrackSpec.Trail(
-                    sourceVar = srcVar,
-                    delayMs = numDouble(m["delayMs"], 260.0).coerceIn(0.0, 30_000.0),
-                    speedPerSec = numDouble(m["speed"], 0.85).coerceIn(0.05, 50.0)
-                )
-                "impulse" -> SurfaceTrackSpec.Impulse(
-                    sourceVar = srcVar,
-                    initPeak = numDouble(m["initPeak"], 0.90).coerceIn(0.0, 4.0),
-                    decayMs = numDouble(m["decayMs"], 400.0).coerceIn(20.0, 30_000.0)
-                )
-                else -> SurfaceTrackSpec.Lerp(
-                    sourceVar = srcVar,
-                    durationMs = numDouble(m["durationMs"], 220.0).coerceIn(10.0, 30_000.0),
-                    easing = m["easing"]?.toString()?.trim()?.lowercase(Locale.ROOT) ?: "out_cubic"
-                )
-            }
-            out[trackKey] = spec
-        }
-        return out
-    }
-
     private fun parseNodeList(rawList: List<*>?, depth: Int, budget: IntArray): List<SurfaceNode> {
         if (rawList == null || rawList.isEmpty() || depth >= Surface2DConstants.MAX_NODE_TREE_DEPTH || budget[0] <= 0) {
             return emptyList()
@@ -881,10 +873,9 @@ object Surface2DEnvelopeParser {
         for (elem in rawList) {
             if (budget[0] <= 0) break
             val rawMap = elem as? Map<*, *> ?: continue
-            @Suppress("UNCHECKED_CAST")
             val strMap = LinkedHashMap<String, Any?>(rawMap.size)
             for ((k, v) in rawMap) {
-                if (k != null) strMap[k.toString()] = unwrapV7Typed(v)
+                if (k != null) strMap[k.toString()] = unwrapV7TypedForEnvelope(v)
             }
             val norm = EpiphyProtocolSpec.normalizeNodeMap(strMap, 0)
             val parsed = parseSingleNode(norm, depth, budget)
@@ -916,10 +907,10 @@ object Surface2DEnvelopeParser {
                 SurfaceNode.Group(id, x, y, children, anchor, angleDeg, scale, alpha, bind, clip)
             }
             "text" -> {
-                val txt = clipText(m["text"]?.toString() ?: "", Surface2DConstants.MAX_TITLE_CHARS)
+                val txt = BinaryWire.truncateAtCodePointBoundary(m["text"]?.toString().orEmpty(), Surface2DConstants.MAX_TITLE_CHARS)
                 val col = parseArgbColor(m["color"], 0xFFFFFFFF.toInt())
                 val shd = (m["shadow"] as? Boolean) ?: true
-                val outMode = m["outline"]?.toString()?.trim()?.lowercase(Locale.ROOT) ?: "none"
+                val outMode = TextOutlineMode.fromWire(m["outline"]?.toString())
                 val outCol = if (m["outlineColor"] != null) parseRgbColor(m["outlineColor"], 0x050A10) else -1
                 val outW = numFloat(m["outlineWidth"], 0.75f).coerceIn(0f, 6f)
                 SurfaceNode.Text(id, x, y, txt, col, shd, outMode, outCol, outW, anchor, angleDeg, scale, alpha, bind, clip)
@@ -979,7 +970,7 @@ object Surface2DEnvelopeParser {
                 val hasMid = fillMap["mid"] != null
                 val midCol = if (hasMid) parseArgbColor(fillMap["mid"], fromCol) else 0
                 val midPos = numFloat(fillMap["midPos"], 0.5f).coerceIn(0.05f, 0.95f)
-                val dir = if (fillMap["dir"]?.toString()?.equals("v", ignoreCase = true) == true) "v" else "h"
+                val dir = GradientDir.fromWire(fillMap["dir"]?.toString())
                 FillSpec.Gradient(dir, fromCol, toCol, hasMid, midCol, midPos)
             }
             "parallax" -> {
@@ -989,48 +980,17 @@ object Surface2DEnvelopeParser {
                 val sharedTex = fillMap["texture"]?.toString()?.trim().orEmpty()
                 val rawLayers = (fillMap["layers"] as? List<*>)?.take(16).orEmpty()
                 val layers = rawLayers.mapNotNull { lObj ->
-                    val lm = lObj as? Map<*, *> ?: return@mapNotNull null
-                    ParallaxLayerSpec(
-                        kind = lm["kind"]?.toString()?.trim()?.lowercase(Locale.ROOT) ?: (if ((lm["tex"] ?: lm["texture"] ?: sharedTex).toString().isNotEmpty()) "texture" else "ripples"),
-                        texture = (lm["texture"] ?: lm["tex"])?.toString()?.trim()?.ifEmpty { sharedTex } ?: sharedTex,
-                        u = numFloat(lm["u"], 0f),
-                        v = numFloat(lm["v"], 0f),
-                        uw = numFloat(lm["uw"], 64f),
-                        vh = numFloat(lm["vh"], 64f),
-                        scale = numFloat(lm["scale"], 1f).coerceIn(0.1f, 16f),
-                        speedX = numFloat(lm["speedX"] ?: lm["scrollU"], 0f).coerceIn(-1000f, 1000f),
-                        speedY = numFloat(lm["speedY"] ?: lm["scrollV"], 0f).coerceIn(-1000f, 1000f),
-                        alpha = numFloat(lm["alpha"], 1f).coerceIn(0f, 1f),
-                        color = parseArgbColor(lm["color"], 0xFFFFFFFF.toInt()),
-                        altColor = parseArgbColor(lm["altColor"], 0x88FFFFFF.toInt()),
-                        fromColor = parseArgbColor(lm["from"], 0xFF174A5A.toInt()),
-                        midColor = parseArgbColor(lm["mid"], 0xFF26A69A.toInt()),
-                        toColor = parseArgbColor(lm["to"], 0xFF80DEEA.toInt()),
-                        midPos = numFloat(lm["midPos"], 0.5f).coerceIn(0.05f, 0.95f),
-                        rows = numInt(lm["rows"], 3).coerceIn(1, 16),
-                        rowGap = numFloat(lm["rowGap"], 4f).coerceIn(0.5f, 64f),
-                        offsetY = numFloat(lm["offsetY"], 1f).coerceIn(-64f, 64f),
-                        segments = numInt(lm["segments"], 6).coerceIn(1, 32),
-                        baseLen = numFloat(lm["baseLen"], 24f).coerceIn(1f, 512f),
-                        ampLen = numFloat(lm["ampLen"], 12f).coerceIn(0f, 256f),
-                        count = numInt(lm["count"], 16).coerceIn(1, 64),
-                        minW = numFloat(lm["minW"], 1f).coerceIn(0.5f, 64f),
-                        maxW = numFloat(lm["maxW"], 4f).coerceIn(0.5f, 128f),
-                        stepPx = numFloat(lm["step"], 18f).coerceIn(2f, 256f),
-                        stripeWidth = numFloat(lm["width"], 6f).coerceIn(0.5f, 128f),
-                        skew = numFloat(lm["skew"], 6f).coerceIn(-128f, 128f),
-                        stepHz = numFloat(lm["stepHz"], 0f).coerceIn(0f, 60f),
-                        risers = (lm["risers"] as? Boolean) ?: true,
-                        thickness = numFloat(lm["thickness"], 1f).coerceIn(0.5f, 16f),
-                        seed = numInt(lm["seed"], 7)
-                    )
+                    parseParallaxLayer(lObj as? Map<*, *>, sharedTex)
                 }
                 FillSpec.Parallax(bgCol, bloomW, bloomCol, layers)
             }
-            "shader" -> FillSpec.Shader(
-                shaderId = fillMap["shaderId"]?.toString()?.trim().orEmpty().ifEmpty { "end_portal" },
-                fallbackArgb = parseArgbColor(fillMap["fallbackColor"], 0xFF090418.toInt())
-            )
+            "shader" -> {
+                val shaderId = fillMap["shaderId"]?.toString()?.trim().orEmpty().ifEmpty { "epiphy:ui_masked_fill" }
+                val fallbackArgb = parseArgbColor(fillMap["fallbackColor"], 0xFF090418.toInt())
+                val tex = fillMap["texture"]?.toString()?.trim().orEmpty()
+                val uniforms = parseShaderUniforms(fillMap["uniforms"] as? Map<*, *>)
+                FillSpec.Shader(shaderId, fallbackArgb, tex, uniforms)
+            }
             "mask" -> FillSpec.Mask(
                 baseTexture = (fillMap["baseTexture"] ?: fillMap["texture"])?.toString()?.trim().orEmpty(),
                 maskTexture = fillMap["maskTexture"]?.toString()?.trim().orEmpty(),
@@ -1042,11 +1002,102 @@ object Surface2DEnvelopeParser {
         }
     }
 
+    private fun parseParallaxLayer(lm: Map<*, *>?, sharedTex: String): ParallaxLayer? {
+        if (lm == null) return null
+        val texCandidate = (lm["texture"] ?: lm["tex"])?.toString()?.trim()?.ifEmpty { sharedTex } ?: sharedTex
+        val kind = lm["kind"]?.toString()?.trim()?.lowercase(Locale.ROOT)
+            ?: (if (texCandidate.isNotEmpty()) "texture" else "ripples")
+        val alpha = numFloat(lm["alpha"], 1f).coerceIn(0f, 1f)
+
+        return when (kind) {
+            "gradient" -> ParallaxLayer.Gradient(
+                fromColor = parseArgbColor(lm["from"], 0xFF174A5A.toInt()),
+                midColor = parseArgbColor(lm["mid"], 0xFF26A69A.toInt()),
+                toColor = parseArgbColor(lm["to"], 0xFF80DEEA.toInt()),
+                midPos = numFloat(lm["midPos"], 0.5f).coerceIn(0.05f, 0.95f),
+                alpha = alpha
+            )
+            "stripes" -> ParallaxLayer.Stripes(
+                stepPx = numFloat(lm["step"], 18f).coerceIn(2f, 256f),
+                stripeWidth = numFloat(lm["width"], 6f).coerceIn(0.5f, 128f),
+                speedX = numFloat(lm["speedX"] ?: lm["scrollU"], 0f).coerceIn(-1000f, 1000f),
+                color = parseArgbColor(lm["color"], 0xFFFFFFFF.toInt()),
+                alpha = alpha
+            )
+            "particles" -> ParallaxLayer.Particles(
+                count = numInt(lm["count"], 16).coerceIn(1, 64),
+                minW = numFloat(lm["minW"], 1f).coerceIn(0.5f, 64f),
+                maxW = numFloat(lm["maxW"], 4f).coerceIn(0.5f, 128f),
+                speedX = numFloat(lm["speedX"] ?: lm["scrollU"], 0f).coerceIn(-1000f, 1000f),
+                thickness = numFloat(lm["thickness"], 1f).coerceIn(0.5f, 16f),
+                seed = numInt(lm["seed"], 7),
+                color = parseArgbColor(lm["color"], 0xFFFFFFFF.toInt()),
+                altColor = parseArgbColor(lm["altColor"], 0x88FFFFFF.toInt()),
+                alpha = alpha
+            )
+            "steps" -> ParallaxLayer.Steps(
+                count = numInt(lm["count"], 16).coerceIn(1, 64),
+                stepHz = numFloat(lm["stepHz"], 0f).coerceIn(0f, 60f),
+                risers = (lm["risers"] as? Boolean) ?: true,
+                thickness = numFloat(lm["thickness"], 1f).coerceIn(0.5f, 16f),
+                seed = numInt(lm["seed"], 7),
+                color = parseArgbColor(lm["color"], 0xFFFFFFFF.toInt()),
+                altColor = parseArgbColor(lm["altColor"], 0x88FFFFFF.toInt()),
+                alpha = alpha
+            )
+            "texture" -> ParallaxLayer.Texture(
+                texture = texCandidate,
+                u = numFloat(lm["u"], 0f),
+                v = numFloat(lm["v"], 0f),
+                uw = numFloat(lm["uw"], 64f),
+                vh = numFloat(lm["vh"], 64f),
+                scale = numFloat(lm["scale"], 1f).coerceIn(0.1f, 16f),
+                speedX = numFloat(lm["speedX"] ?: lm["scrollU"], 0f).coerceIn(-1000f, 1000f),
+                speedY = numFloat(lm["speedY"] ?: lm["scrollV"], 0f).coerceIn(-1000f, 1000f),
+                alpha = alpha,
+                color = parseArgbColor(lm["color"], 0xFFFFFFFF.toInt())
+            )
+            else -> ParallaxLayer.Ripples(
+                rows = numInt(lm["rows"], 3).coerceIn(1, 16),
+                rowGap = numFloat(lm["rowGap"], 4f).coerceIn(0.5f, 64f),
+                offsetY = numFloat(lm["offsetY"], 1f).coerceIn(-64f, 64f),
+                segments = numInt(lm["segments"], 6).coerceIn(1, 32),
+                baseLen = numFloat(lm["baseLen"], 24f).coerceIn(1f, 512f),
+                ampLen = numFloat(lm["ampLen"], 12f).coerceIn(0f, 256f),
+                speedX = numFloat(lm["speedX"] ?: lm["scrollU"], 0f).coerceIn(-1000f, 1000f),
+                thickness = numFloat(lm["thickness"], 1f).coerceIn(0.5f, 16f),
+                seed = numInt(lm["seed"], 7),
+                color = parseArgbColor(lm["color"], 0xFFFFFFFF.toInt()),
+                altColor = parseArgbColor(lm["altColor"], 0x88FFFFFF.toInt()),
+                alpha = alpha
+            )
+        }
+    }
+
+    private fun parseShaderUniforms(raw: Map<*, *>?): Map<String, List<Float>> {
+        if (raw == null || raw.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, List<Float>>()
+        for ((k, v) in raw) {
+            if (out.size >= Surface2DConstants.MAX_SHADER_UNIFORMS) break
+            val uName = k?.toString()?.trim().orEmpty()
+            if (uName.isEmpty() || uName.length > 64) continue
+            val vec = when (v) {
+                is Number -> listOf(numFloat(v, 0f))
+                is Iterable<*> -> v.take(4).map { numFloat(it, 0f) }
+                else -> emptyList()
+            }
+            if (vec.isNotEmpty()) {
+                out[uName] = vec
+            }
+        }
+        return out
+    }
+
     private fun parseNodeBind(raw: Map<*, *>?): NodeBindSpec? {
         if (raw == null || raw.isEmpty()) return null
         fun parseAff(obj: Any?): AffineVarBinding? {
             val m = obj as? Map<*, *> ?: return null
-            val vName = m["var"]?.toString()?.trim().orEmpty().removePrefix("$")
+            val vName = m["var"]?.toString()?.trim().orEmpty().removePrefix("$").removePrefix("vars.")
             if (vName.isEmpty()) return null
             return AffineVarBinding(
                 varName = vName,
@@ -1070,7 +1121,7 @@ object Surface2DEnvelopeParser {
             jitterY = numFloat(raw["jitterY"], 0f).coerceIn(0f, 64f),
             jitterW = numFloat(raw["jitterW"], 0f).coerceIn(0f, 64f),
             jitterH = numFloat(raw["jitterH"], 0f).coerceIn(0f, 64f),
-            impulseVar = raw["impulseVar"]?.toString()?.trim().orEmpty().removePrefix("$"),
+            impulseVar = raw["impulseVar"]?.toString()?.trim().orEmpty().removePrefix("$").removePrefix("vars."),
             shakeX = numFloat(raw["shakeX"], 0f).coerceIn(0f, 64f),
             shakeY = numFloat(raw["shakeY"], 0f).coerceIn(0f, 64f),
             vibHz = numFloat(raw["vibHz"], 0f).coerceIn(0f, 120f),
@@ -1081,47 +1132,23 @@ object Surface2DEnvelopeParser {
 
     private fun parseClipSpec(raw: Map<*, *>?): ClipSpec? {
         if (raw == null || raw.isEmpty()) return null
-        val dir = raw["dir"]?.toString()?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "left" } ?: "left"
-        val ratio = raw["ratio"]?.toString()?.trim()?.ifEmpty { "1.0" } ?: "1.0"
-        val mode = if (raw["mode"]?.toString()?.equals("scissor", ignoreCase = true) == true) "scissor" else "local"
+        val dir = ClipDir.fromWire(raw["dir"]?.toString())
+        val ratio = ScalarOrVar.parse(raw["ratio"], 1.0f)
+        val mode = ClipMode.fromWire(raw["mode"]?.toString())
         return ClipSpec(dir, ratio, mode)
     }
 
-    private fun unwrapV7Typed(v: Any?): Any? = when (v) {
+    private fun unwrapV7TypedForEnvelope(v: Any?): Any? = when (v) {
         is V7TypedValue.Text -> v.value
         is V7TypedValue.Flag -> v.value
         is V7TypedValue.Scalar -> v.value
         is V7TypedValue.Color -> v.argb
-        is V7TypedValue.Duration -> v.millis
+        is V7TypedValue.Duration -> v
         is V7TypedValue.Angle -> v.radians * (180.0 / PI)
         is V7TypedValue.AngularRate -> v.radPerSec * (180.0 / PI)
         is V7TypedValue.WorldLength -> v.blocks
         is V7TypedValue.ItemLength -> v.toPixels(64.0)
         else -> v
-    }
-
-    private fun assertPureDataTree(node: Any?, depth: Int, path: String) {
-        require(depth <= 16) { "Surface2D payload nesting depth exceeds 16 at '$path'" }
-        when (node) {
-            null, is String, is Boolean, is Number, is V7TypedValue -> {
-                if (node is Number) {
-                    require(node.toDouble().isFinite()) { "Non-finite numeric value at '$path': $node" }
-                }
-            }
-            is Map<*, *> -> {
-                for ((k, v) in node) {
-                    assertPureDataTree(v, depth + 1, "$path.$k")
-                }
-            }
-            is List<*> -> {
-                for ((i, elem) in node.withIndex()) {
-                    assertPureDataTree(elem, depth + 1, "$path[$i]")
-                }
-            }
-            else -> throw IllegalArgumentException(
-                "Surface2D strictly rejects non-pure or executable script objects at '$path' (${node::class.java.name})"
-            )
-        }
     }
 
     private fun parsePriority(raw: Any?, fallback: Int): Int {
@@ -1132,31 +1159,12 @@ object Surface2DEnvelopeParser {
             "active", "medium" -> 5
             "high" -> 7
             "critical", "system" -> 9
-            else -> fallback.coerceIn(0, 10)
+            else -> EpiphyProtocolSpec.resolvePriorityLevel(raw, fallback.coerceIn(0, 10))
         }
     }
 
-    private fun parseDurationToMs(raw: Any?, defaultTicks: Int): Int {
-        if (raw == null) return defaultTicks * 50
-        if (raw is V7TypedValue.Duration) return raw.millis.roundToInt()
-        if (raw is Number) {
-            val d = raw.toDouble()
-            return if (d.isFinite()) (d * 50.0).roundToInt() else defaultTicks * 50
-        }
-        val s = raw.toString().trim().lowercase(Locale.ROOT)
-        return when {
-            s.endsWith("ms") -> s.removeSuffix("ms").trim().toDoubleOrNull()?.roundToInt() ?: (defaultTicks * 50)
-            s.endsWith("tick") || s.endsWith("ticks") -> {
-                val n = s.removeSuffix("ticks").removeSuffix("tick").trim().toDoubleOrNull()
-                if (n != null) (n * 50.0).roundToInt() else defaultTicks * 50
-            }
-            s.endsWith("s") -> {
-                val n = s.removeSuffix("s").trim().toDoubleOrNull()
-                if (n != null) (n * 1000.0).roundToInt() else defaultTicks * 50
-            }
-            else -> s.toDoubleOrNull()?.let { (it * 50.0).roundToInt() } ?: (defaultTicks * 50)
-        }
-    }
+    private fun parseDurationToMs(raw: Any?, defaultTicks: Int): Int =
+        PureDataGuard.readDurationMillis(raw, TICK_DURATION_CONTEXT, defaultTicks * 50.0).roundToInt()
 
     private fun sampleRangeOrFloat(raw: Any?, fallback: Float): Float {
         if (raw is Number) {
@@ -1178,17 +1186,10 @@ object Surface2DEnvelopeParser {
 
     fun parseRgbColor(raw: Any?, fallbackRgb: Int): Int {
         if (raw == null) return fallbackRgb and 0xFFFFFF
-        if (raw is Number) return raw.toInt() and 0xFFFFFF
-        val s = raw.toString().trim().lowercase(Locale.ROOT)
-        if (s == "random") {
+        if (raw is String && raw.trim().equals("random", ignoreCase = true)) {
             return ThreadLocalRandom.current().nextInt(0x1000000)
         }
-        NAMED_COLORS[s]?.let { return it }
-        val hex = s.removePrefix("#").removePrefix("0x")
-        if (hex.length == 6 || hex.length == 8) {
-            hex.toLongOrNull(16)?.let { return (it.toInt() and 0xFFFFFF) }
-        }
-        return fallbackRgb and 0xFFFFFF
+        return PureDataGuard.readColorRgb(raw, fallbackRgb)
     }
 
     fun parseArgbColor(raw: Any?, fallbackArgb: Int): Int {
@@ -1198,15 +1199,7 @@ object Surface2DEnvelopeParser {
             val v = l.toInt()
             return if ((v ushr 24) == 0 && l in 0..0xFFFFFF) (0xFF000000.toInt() or v) else v
         }
-        val s = raw.toString().trim().lowercase(Locale.ROOT)
-        NAMED_COLORS[s]?.let { return 0xFF000000.toInt() or it }
-        val hex = s.removePrefix("#").removePrefix("0x")
-        if (hex.length == 6) {
-            hex.toLongOrNull(16)?.let { return 0xFF000000.toInt() or it.toInt() }
-        } else if (hex.length == 8) {
-            hex.toLongOrNull(16)?.let { return it.toInt() }
-        }
-        return fallbackArgb
+        return PureDataGuard.readColorArgb(raw, fallbackArgb)
     }
 
     private fun numFloat(raw: Any?, fallback: Float): Float {
@@ -1245,11 +1238,6 @@ object Surface2DEnvelopeParser {
     private fun clipId(raw: String?, fallback: String): String {
         val t = raw?.trim().orEmpty()
         if (t.isEmpty()) return fallback
-        return if (t.length <= Surface2DConstants.MAX_ID_CHARS) t else t.substring(0, Surface2DConstants.MAX_ID_CHARS)
-    }
-
-    private fun clipText(raw: String?, maxLen: Int): String {
-        if (raw.isNullOrEmpty()) return ""
-        return if (raw.length <= maxLen) raw else raw.substring(0, maxLen)
+        return BinaryWire.truncateAtCodePointBoundary(t, Surface2DConstants.MAX_ID_CHARS)
     }
 }

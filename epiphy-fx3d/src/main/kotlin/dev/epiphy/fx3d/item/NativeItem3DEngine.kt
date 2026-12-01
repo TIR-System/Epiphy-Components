@@ -1,22 +1,18 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.item
 
-import com.mojang.blaze3d.platform.GlStateManager
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.blaze3d.vertex.BufferBuilder
-import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.PoseStack
-import com.mojang.blaze3d.vertex.VertexFormat
-import com.mojang.math.Axis
-import dev.epiphy.api.cache.BoundedCache
-import dev.epiphy.api.cache.EvictionPolicy
 import dev.epiphy.client.shader.EpiphyCoreShaders
+import dev.epiphy.client.shader.EpiphyCoreShaders.CompiledShaderHandle
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import dev.epiphy.core.EpiphyRuntime
+import dev.epiphy.core.world.LevelLookup
+import dev.epiphy.fx3d.client.material.Fx3DRenderTypePool
+import dev.epiphy.fx3d.common.Fx3DBlendMode
 import net.minecraft.client.Minecraft
-import net.minecraft.client.renderer.GameRenderer
 import net.minecraft.client.renderer.MultiBufferSource
-import net.minecraft.client.renderer.RenderStateShard
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.client.resources.model.BakedModel
 import net.minecraft.core.registries.BuiltInRegistries
@@ -29,6 +25,7 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.HalfTransparentBlock
 import net.minecraft.world.level.block.StainedGlassPaneBlock
 import net.minecraftforge.registries.ForgeRegistries
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
@@ -37,17 +34,18 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /**
- * 基于原版 `ShaderInstance`、`RenderType` 与 `Item3DRenderHooks` 的声明式物品三维图层渲染引擎（不依赖 `CodeChickenLib`）。
+ * 基于原版 `ShaderInstance`、[Fx3DRenderTypePool] 与 [Item3DRenderHooks] 的声明式物品三维图层渲染引擎。
  *
- * 工作机制：
- * - 在模型绑定或资源重载阶段接收编译后的紧凑顶点与颜色数组，过滤含 NaN/Infinity 的异常坐标，并返回明确的挂载状态 [BindStatus]；
- * - 按显式 [BlendMode] 枚举与材质参数缓存 `RenderType`（支持 `translucent`、`additive`、`premultiplied`、`multiply`、`screen`、`opaque`）；
- * - 为需要深度缓冲同步的单件绑定物品提供深度可重入（最多 4 层嵌套）的局部可复用 `MultiBufferSource.BufferSource` 槽池，使基底深度刷新与自定义图层刷新仅作用于当前单件物品，在支持嵌套子物品（如 BEWLR 容器物品）的同时不打断外部容器多槽位的共享批次。
+ * 原生化特性与性能设计：
+ * - 所有运行期状态判断均采用强类型枚举（[VisibleScope]、[ItemTransformMode]、[AttackScaleMode]），零渲染热路径字符串比较；
+ * - 每个 [BakedPass] 按重载世代号（`reloadEpoch`）懒缓存已解析的 [CompiledShaderHandle]，避免每帧字符串哈希查表；
+ * - 局部旋转直接在 `PoseStack` 栈顶 JOML `Matrix4f` 与 `Matrix3f` 上原地执行（`rotateZ / rotateY / rotateX`），消除每帧创建临时 `Quaternionf` 的堆分配；
+ * - 提供最多 4 层嵌套可重入的局部 `MultiBufferSource.BufferSource` 槽池，使单件物品深度刷新不打断外层 GUI 容器多槽位共享批次。
  *
  * 已知边界：
  * - 独立局部缓冲槽池仅在客户端主渲染线程、嵌套深度 `<= 4` 且外层缓冲为标准 `MultiBufferSource.BufferSource` 时借出；开启接管 `MultiBufferSource` 的第三方光影模组时，表现取决于光影管线对自定义 `RenderType` 与核心着色器的支持程度。
  */
-object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}, Runnable {}) {
+object NativeItem3DEngine {
 
     private val T0_NANOS = System.nanoTime()
 
@@ -63,131 +61,52 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         INVALID_ID
     }
 
-    enum class BlendMode(val wireName: String) {
-        TRANSLUCENT("translucent"),
-        ADDITIVE("additive"),
-        PREMULTIPLIED("premultiplied"),
-        MULTIPLY("multiply"),
-        SCREEN("screen"),
-        OPAQUE("opaque");
+    enum class VisibleScope {
+        ALL,
+        HAND,
+        GUI;
 
         companion object {
             @JvmStatic
-            fun parseOrWarn(raw: String?, contextId: String = "material"): BlendMode {
-                if (raw.isNullOrBlank()) return ADDITIVE
-                return when (val norm = raw.trim().lowercase()) {
-                    "translucent", "alpha", "normal" -> TRANSLUCENT
-                    "additive", "add", "lightning" -> ADDITIVE
-                    "premultiplied", "premul" -> PREMULTIPLIED
-                    "multiply", "mul" -> MULTIPLY
-                    "screen" -> SCREEN
-                    "opaque", "none", "solid" -> OPAQUE
-                    else -> {
-                        runCatching {
-                            EpiphyRuntime.ensureInitialized()
-                            EpiphyRuntime.logEngine.warnOnce(
-                                "EpiphyItem3D",
-                                "unknown_blend:$norm",
-                                "Unknown item3d blend mode '$raw' in '$contextId'; falling back to 'translucent'."
-                            )
-                        }
-                        TRANSLUCENT
-                    }
-                }
+            fun fromWire(raw: String?): VisibleScope = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                "hand", "world" -> HAND
+                "gui", "slot" -> GUI
+                else -> ALL
             }
         }
     }
 
-    private val PREMULTIPLIED_TRANSPARENCY = TransparencyStateShard(
-        "epiphy_premultiplied_transparency",
-        {
-            RenderSystem.enableBlend()
-            RenderSystem.blendFuncSeparate(
-                GlStateManager.SourceFactor.ONE,
-                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
-                GlStateManager.SourceFactor.ONE,
-                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA
-            )
-        },
-        {
-            RenderSystem.disableBlend()
-            RenderSystem.defaultBlendFunc()
-        }
-    )
-
-    private val MULTIPLY_TRANSPARENCY = TransparencyStateShard(
-        "epiphy_multiply_transparency",
-        {
-            RenderSystem.enableBlend()
-            RenderSystem.blendFuncSeparate(
-                GlStateManager.SourceFactor.DST_COLOR,
-                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
-                GlStateManager.SourceFactor.ZERO,
-                GlStateManager.DestFactor.ONE
-            )
-        },
-        {
-            RenderSystem.disableBlend()
-            RenderSystem.defaultBlendFunc()
-        }
-    )
-
-    private val SCREEN_TRANSPARENCY = TransparencyStateShard(
-        "epiphy_screen_transparency",
-        {
-            RenderSystem.enableBlend()
-            RenderSystem.blendFuncSeparate(
-                GlStateManager.SourceFactor.ONE,
-                GlStateManager.DestFactor.ONE_MINUS_SRC_COLOR,
-                GlStateManager.SourceFactor.ONE,
-                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA
-            )
-        },
-        {
-            RenderSystem.disableBlend()
-            RenderSystem.defaultBlendFunc()
-        }
-    )
-
-    enum class MaterialVertexFormat(val wireName: String, val mcFormat: VertexFormat) {
-        POSITION_COLOR_TEX("position_color_tex", DefaultVertexFormat.POSITION_COLOR_TEX),
-        NEW_ENTITY("new_entity", DefaultVertexFormat.NEW_ENTITY);
+    enum class ItemTransformMode {
+        IDENTITY,
+        LOCAL_AXIS,
+        LOCAL_AXIS_BOB;
 
         companion object {
             @JvmStatic
-            fun parseOrDefault(raw: String?, defaultFormat: MaterialVertexFormat = POSITION_COLOR_TEX): MaterialVertexFormat {
-                if (raw.isNullOrBlank()) return defaultFormat
-                return when (raw.trim().lowercase()) {
-                    "position_color_tex", "pos_col_tex", "pct" -> POSITION_COLOR_TEX
-                    "new_entity", "entity" -> NEW_ENTITY
-                    else -> defaultFormat
+            fun fromWire(raw: String?, fallback: ItemTransformMode = IDENTITY): ItemTransformMode =
+                when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                    "identity" -> IDENTITY
+                    "local_axis" -> LOCAL_AXIS
+                    "local_axis_bob" -> LOCAL_AXIS_BOB
+                    else -> fallback
                 }
-            }
         }
     }
 
-    data class MaterialKey(
-        val shaderId: String?,
-        val texture: ResourceLocation,
-        val blendMode: BlendMode,
-        val blur: Boolean,
-        val cull: Boolean,
-        val depthTest: Boolean,
-        val depthWrite: Boolean,
-        val vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
-    )
+    enum class AttackScaleMode {
+        UNIFORM,
+        RADIAL,
+        NONE;
 
-    data class MaterialSpec(
-        val id: String,
-        val shaderId: String?,
-        val texture: String,
-        val blendMode: BlendMode,
-        val blur: Boolean,
-        val cull: Boolean,
-        val depthTest: Boolean,
-        val depthWrite: Boolean,
-        val vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
-    )
+        companion object {
+            @JvmStatic
+            fun fromWire(raw: String?): AttackScaleMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                "radial" -> RADIAL
+                "none", "off" -> NONE
+                else -> UNIFORM
+            }
+        }
+    }
 
     sealed interface UniformBinding {
         data object Time : UniformBinding
@@ -203,7 +122,7 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     }
 
     data class TransformSpec(
-        val mode: String, // "identity" | "local_axis" | "local_axis_bob"
+        val mode: ItemTransformMode = ItemTransformMode.IDENTITY,
         val cx: Float = 0.5f,
         val cy: Float = 0.5f,
         val cz: Float = 0.5f,
@@ -216,13 +135,13 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         val bobAmp: Float = 0.0f,
         val bobFreq: Float = 0.0f,
         val bobPhase: Float = 0.0f,
-        val scaleWithAttack: String = "uniform" // "uniform" | "radial" | "none"
+        val scaleWithAttack: AttackScaleMode = AttackScaleMode.UNIFORM
     )
 
     class BakedPass(
         val id: String,
         val isOverlay: Boolean,
-        val visibleIn: String, // "all" | "hand" | "gui"
+        val visibleScope: VisibleScope,
         val renderType: RenderType,
         val shaderId: String?,
         val depthTest: Boolean,
@@ -235,6 +154,27 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         val vertexRgba: IntArray
     ) {
         val vertexCount: Int get() = vertexRgba.size
+
+        @Volatile
+        private var cachedShaderEpoch: Int = -1
+
+        @Volatile
+        private var cachedShaderHandle: CompiledShaderHandle? = null
+
+        fun resolveShaderHandle(): CompiledShaderHandle? {
+            val sid = shaderId ?: return null
+            val curEpoch = Fx3DRenderTypePool.reloadEpoch()
+            if (cachedShaderEpoch == curEpoch) {
+                val h = cachedShaderHandle
+                if (h != null) return h
+            }
+            val lookedUp = EpiphyCoreShaders.getShaderByString(sid)
+            if (lookedUp != null) {
+                cachedShaderHandle = lookedUp
+                cachedShaderEpoch = curEpoch
+            }
+            return lookedUp
+        }
     }
 
     class CompiledItemModel(
@@ -254,16 +194,11 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     }
 
     private const val MAX_ISOLATION_SLOTS = 4
-    internal const val MAX_RENDER_TYPE_CACHE_SIZE = 256
-    internal const val MAX_REGISTERED_MATERIALS = 128
+    const val MAX_RENDER_TYPE_CACHE_SIZE: Int = Fx3DRenderTypePool.MAX_RENDER_TYPE_CACHE_SIZE
 
-    private val renderTypeCacheLock = Any()
-    private val renderTypeCache = BoundedCache<MaterialKey, RenderType>(MAX_RENDER_TYPE_CACHE_SIZE, EvictionPolicy.LRU)
-    private val registeredMaterials = ConcurrentHashMap<String, MaterialSpec>()
     private val pendingSpecs = ConcurrentHashMap<String, CompiledItemModel>()
     private val activeModels = ConcurrentHashMap<String, CompiledItemModel>()
 
-    // 仅客户端主渲染线程访问的可重入局部缓冲槽池（支持嵌套 BEWLR 渲染而不互相提前刷出，也不打断外部容器共享 BufferSource）
     private val isolatedBufferSlots = arrayOfNulls<MultiBufferSource.BufferSource>(MAX_ISOLATION_SLOTS)
     private val isolatedSlotInUse = BooleanArray(MAX_ISOLATION_SLOTS)
 
@@ -284,9 +219,9 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     @Volatile private var maxRenderUs: Long = 0L
     @Volatile private var lastError: String? = null
 
-    /**
-     * 可重入局部缓冲槽协调器（将线程/类型前置判定与槽位借还解耦，便于无头单测直接验证嵌套重入与异常恢复）。
-     */
+    fun renderCallsCount(): Long = renderCalls.get()
+    fun lastRenderMicros(): Long = lastRenderUs
+
     internal fun <B : Any> leaseSlotFromPool(
         pool: Array<B?>,
         inUseFlags: BooleanArray,
@@ -339,7 +274,8 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         return false
     }
 
-    internal fun acquireIsolatedBufferSource(outerBuffer: MultiBufferSource): MultiBufferSource {
+    @JvmStatic
+    fun acquireIsolatedBufferSource(outerBuffer: MultiBufferSource): MultiBufferSource {
         if (outerBuffer !is MultiBufferSource.BufferSource || !RenderSystem.isOnRenderThread()) {
             return outerBuffer
         }
@@ -352,7 +288,8 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         )
     }
 
-    internal fun releaseIsolatedBufferSource(leasedBuffer: MultiBufferSource?) {
+    @JvmStatic
+    fun releaseIsolatedBufferSource(leasedBuffer: MultiBufferSource?) {
         val candidate = leasedBuffer as? MultiBufferSource.BufferSource ?: return
         val flushed = returnSlotToPool(
             pool = isolatedBufferSlots,
@@ -366,9 +303,6 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         }
     }
 
-    /**
-     * 帧末统一收口自检：若因未知极端字节码绕过导致槽位标记残留，强制冲洗归零并限频记录告警。
-     */
     fun onRenderFrameEnd() {
         if (!RenderSystem.isOnRenderThread()) return
         for (idx in isolatedSlotInUse.indices) {
@@ -394,7 +328,7 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
 
     fun registerCompiledItemWithStatus(model: CompiledItemModel): BindStatus {
         val cleanId = model.itemId.trim()
-        if (cleanId.isEmpty() || ResourceLocation.tryParse(cleanId) == null) {
+        if (cleanId.isEmpty() || LevelLookup.parseResourceLocationCached(cleanId) == null) {
             return BindStatus.INVALID_ID
         }
         if (model.passes.isEmpty() || model.totalVertices <= 0) {
@@ -426,7 +360,7 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         val cleanId = itemId.trim()
         pendingSpecs.remove(cleanId)
         activeModels.remove(cleanId)
-        val rl = ResourceLocation.tryParse(cleanId) ?: return false
+        val rl = LevelLookup.parseResourceLocationCached(cleanId) ?: return false
         val item = resolveRegisteredItem(rl)
         if (item != null) {
             Item3DRenderHooks.unbindItem(item)
@@ -445,9 +379,6 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         return bound
     }
 
-    /**
-     * 在客户端注册表冻结就绪后核查仍未匹配到真实物品的挂起项并记录告警，防止拼写错误静默失效。
-     */
     fun auditUnresolvedPendingItems(): List<String> {
         val unresolved = pendingSpecs.keys.filter { !activeModels.containsKey(it) }.sorted()
         if (unresolved.isNotEmpty()) {
@@ -465,186 +396,62 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     }
 
     fun clearRenderTypeCache() {
-        synchronized(renderTypeCacheLock) {
-            renderTypeCache.clear()
-        }
+        Fx3DRenderTypePool.clearCache()
         passCircuitBreaker.reset()
     }
 
-    internal fun renderTypeCacheSize(): Int = synchronized(renderTypeCacheLock) { renderTypeCache.size }
+    internal fun renderTypeCacheSize(): Int = Fx3DRenderTypePool.cacheSize()
 
-    /**
-     * 受控声明式材质预设注册（替代直接暴露原生 `RenderType` / `RenderStateShard` 构造）。
-     *
-     * 所有混合模式、顶点格式与纹理路径均经过白名单解析；上限 [MAX_REGISTERED_MATERIALS] 防止脚本动态拼接泄漏。
-     */
     @JvmOverloads
     fun registerMaterial(
         id: String,
         shaderId: String? = null,
-        texture: String = "epiphy:textures/effect/white_pixel.png",
-        blendMode: BlendMode = BlendMode.ADDITIVE,
+        texture: String = Fx3DRenderTypePool.DEFAULT_WHITE_TEXTURE,
+        blendMode: Fx3DBlendMode = Fx3DBlendMode.ADDITIVE,
         blur: Boolean = true,
         cull: Boolean = false,
         depthTest: Boolean = true,
         depthWrite: Boolean = false,
-        vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
-    ): Boolean {
-        val cleanId = id.trim()
-        if (cleanId.isEmpty()) return false
-        if (!registeredMaterials.containsKey(cleanId) && registeredMaterials.size >= MAX_REGISTERED_MATERIALS) {
-            runCatching {
-                EpiphyRuntime.ensureInitialized()
-                EpiphyRuntime.logEngine.warnOnce(
-                    "EpiphyItem3D",
-                    "material_registry_full",
-                    "Declarative material registry reached cap ($MAX_REGISTERED_MATERIALS); rejecting '$cleanId'."
-                )
-            }
-            return false
-        }
-        val cleanTex = texture.trim().ifEmpty { "epiphy:textures/effect/white_pixel.png" }
-        val cleanShader = shaderId?.trim()?.takeIf { it.isNotEmpty() }
-        registeredMaterials[cleanId] = MaterialSpec(
-            id = cleanId,
-            shaderId = cleanShader,
-            texture = cleanTex,
-            blendMode = blendMode,
-            blur = blur,
-            cull = cull,
-            depthTest = depthTest,
-            depthWrite = depthWrite,
-            vertexFormat = vertexFormat
-        )
-        return true
-    }
+        vertexFormat: Fx3DRenderTypePool.MaterialVertexFormat = Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
+    ): Boolean = Fx3DRenderTypePool.registerMaterial(
+        id, shaderId, texture, blendMode, blur, cull, depthTest, depthWrite, vertexFormat
+    )
 
-    fun unregisterMaterial(id: String): Boolean = registeredMaterials.remove(id.trim()) != null
+    fun unregisterMaterial(id: String): Boolean = Fx3DRenderTypePool.unregisterMaterial(id)
 
-    fun getMaterialSpec(id: String?): MaterialSpec? = id?.trim()?.takeIf { it.isNotEmpty() }?.let { registeredMaterials[it] }
+    fun getMaterialSpec(id: String?): Fx3DRenderTypePool.MaterialSpec? = Fx3DRenderTypePool.getMaterialSpec(id)
 
-    fun listRegisteredMaterials(): List<String> = registeredMaterials.keys.sorted()
+    fun listRegisteredMaterials(): List<String> = Fx3DRenderTypePool.listRegisteredMaterials()
 
-    fun resolveMaterialRenderType(id: String): RenderType? {
-        val spec = getMaterialSpec(id) ?: return null
-        return getOrCreateRenderType(
-            shaderId = spec.shaderId,
-            textureStr = spec.texture,
-            blendMode = spec.blendMode,
-            blur = spec.blur,
-            cull = spec.cull,
-            depthWrite = spec.depthWrite,
-            depthTest = spec.depthTest,
-            vertexFormat = spec.vertexFormat
-        )
-    }
+    @JvmOverloads
+    fun getOrCreateRenderType(
+        shaderId: String?,
+        textureStr: String,
+        blendMode: Fx3DBlendMode,
+        blur: Boolean,
+        cull: Boolean,
+        depthWrite: Boolean,
+        depthTest: Boolean = true,
+        vertexFormat: Fx3DRenderTypePool.MaterialVertexFormat = Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
+    ): RenderType = Fx3DRenderTypePool.getOrCreateRenderType(
+        shaderId, textureStr, blendMode, blur, cull, depthWrite, depthTest, vertexFormat
+    )
 
     private fun tryBindToRegistryItem(model: CompiledItemModel): Boolean {
-        val rl = ResourceLocation.tryParse(model.itemId.trim()) ?: return false
+        val rl = LevelLookup.parseResourceLocationCached(model.itemId.trim()) ?: return false
         val item = resolveRegisteredItem(rl) ?: return false
 
         activeModels[model.itemId.trim()] = model
         Item3DRenderHooks.bindItem(
-            item = item,
-            renderBase = model.renderBase,
-            isolateBuffer = model.needsIsolatedBuffer
+            item,
+            model.renderBase,
+            model.needsIsolatedBuffer
         ) { stack, displayContext, _, poseStack, bufferSource, _, _, bakedModel ->
             renderCompiledItem(model, stack, displayContext, poseStack, bufferSource, bakedModel)
         }
         return true
     }
 
-    @JvmOverloads
-    @Suppress("INFERRED_INVISIBLE_RETURN_TYPE_WARNING")
-    fun getOrCreateRenderType(
-        shaderId: String?,
-        textureStr: String,
-        blendMode: BlendMode,
-        blur: Boolean,
-        cull: Boolean,
-        depthWrite: Boolean,
-        depthTest: Boolean = true,
-        vertexFormat: MaterialVertexFormat = MaterialVertexFormat.POSITION_COLOR_TEX
-    ): RenderType {
-        val texRl = ResourceLocation.tryParse(
-            if (':' in textureStr) textureStr.trim() else "epiphy:${textureStr.trim()}"
-        ) ?: ResourceLocation("epiphy", "textures/effect/white_pixel.png")
-
-        val key = MaterialKey(
-            shaderId = shaderId?.takeIf { it.isNotBlank() },
-            texture = texRl,
-            blendMode = blendMode,
-            blur = blur,
-            cull = cull,
-            depthTest = depthTest,
-            depthWrite = depthWrite,
-            vertexFormat = vertexFormat
-        )
-        synchronized(renderTypeCacheLock) {
-            renderTypeCache.get(key)?.let { return it }
-        }
-
-        val created = buildRenderTypeForKey(key)
-        synchronized(renderTypeCacheLock) {
-            renderTypeCache.get(key)?.let { return it }
-            renderTypeCache.set(key, created)
-        }
-        return created
-    }
-
-    @Suppress("INFERRED_INVISIBLE_RETURN_TYPE_WARNING")
-    private fun buildRenderTypeForKey(k: MaterialKey): RenderType {
-        val fallbackShader: () -> net.minecraft.client.renderer.ShaderInstance? = when (k.vertexFormat) {
-            MaterialVertexFormat.NEW_ENTITY -> { { GameRenderer.getRendertypeEntityTranslucentEmissiveShader() } }
-            MaterialVertexFormat.POSITION_COLOR_TEX -> { { GameRenderer.getPositionColorTexShader() } }
-        }
-        val shaderShard = if (k.shaderId != null) {
-            ShaderStateShard {
-                EpiphyCoreShaders.getShaderByString(k.shaderId)?.instance ?: fallbackShader()
-            }
-        } else {
-            when (k.vertexFormat) {
-                MaterialVertexFormat.NEW_ENTITY -> RENDERTYPE_ENTITY_TRANSLUCENT_EMISSIVE_SHADER
-                MaterialVertexFormat.POSITION_COLOR_TEX -> POSITION_COLOR_TEX_SHADER
-            }
-        }
-        val transparencyShard = when (k.blendMode) {
-            BlendMode.ADDITIVE -> LIGHTNING_TRANSPARENCY
-            BlendMode.TRANSLUCENT -> TRANSLUCENT_TRANSPARENCY
-            BlendMode.PREMULTIPLIED -> PREMULTIPLIED_TRANSPARENCY
-            BlendMode.MULTIPLY -> MULTIPLY_TRANSPARENCY
-            BlendMode.SCREEN -> SCREEN_TRANSPARENCY
-            BlendMode.OPAQUE -> NO_TRANSPARENCY
-        }
-        val stateBuilder = RenderType.CompositeState.builder()
-            .setShaderState(shaderShard)
-            .setTextureState(TextureStateShard(k.texture, k.blur, false))
-            .setTransparencyState(transparencyShard)
-            .setDepthTestState(if (k.depthTest) LEQUAL_DEPTH_TEST else NO_DEPTH_TEST)
-            .setCullState(if (k.cull) CULL else NO_CULL)
-            .setWriteMaskState(if (k.depthWrite) COLOR_DEPTH_WRITE else COLOR_WRITE)
-        if (k.vertexFormat == MaterialVertexFormat.NEW_ENTITY) {
-            stateBuilder.setOverlayState(OVERLAY)
-            stateBuilder.setLightmapState(LIGHTMAP)
-        }
-        val state = stateBuilder.createCompositeState(false)
-
-        val safeName = "epiphy_fx3d_${k.vertexFormat.wireName}_${k.hashCode().toUInt().toString(16)}"
-        return RenderType.create(
-            safeName,
-            k.vertexFormat.mcFormat,
-            VertexFormat.Mode.QUADS,
-            1024,
-            false,
-            false,
-            state
-        )
-    }
-
-    /**
-     * 刷新当前 `bufferSource`（启用隔离模式时即单物品私有的 `isolatedBufferSource`）中基底 `BakedModel` 的 `RenderType`，
-     * 使基底模型的颜色与深度先于自定义 3D 图层写入硬件缓冲。
-     */
     private fun flushBaseModelRenderTypes(
         bufferSource: MultiBufferSource.BufferSource,
         stack: ItemStack,
@@ -735,42 +542,47 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         for (pass in model.passes) {
             if (pass.isOverlay && !overlaysEnabled) continue
             if (!pass.isOverlay && !geometryEnabled) continue
-            if (pass.visibleIn == "hand" && isGui) continue
-            if (pass.visibleIn == "gui" && !isGui) continue
-            if (pass.shaderId != null && EpiphyCoreShaders.getShaderByString(pass.shaderId) == null) {
-                continue
+            if (pass.visibleScope == VisibleScope.HAND && isGui) continue
+            if (pass.visibleScope == VisibleScope.GUI && !isGui) continue
+
+            val shaderHandle = if (pass.shaderId != null) {
+                pass.resolveShaderHandle() ?: continue
+            } else {
+                null
             }
 
             try {
-                if (pass.shaderId != null && pass.uniforms.isNotEmpty()) {
-                    applyUniforms(pass.shaderId, pass.uniforms, timeSec, yawRad, pitchRad, isGui, attackProg)
+                if (shaderHandle != null && pass.uniforms.isNotEmpty()) {
+                    applyUniforms(shaderHandle, pass.uniforms, timeSec, yawRad, pitchRad, isGui, attackProg)
                 }
 
                 val vc = bufferSource.getBuffer(pass.renderType)
                 poseStack.pushPose()
                 try {
                     val tr = pass.transform
-                    if (tr.mode != "identity") {
+                    if (tr.mode != ItemTransformMode.IDENTITY) {
                         var tx = tr.cx
                         var ty = tr.cy
                         val tz = tr.cz
-                        if (tr.mode == "local_axis_bob" && tr.bobAmp != 0.0f) {
+                        if (tr.mode == ItemTransformMode.LOCAL_AXIS_BOB && tr.bobAmp != 0.0f) {
                             val bob = sin(timeSec * tr.bobFreq + tr.bobPhase) * tr.bobAmp
                             tx += tr.axisDirX * bob
                             ty += tr.axisDirY * bob
                         }
-                        poseStack.translate(tx, ty, tz)
-                        if (tr.axisAngleRad != 0.0f) poseStack.mulPose(Axis.ZP.rotation(tr.axisAngleRad))
+                        val poseEntry = poseStack.last()
+                        val mat = poseEntry.pose()
+                        mat.translate(tx, ty, tz)
+                        if (tr.axisAngleRad != 0.0f) mat.rotateZ(tr.axisAngleRad)
                         if (radScale != 1.0f) {
                             when (tr.scaleWithAttack) {
-                                "radial" -> poseStack.scale(1.0f, radScale, radScale)
-                                "none" -> {}
-                                else -> poseStack.scale(radScale, radScale, radScale)
+                                AttackScaleMode.RADIAL -> mat.scale(1.0f, radScale, radScale)
+                                AttackScaleMode.NONE -> {}
+                                AttackScaleMode.UNIFORM -> mat.scale(radScale, radScale, radScale)
                             }
                         }
-                        if (tr.tiltV != 0.0f) poseStack.mulPose(Axis.ZP.rotation(tr.tiltV))
-                        if (tr.tiltU != 0.0f) poseStack.mulPose(Axis.YP.rotation(tr.tiltU))
-                        if (tr.spinSpeed != 0.0f) poseStack.mulPose(Axis.XP.rotation(timeSec * tr.spinSpeed))
+                        if (tr.tiltV != 0.0f) mat.rotateZ(tr.tiltV)
+                        if (tr.tiltU != 0.0f) mat.rotateY(tr.tiltU)
+                        if (tr.spinSpeed != 0.0f) mat.rotateX(timeSec * tr.spinSpeed)
                     }
 
                     val mat = poseStack.last().pose()
@@ -826,7 +638,7 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
     }
 
     private fun applyUniforms(
-        shaderId: String,
+        handle: CompiledShaderHandle,
         bindings: List<Pair<String, UniformBinding>>,
         time: Float,
         yaw: Float,
@@ -834,7 +646,6 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         isGui: Boolean,
         attackProg: Float
     ) {
-        val handle = EpiphyCoreShaders.getShaderByString(shaderId) ?: return
         for ((uName, binding) in bindings) {
             val u = handle.uniform(uName) ?: continue
             when (binding) {
@@ -866,7 +677,6 @@ object NativeItem3DEngine : RenderStateShard("epiphy_item3d_shards", Runnable {}
         }
         return mapOf(
             "backendMode" to "native_item_hooks",
-            "cclAvailable" to false,
             "boundCount" to pendingSpecs.size,
             "bakedCount" to activeModels.size,
             "unresolvedItems" to pendingSpecs.keys.filter { !activeModels.containsKey(it) }.sorted(),

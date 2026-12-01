@@ -1,22 +1,29 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.item
 
+import dev.epiphy.api.v7.PureDataGuard
 import dev.epiphy.api.v7.V7CapabilityExecutor
 import dev.epiphy.api.v7.V7ResolvedStep
+import dev.epiphy.api.v7.V7TypedValue
+import dev.epiphy.api.v7.V7UnitContext
+import dev.epiphy.core.world.LevelLookup
+import dev.epiphy.fx3d.client.material.Fx3DRenderTypePool
+import dev.epiphy.fx3d.common.Fx3DBlendMode
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 
 /**
- * 原生 V7 `fx3d.item` 静态绑定能力执行器（正式接替已退役删除的 `Epiphy的-物品三维渲染器.js`）。
+ * 原生 V7 `fx3d.item` 静态绑定能力执行器。
  *
- * 工作机制：
- * 1. 消费 `on = "fx3d.item"` 的 `op = "bind"` 与 `op = "unbind"` 静态步骤，支持在 `params` 中声明动态核心着色器、预设材质、局部像素坐标系（`frame`）及声明式几何图层（`layers`）；
- * 2. 将 `frame`（如 `pixelCanvas`、`pixelOrigin`、`axisDir`）自动换算至 `[0, 1]^3` 物品模型空间中心与主轴方位，再委托 [NativeItem3DBridge] 与 [ProceduralItemMeshBuilder] 烘焙为紧凑顶点数组；
- * 3. 记录每个 `programId` 绑定的物品与材质标识，在 [onProgramRevoked] 重载或撤销时原子卸载。
+ * 原生化改进（相较旧实现）：
+ * 1. **零二次装箱**：直接从 `V7ResolvedStep` 解算强类型 [NativeItem3DEngine.BakedPass] 与 [NativeItem3DEngine.CompiledItemModel] 并调用 [ProceduralItemMeshBuilder] 烘焙，消除中间构造 `LinkedHashMap<String, Any?>` 再重复字符串解析的冗余链路；
+ * 2. **显式单位上下文解算（零阈值猜测）**：严格按 [V7ResolvedStep.common] 的 `units` 或 `frame.pixelCanvas` 执行像素比例换算与 [PureDataGuard.readItemLengthNormalized] 量纲提取，移除 `> 1.5` / `> 0.35` 等魔数阈值猜测。
  *
  * 已知边界：
- * - 本执行器仅在客户端环境注册并生效；当双端共用清单在专用服务端提交时，由控制总线按 `CLIENT_ONLY_ON_SERVER -> SKIP_SIDE` 策略自动安全跳过。
+ * - 本执行器仅在客户端环境注册并生效；当双端共用清单在专用服务端提交时，由控制总线按 `CLIENT_ONLY_ON_SERVER -> SKIP_SIDE` 策略安全跳过。
  */
 object Fx3DItemV7Executor : V7CapabilityExecutor {
     private val boundItemsByProgram = ConcurrentHashMap<String, MutableSet<String>>()
@@ -31,7 +38,7 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                 NativeItem3DBridge.unbindItem(targetItemId)
                 boundItemsByProgram[step.programId]?.remove(targetItemId)
             }
-            "bind" -> applyItemBind(step.programId, step.owner, targetItemId, step.params)
+            "bind" -> applyItemBind(step.programId, step.owner, targetItemId, step.common.units, step.params)
         }
     }
 
@@ -44,7 +51,16 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         }
     }
 
-    private fun applyItemBind(programId: String, owner: String, itemId: String, params: Map<String, Any?>) {
+    private fun applyItemBind(
+        programId: String,
+        owner: String,
+        itemId: String,
+        stepUnits: V7UnitContext,
+        params: Map<String, Any?>
+    ) {
+        val cleanItemId = itemId.trim()
+        if (cleanItemId.isEmpty() || LevelLookup.parseResourceLocationCached(cleanItemId) == null) return
+
         // 1. 可选动态核心着色器声明
         (params["shaders"] as? Iterable<*>)?.forEach { item ->
             val sm = item as? Map<*, *> ?: return@forEach
@@ -75,12 +91,30 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
 
         val renderBase = (modelMap["renderBase"] as? Boolean) ?: true
         val flushBase = (modelMap["flushBase"] as? Boolean) ?: true
-        val speedMul = numD(motionMap["speed"], 1.0)
-        val attackExpand = numD(motionMap["attackExpand"], 0.0)
-        val guiScale = numD(lodMap["guiScale"], 0.86)
+        val speedMul = numF(motionMap["speed"], 1.0f)
+        val attackExpand = numF(motionMap["attackExpand"], 0.0f)
+        val guiScale = numF(lodMap["guiScale"], 0.86f)
 
-        // 解析局部像素画布坐标系（默认 64px 画布，原点居中 (0.5, 0.5, 0.5)，轴向朝右上或正 X）
-        val canvas = numD(frameMap["pixelCanvas"], 64.0).coerceAtLeast(1.0)
+        val explicitCanvas = (frameMap["pixelCanvas"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 1.0 }
+        val canvas = explicitCanvas ?: stepUnits.itemLengthUnit.pixelsPerUnit
+        val effectiveUnits = when (explicitCanvas?.toInt()) {
+            16 -> stepUnits.copy(itemLengthUnit = V7UnitContext.ItemLengthUnit.PX_16)
+            32 -> stepUnits.copy(itemLengthUnit = V7UnitContext.ItemLengthUnit.PX_32)
+            64 -> stepUnits.copy(itemLengthUnit = V7UnitContext.ItemLengthUnit.PX_64)
+            1 -> stepUnits.copy(itemLengthUnit = V7UnitContext.ItemLengthUnit.UNIT)
+            else -> stepUnits
+        }
+
+        fun readLen(raw: Any?, defaultNormalized: Float, hint: String): Float {
+            if (raw == null) return defaultNormalized
+            if (raw is V7TypedValue.ItemLength) return raw.normalizedUnits.toFloat()
+            if (explicitCanvas != null && explicitCanvas !in setOf(1.0, 16.0, 32.0, 64.0) && raw is Number) {
+                val d = raw.toDouble()
+                return if (d.isFinite()) (d / canvas).toFloat() else defaultNormalized
+            }
+            return PureDataGuard.readItemLengthNormalized(raw, effectiveUnits, defaultNormalized, hint)
+        }
+
         val rawOrigin = frameMap["pixelOrigin"] as? List<*>
         val baseCx = if (rawOrigin != null && rawOrigin.size >= 2) (numD(rawOrigin[0], canvas * 0.5) / canvas).toFloat() else 0.5f
         val baseCy = if (rawOrigin != null && rawOrigin.size >= 2) (1.0 - numD(rawOrigin[1], canvas * 0.5) / canvas).toFloat() else 0.5f
@@ -99,184 +133,228 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         }
         val axisAngleRad = atan2(axY.toDouble(), axX.toDouble()).toFloat()
 
-        val rawLayers = params["layers"] as? List<*> ?: emptyList<Any?>()
-        val normalizedPasses = ArrayList<Map<String, Any?>>(rawLayers.size)
+        val rawLayers = params["layers"] as? List<*> ?: return
+        val bakedPasses = ArrayList<NativeItem3DEngine.BakedPass>(rawLayers.size)
+        var overlayCount = 0
+        var geomCount = 0
+        var totalVerts = 0
 
         for (rawLayer in rawLayers) {
             val lm = rawLayer as? Map<*, *> ?: continue
-            val procType = (lm["proceduralType"] ?: lm["type"])?.toString()?.trim()?.lowercase() ?: continue
+            val procType = (lm["proceduralType"] ?: lm["type"])?.toString()?.trim()?.lowercase(Locale.ROOT) ?: continue
+            val isOverlay = (procType == "surface_overlay" || lm["category"]?.toString() == "overlay")
             val passId = lm["id"]?.toString() ?: procType
-            val visibleIn = lm["visibleIn"]?.toString() ?: "all"
+            val visibleScope = NativeItem3DEngine.VisibleScope.fromWire(lm["visibleIn"]?.toString())
             val geom = lm["geometry"] as? Map<*, *> ?: lm
             val trIn = lm["transform"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
 
-            val axisOffsetPx = numD(trIn["axisOffset"], 0.0)
-            val zOffsetPx = numD(trIn["zOffset"], 0.0)
-            val normOffset = (axisOffsetPx / canvas).toFloat()
-            val cx = numD(lm["cx"], (baseCx + axX * normOffset).toDouble()).toFloat()
-            val cy = numD(lm["cy"], (baseCy + axY * normOffset).toDouble()).toFloat()
-            val cz = numD(lm["cz"], (baseCz + (zOffsetPx / canvas)).toDouble()).toFloat()
+            val normOffset = readLen(trIn["axisOffset"], 0.0f, "$passId.axisOffset")
+            val normZOff = readLen(trIn["zOffset"], 0.0f, "$passId.zOffset")
+            val cx = if (lm["cx"] != null) numF(lm["cx"], 0.5f) else (baseCx + axX * normOffset)
+            val cy = if (lm["cy"] != null) numF(lm["cy"], 0.5f) else (baseCy + axY * normOffset)
+            val cz = if (lm["cz"] != null) numF(lm["cz"], 0.5f) else (baseCz + normZOff)
 
-            val passOut = LinkedHashMap<String, Any?>()
-            passOut["id"] = passId
-            passOut["proceduralType"] = procType
-            passOut["visibleIn"] = visibleIn
-            passOut["cx"] = cx
-            passOut["cy"] = cy
-            passOut["cz"] = cz
-
-            val matRaw = lm["material"] ?: lm["mat"]
-            when (matRaw) {
-                is Map<*, *> -> passOut["material"] = matRaw
-                is String -> passOut["material"] = if (':' in matRaw) matRaw else "$owner:$matRaw"
-                else -> {
-                    val inlineMat = LinkedHashMap<String, Any?>()
-                    lm["shader"]?.let { inlineMat["shader"] = it }
-                    lm["texture"]?.let { inlineMat["texture"] = it }
-                    lm["blend"]?.let { inlineMat["blend"] = it }
-                    lm["blur"]?.let { inlineMat["blur"] = it }
-                    lm["cull"]?.let { inlineMat["cull"] = it }
-                    lm["depthTest"]?.let { inlineMat["depthTest"] = it }
-                    lm["depthWrite"]?.let { inlineMat["depthWrite"] = it }
-                    lm["flushAfter"]?.let { inlineMat["flushAfter"] = it }
-                    if (inlineMat.isNotEmpty()) passOut["material"] = inlineMat
-                }
+            val bobAmp = readLen(trIn["bobAmp"] ?: lm["bobAmp"], 0.0f, "$passId.bobAmp")
+            val defaultTrMode = when {
+                isOverlay -> NativeItem3DEngine.ItemTransformMode.IDENTITY
+                bobAmp != 0.0f -> NativeItem3DEngine.ItemTransformMode.LOCAL_AXIS_BOB
+                else -> NativeItem3DEngine.ItemTransformMode.LOCAL_AXIS
             }
+            val rawTrMode = trIn["mode"]?.toString()
+            val trMode = if (rawTrMode == null || rawTrMode.equals("axis_orbit", ignoreCase = true)) {
+                defaultTrMode
+            } else {
+                NativeItem3DEngine.ItemTransformMode.fromWire(rawTrMode, defaultTrMode)
+            }
+            val bakeAroundOrigin = (trMode != NativeItem3DEngine.ItemTransformMode.IDENTITY)
+            val meshCx = if (bakeAroundOrigin) 0.0f else cx
+            val meshCy = if (bakeAroundOrigin) 0.0f else cy
+            val meshCz = if (bakeAroundOrigin) 0.0f else cz
 
-            (lm["uniforms"] as? Map<*, *>)?.let { passOut["uniforms"] = it }
+            val colorArgb = parseArgbInt(geom["color"] ?: lm["color"], geom["alpha"])
+            val colorEndArgb = (geom["colorEnd"] ?: lm["colorEnd"])?.let { parseArgbInt(it, geom["alpha"]) } ?: colorArgb
 
-            val rawCol = geom["color"] ?: lm["color"]
-            passOut["color"] = parseArgbInt(rawCol, geom["alpha"])
-            (geom["colorEnd"] ?: lm["colorEnd"])?.let { passOut["colorEnd"] = parseArgbInt(it, geom["alpha"]) }
-
-            when (procType) {
+            var effectiveOverlayCz = cz
+            val bakedMesh = when (procType) {
                 "surface_overlay" -> {
                     val zFront = numD(geom["zFront"], Double.NaN)
                     val zBack = numD(geom["zBack"], Double.NaN)
-                    if (zFront.isFinite() && zBack.isFinite()) {
-                        passOut["cz"] = ((zFront + zBack) * 0.5).toFloat()
-                        passOut["thicknessOffset"] = (kotlin.math.abs(zFront - zBack) * 0.5).toFloat()
+                    val thickness = if (zFront.isFinite() && zBack.isFinite()) {
+                        effectiveOverlayCz = ((zFront + zBack) * 0.5).toFloat()
+                        (abs(zFront - zBack) * 0.5).toFloat()
                     } else {
-                        passOut["thicknessOffset"] = numD(geom["thicknessOffset"], 0.0318).toFloat()
+                        numF(geom["thicknessOffset"], 0.0318f)
                     }
-                    (geom["front"] as? Boolean)?.let { passOut["front"] = it }
-                    (geom["back"] as? Boolean)?.let { passOut["back"] = it }
+                    ProceduralItemMeshBuilder.buildSurfaceOverlay(
+                        minX = numF(geom["minX"], 0.0f),
+                        minY = numF(geom["minY"], 0.0f),
+                        maxX = numF(geom["maxX"], 1.0f),
+                        maxY = numF(geom["maxY"], 1.0f),
+                        centerZ = effectiveOverlayCz,
+                        thicknessOffset = thickness,
+                        argbColor = colorArgb,
+                        front = (geom["front"] as? Boolean) ?: true,
+                        back = (geom["back"] as? Boolean) ?: true
+                    )
                 }
-                "ribbon_ring" -> {
-                    val rawR = numD(geom["radius"], 8.0)
-                    val rawW = numD(geom["width"], 0.58)
-                    passOut["radius"] = (if (rawR > 1.5) rawR / canvas else rawR).toFloat()
-                    passOut["width"] = (if (rawW > 0.15) rawW / canvas else rawW).toFloat()
-                    passOut["segments"] = (geom["segments"] as? Number)?.toInt() ?: 32
-                    geom["ellipticZ"]?.let { passOut["ellipticZ"] = numD(it, 1.0).toFloat() }
-                    geom["arcStart"]?.let { passOut["arcStart"] = numD(it, 0.0).toFloat() }
-                    geom["arcSpan"]?.let { passOut["arcSpan"] = numD(it, Math.PI * 2.0).toFloat() }
-                    geom["waveAmp"]?.let {
-                        val wa = numD(it, 0.0)
-                        passOut["waveAmp"] = (if (kotlin.math.abs(wa) > 0.25) wa / canvas else wa).toFloat()
-                    }
-                    geom["waveFreq"]?.let { passOut["waveFreq"] = numD(it, 3.0).toFloat() }
-                    (geom["crossPlane"] as? Boolean)?.let { passOut["crossPlane"] = it }
-                    (geom["ticks"] as? Number)?.let { passOut["ticks"] = it.toInt() }
-                }
+                "ribbon_ring" -> ProceduralItemMeshBuilder.buildRibbonRing(
+                    cx = meshCx,
+                    cy = meshCy,
+                    cz = meshCz,
+                    radius = readLen(geom["radius"], 0.125f, "$passId.radius"),
+                    width = readLen(geom["width"], 0.009f, "$passId.width"),
+                    segments = (geom["segments"] as? Number)?.toInt() ?: 32,
+                    argbColor = colorArgb,
+                    argbColorEnd = colorEndArgb,
+                    ellipticZ = numF(geom["ellipticZ"], 1.0f),
+                    arcStartRad = numF(geom["arcStart"], 0.0f),
+                    arcSpanRad = numF(geom["arcSpan"], (Math.PI * 2.0).toFloat()),
+                    waveAmp = readLen(geom["waveAmp"], 0.0f, "$passId.waveAmp"),
+                    waveFreq = numF(geom["waveFreq"], 3.0f),
+                    crossPlane = (geom["crossPlane"] as? Boolean) ?: true,
+                    ticks = (geom["ticks"] as? Number)?.toInt() ?: 0
+                )
                 "ribbon_helix" -> {
-                    val rawR = numD(geom["radius"], 4.5)
-                    val rawSpan = numD(geom["length"] ?: geom["span"], 40.0)
-                    val rawW = numD(geom["width"], 0.50)
-                    passOut["radius"] = (if (rawR > 1.5) rawR / canvas else rawR).toFloat()
-                    passOut["length"] = (if (rawSpan > 1.5) rawSpan / canvas else rawSpan).toFloat()
-                    passOut["width"] = (if (rawW > 0.15) rawW / canvas else rawW).toFloat()
-                    passOut["turns"] = numD(geom["turns"], 1.8).toFloat()
                     val strandsVal = geom["strands"]
-                    passOut["strands"] = when (strandsVal) {
+                    val strands = when (strandsVal) {
                         is Number -> strandsVal.toInt()
                         is Collection<*> -> strandsVal.size.coerceAtLeast(1)
                         else -> 2
                     }
-                    passOut["segments"] = ((geom["segments"] ?: geom["steps"]) as? Number)?.toInt() ?: 36
-                    geom["minRadius"]?.let {
-                        val mr = numD(it, -1.0)
-                        if (mr >= 0.0) passOut["minRadius"] = (if (mr > 1.5) mr / canvas else mr).toFloat()
-                    }
-                    geom["ellipticZ"]?.let { passOut["ellipticZ"] = numD(it, 1.0).toFloat() }
-                    geom["taperPower"]?.let { passOut["taperPower"] = numD(it, 0.78).toFloat() }
-                    geom["start"]?.let {
-                        val st = numD(it, 0.0)
-                        passOut["startOffset"] = (st / canvas).toFloat()
-                    }
+                    val minR = geom["minRadius"]?.let { readLen(it, -1f, "$passId.minRadius") } ?: -1f
+                    val startOff = geom["start"]?.let { readLen(it, Float.NaN, "$passId.start") } ?: Float.NaN
+                    ProceduralItemMeshBuilder.buildRibbonHelix(
+                        cx = meshCx,
+                        cy = meshCy,
+                        cz = meshCz,
+                        radius = readLen(geom["radius"], 0.07f, "$passId.radius"),
+                        length = readLen(geom["length"] ?: geom["span"], 0.625f, "$passId.length"),
+                        width = readLen(geom["width"], 0.0078f, "$passId.width"),
+                        turns = numF(geom["turns"], 1.8f),
+                        strands = strands,
+                        segments = ((geom["segments"] ?: geom["steps"]) as? Number)?.toInt() ?: 36,
+                        argbColor = colorArgb,
+                        argbColorEnd = colorEndArgb,
+                        minRadius = minR,
+                        ellipticZ = numF(geom["ellipticZ"], 1.0f),
+                        taperPower = numF(geom["taperPower"], 0.78f),
+                        startOffset = startOff
+                    )
                 }
                 "sprite_cluster" -> {
-                    val rawSpread = numD(geom["spreadRadius"] ?: geom["orbitMax"], 9.0)
-                    val rawSize = numD(geom["spriteSize"] ?: geom["spriteMax"], 2.4)
-                    passOut["spreadRadius"] = (if (rawSpread > 1.5) rawSpread / canvas else rawSpread).toFloat()
-                    passOut["spriteSize"] = (if (rawSize > 0.35) rawSize / canvas else rawSize).toFloat()
-                    geom["orbitMin"]?.let {
-                        val om = numD(it, -1.0)
-                        if (om >= 0.0) passOut["orbitMin"] = (if (om > 1.5) om / canvas else om).toFloat()
-                    }
-                    geom["spriteMin"]?.let {
-                        val sm = numD(it, -1.0)
-                        if (sm > 0.0) passOut["spriteMin"] = (if (sm > 0.35) sm / canvas else sm).toFloat()
-                    }
-                    val spStart = numD(geom["spanStart"], 0.0)
-                    val spLen = numD(geom["spanLength"], 32.0)
-                    passOut["spanStart"] = (spStart / canvas).toFloat()
-                    passOut["spanLength"] = (if (spLen > 1.5) spLen / canvas else spLen).toFloat()
-                    geom["ellipticZ"]?.let { passOut["ellipticZ"] = numD(it, 1.0).toFloat() }
-                    (geom["palette"] as? List<*>)?.let { passOut["palette"] = it }
-                    passOut["count"] = (geom["count"] as? Number)?.toInt() ?: 6
-                    passOut["seed"] = (geom["seed"] as? Number)?.toInt() ?: 1337
+                    val palArray = (geom["palette"] as? List<*>)
+                        ?.mapNotNull { elem -> elem?.let { parseArgbInt(it, null) } }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.toIntArray()
+                    val orbMin = geom["orbitMin"]?.let { readLen(it, -1f, "$passId.orbitMin") } ?: -1f
+                    val sprMin = geom["spriteMin"]?.let { readLen(it, -1f, "$passId.spriteMin") } ?: -1f
+                    ProceduralItemMeshBuilder.buildSpriteCluster(
+                        cx = meshCx,
+                        cy = meshCy,
+                        cz = meshCz,
+                        spreadRadius = readLen(geom["spreadRadius"] ?: geom["orbitMax"], 0.14f, "$passId.spreadRadius"),
+                        spriteSize = readLen(geom["spriteSize"] ?: geom["spriteMax"], 0.0375f, "$passId.spriteSize"),
+                        count = (geom["count"] as? Number)?.toInt() ?: 6,
+                        seed = (geom["seed"] as? Number)?.toInt() ?: 1337,
+                        argbColor = colorArgb,
+                        orbitMin = orbMin,
+                        spriteMin = sprMin,
+                        spanStart = readLen(geom["spanStart"], 0.0f, "$passId.spanStart"),
+                        spanLength = readLen(geom["spanLength"], 0.50f, "$passId.spanLength"),
+                        ellipticZ = numF(geom["ellipticZ"], 1.0f),
+                        palette = palArray
+                    )
                 }
-            }
+                else -> null
+            } ?: continue
 
-            val spinSpeed = numD(trIn["spinSpeed"] ?: lm["spinSpeed"], 0.0).toFloat()
-            val bobAmpRaw = numD(trIn["bobAmp"] ?: lm["bobAmp"], 0.0)
-            val bobAmp = (if (bobAmpRaw > 0.35) bobAmpRaw / canvas else bobAmpRaw).toFloat()
-            val bobFreq = numD(trIn["bobFreq"] ?: lm["bobFreq"], 0.0).toFloat()
-            val tiltU = numD(trIn["tiltU"] ?: lm["tiltU"], 0.0).toFloat()
-            val tiltV = numD(trIn["tiltV"] ?: lm["tiltV"], 0.0).toFloat()
-            val defaultTrMode = when {
-                procType == "surface_overlay" -> "identity"
-                bobAmp != 0f -> "local_axis_bob"
-                else -> "local_axis"
-            }
-            val rawTrMode = trIn["mode"]?.toString()
-            val trMode = if (rawTrMode == "axis_orbit") defaultTrMode else (rawTrMode ?: defaultTrMode)
+            if (bakedMesh.vertexCount <= 0) continue
 
-            passOut["transform"] = linkedMapOf(
-                "mode" to trMode,
-                "cx" to cx,
-                "cy" to cy,
-                "cz" to cz,
-                "axisDirX" to axX,
-                "axisDirY" to axY,
-                "axisAngleRad" to axisAngleRad,
-                "tiltU" to tiltU,
-                "tiltV" to tiltV,
-                "spinSpeed" to spinSpeed,
-                "bobAmp" to bobAmp,
-                "bobFreq" to bobFreq,
-                "scaleWithAttack" to (trIn["scaleWithAttack"]?.toString() ?: "uniform")
+            val matRaw = lm["material"] ?: lm["mat"]
+            val matMap = matRaw as? Map<*, *> ?: emptyMap<Any?, Any?>()
+            val presetRef = when (matRaw) {
+                is String -> matRaw.trim().takeIf { it.isNotEmpty() }?.let { if (':' in it) it else "$owner:$it" }
+                else -> matMap["preset"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { if (':' in it) it else "$owner:$it" }
+            }
+            val preset = Fx3DRenderTypePool.getMaterialSpec(presetRef)
+
+            val shaderId = (matMap["shader"] ?: lm["shader"])?.toString()?.takeIf { it.isNotBlank() } ?: preset?.shaderId()
+            val texStr = (matMap["texture"] ?: lm["texture"])?.toString()?.takeIf { it.isNotBlank() }
+                ?: preset?.texture()
+                ?: Fx3DRenderTypePool.DEFAULT_WHITE_TEXTURE
+            val defaultBlend = if (isOverlay) Fx3DBlendMode.TRANSLUCENT else Fx3DBlendMode.ADDITIVE
+            val explicitBlendRaw = (matMap["blend"] ?: lm["blend"])?.toString()
+            val blendMode = if (!explicitBlendRaw.isNullOrBlank()) {
+                Fx3DBlendMode.parseOrWarn(explicitBlendRaw, "$cleanItemId/$passId", defaultBlend)
+            } else {
+                preset?.blendMode() ?: defaultBlend
+            }
+            val blur = ((matMap["blur"] ?: lm["blur"]) as? Boolean) ?: preset?.blur() ?: !isOverlay
+            val cull = ((matMap["cull"] ?: lm["cull"]) as? Boolean) ?: preset?.cull() ?: false
+            val depthTest = ((matMap["depthTest"] ?: lm["depthTest"]) as? Boolean) ?: preset?.depthTest() ?: true
+            val depthWrite = ((matMap["depthWrite"] ?: lm["depthWrite"]) as? Boolean) ?: preset?.depthWrite() ?: isOverlay
+            val flushAfter = ((matMap["flushAfter"] ?: lm["flushAfter"]) as? Boolean) ?: (isOverlay && (shaderId != null || depthWrite))
+
+            val rt = NativeItem3DBridge.resolvePassRenderType(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest)
+            val trSpec = NativeItem3DEngine.TransformSpec(
+                mode = trMode,
+                cx = cx,
+                cy = cy,
+                cz = effectiveOverlayCz,
+                axisDirX = axX,
+                axisDirY = axY,
+                axisAngleRad = axisAngleRad,
+                tiltU = numF(trIn["tiltU"] ?: lm["tiltU"], 0.0f),
+                tiltV = numF(trIn["tiltV"] ?: lm["tiltV"], 0.0f),
+                spinSpeed = numF(trIn["spinSpeed"] ?: lm["spinSpeed"], 0.0f),
+                bobAmp = bobAmp,
+                bobFreq = numF(trIn["bobFreq"] ?: lm["bobFreq"], 0.0f),
+                bobPhase = numF(trIn["bobPhase"] ?: lm["bobPhase"], 0.0f),
+                scaleWithAttack = NativeItem3DEngine.AttackScaleMode.fromWire(trIn["scaleWithAttack"]?.toString())
             )
-            normalizedPasses.add(passOut)
+
+            bakedPasses.add(
+                NativeItem3DEngine.BakedPass(
+                    id = passId,
+                    isOverlay = isOverlay,
+                    visibleScope = visibleScope,
+                    renderType = rt,
+                    shaderId = shaderId,
+                    depthTest = depthTest,
+                    flushAfter = flushAfter,
+                    uniforms = NativeItem3DBridge.parseUniformMap(lm["uniforms"] as? Map<*, *>),
+                    transform = trSpec,
+                    vertexXyzUv = bakedMesh.vertexXyzUv,
+                    vertexRgba = bakedMesh.vertexRgba
+                )
+            )
+            totalVerts += bakedMesh.vertexCount
+            if (isOverlay) overlayCount++ else geomCount++
         }
 
-        val status = NativeItem3DBridge.bindCompiledItemWithStatus(
-            itemId = itemId,
+        val compiledModel = NativeItem3DEngine.CompiledItemModel(
+            itemId = cleanItemId,
+            renderBase = renderBase,
+            flushBase = flushBase,
             speedMul = speedMul,
             attackExpand = attackExpand,
             guiScale = guiScale,
-            rawPasses = normalizedPasses,
-            flushBase = flushBase,
-            renderBase = renderBase
+            passes = bakedPasses,
+            overlayCount = overlayCount,
+            geometryCount = geomCount,
+            totalVertices = totalVerts
         )
-        if (status == "BOUND" || status == "PENDING_REGISTRY") {
-            boundItemsByProgram.computeIfAbsent(programId) { ConcurrentHashMap.newKeySet() }.add(itemId)
+        val status = NativeItem3DEngine.registerCompiledItemWithStatus(compiledModel)
+        if (status == NativeItem3DEngine.BindStatus.BOUND || status == NativeItem3DEngine.BindStatus.PENDING_REGISTRY) {
+            boundItemsByProgram.computeIfAbsent(programId) { ConcurrentHashMap.newKeySet() }.add(cleanItemId)
         }
     }
 
     private fun numD(raw: Any?, def: Double): Double {
         val d = when (raw) {
+            is V7TypedValue.Scalar -> raw.value
+            is V7TypedValue.Angle -> raw.radians
+            is V7TypedValue.AngularRate -> raw.radPerSec
             is Number -> raw.toDouble()
             is String -> raw.trim().split(' ').firstOrNull()?.toDoubleOrNull()
             else -> null
@@ -284,20 +362,15 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         return if (d.isFinite()) d else def
     }
 
+    private fun numF(raw: Any?, def: Float): Float = numD(raw, def.toDouble()).toFloat()
+
     private fun parseArgbInt(rawColor: Any?, rawAlpha: Any?): Int {
-        val baseRgb = when (rawColor) {
-            is Number -> rawColor.toLong().toInt()
-            is String -> {
-                val clean = rawColor.trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
-                clean.toLongOrNull(16)?.toInt() ?: 0xFFFFFF
-            }
-            else -> 0xFFFFFFFF.toInt()
-        }
+        val baseArgb = PureDataGuard.readColorArgb(rawColor, 0xFFFFFFFF.toInt())
         val explicitA = (rawAlpha as? Number)?.toInt()?.coerceIn(0, 255)
         if (explicitA != null) {
-            return (explicitA shl 24) or (baseRgb and 0x00FFFFFF)
+            return (explicitA shl 24) or (baseArgb and 0x00FFFFFF)
         }
-        val topA = (baseRgb ushr 24) and 0xFF
-        return if (topA == 0) (0xFF shl 24) or (baseRgb and 0x00FFFFFF) else baseRgb
+        val topA = (baseArgb ushr 24) and 0xFF
+        return if (topA == 0) (0xFF shl 24) or (baseArgb and 0x00FFFFFF) else baseArgb
     }
 }

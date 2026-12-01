@@ -166,7 +166,28 @@ sealed interface V7TypedValue {
  */
 object V7Values {
     private val QUANTITY_LITERAL_REGEX = Regex("""^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s+([A-Za-z0-9@/]+)\s*$""")
-    private val HEX_COLOR_REGEX = Regex("""^\s*#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\s*$""")
+    private val HEX_COLOR_REGEX = Regex("""^\s*(?:#|0[xX])([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\s*$""")
+
+    val NAMED_RGB_COLORS: Map<String, Int> = mapOf(
+        "red" to 0xFF4444,
+        "dark_red" to 0xAA0000,
+        "gold" to 0xFFAA00,
+        "yellow" to 0xFFFF55,
+        "green" to 0x55FF55,
+        "dark_green" to 0x00AA00,
+        "aqua" to 0x55FFFF,
+        "cyan" to 0x4DD0E1,
+        "dark_aqua" to 0x00AAAA,
+        "blue" to 0x5555FF,
+        "dark_blue" to 0x0000AA,
+        "light_purple" to 0xFF55FF,
+        "purple" to 0xAA00AA,
+        "dark_purple" to 0xAA00AA,
+        "white" to 0xFFFFFF,
+        "gray" to 0xAAAAAA,
+        "dark_gray" to 0x555555,
+        "black" to 0x000000
+    )
 
     @JvmStatic
     fun itemPx(px: Double, unit: V7UnitContext.ItemLengthUnit = V7UnitContext.ItemLengthUnit.PX_64): V7TypedValue.ItemLength =
@@ -201,11 +222,21 @@ object V7Values {
 
     @JvmStatic
     fun color(hex: String): V7TypedValue.Color {
-        val m = HEX_COLOR_REGEX.matchEntire(hex)
-            ?: throw IllegalArgumentException("Invalid color string '$hex' (expected #RRGGBB or #AARRGGBB)")
+        val clean = hex.trim()
+        NAMED_RGB_COLORS[clean.lowercase()]?.let { return colorRgb(it) }
+        val m = HEX_COLOR_REGEX.matchEntire(clean)
+            ?: throw IllegalArgumentException("Invalid color string '$hex' (expected #RGB, #RRGGBB, #AARRGGBB, 0x..., or standard color name)")
         val digits = m.groupValues[1]
-        val parsed = digits.toLong(16)
-        val argb = if (digits.length == 6) (0xFF000000L or parsed).toInt() else parsed.toInt()
+        val argb = when (digits.length) {
+            3 -> {
+                val r = digits[0].digitToInt(16)
+                val g = digits[1].digitToInt(16)
+                val b = digits[2].digitToInt(16)
+                (0xFF shl 24) or ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+            }
+            6 -> (0xFF000000L or digits.toLong(16)).toInt()
+            else -> digits.toLong(16).toInt()
+        }
         return V7TypedValue.Color(argb)
     }
 

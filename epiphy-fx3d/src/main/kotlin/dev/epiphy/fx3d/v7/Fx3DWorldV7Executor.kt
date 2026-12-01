@@ -3,6 +3,7 @@ package dev.epiphy.fx3d.v7
 
 import dev.epiphy.api.v7.V7CapabilityExecutor
 import dev.epiphy.api.v7.V7ResolvedStep
+import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.fx3d.common.Fx3DWorldAction
 import dev.epiphy.fx3d.common.Fx3DWorldEnvelope
@@ -32,60 +33,62 @@ object Fx3DClientBridgeHooks {
 /**
  * 原生 V7 `fx3d.world@1` 运行期能力执行器与单向纯数据门面（`EpiphyFX3D`）。
  *
- * 工作机制：
- * 1. 消费 `emit / push / patch / stop` 四个标准 V7 操作，合并清单默认值、运行期元信息与 `runtimeContext` 覆盖项；
- * 2. 当 `runtimeContext` 携带服务端目标（`player`、`players` 或 `level` + 空间坐标与半径）时，经 [Fx3DWorldServerDispatcher] 编码二进制帧广播；
- *    当未携带服务端目标且处于客户端环境时，直接投递至客户端本地世界 3D 渲染队列；
- * 3. 支持在 `shapes[]` 中直接引用 `define.presets` 下的 `fx3d.point_instance` 预设与 `define.materials` 材质预设；
- * 4. 在清单撤销或重载时同步清理关联的服务端常驻场与客户端活跃特效。
+ * 原生化改进：
+ * - 在 [registerRuntimeTemplate] 加载阶段即将静态 `V7ResolvedStep` 预编译为不可变的 [PrecompiledWorldTemplate]，
+ *   当 `triggerRuntime` 仅携带服务端分发目标（`player / players / level / radius`）而无动态字段覆写时直接零分配复用预编译信封。
  *
  * 已知边界：
  * - 所有输入严格限定为不可变纯数据与原版 `ServerPlayer / ServerLevel` 引用，拒绝任何外部脚本闭包；
  * - 在专用服务端触发运行期步骤时需提供有效服务端玩家或维度上下文，否则无法确定收包目标而跳过。
  */
 object Fx3DWorldV7Executor : V7CapabilityExecutor {
+    private data class TemplateKey(val programId: String, val stepIndex: Int)
+
+    private data class PrecompiledWorldTemplate(
+        val baseMap: Map<String, Any?>,
+        val defaultAction: Fx3DWorldAction,
+        val staticEnvelope: Fx3DWorldEnvelope
+    )
+
     private val namespacesByProgram = ConcurrentHashMap<String, MutableSet<String>>()
+    private val precompiledTemplates = ConcurrentHashMap<TemplateKey, PrecompiledWorldTemplate>()
 
     override fun registerRuntimeTemplate(step: V7ResolvedStep) {
         namespacesByProgram.computeIfAbsent(step.programId) { ConcurrentHashMap.newKeySet() }
             .add(step.common.namespace)
+        val defaultAction = resolveDefaultAction(step)
+        val baseMap = buildBaseMap(step)
+        val compiled = Fx3DWorldEnvelopeParser.parsePureEnvelope(baseMap, defaultAction)
+        precompiledTemplates[TemplateKey(step.programId, step.stepIndex)] =
+            PrecompiledWorldTemplate(baseMap, defaultAction, compiled)
     }
 
     override fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?>) {
-        val forcedAction = when (step.op) {
-            "emit", "push" -> Fx3DWorldAction.PUSH
-            "patch" -> Fx3DWorldAction.PATCH
-            "stop" -> {
-                val closeMode = (runtimeContext["closeMode"] ?: step.params["closeMode"])?.toString()
-                if (closeMode.equals("immediate", ignoreCase = true) || closeMode.equals("clear", ignoreCase = true)) {
+        val tpl = precompiledTemplates[TemplateKey(step.programId, step.stepIndex)]
+        val closeModeOverride = runtimeContext["closeMode"]?.toString()
+        val hasFieldOverrides = runtimeContext.keys.any { it !in DISPATCH_ROUTING_KEYS && runtimeContext[it] != null }
+
+        val env: Fx3DWorldEnvelope = if (tpl != null && !hasFieldOverrides && closeModeOverride == null) {
+            tpl.staticEnvelope
+        } else {
+            val forcedAction = if (step.op == "stop" && closeModeOverride != null) {
+                if (closeModeOverride.equals("immediate", ignoreCase = true) || closeModeOverride.equals("clear", ignoreCase = true)) {
                     Fx3DWorldAction.CLEAR
                 } else {
                     Fx3DWorldAction.DEACTIVATE
                 }
+            } else {
+                tpl?.defaultAction ?: resolveDefaultAction(step)
             }
-            else -> Fx3DWorldAction.PUSH
-        }
-
-        val merged = LinkedHashMap<String, Any?>()
-        merged["namespace"] = step.common.namespace
-        merged["group"] = step.common.group
-        merged["tier"] = step.runtimeMeta["tier"] ?: "system"
-        merged["lifeMode"] = step.runtimeMeta["lifeMode"] ?: "timed"
-        step.runtimeMeta["priority"]?.let { merged["priority"] = it }
-        step.runtimeMeta["restart"]?.let { merged["restart"] = it }
-        step.runtimeMeta["includeOnce"]?.let { merged["includeOnce"] = it }
-        if (!step.target.isNullOrBlank()) {
-            merged["slotId"] = step.target
-        }
-        merged.putAll(step.params)
-
-        for ((rk, rv) in runtimeContext) {
-            if (rk !in SERVER_TARGET_KEYS && rv != null) {
-                merged[rk] = rv
+            val merged = LinkedHashMap<String, Any?>(tpl?.baseMap ?: buildBaseMap(step))
+            for ((rk, rv) in runtimeContext) {
+                if (rk !in DISPATCH_ROUTING_KEYS && rv != null) {
+                    merged[rk] = rv
+                }
             }
+            Fx3DWorldEnvelopeParser.parsePureEnvelope(merged, forcedAction)
         }
 
-        val env = Fx3DWorldEnvelopeParser.parsePureEnvelope(merged, forcedAction)
         namespacesByProgram.computeIfAbsent(step.programId) { ConcurrentHashMap.newKeySet() }.add(env.namespace)
 
         val singlePlayer = runtimeContext["player"] as? ServerPlayer
@@ -103,7 +106,7 @@ object Fx3DWorldV7Executor : V7CapabilityExecutor {
         val level = runtimeContext["level"] as? ServerLevel
         if (level != null) {
             val radius = (runtimeContext["radius"] as? Number)?.toDouble()
-                ?: (step.params["radius"] as? dev.epiphy.api.v7.V7TypedValue.WorldLength)?.blocks
+                ?: (step.params["radius"] as? V7TypedValue.WorldLength)?.blocks
                 ?: 64.0
             val x = (runtimeContext["x"] as? Number)?.toDouble() ?: (if (env.hasWorldPos) env.worldX else null)
             val y = (runtimeContext["y"] as? Number)?.toDouble() ?: (if (env.hasWorldPos) env.worldY else null)
@@ -122,6 +125,7 @@ object Fx3DWorldV7Executor : V7CapabilityExecutor {
     }
 
     override fun onProgramRevoked(programId: String) {
+        precompiledTemplates.keys.removeIf { it.programId == programId }
         val namespaces = namespacesByProgram.remove(programId) ?: return
         for (ns in namespaces) {
             Fx3DWorldServerDispatcher.clearByOwnerNamespace(ns)
@@ -129,7 +133,37 @@ object Fx3DWorldV7Executor : V7CapabilityExecutor {
         }
     }
 
-    private val SERVER_TARGET_KEYS = setOf("player", "players", "level", "closeMode")
+    private fun resolveDefaultAction(step: V7ResolvedStep): Fx3DWorldAction = when (step.op) {
+        "emit", "push" -> Fx3DWorldAction.PUSH
+        "patch" -> Fx3DWorldAction.PATCH
+        "stop" -> {
+            val closeMode = step.params["closeMode"]?.toString()
+            if (closeMode.equals("immediate", ignoreCase = true) || closeMode.equals("clear", ignoreCase = true)) {
+                Fx3DWorldAction.CLEAR
+            } else {
+                Fx3DWorldAction.DEACTIVATE
+            }
+        }
+        else -> Fx3DWorldAction.PUSH
+    }
+
+    private fun buildBaseMap(step: V7ResolvedStep): Map<String, Any?> {
+        val merged = LinkedHashMap<String, Any?>()
+        merged["namespace"] = step.common.namespace
+        merged["group"] = step.common.group
+        merged["tier"] = step.runtimeMeta["tier"] ?: "system"
+        merged["lifeMode"] = step.runtimeMeta["lifeMode"] ?: "timed"
+        step.runtimeMeta["priority"]?.let { merged["priority"] = it }
+        step.runtimeMeta["restart"]?.let { merged["restart"] = it }
+        step.runtimeMeta["includeOnce"]?.let { merged["includeOnce"] = it }
+        if (!step.target.isNullOrBlank()) {
+            merged["slotId"] = step.target
+        }
+        merged.putAll(step.params)
+        return merged
+    }
+
+    private val DISPATCH_ROUTING_KEYS = setOf("player", "players", "level", "radius", "closeMode")
 }
 
 /**

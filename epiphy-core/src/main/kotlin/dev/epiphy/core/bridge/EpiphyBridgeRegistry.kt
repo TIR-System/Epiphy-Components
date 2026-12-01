@@ -18,12 +18,13 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 原生核心 (`src/main`) 与可选脚本桥接层 (`src/compat`) 之间的零第三方依赖解耦注册中心。
  *
- * - M1 基础设施底座 (`EpiphySpec` / `EpiphyServerCore` / `EpiphyLog` / `EpiphyDebug`)
- *   与 M2 视听高消耗热路径原生加速后端（`Item3D` / `World3D` / `Surface2D` / `AudioClient`）
- *   在初始化时向本中心注册门面对象；
+ * - 基础设施底座与各独立视听子模块在初始化时向本中心注册受控门面与加速算子；
  * - 已知加速域由 [AcceleratorDomain] 统一描述其所属 `ownerModId` 与运行端约束：
  *   - 强依赖调用方应使用 [requireAccelerator]，在缺失对应模块或误在专用服务端调用时直接抛出可读诊断异常；
- *   - 需要优雅降级的过渡脚本仍可使用 [getAccelerator]（返回 `null`），并在首次命中已知缺失域时输出一次性 `warnOnce` 提示。
+ *   - 需要降级的调用方可使用 [getAccelerator]（返回 `null`），并在首次命中已知缺失域时输出一次性 `warnOnce` 提示。
+ *
+ * 已知边界：
+ * - 在标准 `core-bus` 受控模式下，外部直取底层可变引擎引用（[getExternalAccelerator] / [requireExternalAccelerator]）默认关闭，仅在 `core-lite` 或显式附带 `-Depiphy.devMode=true` 调试参数时开放。
  */
 object EpiphyBridgeRegistry {
     @Volatile

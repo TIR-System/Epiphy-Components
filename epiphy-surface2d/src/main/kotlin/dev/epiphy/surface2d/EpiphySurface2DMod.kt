@@ -11,6 +11,7 @@ import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.EpiphyDebugProvider
 import dev.epiphy.core.debug.HealthCheckItem
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
 import dev.epiphy.surface2d.config.Surface2DConfig
 import dev.epiphy.surface2d.server.Surface2DBlockTracker
@@ -27,6 +28,13 @@ import thedarkcolour.kotlinforforge.forge.FORGE_BUS
 import thedarkcolour.kotlinforforge.forge.MOD_BUS
 import thedarkcolour.kotlinforforge.forge.runForDist
 
+/**
+ * `epiphy-surface2d` 独立 2D 声明式平面合成、容器夹层与服务端空间分发模块入口。
+ *
+ * 已知边界：
+ * - 服务端仅负责状态演进、空间裁剪与二进制信道下发，客户端渲染器在 `runForDist(clientTarget)` 隔离内挂载；
+ * - 本模块独立维护 `assets/epiphy_surface2d/lang/{en_us,zh_cn}.json` 并登记至控制总线文本目录，不向 `epiphy-core` 上游注入模块私有文案。
+ */
 @Mod(EpiphySurface2DMod.ID)
 object EpiphySurface2DMod {
     const val ID: String = "epiphy_surface2d"
@@ -36,6 +44,7 @@ object EpiphySurface2DMod {
 
     init {
         EpiphyRuntime.ensureInitialized()
+        BusMessages.registerModuleBundle(ID, ID, EpiphySurface2DMod::class.java.classLoader)
         EpiphyModuleRegistry.register(
             EpiphyModuleDescriptor(
                 moduleId = ID,
@@ -127,7 +136,7 @@ object EpiphySurface2DMod {
                 "clear" -> {
                     Surface2DServerDispatcher.clearAll()
                     Surface2DClientBridgeHooks.clearAllLocal?.invoke()
-                    "Cleared active Surface2D world planes and local client overlays."
+                    BusMessages.systemText("epiphy_surface2d.debug.cleared")
                 }
                 else -> null
             }

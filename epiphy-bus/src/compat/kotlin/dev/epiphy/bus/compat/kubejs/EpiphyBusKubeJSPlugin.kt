@@ -88,7 +88,7 @@ class KubeJsControlBusGateway(
             }
             val scopeStr = rawPolicy["scope"]?.toString()?.trim().orEmpty()
             seed.copy(
-                label = rawPolicy["label"]?.toString() ?: seed.label,
+                labelKey = (rawPolicy["labelKey"] ?: rawPolicy["label"])?.toString() ?: seed.labelKey,
                 scope = if (scopeStr.isNotEmpty()) PermissionValveStore.normalizeScope(scopeStr) else seed.scope,
                 exactScopeOnly = (rawPolicy["exactScopeOnly"] as? Boolean) ?: seed.exactScopeOnly,
                 allowSubScopes = (rawPolicy["allowSubScopes"] as? Boolean) ?: seed.allowSubScopes,

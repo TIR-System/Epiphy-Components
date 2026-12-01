@@ -12,6 +12,7 @@ import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.client.shader.EpiphyCoreShaders
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.CoreKernelBridge
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
@@ -66,10 +67,10 @@ object EpiphyClientBootstrap {
             builder.addBoolean("epiphy.config.client.debugPerfSampling", { draftDebugPerf }) { draftDebugPerf = it }
             builder.addActionButton(
                 translationKey = "epiphy.config.client.exportPerfReport",
-                buttonLabel = Component.translatable("epiphy.config.button.exportReport").withStyle(ChatFormatting.GOLD)
+                buttonLabel = BusMessages.ui("epiphy.config.button.exportReport").withStyle(ChatFormatting.GOLD)
             ) { btn ->
                 val ok = runCatching { EpiphyRenderPerfReporter.exportMarkdownReport() }.isSuccess
-                btn.message = Component.translatable(
+                btn.message = BusMessages.ui(
                     if (ok) "epiphy.config.button.exportedOk" else "epiphy.config.button.exportFailed"
                 ).withStyle(if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
             }

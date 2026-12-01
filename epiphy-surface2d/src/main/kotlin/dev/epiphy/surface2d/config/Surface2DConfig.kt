@@ -15,13 +15,13 @@ object Surface2DConfig {
 
     enum class TextOutlineQuality(val levelCode: Int, val translationKey: String) {
         /** 完整采样：glow 4 向柔光，stroke 8 向外环 + 大半径 4 向内环桥接 */
-        HIGH(3, "epiphy.config.enum.outline.high"),
+        HIGH(3, "epiphy_surface2d.config.enum.outline.high"),
         /** 均衡采样：glow 4 向柔光，stroke 标准 8 向外环 */
-        BALANCED(2, "epiphy.config.enum.outline.balanced"),
+        BALANCED(2, "epiphy_surface2d.config.enum.outline.balanced"),
         /** 性能优先：glow 与 stroke 均收敛为轻量 4 向采样 */
-        PERFORMANCE(1, "epiphy.config.enum.outline.performance"),
+        PERFORMANCE(1, "epiphy_surface2d.config.enum.outline.performance"),
         /** 关闭文字描边与外发光采样，仅保留正文与基础阴影 */
-        OFF(0, "epiphy.config.enum.outline.off");
+        OFF(0, "epiphy_surface2d.config.enum.outline.off");
 
         fun next(): TextOutlineQuality {
             val all = entries
@@ -38,37 +38,37 @@ object Surface2DConfig {
         val surface2DFrameBudgetMs: ForgeConfigSpec.DoubleValue
 
         init {
-            builder.comment("Epiphy Surface2D Declarative Compositor & Rich-Text Batching | 2D 平面合成与富文本渲染")
+            builder.comment("Epiphy Surface2D Declarative Compositor & Rich-Text Batching")
                 .push("surface2d")
 
             enableSurface2D = builder
-                .comment("Master switch for 2D overlays, HUD panels, GUI/slot layers, and world planes | 启用 2D 平面、弹幕、HUD 与槽位叠加渲染总开关")
-                .translation("epiphy.config.client.enableSurface2D")
+                .comment("Master switch for 2D overlays, HUD panels, GUI/slot layers, and world planes")
+                .translation("epiphy_surface2d.config.enableSurface2D")
                 .define("enableSurface2D", true)
 
             enableNativeTextBatcher = builder
-                .comment("Enable native glyph quad capture & atlas-bucketed per-character batching | 启用原生字形捕获与图集分桶逐字合批加速")
-                .translation("epiphy.config.client.enableNativeTextBatcher")
+                .comment("Enable native glyph quad capture & atlas-bucketed per-character batching")
+                .translation("epiphy_surface2d.config.enableNativeTextBatcher")
                 .define("enableNativeTextBatcher", true)
 
             textOutlineQuality = builder
-                .comment("Sampling quality tier for rich-text stroke & glow outlines | 富文本描边与外发光采样精度档位")
-                .translation("epiphy.config.client.textOutlineQuality")
+                .comment("Sampling quality tier for rich-text stroke & glow outlines")
+                .translation("epiphy_surface2d.config.textOutlineQuality")
                 .defineEnum("textOutlineQuality", TextOutlineQuality.HIGH)
 
             enableFboCache = builder
-                .comment("Enable off-screen FBO caching pool for static declarative node subtrees | 启用静态声明式节点树离屏 FBO 缓存池")
-                .translation("epiphy.config.client.enableFboCache")
+                .comment("Enable off-screen FBO caching pool for static declarative node subtrees")
+                .translation("epiphy_surface2d.config.enableFboCache")
                 .define("enableFboCache", true)
 
             enableGuiTextureRemap = builder
-                .comment("Allow session-scoped GUI texture remapping without mutating global TextureManager | 允许界面级 GUI 纹理重映射")
-                .translation("epiphy.config.client.enableGuiTextureRemap")
+                .comment("Allow session-scoped GUI texture remapping without mutating global TextureManager")
+                .translation("epiphy_surface2d.config.enableGuiTextureRemap")
                 .define("enableGuiTextureRemap", true)
 
             surface2DFrameBudgetMs = builder
-                .comment("Per-frame CPU time budget (ms) before throttling low-priority overlays | 低优先级普通弹幕单帧耗时熔断预算 (毫秒)")
-                .translation("epiphy.config.client.surface2DFrameBudgetMs")
+                .comment("Per-frame CPU time budget (ms) before throttling low-priority overlays")
+                .translation("epiphy_surface2d.config.surface2DFrameBudgetMs")
                 .defineInRange("surface2DFrameBudgetMs", 4.0, 0.5, 16.0)
 
             builder.pop()

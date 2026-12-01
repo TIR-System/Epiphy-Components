@@ -1,0 +1,20 @@
+{
+  "epiphy_surface2d.config.category": "2D 平面合成与富文本批处理引擎",
+  "epiphy_surface2d.config.enableSurface2D": "启用 2D 平面与弹幕渲染总开关",
+  "epiphy_surface2d.config.enableSurface2D.tooltip": "控制屏幕弹幕、自绘 HUD 面板、容器夹心层、槽位角标及世界悬浮 2D 平面的整体开关。",
+  "epiphy_surface2d.config.enableNativeTextBatcher": "原生逐字富文本图集分桶合批",
+  "epiphy_surface2d.config.enableNativeTextBatcher.tooltip": "开启后将逐字抖动、字间距与内联样式文本交由原生字节码捕获字形并按纹理图集页自动归并提交，减少跨图集批次打断。",
+  "epiphy_surface2d.config.textOutlineQuality": "富文本描边与外发光采样精度",
+  "epiphy_surface2d.config.textOutlineQuality.tooltip": "控制文字 stroke 描边与 glow 柔光的外圈采样阶数：\n• 高精度：8 向轮廓 + 大字重 4 向内环闭合\n• 均衡：标准 8 向轮廓\n• 性能优先：轻量 4 向轮廓\n• 关闭：仅绘制正文与基础阴影",
+  "epiphy_surface2d.config.enableFboCache": "静态声明式面板离屏 FBO 缓存池",
+  "epiphy_surface2d.config.enableFboCache.tooltip": "允许高复杂度静态 UI 子树复用离屏帧缓冲（TextureTarget），在无状态变化帧直接发射单张合成贴图。",
+  "epiphy_surface2d.config.enableGuiTextureRemap": "界面级 GUI 纹理动态重映射",
+  "epiphy_surface2d.config.enableGuiTextureRemap.tooltip": "允许在当前界面打开期间对指定 GUI 纹理路径进行重定向（切换或关闭界面、退服时自动清空，不修改全局材质注册表）。",
+  "epiphy_surface2d.config.surface2DFrameBudgetMs": "低优先级弹幕单帧耗时预算",
+  "epiphy_surface2d.config.surface2DFrameBudgetMs.tooltip": "当单帧普通弹幕累计 CPU 提交耗时超过该阈值时跳过剩余低优先级弹幕；高优先级提示与 HUD/GUI 层不受影响。",
+  "epiphy_surface2d.config.enum.outline.high": "高精度 (8+4 向)",
+  "epiphy_surface2d.config.enum.outline.balanced": "均衡 (标准 8 向)",
+  "epiphy_surface2d.config.enum.outline.performance": "性能优先 (4 向)",
+  "epiphy_surface2d.config.enum.outline.off": "关闭描边",
+  "epiphy_surface2d.debug.cleared": "已清理全部活跃的 Surface2D 世界平面与客户端本地图层。"
+}

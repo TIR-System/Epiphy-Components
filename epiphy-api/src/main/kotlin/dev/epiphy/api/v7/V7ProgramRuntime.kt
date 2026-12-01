@@ -34,7 +34,8 @@ data class V7ResolvedStep(
     val target: String?,
     val common: V7CommonDefaults,
     val runtimeMeta: Map<String, Any?>,
-    val params: Map<String, Any?>
+    val params: Map<String, Any?>,
+    val stepIndex: Int = 0
 )
 
 /**
@@ -525,7 +526,8 @@ class V7ProgramRuntime(
                     target = step.target,
                     common = prog.defaults.common,
                     runtimeMeta = mergedMeta,
-                    params = resolvedParams
+                    params = resolvedParams,
+                    stepIndex = idx
                 )
                 when (rule.phase) {
                     V7LifecyclePhase.STATIC_LOAD -> res.staticSteps.add(resolvedStep)

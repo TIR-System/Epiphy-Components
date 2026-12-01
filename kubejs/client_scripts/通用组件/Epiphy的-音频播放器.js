@@ -7,9 +7,8 @@
 //    - kubejs/server_scripts/通用组件/Epiphy的-音频组件.js（服务端调度器 EpiphyAudio >= 5.6.0, <= 5.99.x，协议 v5）
 //    - kubejs/server_scripts/通用组件/Epiphy的-权限阀.js（/epiphy 指令注册中心与权限阀 EpiphyPermissionValve >= 5.0.0, <= 5.99.x）
 
-//  依赖与缺失降级：
-//    - 可选前置：kubejs/startup_scripts/通用组件/Epiphy的-Spec与通用工具.js (EpiphySpec / EpiphyProtocol, priority: 1200)
-//      缺失时启动输出 console.warn 并降级至内置 v5 协议常量与基础数值工具；收包仍严格执行 fail-closed 版本校验。
+//  依赖说明：
+//    - 原生底座：EpiphyNative（提供通道常量与客户端音频桥接，缺失时自动回退内置默认常量）
 //    - 必需配套：kubejs/server_scripts/通用组件/Epiphy的-音频组件.js（缺失时客户端处于待命状态，无音频数据包驱动）
 
 //  适用环境：Minecraft 1.20.1 / Forge 47.x / KubeJS 2001.6.x
@@ -20,24 +19,12 @@
 // ============================================================================
 
 ;(() => {
-    var SPEC  = (typeof global !== 'undefined' && global.EpiphySpec != null) ? global.EpiphySpec : null
-    var PROTO = (typeof global !== 'undefined' && global.EpiphyProtocol != null)
-        ? global.EpiphyProtocol
-        : (SPEC && SPEC.PROTOCOL ? SPEC.PROTOCOL : null)
-    if (PROTO == null || SPEC == null) {
-        try {
-            console.warn('[EpiphyAudioClient] 未检测到 startup_scripts/通用组件/Epiphy的-Spec与通用工具.js，已启用内置 v5 协议常量与基础数值工具降级运行。')
-        } catch (eWarnInit) { }
-    }
-    var CHANNEL       = (PROTO && PROTO.AUDIO_CHANNEL) || 'epiphy:audio'
-    var PROTO_VERSION = (PROTO && PROTO.AUDIO_PROTO_VERSION) || 5
+    var NATIVE = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+        ? EpiphyNative
+        : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
+    var CHANNEL       = (NATIVE && NATIVE.AUDIO_CHANNEL) || 'epiphy:audio'
+    var PROTO_VERSION = (NATIVE && NATIVE.AUDIO_PROTO_VERSION) || 5
     var VERSION       = '5.6.0'
-    if (SPEC && typeof SPEC.checkDependencyVersion === 'function') {
-        SPEC.checkDependencyVersion('EpiphySpec', SPEC, '2.5.0', '2.99.99', {
-            caller: 'EpiphyAudioClient',
-            onWarn: function (msg) { try { console.warn(msg) } catch (eW) { } }
-        })
-    }
 
     var CONFIG = {
         sweepIntervalTicks:     10,   // 慢速巡检周期（负责死链清理、异常断流重连、超时判定）
@@ -112,23 +99,18 @@
 
     // ======================================================================== 基础工具
 
-    var min2     = (SPEC && typeof SPEC.min2 === 'function') ? SPEC.min2 : ((a, b) => (a < b ? a : b))
-    var max2     = (SPEC && typeof SPEC.max2 === 'function') ? SPEC.max2 : ((a, b) => (a > b ? a : b))
-    var clampNum = (SPEC && typeof SPEC.clampNum === 'function')
-        ? SPEC.clampNum
-        : ((v, lo, hi, defVal) => {
-            if (v === null || v === undefined || v === '' || typeof v === 'boolean' || Array.isArray(v)) {
-                return defVal !== undefined ? defVal : lo
-            }
-            var n = Number(v)
-            if (isNaN(n) || !isFinite(n)) return defVal !== undefined ? defVal : lo
-            return n < lo ? lo : (n > hi ? hi : n)
-        })
+    var min2     = (a, b) => (a < b ? a : b)
+    var max2     = (a, b) => (a > b ? a : b)
+    var clampNum = (v, lo, hi, defVal) => {
+        if (v === null || v === undefined || v === '' || typeof v === 'boolean' || Array.isArray(v)) {
+            return defVal !== undefined ? defVal : lo
+        }
+        var n = Number(v)
+        if (isNaN(n) || !isFinite(n)) return defVal !== undefined ? defVal : lo
+        return n < lo ? lo : (n > hi ? hi : n)
+    }
 
     var checkProtoCompatible = (expectedVer, incomingVer) => {
-        if (PROTO && typeof PROTO.isProtoCompatible === 'function') {
-            return PROTO.isProtoCompatible(expectedVer, incomingVer)
-        }
         if (incomingVer === undefined || incomingVer === null) return false
         var n = Number(incomingVer)
         return isFinite(n) && n === Number(expectedVer)

@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.client.config
 
+import dev.epiphy.core.i18n.BusMessages
 import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.AbstractWidget
@@ -24,7 +25,7 @@ import kotlin.math.roundToInt
 class EpiphyConfigScreen @JvmOverloads constructor(
     private val parent: Screen?,
     private val focusSectionId: String? = null
-) : Screen(Component.translatable("epiphy.config.title")) {
+) : Screen(BusMessages.ui("epiphy.config.title")) {
 
     private sealed interface ListRow {
         val height: Int
@@ -75,7 +76,7 @@ class EpiphyConfigScreen @JvmOverloads constructor(
         val startX = (this.width - totalW) / 2
 
         addRenderableWidget(
-            Button.builder(Component.translatable("epiphy.config.button.reset")) {
+            Button.builder(BusMessages.ui("epiphy.config.button.reset")) {
                 for (c in activeContributors) {
                     runCatching { c.resetDraftsToDefault() }
                 }
@@ -84,14 +85,14 @@ class EpiphyConfigScreen @JvmOverloads constructor(
         )
 
         addRenderableWidget(
-            Button.builder(Component.translatable("epiphy.config.button.cancel")) {
+            Button.builder(BusMessages.ui("epiphy.config.button.cancel")) {
                 onClose()
             }.bounds(startX + btnW + gap, btnY, btnW, 20).build()
         )
 
         addRenderableWidget(
             Button.builder(
-                Component.translatable("epiphy.config.button.save").withStyle(ChatFormatting.AQUA)
+                BusMessages.ui("epiphy.config.button.save").withStyle(ChatFormatting.AQUA)
             ) {
                 for (c in activeContributors) {
                     runCatching { c.commitAndSave() }
@@ -104,7 +105,7 @@ class EpiphyConfigScreen @JvmOverloads constructor(
     private fun rebuildRows() {
         rows.clear()
         for (contributor in activeContributors) {
-            rows.add(CategoryRow(contributor.sectionId, Component.translatable(contributor.categoryTitleKey)))
+            rows.add(CategoryRow(contributor.sectionId, BusMessages.ui(contributor.categoryTitleKey)))
             val builder = EpiphyConfigSectionBuilder(controlWidth)
             runCatching { contributor.buildOptions(builder) }
             for (opt in builder.entries) {
@@ -222,7 +223,7 @@ class EpiphyConfigScreen @JvmOverloads constructor(
         guiGraphics.drawCenteredString(this.font, this.title, this.width / 2, 9, 0xFFFFFF)
         guiGraphics.drawCenteredString(
             this.font,
-            Component.translatable("epiphy.config.subtitle"),
+            BusMessages.ui("epiphy.config.subtitle"),
             this.width / 2,
             22,
             0x9AAABB

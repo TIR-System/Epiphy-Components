@@ -1,7 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.scene
 
-import com.mojang.math.Axis
 import dev.epiphy.api.bus.ControlBusHolder
 import dev.epiphy.api.bus.CoreFrameClockView
 import dev.epiphy.api.bus.CorePrimitiveTarget
@@ -10,12 +9,17 @@ import dev.epiphy.api.bus.DirectCoreWindow
 import dev.epiphy.api.bus.InternalModuleCredential
 import dev.epiphy.api.bus.WindowRequest
 import dev.epiphy.api.bus.withDirectCore
+import dev.epiphy.api.math.FloatPair
 import dev.epiphy.api.math.PlaneRayProjector
+import dev.epiphy.api.spec.EpiphyProtocolSpec
+import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.track.TrackInterpolator
 import dev.epiphy.client.util.PoseStackWatermark
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import dev.epiphy.client.util.withPose
 import dev.epiphy.core.network.EpiphyNetwork
+import dev.epiphy.core.world.LevelLookup
 import dev.epiphy.surface2d.EpiphySurface2DMod
 import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
 import dev.epiphy.surface2d.client.hook.GuiInterceptionHooks
@@ -28,8 +32,6 @@ import dev.epiphy.surface2d.common.SurfaceAction
 import dev.epiphy.surface2d.common.SurfaceCachePolicy
 import dev.epiphy.surface2d.common.SurfaceCarrier
 import dev.epiphy.surface2d.common.SurfaceLifeMode
-import dev.epiphy.surface2d.common.SurfaceTrackSpec
-import dev.epiphy.surface2d.common.SurfaceVarValue
 import dev.epiphy.surface2d.common.WorldPlaneClickPayload
 import dev.epiphy.surface2d.config.Surface2DConfig
 import net.minecraft.client.Minecraft
@@ -37,7 +39,6 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
-import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.phys.AABB
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
@@ -45,7 +46,9 @@ import net.minecraftforge.client.event.InputEvent
 import net.minecraftforge.client.event.RenderGuiEvent
 import net.minecraftforge.client.event.RenderLevelStageEvent
 import net.minecraftforge.eventbus.api.IEventBus
+import net.minecraftforge.registries.ForgeRegistries
 import org.joml.Matrix4f
+import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ThreadLocalRandom
 import kotlin.math.PI
@@ -61,14 +64,14 @@ import kotlin.math.sin
  *
  * 工作机制：
  * 1. 通过 `epiphy:main` 子通道或本地直投接收 [Surface2DFrameEnvelope]，在有界待处理队列中对尚未消费的同 `namespace + slotId` 增量 `PATCH` 原地合并 `vars`；
- * 2. 在渲染帧入口消费队列，执行同键续期保活、同组上限裁剪、HUD 禁区避让、旋转包围盒防出屏钳制与 [RichTextLayoutCompiler] 预编译；
- * 3. 通过控制总线签发的 [DirectCoreWindow]（`CoreFrameClockView` 与 `CoreTelemetryWriteView`）读取无装箱帧时钟并写入采样指标，在连续渲染异常触发熔断时经 `bus.signal (op="trip")` 上报总线；
- * 4. 分别在 `RenderGuiEvent.Pre / Post`、`GuiInterceptionHooks` 四相位夹心回调与 `RenderLevelStageEvent` 中完成各载体绘制。
+ * 2. 维护 `(namespace, key)` 哈希索引 `activeBySlot` 与预构建 `sourceVar -> List<SceneTrackSpec>` 映射，使增量 `PATCH` 查找与轨道更新均为 `O(1)`；
+ * 3. 通过控制总线签发的 [DirectCoreWindow] 直接采用无装箱 `try / catch` 读取帧时钟并写入采样指标，在连续渲染异常触发熔断时经 `bus.signal (op="trip")` 上报总线；
+ * 4. 分别在 `RenderGuiEvent.Pre / Post`、[GuiInterceptionHooks] 四相位夹心回调与 `RenderLevelStageEvent` 中完成各载体绘制。
  *
  * 已知边界：
  * - 单屏并发活跃实例上限为 [MAX_ACTIVE_OVERLAYS]（单个玩家命名空间 `u:*` 上限为 [MAX_PLAYER_NAMESPACE_OVERLAYS]）；
  * - 语义分层：`priority` 控制并发上限淘汰与 `CLEAR/DEACTIVATE` 清除门限，`renderPriority` 控制绘制先后及是否越过原版 HUD（`>= 100` 进入 `RenderGuiEvent.Post`），两者相互独立；
- * - 当单帧累计 CPU 提交耗时超过 `Surface2DConfig.surface2DFrameBudgetMs` 紧急保护阈值时，跳过当帧剩余低优先级（`priority <= 2`）条目以防主线程冻结。
+ * - 当单帧累计 CPU 提交耗时超过 `Surface2DConfig.surface2DFrameBudgetMs` 紧急保护阈值时，跳过当帧剩余低优先级（`priority <= 2`）条目以防主线程阻塞。
  */
 object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiInterceptionHooks.GeneralScreenPassListener {
 
@@ -77,6 +80,13 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     const val MAX_PENDING_QUEUE: Int = 256
     const val MAX_CONSUME_PER_FRAME: Int = 64
     const val ABOVE_VANILLA_HUD_PRIORITY: Int = 100
+
+    private val NUMERIC_NORMALIZE_REGEX = Regex("""\d+(?:\.\d+)?""")
+
+    private data class SlotIndexKey(
+        val namespace: String,
+        val key: String
+    )
 
     class ActiveSurfaceInstance(
         var env: Surface2DFrameEnvelope,
@@ -88,8 +98,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         var angleDeg: Float,
         var scale: Float
     ) {
-        val vars = LinkedHashMap<String, SurfaceVarValue>(env.vars)
+        val vars = LinkedHashMap<String, SceneVarValue>(env.vars)
         val tracks = TrackInterpolator()
+        private var tracksBySourceVar: Map<String, List<SceneTrackSpec>> = emptyMap()
         var revision: Long = 1L
         var textCompiled: RichTextLayoutCompiler.CompiledRichTextBlock? = null
         var compiledForScreenW: Int = -1
@@ -109,51 +120,36 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
 
         fun rebuildTracks() {
-            for ((tName, spec) in env.tracks) {
-                val initVal = vars[spec.sourceVar]?.asDouble(0.0) ?: 0.0
-                val ch = when (spec) {
-                    is SurfaceTrackSpec.Lerp -> TrackInterpolator.ChannelState(
-                        name = tName,
-                        mode = TrackInterpolator.Mode.LERP,
-                        durationMs = spec.durationMs,
-                        easing = when (spec.easing) {
-                            "linear" -> TrackInterpolator.Easing.LINEAR
-                            "out_quad" -> TrackInterpolator.Easing.OUT_QUAD
-                            else -> TrackInterpolator.Easing.OUT_CUBIC
-                        },
-                        initialValue = initVal
-                    )
-                    is SurfaceTrackSpec.Trail -> TrackInterpolator.ChannelState(
-                        name = tName,
-                        mode = TrackInterpolator.Mode.TRAIL,
-                        delayMs = spec.delayMs,
-                        speedPerSec = spec.speedPerSec,
-                        initialValue = initVal
-                    )
-                    is SurfaceTrackSpec.Impulse -> TrackInterpolator.ChannelState(
-                        name = tName,
-                        mode = TrackInterpolator.Mode.IMPULSE,
-                        durationMs = spec.decayMs,
-                        initialValue = 0.0
-                    )
-                }
-                tracks.defineChannel(ch)
+            if (env.tracks.isEmpty()) {
+                tracksBySourceVar = emptyMap()
+                return
             }
+            val srcMap = LinkedHashMap<String, MutableList<SceneTrackSpec>>()
+            for (spec in env.tracks) {
+                srcMap.computeIfAbsent(spec.sourceVar) { ArrayList(2) }.add(spec)
+                val initVal = if (spec.mode == TrackInterpolator.Mode.IMPULSE) {
+                    0.0
+                } else {
+                    vars[spec.sourceVar]?.asDoubleOr(0.0) ?: 0.0
+                }
+                tracks.defineChannel(spec.toChannelState(initVal))
+            }
+            tracksBySourceVar = srcMap
         }
 
-        fun applyVarPatch(incomingVars: Map<String, SurfaceVarValue>, nowMs: Double) {
+        fun applyVarPatch(incomingVars: Map<String, SceneVarValue>, nowMs: Double) {
             if (incomingVars.isEmpty()) return
             for ((k, v) in incomingVars) {
                 val prev = vars.put(k, v)
-                // 更新绑定至该源变量的所有轨道目标值
-                for ((tName, spec) in env.tracks) {
-                    if (spec.sourceVar == k) {
-                        if (spec is SurfaceTrackSpec.Impulse && v is SurfaceVarValue.Str) {
+                val linked = tracksBySourceVar[k]
+                if (linked != null) {
+                    for (spec in linked) {
+                        if (spec.mode == TrackInterpolator.Mode.IMPULSE && v is SceneVarValue.Text) {
                             if (prev != v) {
-                                tracks.updateTarget(tName, (tracks.getValue(tName, 0.0) + 1.0))
+                                tracks.updateTarget(spec.channelName, tracks.getValue(spec.channelName, 0.0) + 1.0)
                             }
                         } else {
-                            tracks.updateTarget(tName, v.asDouble(0.0))
+                            tracks.updateTarget(spec.channelName, v.asDoubleOr(0.0))
                         }
                     }
                 }
@@ -165,6 +161,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     private val pendingQueue = ConcurrentLinkedDeque<Surface2DFrameEnvelope>()
     private val activeInstances = ArrayList<ActiveSurfaceInstance>(32)
+    private val activeBySlot = HashMap<SlotIndexKey, ActiveSurfaceInstance>(32)
     private val screenInstances = ArrayList<ActiveSurfaceInstance>(24)
     private val guiInstances = ArrayList<ActiveSurfaceInstance>(8)
     private val slotInstances = ArrayList<ActiveSurfaceInstance>(8)
@@ -189,8 +186,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun initClient(forgeBus: IEventBus) {
         bindControlBusWindows()
         EpiphyNetwork.registerS2CHandler(Surface2DConstants.SUBCHANNEL_S2C_FRAME) { _, payload ->
-            runCatching { Surface2DBinaryCodec.decodeFrame(payload) }
-                .onSuccess(::enqueueEnvelope)
+            try {
+                enqueueEnvelope(Surface2DBinaryCodec.decodeFrame(payload))
+            } catch (_: Throwable) {
+                // 非法或版本不匹配网络帧直接丢弃
+            }
         }
         GuiInterceptionHooks.registerListener(this)
         GuiInterceptionHooks.registerScreenListener(this)
@@ -204,6 +204,24 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     private fun onClientLoggingOut(@Suppress("UNUSED_PARAMETER") event: ClientPlayerNetworkEvent.LoggingOut) {
         clearAll()
+    }
+
+    private fun indexInstance(inst: ActiveSurfaceInstance) {
+        if (inst.resolvedKey.isNotEmpty()) {
+            activeBySlot[SlotIndexKey(inst.env.namespace, inst.resolvedKey)] = inst
+        }
+        if (inst.env.slotId.isNotEmpty() && inst.env.slotId != inst.resolvedKey) {
+            activeBySlot[SlotIndexKey(inst.env.namespace, inst.env.slotId)] = inst
+        }
+    }
+
+    private fun unindexInstance(inst: ActiveSurfaceInstance) {
+        if (inst.resolvedKey.isNotEmpty()) {
+            activeBySlot.remove(SlotIndexKey(inst.env.namespace, inst.resolvedKey), inst)
+        }
+        if (inst.env.slotId.isNotEmpty() && inst.env.slotId != inst.resolvedKey) {
+            activeBySlot.remove(SlotIndexKey(inst.env.namespace, inst.env.slotId), inst)
+        }
     }
 
     private fun ensureCarrierBucketsFresh() {
@@ -227,7 +245,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun bindControlBusWindows() {
         val bus = ControlBusHolder.currentOrNull() ?: return
         if (bus.isQuarantined) return
-        runCatching {
+        try {
             if (moduleCredential == null) {
                 moduleCredential = bus.issueModuleCredential(EpiphySurface2DMod.ID)
             }
@@ -253,6 +271,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     CoreTelemetryWriteView::class.java
                 )
             }
+        } catch (_: Throwable) {
+            // 总线尚未初始化或处于受限态时保持本地回退
         }
     }
 
@@ -260,8 +280,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val bus = ControlBusHolder.currentOrNull()
         val win = clockWindow
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            return runCatching { bus.withDirectCore(win) { it.nowNano() } }
-                .getOrElse { System.nanoTime() }
+            return try {
+                bus.withDirectCore(win) { it.nowNano() }
+            } catch (_: Throwable) {
+                System.nanoTime()
+            }
         }
         return System.nanoTime()
     }
@@ -272,8 +295,10 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val bus = ControlBusHolder.currentOrNull()
         val win = telemetryWindow
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            runCatching {
+            try {
                 bus.withDirectCore(win) { it.recordSampleNanos("surface2d.compositor", durationNs) }
+            } catch (_: Throwable) {
+                // 遥测窗口撤销时不中断渲染主流程
             }
         }
     }
@@ -281,19 +306,19 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     private fun onCompositorTripped() {
         val bus = ControlBusHolder.currentOrNull() ?: return
         val cred = moduleCredential ?: return
-        runCatching {
+        try {
             bus.emitModuleSignal(
                 credential = cred,
                 op = "trip",
                 target = "surface2d.hud",
                 params = mapOf("channel" to "Surface2DCompositor", "suspend" to false)
             )
+        } catch (_: Throwable) {
         }
     }
 
     fun enqueueEnvelope(env: Surface2DFrameEnvelope) {
         synchronized(pendingQueue) {
-            // 队列内同 namespace + slotId 未消费 PATCH 原地合并（不额外消耗队列容量）
             if (env.action == SurfaceAction.PATCH && env.slotId.isNotEmpty()) {
                 val iter = pendingQueue.descendingIterator()
                 while (iter.hasNext()) {
@@ -312,9 +337,6 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
     }
 
-    /**
-     * 在主线程或无头单测中立即消费待处理帧并更新生命周期状态。
-     */
     fun pumpQueueAndLifecycle(nowMs: Double = readMonotonicNowMs(), screenW: Int = 960, font: Font? = null) {
         var processed = 0
         while (processed < MAX_CONSUME_PER_FRAME) {
@@ -328,6 +350,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun clearAll() {
         synchronized(pendingQueue) { pendingQueue.clear() }
         activeInstances.clear()
+        activeBySlot.clear()
         screenInstances.clear()
         guiInstances.clear()
         slotInstances.clear()
@@ -339,7 +362,17 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun clearByOwnerNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean.isEmpty()) return
-        if (activeInstances.removeIf { it.env.namespace == clean }) {
+        var removed = false
+        val iter = activeInstances.iterator()
+        while (iter.hasNext()) {
+            val inst = iter.next()
+            if (inst.env.namespace == clean) {
+                unindexInstance(inst)
+                iter.remove()
+                removed = true
+            }
+        }
+        if (removed) {
             carrierBucketsDirty = true
         }
     }
@@ -352,13 +385,21 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         when (env.action) {
             SurfaceAction.CLEAR -> {
                 val targetSlot = env.slotId.ifEmpty { env.key }
-                if (activeInstances.removeIf { inst ->
-                        inst.env.namespace == env.namespace &&
-                            (env.group.isEmpty() || env.group == "default" || inst.env.group == env.group) &&
-                            (targetSlot.isEmpty() || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
-                            inst.env.priority <= env.priority
+                var removed = false
+                val iter = activeInstances.iterator()
+                while (iter.hasNext()) {
+                    val inst = iter.next()
+                    if (inst.env.namespace == env.namespace &&
+                        (env.group.isEmpty() || env.group == "default" || inst.env.group == env.group) &&
+                        (targetSlot.isEmpty() || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
+                        inst.env.priority <= env.priority
+                    ) {
+                        unindexInstance(inst)
+                        iter.remove()
+                        removed = true
                     }
-                ) {
+                }
+                if (removed) {
                     carrierBucketsDirty = true
                 }
             }
@@ -381,9 +422,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             SurfaceAction.PATCH -> {
                 val targetSlot = env.slotId.ifEmpty { env.key }
                 if (targetSlot.isEmpty()) return
-                val hit = activeInstances.firstOrNull {
-                    it.env.namespace == env.namespace && (it.env.slotId == targetSlot || it.resolvedKey == targetSlot)
-                } ?: return // 孤儿保护：目标尚未创建或已销毁时静默丢弃
+                val hit = activeBySlot[SlotIndexKey(env.namespace, targetSlot)] ?: return
                 hit.applyVarPatch(env.vars, nowMs)
                 if (env.activeHoldMs > 0) {
                     hit.env = hit.env.copy(activeHoldMs = env.activeHoldMs)
@@ -396,23 +435,25 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     private fun applyPushEnvelope(env: Surface2DFrameEnvelope, nowMs: Double, screenW: Int, font: Font?) {
         val resolvedKey = computeDedupeKey(env)
         val existing = if (resolvedKey.isNotEmpty()) {
-            activeInstances.firstOrNull { it.env.namespace == env.namespace && it.resolvedKey == resolvedKey }
+            activeBySlot[SlotIndexKey(env.namespace, resolvedKey)]
         } else {
             null
         }
 
         if (existing != null) {
             val prevBorn = if (env.restart) nowMs else existing.bornMs
-            val (nextRx, nextRy) = if (env.movable) resolveScreenPosition(env) else (existing.rx to existing.ry)
+            val nextPos = if (env.movable) resolveScreenPosition(env) else FloatPair.of(existing.rx, existing.ry)
             val nextAngle = if (env.movable) env.angleDeg else existing.angleDeg
+            unindexInstance(existing)
             existing.env = env
-            existing.rx = nextRx
-            existing.ry = nextRy
+            existing.rx = nextPos.first
+            existing.ry = nextPos.second
             existing.angleDeg = nextAngle
             existing.scale = env.scale
             existing.lastRenewMs = nowMs
             existing.forceDeactivatedAtMs = Double.NaN
             existing.refreshNodeBounds()
+            existing.rebuildTracks()
             existing.applyVarPatch(env.vars, nowMs)
             existing.textCompiled = if (env.title.isNotEmpty() || env.sub.isNotEmpty()) {
                 RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
@@ -422,52 +463,58 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             existing.compiledForScreenW = screenW
             if (env.restart) {
                 activeInstances.remove(existing)
-                activeInstances.add(
-                    ActiveSurfaceInstance(env, resolvedKey, prevBorn, nowMs, nextRx, nextRy, nextAngle, env.scale).also {
-                        it.textCompiled = existing.textCompiled
-                        it.compiledForScreenW = screenW
-                    }
-                )
+                val restarted = ActiveSurfaceInstance(env, resolvedKey, prevBorn, nowMs, nextPos.first, nextPos.second, nextAngle, env.scale).also {
+                    it.textCompiled = existing.textCompiled
+                    it.compiledForScreenW = screenW
+                }
+                activeInstances.add(restarted)
+                indexInstance(restarted)
+            } else {
+                indexInstance(existing)
             }
             carrierBucketsDirty = true
             return
         }
 
-        // 同组条数上限裁剪（maxGroup）
         if (env.maxGroup > 0) {
             val sameGroup = activeInstances.filter { it.env.namespace == env.namespace && it.env.group == env.group }
             if (sameGroup.size >= env.maxGroup) {
                 val victim = sameGroup.minWithOrNull(compareBy<ActiveSurfaceInstance> { it.env.priority }.thenBy { it.bornMs })
-                if (victim != null) activeInstances.remove(victim)
+                if (victim != null) {
+                    unindexInstance(victim)
+                    activeInstances.remove(victim)
+                }
             }
         }
 
-        // 玩家命名空间上限保护（u:<uuid>）
         if (env.namespace.startsWith("u:")) {
             val userItems = activeInstances.filter { it.env.namespace == env.namespace }
             if (userItems.size >= MAX_PLAYER_NAMESPACE_OVERLAYS) {
-                userItems.minByOrNull { it.bornMs }?.let { activeInstances.remove(it) }
+                userItems.minByOrNull { it.bornMs }?.let {
+                    unindexInstance(it)
+                    activeInstances.remove(it)
+                }
             }
         }
 
-        // 全局上限淘汰最低优先级最老条目
         if (activeInstances.size >= MAX_ACTIVE_OVERLAYS) {
             val lowest = activeInstances.minWithOrNull(compareBy<ActiveSurfaceInstance> { it.env.priority }.thenBy { it.bornMs })
             if (lowest != null && lowest.env.priority <= env.priority) {
+                unindexInstance(lowest)
                 activeInstances.remove(lowest)
             } else {
                 return
             }
         }
 
-        val (posRx, posRy) = resolveScreenPosition(env)
+        val pos = resolveScreenPosition(env)
         val created = ActiveSurfaceInstance(
             env = env,
             resolvedKey = resolvedKey,
             bornMs = nowMs,
             lastRenewMs = nowMs,
-            rx = posRx,
-            ry = posRy,
+            rx = pos.first,
+            ry = pos.second,
             angleDeg = env.angleDeg,
             scale = env.scale
         )
@@ -476,6 +523,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             created.compiledForScreenW = screenW
         }
         activeInstances.add(created)
+        indexInstance(created)
         activeInstances.sortWith(compareBy<ActiveSurfaceInstance> { it.env.renderPriority }.thenBy { it.bornMs })
         carrierBucketsDirty = true
     }
@@ -485,7 +533,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         if (env.slotId.isNotEmpty()) return env.slotId
         if (env.lifeMode == SurfaceLifeMode.ACTIVE && env.title.isNotEmpty()) {
             return if (env.normalizeKey) {
-                "auto:" + env.group + ":" + env.title.replace(Regex("""\d+(?:\.\d+)?"""), "#")
+                "auto:" + env.group + ":" + env.title.replace(NUMERIC_NORMALIZE_REGEX, "#")
             } else {
                 "auto:" + env.group + ":" + env.title
             }
@@ -493,35 +541,34 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         return ""
     }
 
-    private fun resolveScreenPosition(env: Surface2DFrameEnvelope): Pair<Float, Float> {
-        if (env.hasExplicitPos) return env.rx to env.ry
+    private fun resolveScreenPosition(env: Surface2DFrameEnvelope): FloatPair {
+        if (env.hasExplicitPos) return FloatPair.of(env.rx, env.ry)
         return when (env.posPreset) {
-            "top" -> 0.50f to 0.14f
-            "bottom" -> 0.50f to 0.76f
-            "left" -> 0.18f to 0.48f
-            "right" -> 0.82f to 0.48f
-            "top_left" -> 0.20f to 0.16f
-            "top_right" -> 0.80f to 0.16f
-            "bottom_left" -> 0.20f to 0.76f
-            "bottom_right" -> 0.80f to 0.76f
-            "below_minimap" -> 0.84f to 0.39f
-            "above_hotbar" -> 0.50f to 0.77f
-            "left_hud" -> 0.16f to 0.32f
-            "right_hud" -> 0.84f to 0.54f
+            "top" -> FloatPair.of(0.50f, 0.14f)
+            "bottom" -> FloatPair.of(0.50f, 0.76f)
+            "left" -> FloatPair.of(0.18f, 0.48f)
+            "right" -> FloatPair.of(0.82f, 0.48f)
+            "top_left" -> FloatPair.of(0.20f, 0.16f)
+            "top_right" -> FloatPair.of(0.80f, 0.16f)
+            "bottom_left" -> FloatPair.of(0.20f, 0.76f)
+            "bottom_right" -> FloatPair.of(0.80f, 0.76f)
+            "below_minimap" -> FloatPair.of(0.84f, 0.39f)
+            "above_hotbar" -> FloatPair.of(0.50f, 0.77f)
+            "left_hud" -> FloatPair.of(0.16f, 0.32f)
+            "right_hud" -> FloatPair.of(0.84f, 0.54f)
             "edge" -> sampleSafePosition(env, edgeOnly = true)
             "spread", "random" -> sampleSafePosition(env, edgeOnly = false)
-            else -> 0.50f to 0.32f
+            else -> FloatPair.of(0.50f, 0.32f)
         }
     }
 
-    private fun sampleSafePosition(env: Surface2DFrameEnvelope, edgeOnly: Boolean): Pair<Float, Float> {
+    private fun sampleSafePosition(env: Surface2DFrameEnvelope, edgeOnly: Boolean): FloatPair {
         val rng = ThreadLocalRandom.current()
         for (attempt in 0 until 14) {
             val rx: Float
             val ry: Float
             if (edgeOnly) {
-                val side = rng.nextInt(4)
-                when (side) {
+                when (rng.nextInt(4)) {
                     0 -> { rx = 0.14f + rng.nextFloat() * 0.50f; ry = 0.09f + rng.nextFloat() * 0.14f }
                     1 -> { rx = 0.14f + rng.nextFloat() * 0.72f; ry = 0.68f + rng.nextFloat() * 0.10f }
                     2 -> { rx = 0.08f + rng.nextFloat() * 0.16f; ry = 0.16f + rng.nextFloat() * 0.58f }
@@ -529,7 +576,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 }
             } else {
                 spreadCursor = (spreadCursor + 1 + rng.nextInt(3)) % 11
-                val cell = if (spreadCursor >= 3) spreadCursor + 1 else spreadCursor // 避开右上角 cell=3
+                val cell = if (spreadCursor >= 3) spreadCursor + 1 else spreadCursor
                 val col = cell % 4
                 val row = cell / 4
                 rx = 0.09f + col * 0.21f + rng.nextFloat() * 0.18f
@@ -546,15 +593,17 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 }
                 if (tooClose && attempt < 11) continue
             }
-            return rx to ry
+            return FloatPair.of(rx, ry)
         }
-        return 0.24f to 0.28f
+        return FloatPair.of(0.24f, 0.28f)
     }
 
     private fun isInHudForbiddenZone(rx: Float, ry: Float): Boolean {
-        if (rx > 0.68f && ry < 0.36f) return true // 右上小地图区
-        if (ry > 0.80f && rx in 0.24f..0.76f) return true // 底部快捷栏与状态条
-        if (abs(rx - 0.50f) < 0.07f && abs(ry - 0.50f) < 0.07f) return true // 准星中心
+        for (rect in EpiphyProtocolSpec.HUD_FORBIDDEN_PRESETS.values) {
+            if (rx >= rect.x && rx <= rect.x + rect.w && ry >= rect.y && ry <= rect.y + rect.h) {
+                return true
+            }
+        }
         return false
     }
 
@@ -628,22 +677,25 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     private fun pruneExpiredInstances(nowMs: Double) {
         if (activeInstances.isEmpty()) return
-        val activeScreen = runCatching { Minecraft.getInstance()?.screen }.getOrNull()
+        val activeScreen = try { Minecraft.getInstance()?.screen } catch (_: Throwable) { null }
         var removedAny = false
         val iter = activeInstances.iterator()
         while (iter.hasNext()) {
             val inst = iter.next()
             if (inst.drawErrors >= 2) {
+                unindexInstance(inst)
                 iter.remove()
                 removedAny = true
                 continue
             }
             if (inst.env.lifeMode == SurfaceLifeMode.SCREEN_SESSION && activeScreen == null) {
+                unindexInstance(inst)
                 iter.remove()
                 removedAny = true
                 continue
             }
             if (evaluateTimingInto(inst, nowMs, timingScratch).expired) {
+                unindexInstance(inst)
                 iter.remove()
                 removedAny = true
             }
@@ -686,7 +738,6 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             if (belongsPost != isPostPass) continue
             if (guiOpen && !env.showInGui && env.nodes.isEmpty()) continue
 
-            // 窗口宽度或 GUI Scale 变更时按新宽度重排自动折行富文本
             if (inst.textCompiled != null && inst.compiledForScreenW != screenW && env.wrap && env.maxWidth <= 0) {
                 inst.textCompiled = RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
                 inst.compiledForScreenW = screenW
@@ -732,7 +783,6 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val shrinkMul = if (phase.inFade && env.fadeStyle == "shrink") (1.0f - phase.fadeProgress * 0.65f) else 1.0f
         val effScale = (inst.scale * popMul * shrinkMul).coerceAtLeast(0.08f)
 
-        // 整体震动计算
         var shakeDx = 0f
         var shakeDy = 0f
         var activeShakeAmp = env.shakeAmp.toDouble()
@@ -740,19 +790,18 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             val envFactor = when (env.shakeMode) {
                 "decay" -> max(0.0, 1.0 - ageMs / max(300.0, env.stayMs.toDouble())).toFloat()
                 "fade_in" -> min(1.0, ageMs / 600.0).toFloat()
-                "pulse" -> (0.35f + 0.65f * abs(sin(ageMs * 0.008)).toFloat())
+                "pulse" -> 0.35f + 0.65f * abs(sin(ageMs * 0.008)).toFloat()
                 else -> 1.0f
             }
             val amp = env.shakeAmp * envFactor
             activeShakeAmp = amp.toDouble()
-            shakeDx = (sin(ageMs * 0.071 + inst.bornMs * 0.01).toFloat() * amp)
-            shakeDy = (cos(ageMs * 0.089 + inst.bornMs * 0.013).toFloat() * amp)
+            shakeDx = sin(ageMs * 0.071 + inst.bornMs * 0.01).toFloat() * amp
+            shakeDy = cos(ageMs * 0.089 + inst.bornMs * 0.013).toFloat() * amp
         }
 
         var anchorX = if (inWorldPlane) env.ox else (inst.rx * screenW + env.ox)
         var anchorY = if (inWorldPlane) env.oy else (inst.ry * screenH + env.oy)
 
-        // 旋转包围盒屏幕内缩防出屏钳制
         val compiledText = inst.textCompiled
         if (!inWorldPlane && env.clampToScreen && compiledText != null && env.nodes.isEmpty()) {
             val rad = Math.toRadians(inst.angleDeg.toDouble())
@@ -776,13 +825,14 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         pose.withPose {
             translate((anchorX + shakeDx).toDouble(), (anchorY + shakeDy).toDouble(), 0.0)
             if (abs(inst.angleDeg) > 0.01f) {
-                mulPose(Axis.ZP.rotationDegrees(inst.angleDeg))
+                val rad = Math.toRadians(inst.angleDeg.toDouble()).toFloat()
+                last().pose().rotateZ(rad)
+                last().normal().rotateZ(rad)
             }
             if (abs(effScale - 1.0f) > 0.005f) {
                 scale(effScale, effScale, 1.0f)
             }
 
-            // 1. 声明式图元树（支持可选离屏 FBO 动态紧致包围盒静态缓存）
             if (env.nodes.isNotEmpty()) {
                 val evalCtx = Surface2DPrimitiveRenderer.EvalContext(
                     vars = inst.vars,
@@ -820,7 +870,6 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 }
             }
 
-            // 2. 富文本弹幕场景合批绘制
             if (compiledText != null && (compiledText.mainScene != null || compiledText.subScene != null)) {
                 renderCompiledRichText(
                     graphics = graphics,
@@ -874,6 +923,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
 
         val mappedFadeStyle = if (env.fadeStyle == "shatter") "split" else env.fadeStyle
+        val outlineWire = env.outlineMode.wireName
         if (compiled.mainScene != null && keepEnd > startSkip) {
             NativeTextBatchEngine.INSTANCE.renderScene(
                 compiled.mainScene,
@@ -887,7 +937,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 activeShakeAmp,
                 env.shakeMode == "per_char",
                 env.shadow,
-                env.outlineMode,
+                outlineWire,
                 env.outlineColor,
                 env.outlineWidth,
                 phase.inFade,
@@ -918,7 +968,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     activeShakeAmp * 0.8,
                     env.shakeMode == "per_char",
                     env.shadow,
-                    env.outlineMode,
+                    outlineWire,
                     env.outlineColor,
                     env.outlineWidth,
                     phase.inFade,
@@ -944,9 +994,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     private fun screenMatches(screen: Screen, pattern: String): Boolean {
         if (pattern.isEmpty() || pattern == "*") return true
-        val clsName = screen.javaClass.name.lowercase(java.util.Locale.ROOT)
-        val titleStr = screen.title.string.lowercase(java.util.Locale.ROOT)
-        val p = pattern.lowercase(java.util.Locale.ROOT)
+        val clsName = screen.javaClass.name.lowercase(Locale.ROOT)
+        val titleStr = screen.title.string.lowercase(Locale.ROOT)
+        val p = pattern.lowercase(Locale.ROOT)
         return clsName.contains(p) || titleStr.contains(p)
     }
 
@@ -957,8 +1007,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             val inst = guiInstances[i]
             if (inst.env.replaceTextures.isNotEmpty() && screenMatches(screen, inst.env.targetScreenMatch)) {
                 for ((orig, rep) in inst.env.replaceTextures) {
-                    val oRl = ResourceLocation.tryParse(orig)
-                    val rRl = ResourceLocation.tryParse(rep)
+                    val oRl = LevelLookup.parseResourceLocationCached(orig)
+                    val rRl = LevelLookup.parseResourceLocationCached(rep)
                     if (oRl != null && rRl != null) {
                         GuiInterceptionHooks.setTextureRemap(oRl, rRl)
                     }
@@ -1011,7 +1061,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             val inst = guiInstances[i]
             val env = inst.env
             if (!screenMatches(screen, env.targetScreenMatch)) continue
-            val targetNodes = if (isForeground) (env.fgNodes.ifEmpty { env.nodes }) else env.bgNodes
+            val targetNodes = if (isForeground) env.fgNodes.ifEmpty { env.nodes } else env.bgNodes
             if (targetNodes.isEmpty()) continue
             inst.tracks.step(nowMs)
             val ctx = Surface2DPrimitiveRenderer.EvalContext(inst.vars, inst.tracks, max(0.0, nowMs - inst.bornMs) * 0.001)
@@ -1035,10 +1085,10 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             if (env.targetItemId.isNotEmpty()) {
                 val stack = slot.item
                 if (stack.isEmpty) continue
-                val actualId = net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.item)?.toString()
+                val actualId = ForgeRegistries.ITEMS.getKey(stack.item)?.toString()
                 if (actualId != env.targetItemId) continue
             }
-            val targetNodes = if (isOverlay) (env.fgNodes.ifEmpty { env.nodes }) else env.bgNodes
+            val targetNodes = if (isOverlay) env.fgNodes.ifEmpty { env.nodes } else env.bgNodes
             if (targetNodes.isEmpty()) continue
             inst.tracks.step(nowMs)
             val ctx = Surface2DPrimitiveRenderer.EvalContext(inst.vars, inst.tracks, max(0.0, nowMs - inst.bornMs) * 0.001)
@@ -1080,7 +1130,6 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 continue
             }
 
-            // 按节点树包围盒与已编译富文本尺寸推导局部热区与世界空间视锥包围盒
             val nb = inst.cachedNodeBounds
             val ct = inst.textCompiled
             var minLX = if (env.nodes.isNotEmpty()) nb.minX else -32f
@@ -1109,12 +1158,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             }
 
             val basis = PlaneRayProjector.computeBasis(
-                mode = PlaneRayProjector.BillboardMode.fromWire(env.billboard),
+                mode = env.billboard,
                 planeX = env.worldX, planeY = env.worldY, planeZ = env.worldZ,
                 cameraX = camPos.x, cameraY = camPos.y, cameraZ = camPos.z,
                 yawDeg = env.yawDeg.toDouble(), pitchDeg = env.pitchDeg.toDouble(), rollDeg = env.rollDeg.toDouble()
             )
-            // 单面平面背面剔除：相机位于法线背侧时跳过提交
             if (!env.doubleSided) {
                 val facingDot = (camPos.x - env.worldX) * basis.normalX +
                     (camPos.y - env.worldY) * basis.normalY +
@@ -1125,11 +1173,10 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 }
             }
 
-            // 更新交互射线悬停态 ($hover)
             if (env.interactive) {
                 val hit = WorldPlaneInteraction.raycastFromClientCamera(
                     planeX = env.worldX, planeY = env.worldY, planeZ = env.worldZ,
-                    billboardWire = env.billboard,
+                    mode = env.billboard,
                     yawDeg = env.yawDeg.toDouble(), pitchDeg = env.pitchDeg.toDouble(), rollDeg = env.rollDeg.toDouble(),
                     minLocalX = (minLX - 4f).toDouble(), maxLocalX = (maxLX + 4f).toDouble(),
                     minLocalY = (minLY - 4f).toDouble(), maxLocalY = (maxLY + 4f).toDouble(),

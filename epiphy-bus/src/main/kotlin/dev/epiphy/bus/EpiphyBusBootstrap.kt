@@ -11,6 +11,7 @@ import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.debug.EpiphyDebugProvider
 import dev.epiphy.core.debug.HealthCheckItem
+import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.BusBootstrapHook
 import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.objectmodel.EomPlanCompiler
@@ -44,6 +45,7 @@ class EpiphyBusBootstrap : BusBootstrapHook {
 
     override fun bootstrap(modBus: IEventBus, forgeBus: IEventBus) {
         EpiphyRuntime.ensureInitialized()
+        BusMessages.registerModuleBundle(MODULE_ID, MODULE_ID, EpiphyBusBootstrap::class.java.classLoader)
         val valveStore = PermissionValveStore(EpiphyRuntime.dataManager)
         val nativeValve = NativePermissionValve(valveStore)
 

@@ -1,10 +1,10 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.item
 
+import dev.epiphy.api.math.DeterministicHash
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -460,9 +460,9 @@ object ProceduralItemMeshBuilder {
 
         val out = QuadCollector(n * 3)
         for (i in 0 until n) {
-            val h1 = fractSin(i * 17.31 + 2.13 + seed * 0.017, 43758.5453)
-            val h2 = fractSin(i * 71.19 + 5.47 + seed * 0.031, 19283.1234)
-            val h3 = fractSin(i * 43.87 + 1.91 + seed * 0.053, 28411.9812)
+            val h1 = DeterministicHash.hashUnitFloat(seed, i * 31 + 1)
+            val h2 = DeterministicHash.hashUnitFloat(seed, i * 73 + 2)
+            val h3 = DeterministicHash.hashUnitFloat(seed, i * 127 + 3)
 
             val uPos = cx + spanStart + h1 * spanLength
             val orbR = rMin + h2 * (rMax - rMin)
@@ -484,10 +484,5 @@ object ProceduralItemMeshBuilder {
             )
         }
         return out.toArrays()
-    }
-
-    private fun fractSin(arg: Double, mul: Double): Float {
-        val v = sin(arg) * mul
-        return (v - floor(v)).toFloat()
     }
 }

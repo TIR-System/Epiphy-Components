@@ -124,12 +124,14 @@
         }
     } catch (ePatch) { }
 
-    // ======================================================================== 2. 音频预设（音频组件当前暂驻 KubeJS）
+    // ======================================================================== 2. 音频预设（统一注册至 EpiphyNative 原生跨阶段预设域）
     var AUDIO_PRESET_ID = 'rnfmabj_test_bgm'
-    var SPEC            = global.EpiphySpec
+    var NATIVE_BRIDGE   = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+        ? EpiphyNative
+        : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
 
-    if (SPEC && typeof SPEC.registerPreset === 'function') {
-        SPEC.registerPreset('audio', AUDIO_PRESET_ID, {
+    if (NATIVE_BRIDGE && typeof NATIVE_BRIDGE.openPresetDomain === 'function') {
+        NATIVE_BRIDGE.openPresetDomain('audio').register(AUDIO_PRESET_ID, {
             sound:            SOUND_ID,
             category:         'records',
             range:            EFFECT_RADIUS,

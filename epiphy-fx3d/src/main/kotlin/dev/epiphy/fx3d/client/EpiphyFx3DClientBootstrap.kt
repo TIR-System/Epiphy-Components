@@ -101,7 +101,7 @@ object EpiphyFx3DClientBootstrap {
     private object Fx3DConfigContributor : EpiphyConfigSectionContributor {
         override val sectionId: String = "fx3d"
         override val sortOrder: Int = 200
-        override val categoryTitleKey: String = "epiphy.config.category.fx3d"
+        override val categoryTitleKey: String = "epiphy_fx3d.config.category"
 
         private var draftItem3D: Boolean = true
         private var draftItem3DOverlays: Boolean = true
@@ -126,11 +126,11 @@ object EpiphyFx3DClientBootstrap {
         }
 
         override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy.config.client.enableItem3D", { draftItem3D }) { draftItem3D = it }
-            builder.addBoolean("epiphy.config.client.enableItem3DOverlays", { draftItem3DOverlays }) { draftItem3DOverlays = it }
-            builder.addBoolean("epiphy.config.client.enableItem3DGeometry", { draftItem3DGeometry }) { draftItem3DGeometry = it }
+            builder.addBoolean("epiphy_fx3d.config.enableItem3D", { draftItem3D }) { draftItem3D = it }
+            builder.addBoolean("epiphy_fx3d.config.enableItem3DOverlays", { draftItem3DOverlays }) { draftItem3DOverlays = it }
+            builder.addBoolean("epiphy_fx3d.config.enableItem3DGeometry", { draftItem3DGeometry }) { draftItem3DGeometry = it }
             builder.addRangeSlider(
-                translationKey = "epiphy.config.client.item3DGuiScale",
+                translationKey = "epiphy_fx3d.config.item3DGuiScale",
                 minVal = 0.25,
                 maxVal = 2.0,
                 step = 0.05,
@@ -138,7 +138,7 @@ object EpiphyFx3DClientBootstrap {
                 formatter = { v -> String.format(Locale.ROOT, "%.2fx", v) },
                 onChange = { draftItem3DGuiScale = it }
             )
-            builder.addBoolean("epiphy.config.client.enableWorld3D", { draftWorld3D }) { draftWorld3D = it }
+            builder.addBoolean("epiphy_fx3d.config.enableWorld3D", { draftWorld3D }) { draftWorld3D = it }
         }
 
         override fun commitAndSave() {
@@ -170,18 +170,15 @@ object EpiphyFx3DClientBootstrap {
         private var prevCalls: Long = 0L
 
         override fun resetBaseline() {
-            val rt = NativeItem3DEngine.collectStats()["runtime"] as? Map<*, *>
-            prevCalls = (rt?.get("renderCalls") as? Number)?.toLong() ?: 0L
+            prevCalls = NativeItem3DEngine.renderCallsCount()
         }
 
         override fun onRenderFrameEnd() {
-            val rt = NativeItem3DEngine.collectStats()["runtime"] as? Map<*, *> ?: return
-            val curCalls = (rt["renderCalls"] as? Number)?.toLong() ?: 0L
-            val lastUs = (rt["lastRenderUs"] as? Number)?.toLong() ?: 0L
+            val curCalls = NativeItem3DEngine.renderCallsCount()
             if (curCalls > prevCalls) {
                 val deltaCalls = curCalls - prevCalls
                 prevCalls = curCalls
-                sampler.recordNanos((lastUs * 1_000L * deltaCalls).coerceAtLeast(0L))
+                sampler.recordNanos((NativeItem3DEngine.lastRenderMicros() * 1_000L * deltaCalls).coerceAtLeast(0L))
             }
         }
 
@@ -275,7 +272,7 @@ object EpiphyFx3DClientBootstrap {
         applyConfigNow()
 
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH, World3DBridge)
-        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_HOOKS, Item3DRenderHooks)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_HOOKS, Item3DRenderHooks.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE, NativeItem3DBridge)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_MESH_BUILDER, ProceduralItemMeshBuilder)
 
@@ -295,6 +292,7 @@ object EpiphyFx3DClientBootstrap {
     private fun onClientSetup(event: FMLClientSetupEvent) {
         event.enqueueWork {
             Fx3DConfig.syncFromSpec()
+            Fx3DWorldClientEngine.bindControlBusWindows()
             val bound = NativeItem3DEngine.rebindAllPending()
             val unresolved = NativeItem3DEngine.auditUnresolvedPendingItems()
             LOGGER.info(
@@ -310,6 +308,7 @@ object EpiphyFx3DClientBootstrap {
         event.registerReloadListener(ResourceManagerReloadListener {
             NativeItem3DEngine.clearRenderTypeCache()
             Item3DRenderHooks.resetCircuitBreaker()
+            Fx3DWorldClientEngine.circuitBreaker.reset()
             NativeItem3DEngine.rebindAllPending()
         })
     }

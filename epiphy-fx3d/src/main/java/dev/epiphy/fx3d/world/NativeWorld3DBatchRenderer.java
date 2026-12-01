@@ -5,7 +5,10 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.epiphy.api.cache.BoundedCache;
 import dev.epiphy.api.cache.EvictionPolicy;
-import dev.epiphy.fx3d.item.NativeItem3DEngine;
+import dev.epiphy.api.math.DeterministicHash;
+import dev.epiphy.fx3d.client.material.Fx3DRenderTypePool;
+import dev.epiphy.fx3d.common.Fx3DBlendMode;
+import dev.epiphy.fx3d.common.PointInstanceShape;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -70,15 +73,12 @@ public final class NativeWorld3DBatchRenderer {
 
     public static RenderType resolveWorldRenderType(
             String texturePath,
-            String blendModeStr,
+            Fx3DBlendMode blendMode,
             boolean seeThrough
     ) {
         String tex = (texturePath != null && !texturePath.isBlank()) ? texturePath.trim() : DEFAULT_WHITE_TEX;
-        NativeItem3DEngine.BlendMode mode = NativeItem3DEngine.BlendMode.parseOrWarn(
-                (blendModeStr != null && !blendModeStr.isBlank()) ? blendModeStr : "additive",
-                "world3d"
-        );
-        return NativeItem3DEngine.INSTANCE.getOrCreateRenderType(
+        Fx3DBlendMode mode = (blendMode != null) ? blendMode : Fx3DBlendMode.ADDITIVE;
+        return Fx3DRenderTypePool.getOrCreateRenderType(
                 null,
                 tex,
                 mode,
@@ -86,8 +86,21 @@ public final class NativeWorld3DBatchRenderer {
                 false,
                 false,
                 !seeThrough,
-                NativeItem3DEngine.MaterialVertexFormat.NEW_ENTITY
+                Fx3DRenderTypePool.MaterialVertexFormat.NEW_ENTITY
         );
+    }
+
+    public static RenderType resolveWorldRenderType(
+            String texturePath,
+            String blendModeStr,
+            boolean seeThrough
+    ) {
+        Fx3DBlendMode mode = Fx3DBlendMode.parseOrWarn(
+                (blendModeStr != null && !blendModeStr.isBlank()) ? blendModeStr : "additive",
+                "world3d",
+                Fx3DBlendMode.ADDITIVE
+        );
+        return resolveWorldRenderType(texturePath, mode, seeThrough);
     }
 
     /**
@@ -116,22 +129,7 @@ public final class NativeWorld3DBatchRenderer {
             boolean seeThrough
     ) {
         if (!(bufferSource instanceof MultiBufferSource.BufferSource bs)) return;
-        String tex = (texturePath != null && !texturePath.isBlank()) ? texturePath.trim() : DEFAULT_WHITE_TEX;
-        NativeItem3DEngine.BlendMode mode = NativeItem3DEngine.BlendMode.parseOrWarn(
-                (blendModeStr != null && !blendModeStr.isBlank()) ? blendModeStr : "additive",
-                "world3d"
-        );
-        RenderType rt = NativeItem3DEngine.INSTANCE.getOrCreateRenderType(
-                null,
-                tex,
-                mode,
-                true,
-                false,
-                false,
-                !seeThrough,
-                NativeItem3DEngine.MaterialVertexFormat.NEW_ENTITY
-        );
-        bs.endBatch(rt);
+        bs.endBatch(resolveWorldRenderType(texturePath, blendModeStr, seeThrough));
     }
 
     /**
@@ -552,9 +550,6 @@ public final class NativeWorld3DBatchRenderer {
                 r, g, b, a * 0.72f);
     }
 
-    /**
-     * 发射对接 V7 {@code fx3d.point_instance} 的空间锚点几何实例簇（支持 {@code quad / cross2 / cross3 / octa}）。
-     */
     public static void emitPointInstances(
             PoseStack poseStack,
             VertexConsumer vc,
@@ -562,6 +557,25 @@ public final class NativeWorld3DBatchRenderer {
             float tiltX, float rotY, float tiltZ,
             float spreadRadius, float instanceSize, int count, int seed,
             String pointShape, float ageSec, float speed,
+            int rgbHex, float alpha
+    ) {
+        emitPointInstances(
+                poseStack, vc, ox, oy, oz, tiltX, rotY, tiltZ,
+                spreadRadius, instanceSize, count, seed,
+                PointInstanceShape.fromWire(pointShape), ageSec, speed, rgbHex, alpha
+        );
+    }
+
+    /**
+     * 发射对接 V7 {@code fx3d.point_instance} 的空间锚点几何实例簇（强类型枚举 {@link PointInstanceShape} 分派）。
+     */
+    public static void emitPointInstances(
+            PoseStack poseStack,
+            VertexConsumer vc,
+            float ox, float oy, float oz,
+            float tiltX, float rotY, float tiltZ,
+            float spreadRadius, float instanceSize, int count, int seed,
+            PointInstanceShape pointShape, float ageSec, float speed,
             int rgbHex, float alpha
     ) {
         if (poseStack == null || vc == null || alpha <= 0.004f) return;
@@ -575,12 +589,12 @@ public final class NativeWorld3DBatchRenderer {
         int n = Math.max(1, Math.min(64, count));
         float effSpread = Math.max(0.05f, spreadRadius);
         float hs = Math.max(0.02f, instanceSize * 0.5f);
-        String mode = (pointShape != null) ? pointShape : "cross3";
+        PointInstanceShape mode = (pointShape != null) ? pointShape : PointInstanceShape.CROSS3;
 
         for (int i = 0; i < n; i++) {
-            float u1 = hashUnit(seed + i * 31);
-            float u2 = hashUnit(seed + i * 73 + 11);
-            float u3 = hashUnit(seed + i * 127 + 29);
+            float u1 = DeterministicHash.hashUnitFloat(seed, i * 31 + 1);
+            float u2 = DeterministicHash.hashUnitFloat(seed, i * 73 + 11);
+            float u3 = DeterministicHash.hashUnitFloat(seed, i * 127 + 29);
             double theta = u1 * Math.PI * 2.0 + ageSec * speed * (0.6 + 0.6 * u2);
             double phi = (u2 - 0.5) * Math.PI * 0.78;
             float dist = effSpread * (0.30f + 0.70f * u3);
@@ -590,10 +604,10 @@ public final class NativeWorld3DBatchRenderer {
             float pz = (float) (Math.cos(phi) * Math.sin(theta)) * dist;
 
             switch (mode) {
-                case "quad" -> emitQuad(vc, pose, rot, ox, oy, oz,
+                case QUAD -> emitQuad(vc, pose, rot, ox, oy, oz,
                         px - hs, py - hs, pz, px + hs, py - hs, pz, px + hs, py + hs, pz, px - hs, py + hs, pz,
                         r, g, b, a);
-                case "cross2" -> {
+                case CROSS2 -> {
                     emitQuad(vc, pose, rot, ox, oy, oz,
                             px - hs, py - hs, pz, px + hs, py - hs, pz, px + hs, py + hs, pz, px - hs, py + hs, pz,
                             r, g, b, a);
@@ -601,8 +615,7 @@ public final class NativeWorld3DBatchRenderer {
                             px, py - hs, pz - hs, px, py - hs, pz + hs, px, py + hs, pz + hs, px, py + hs, pz - hs,
                             r, g, b, a);
                 }
-                case "octa" -> {
-                    // 双四棱锥八面体晶核（用退化顶端 Quad 提交以兼容 QUADS 批次）
+                case OCTA -> {
                     emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px + hs, py, pz, px, py, pz + hs, r, g, b, a);
                     emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px, py, pz + hs, px - hs, py, pz, r, g, b, a * 0.9f);
                     emitQuad(vc, pose, rot, ox, oy, oz, px, py + hs, pz, px, py + hs, pz, px - hs, py, pz, px, py, pz - hs, r, g, b, a * 0.85f);
@@ -612,7 +625,7 @@ public final class NativeWorld3DBatchRenderer {
                     emitQuad(vc, pose, rot, ox, oy, oz, px, py - hs, pz, px, py - hs, pz, px, py, pz - hs, px - hs, py, pz, r, g, b, a * 0.8f);
                     emitQuad(vc, pose, rot, ox, oy, oz, px, py - hs, pz, px, py - hs, pz, px + hs, py, pz, px, py, pz - hs, r, g, b, a * 0.75f);
                 }
-                default -> { // cross3 三正交星芒
+                case CROSS3 -> {
                     emitQuad(vc, pose, rot, ox, oy, oz,
                             px - hs, py - hs, pz, px + hs, py - hs, pz, px + hs, py + hs, pz, px - hs, py + hs, pz,
                             r, g, b, a);
@@ -625,15 +638,6 @@ public final class NativeWorld3DBatchRenderer {
                 }
             }
         }
-    }
-
-    private static float hashUnit(int x) {
-        int h = x ^ (x >>> 16);
-        h *= 0x85ebca6b;
-        h ^= (h >>> 13);
-        h *= 0xc2b2ae35;
-        h ^= (h >>> 16);
-        return (float) ((h & 0xFFFFFFFFL) / 4294967296.0);
     }
 
     private static float[] buildEulerRot3(float rx, float ry, float rz) {

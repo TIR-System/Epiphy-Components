@@ -48,8 +48,9 @@
 
 > [!IMPORTANT]
 > 1. **仅支持 Forge**：暂不推出 Fabric 版。
-> 2. **V6 协议过渡**：旧版 PROTO v6 语法通过独立的前置映射层转换到 V7 单一内核运行，过渡若干版本后整层移除；开启配置项 `deprecationWarnings` 可查看迁移提醒。过渡期结束后，不兼容的旧版边缘特性不再修补。
-> 3. **纯 KubeJS 旧版已停止维护**：历史脚本与沙盒测试归档于 `legacy-kubejs` 分支（Tag `v6.3.0-kubejs-eol`），无共存期。**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请备份存档与 `epiphy-data/`。
+> 2. **V7 原生唯一协议**：`dev.epiphy.api.v7.*` 为全仓唯一的声明式协议标准；历史 `PROTO v6` 文档已归档至 `docs/archive/proto_v6_schema.json`，不在原生模组内维护旧版兼容转换器。
+> 3. **组件独立语言包与控制总线拼合**：所有指令反馈、报错提示与界面标签均按组件各自持有 `assets/<modid>/lang/{en_us,zh_cn}.json`，并在初始化时经 `ControlBusSpi.textCatalog`（`BusTextCatalog`）统一拼合，零源码硬编码单语种文案。
+> 4. **纯 KubeJS 旧版已停止维护**：历史脚本与沙盒测试归档于 `legacy-kubejs` 分支（Tag `v6.3.0-kubejs-eol`），无共存期。**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请备份存档与 `epiphy-data/`。
 
 ---
 
@@ -273,19 +274,19 @@ flowchart TB
 
 ```text
 .
-├── epiphy-api/            # 薄契约层：V7 基座与 object_model@1、ControlBusSpi 与 DirectCoreWindow、EOM 声明模型、PROTO v6 契约、通用工具
-├── epiphy-object-model/   # EOM 编译核：五档主权准入仲裁、Kahn DAG 拓扑、冷路径对象模型、@V7Envelope 注解处理器与字节码织入器
+├── epiphy-api/            # 薄契约层：V7 基座与 object_model@1、ControlBusSpi 与 BusTextCatalog、DirectCoreWindow、EOM 声明模型、共享状态轨道与通用原语
+├── epiphy-object-model/   # EOM 编译核：五档主权准入仲裁、Kahn DAG 拓扑、冷路径对象模型、@V7Envelope 注解处理器、字节码织入器与 Java Mixin 插件基类
 ├── epiphy-core/           # 核心基础设施（modId: epiphy）；与对象模型编译核合并即为 core-lite 底座
-│   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、遥测、着色器注册、音频访问器、内核认领与握手隔离
-│   └── src/compat/        #   KubeJS 网关 EpiphyNative
+│   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、遥测、着色器注册、音频访问器、世界查找、内核认领与握手隔离
+│   └── src/compat/        #   KubeJS 网关 EpiphyNative 与 EpiphyMath
 ├── epiphy-bus/            # 控制总线；打包期与 core + object-model 合并为 core-bus 底座
 │   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、外部 Mixin 反向审计
 │   └── src/compat/        #   KubeJS 网关 EpiphyControlBus
-├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、世界平面交互
-├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item 执行器、程序化网格、世界批量图元
+├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin 与 Java 钩子、世界平面交互
+├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item / fx3d.world 执行器、程序化网格、世界批量图元
 ├── epiphy-bundle/         # 聚合构建：产出 core-bus、core-lite 与 Jar-in-Jar 全量包
-├── kubejs/                # 尚未原生化的过渡脚本与示例
-└── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范、V6 Schema
+├── kubejs/                # 尚未原生化的过渡脚本（声场与世界方块组件）与下游示例
+└── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范与历史归档 (archive/)
 ```
 
 </details>
@@ -324,9 +325,9 @@ flowchart TB
 
 | 门禁 | 主要检查内容 |
 | :--- | :--- |
-| `epiphy-api:test` | V6 Schema 与别名、V7 基座契约（量纲、两阶段加载与回滚、执行器缺失拦截、配额）、预设重定向环路回退、`object_model@1` 能力矩阵 |
+| `epiphy-api:test` | V7 基座契约（量纲、两阶段加载与回滚、执行器缺失拦截、配额）、官方双别名归一化、`BusTextCatalog` 多语言拼合、`BinaryWire` 与 `SphereClusterMerger` 原语、`object_model@1` 能力矩阵 |
 | `epiphy-object-model:test` | 五档主权与防抢注仲裁、Kahn DAG 与 `mergeGroup` 归约、跨注入点多继承与关系改写、`@V7Envelope` 注解处理器校验、方法级开关与故障策略字节码织入 |
-| `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、Mixin 高危注解、EOM 包裹）、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
+| `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、反脚本化写法、Java Mixin 生态统一、组件独立语言包对称与零硬编码中文）、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
 | `epiphy-bus:test` | 权限阀、撤销墓碑、单次认领、外部 Mixin 反向审计、引擎唯一绑定 |
 | `epiphy-surface2d:test` · `epiphy-fx3d:test` | 纯原生模块回归、二进制编解码与 Dedicated Server 字节码隔离、`surface2d.*` / `fx3d.item` 执行器闭环 |
 | 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、UTF-8 编码、聚合包清单有效 |
