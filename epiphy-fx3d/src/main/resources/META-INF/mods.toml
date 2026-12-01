@@ -31,7 +31,7 @@ side = "BOTH"
 [[dependencies.epiphy_fx3d]]
 modId = "forge"
 mandatory = true
-versionRange = "[47.2,)"
+versionRange = "[47.2.20,)"
 ordering = "NONE"
 side = "BOTH"
 

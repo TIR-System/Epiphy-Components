@@ -7,7 +7,7 @@
 //    - kubejs/startup_scripts/拆解台-混沌殉爆/Epiphy的小玩意-终极拆解台_不稳定.js
 //    - kubejs/server_scripts/通用组件/Epiphy的-服务端核心.js (EpiphyServerCore, priority: 1080)
 //    - kubejs/server_scripts/通用组件/Epiphy的-方块与区块组件.js (EpiphyWorldOps, priority: 1050)
-//    - kubejs/server_scripts/通用组件/Epiphy的-平面渲染组件.js (Epiphy2DSurface / ScreenDanmaku, priority: 500)
+//    - 原生模组 epiphy-surface2d (global.EpiphySurface2D 纯数据平面合成网关)
 //  可选增强：kubejs/server_scripts/通用组件/Epiphy的-音频组件.js (EpiphyAudio, priority: 500)
 //  第三方 Mod 联动依赖（玩法专属，不影响通用组件独立运行）：
 //    - Twilight Forest（终极拆解台本体）、Draconic Evolution / BrandonsCore（混沌湮灭波前与伤害）、Enigmatic Legacy（遗物豁免，缺失时安全回退）
@@ -292,9 +292,11 @@
     // ------------------------------------------------------------------------
     var BASE      = (typeof global !== 'undefined') ? (global.EpiphyServerCore || global.EpiphyServerBase) : null
     var WORLD_OPS = (typeof global !== 'undefined') ? (global.EpiphyWorldOps || global.EpiphyChunkEngine || global.EpiphyBlockTracker) : null
-    var DANMAKU   = (typeof global !== 'undefined') ? global.ScreenDanmaku : null
-    if (!BASE || !WORLD_OPS || !DANMAKU) {
-        throw new Error('[拆解台-混沌殉爆] 缺少必需前置组件（EpiphyServerCore / EpiphyWorldOps / ScreenDanmaku），请确认 server_scripts/通用组件/ 已完整加载')
+    var SURFACE2D = (typeof EpiphySurface2D !== 'undefined' && EpiphySurface2D != null)
+        ? EpiphySurface2D
+        : ((typeof global !== 'undefined' && global != null) ? global.EpiphySurface2D : null)
+    if (!BASE || !WORLD_OPS || !SURFACE2D) {
+        throw new Error('[拆解台-混沌殉爆] 缺少必需前置组件（EpiphyServerCore / EpiphyWorldOps / 原生模组 epiphy-surface2d）')
     }
     var AUDIO         = (typeof global !== 'undefined' && global.EpiphyAudio != null) ? global.EpiphyAudio : null
     var LOGGER        = BASE.createLogger('UncraftingChaos', 5000)
@@ -901,44 +903,50 @@
         return vars
     }
 
-    DANMAKU.registerWidget('v18_t_pin', function (n, ui) {
-        var bs  = Number(n.boxSize) || 7
-        var sl  = Number(n.stemLen) || 34
-        var pfx = String(n.idPrefix || 'pin')
-        return ui({ ox: n.x, oy: n.y })
-            .outline(pfx + '_box',  -bs * 0.5, 0,  bs, bs, n.color, 1)
-            .rect   (pfx + '_line', n.stemX !== undefined ? n.stemX : 0, bs, 1, sl, n.color)
-            .build()
-    })
+    function resolveServerLevel(lv) {
+        if (lv == null) return null
+        if (BASE && typeof BASE.unwrapLevel === 'function') {
+            var u = BASE.unwrapLevel(lv)
+            if (u != null) return u
+        }
+        return lv.minecraftLevel != null ? lv.minecraftLevel : lv
+    }
 
-    DANMAKU.registerWidget('v18_reticle_badge', function (n, ui) {
-        var sz = Number(n.size) || 42
+    function buildPinNodes(ox, oy, boxSize, stemLen, stemX, color, pfx) {
+        var bs = Number(boxSize) || 7
+        var sl = Number(stemLen) || 34
+        var sx = stemX !== undefined ? Number(stemX) : 0
+        return [
+            { id: pfx + '_box', type: 'rect', x: ox - bs * 0.5, y: oy, w: bs, h: bs, fill: { mode: 'outline', color: color, thickness: 1 } },
+            { id: pfx + '_line', type: 'rect', x: ox + sx, y: oy + bs, w: 1, h: sl, color: color }
+        ]
+    }
+
+    function buildReticleBadgeNodes(ox, oy, sz, th) {
         var hc = Math.round(sz * 0.5)
-        var th = n.theme || TELEMETRY_THEMES.cyan
         var coreBind = { seed: 29, impulseVar: 'impulse', shakeX: 1.5, shakeY: 1.5, vibX: 0.45, vibY: 0.40, vibHz: 22 }
         var rotBind  = { rotSpeed: 86, seed: 29, impulseVar: 'impulse', shakeX: 1.5, shakeY: 1.5, vibX: 0.45, vibY: 0.40, vibHz: 22 }
-        return ui({ ox: n.x, oy: n.y })
-            .rect('badge_plate', 0, 0, sz, sz, th.badgeBg)
-            .boxes([
-                ['badge_aura_r',  sz + 1, 5,       6, 6, th.mC, { stepHz: 9, seed: 13, jitterX: 2, jitterY: 2, jitterW: 1 }],
-                ['badge_aura_l',  -6,     sz - 13, 5, 8, th.mC, { stepHz: 9, seed: 23, jitterX: 1, jitterY: 2 }],
-                ['badge_aura_br', sz + 1, sz - 7,  5, 5, th.mB]
-            ])
-            .outline('badge_outer', 0, 0, sz, sz, th.pure, 1)
-            .corners(0, 0, sz, sz, 5, 2, th.warn, 'tl,br')
-            .outline('badge_inner', 10, 10, sz - 20, sz - 20, th.accent, 1, { bind: coreBind })
-            .rect('badge_rot_sq',  hc, hc, 11, 11, th.mid,  { anchor: 'center', bind: rotBind })
-            .rect('badge_rot_dia', hc, hc, 7,  7,  th.pure, { anchor: 'center', angle: 45, bind: rotBind })
-            .text('badge_tag', -1, -10, '$badgeCode', 0.80, th.accent)
-            .boxes([
-                ['badge_mask',    11, -10, 11, 8, th.pure, { stepHz: 9, seed: 41, jitterX: 7, jitterW: 3 }],
-                ['badge_mask_tr', 22, -10, 6,  8, th.mB,   { stepHz: 9, seed: 41, jitterX: 7 }]
-            ])
-            .text('badge_idx', 0, sz + 4, 'ID//0x4F', 0.74, 0x99FFFFFF)
-            .build()
-    })
+        return [
+            { id: 'badge_plate', type: 'rect', x: ox, y: oy, w: sz, h: sz, color: th.badgeBg },
+            { id: 'badge_aura_r', type: 'rect', x: ox + sz + 1, y: oy + 5, w: 6, h: 6, color: th.mC, bind: { stepHz: 9, seed: 13, jitterX: 2, jitterY: 2, jitterW: 1 } },
+            { id: 'badge_aura_l', type: 'rect', x: ox - 6, y: oy + sz - 13, w: 5, h: 8, color: th.mC, bind: { stepHz: 9, seed: 23, jitterX: 1, jitterY: 2 } },
+            { id: 'badge_aura_br', type: 'rect', x: ox + sz + 1, y: oy + sz - 7, w: 5, h: 5, color: th.mB },
+            { id: 'badge_outer', type: 'rect', x: ox, y: oy, w: sz, h: sz, fill: { mode: 'outline', color: th.pure, thickness: 1 } },
+            { id: 'badge_c_tl_h', type: 'rect', x: ox, y: oy, w: 5, h: 2, color: th.warn },
+            { id: 'badge_c_tl_v', type: 'rect', x: ox, y: oy, w: 2, h: 5, color: th.warn },
+            { id: 'badge_c_br_h', type: 'rect', x: ox + sz - 5, y: oy + sz - 2, w: 5, h: 2, color: th.warn },
+            { id: 'badge_c_br_v', type: 'rect', x: ox + sz - 2, y: oy + sz - 5, w: 2, h: 5, color: th.warn },
+            { id: 'badge_inner', type: 'rect', x: ox + 10, y: oy + 10, w: sz - 20, h: sz - 20, fill: { mode: 'outline', color: th.accent, thickness: 1 }, bind: coreBind },
+            { id: 'badge_rot_sq', type: 'rect', x: ox + hc, y: oy + hc, w: 11, h: 11, color: th.mid, anchor: 'center', bind: rotBind },
+            { id: 'badge_rot_dia', type: 'rect', x: ox + hc, y: oy + hc, w: 7, h: 7, color: th.pure, anchor: 'center', angle: 45, bind: rotBind },
+            { id: 'badge_tag', type: 'text', x: ox - 1, y: oy - 10, text: '$badgeCode', scale: 0.80, color: th.accent },
+            { id: 'badge_mask', type: 'rect', x: ox + 11, y: oy - 10, w: 11, h: 8, color: th.pure, bind: { stepHz: 9, seed: 41, jitterX: 7, jitterW: 3 } },
+            { id: 'badge_mask_tr', type: 'rect', x: ox + 22, y: oy - 10, w: 6, h: 8, color: th.mB, bind: { stepHz: 9, seed: 41, jitterX: 7 } },
+            { id: 'badge_idx', type: 'text', x: ox, y: oy + sz + 4, text: 'ID//0x4F', scale: 0.74, color: 0x99FFFFFF }
+        ]
+    }
 
-    DANMAKU.registerPreset('v18_telemetry', function (c, h) {
+    function buildTelemetryPureEnvelope(slotId, c) {
         var th      = (typeof c.theme === 'string' && TELEMETRY_THEMES[c.theme]) ? TELEMETRY_THEMES[c.theme] : (c.theme || TELEMETRY_THEMES.cyan)
         var vars    = buildTelemetryVars(c, true)
         var barW    = Math.max(200, Math.min(540, Math.round(Number(c.barWidth) || 472)))
@@ -950,159 +958,159 @@
         var w4      = barW - w1 - w2 - w3 + 10
         var impBind = { seed: 5, impulseVar: 'impulse', shakeX: 1.4 }
 
-        // 以进度条左上角 (bx, by) 为局部原点 (0, 0)，省去坐标表达式中的重复 bx+/by+ 偏移
-        var nodes = h.ui({ ox: bx, oy: by })
-            // 1. 左侧同心双框旋转准星徽章（自定义复合单元）
-            .widget('v18_reticle_badge', { x: -57, y: -12, size: 42, theme: th })
-            // 2. 四段严丝合缝零重叠阶梯切角玻璃底衬 + 顶栏铭牌/状态灯 + 舱壁与下沿阶梯底轨（连续 solid/outline 便于客户端合批）
-            .steppedPlate(-6, th.plateBg, [
-                ['panel_bg_l',  w1 + 6, -20, barH + 26],
-                ['panel_bg_m',  w2,     -18, barH + 27],
-                ['panel_bg_m2', w3,     -13, barH + 26],
-                ['panel_bg_r',  w4,     -9,  barH + 24]
-            ])
-            .boxes([
-                ['bulkhead_v',   -5, -4,    1.5, barH + 10, th.accent],
-                ['bulkhead_cap', -5, -4,    22,  1.5,       th.accent],
-                ['ef_tag_plate',  0, -18.5, 69,  11,        th.warn],
-                ['ef_pip_1',     73, -15.5, 3.5, 6,         th.accent],
-                ['ef_pip_2',     79, -15.5, 3.5, 6,         th.warn,    { stepHz: 4, seed: 19, jitterH: 1.5 }],
-                ['ef_pip_3',     85, -15.5, 3.5, 6,         0x44FFFFFF]
-            ])
-            .steppedLine(-5, barH + 3, [
-                [s1 + 5,         0, 0x6BFFFFFF, 1.2],
-                [s2 - s1,        4, th.accent,  1.2],
-                [barW - s2 + 16, 0, th.mB,      1.5]
-            ])
-            // 3. 三层立体景深下方流动数据波纹场 + 上沿 13 段细锐悬空阶梯框
-            .parallax('under_ripples', 0, barH + 9, barW, 16, [
-                { kind: 'ripples',   rows: 3, rowGap: 5.0, offsetY: 1.5, segments: 7, baseLen: 38, ampLen: 22, speedX: 11,  thickness: 0.75, seed: 7,   color: 0x3826A69A, altColor: 0x2626A69A, alpha: 0.90 },
-                { kind: 'ripples',   rows: 4, rowGap: 3.6, offsetY: 0.5, segments: 6, baseLen: 22, ampLen: 14, speedX: -27, thickness: 1.0,  seed: 43,  color: th.mB,      altColor: th.mC,      alpha: 0.95 },
-                { kind: 'particles', count: 22, speedX: 52,  speedY: 0, minW: 1.5, maxW: 6.0, thickness: 1.0, seed: 89,  color: th.accent, altColor: th.pure, alpha: 0.88 },
-                { kind: 'particles', count: 14, speedX: -38, speedY: 0, minW: 1.0, maxW: 3.0, thickness: 0.9, seed: 131, color: th.warn,   altColor: th.pure, alpha: 0.72 }
-            ])
-            .parallax('frame_top_steps', 0, -6, barW, 4.5, [
-                { kind: 'steps', count: 13, stepHz: 9, risers: true, thickness: 1.2, color: th.accent, altColor: th.mB, alpha: 0.92 }
-            ])
-            // 4. 进度槽核心 + 5 层视差内胆 + 刻度细线 + 副轨 + 右端 T-Pin 吊线
-            .rect('bar_bg',    0, 0, barW, barH,     0xEA04070B, { bind: impBind })
-            .rect('bar_trail', 0, 1, barW, barH - 2, th.trail,   { clip: { dir: 'left', ratio: '$progressTrail', mode: 'local' } })
-            .parallax('bar_main', 0, 1, barW, barH - 2, [
-                { kind: 'gradient',  from: th.from, mid: th.mid, to: th.to, midPos: 0.62, alpha: 1.0 },
-                { kind: 'stripes',   step: 18, width: 7, skew: 7, speedX: 20, color: 0x3D000000, alpha: 0.95 },
-                { kind: 'ripples',   rows: 4, rowGap: 3.4, offsetY: 1.2, segments: 7, baseLen: 26, ampLen: 14, speedX: 34, thickness: 1.1, seed: 23, color: 0x52FFFFFF, altColor: 0x2BFFFFFF, alpha: 0.95 },
-                { kind: 'particles', count: 24, speedX: 15,  speedY: 0, minW: 1,   maxW: 2, thickness: 1.3, color: 0x7AFFFFFF, seed: 11, alpha: 0.85 },
-                { kind: 'particles', count: 20, speedX: -44, speedY: 0, minW: 1.5, maxW: 5, thickness: 1.2, color: th.pure, altColor: th.accent, seed: 31, alpha: 0.92 }
-            ], { clip: { dir: 'left', ratio: '$progress', mode: 'local' }, bind: impBind, bloomWidth: 24, bloomColor: 0xE0FFFFFF })
-            .ticks(0, -2, barW, barH + 8, [0.25, 0.50, 0.75], 0x38FFFFFF, 1, 'ms')
-            .rect('bar_sub_rail', 0, barH + 1, barW, 1.5, th.warn, { clip: { dir: 'left', ratio: '$subProgress', mode: 'local' } })
-            .widget('v18_t_pin', { x: barW + 17.25, y: 1, boxSize: 8.5, stemLen: 34, stemX: -0.25, color: th.accent, idPrefix: 'right_pin' })
-            // 5. 推进前缘动态跟随组（搁浅 T-Pin + 5 块 9Hz 体素簇 + 悬浮百分比）
-            .group('cursor_group', 0, 0, { bind: { x: { var: 'progress', mult: barW }, seed: 5, impulseVar: 'impulse', shakeX: 1.4 } }, function (g) {
-                g.widget('v18_t_pin', { x: 0, y: -12, boxSize: 7, stemLen: barH + 26, color: th.pure, idPrefix: 'cur_pin' })
-                    .boxes([
-                        ['cur_vox_hi',  -6,  -4,       8,  4.5, th.mA, { stepHz: 9, seed: 7,  jitterX: 2, jitterW: 2 }],
-                        ['cur_vox_mid',  2,   2,       9,  5.5, th.mB, { stepHz: 9, seed: 13, jitterX: 2, jitterW: 2 }],
-                        ['cur_vox_lo',  -11, barH - 3, 10, 4.5, th.mB, { stepHz: 9, seed: 19, jitterX: 2, jitterW: 2 }],
-                        ['cur_vox_lo2',  3,  barH - 5, 7,  6.5, th.mC, { stepHz: 9, seed: 29, jitterX: 1, jitterW: 2 }],
-                        ['cur_vox_tr',   10,  5,       5,  4.5, th.mA, { stepHz: 9, seed: 37, jitterX: 1 }]
-                    ])
-                    .text('cur_pct_flag', 4, barH + 12, '$pctText', 0.80, th.pure)
-            })
-            // 6. 所有非遮挡文字集中放在末端，最大化减少渲染器 graphics.flush() 次数
-            .texts([
-                ['ef_tag_text',   4,    -16.5,     '$efTag',     0.85, 0x090C10,   { shadow: false }],
-                ['title',         93,   -17,       '$title',     0.96, th.pure],
-                ['sub',           0,    barH + 28, '$sub',       0.88, 0xD4FFFFFF],
-                ['footer_right',  barW, barH + 28, '$footRight', 0.88, th.accent,  { anchor: 'top_right' }]
-            ])
-            .region(barW + 25, 0, function (r) {
-                r.texts([
-                    ['right_unit',    0, -6, '$unitLabel', 0.72, 0xAAFFFFFF],
-                    ['right_readout', 0,  2, '$rightVal',  1.24, th.pure],
-                    ['right_sub',     0, 15, '$rightSub',  0.90, th.warn]
-                ])
-            })
-            .build()
+        var nodes = []
+        var badgeNodes = buildReticleBadgeNodes(bx - 57, by - 12, 42, th)
+        var i
+        for (i = 0; i < badgeNodes.length; i++) nodes.push(badgeNodes[i])
+
+        // 四段阶梯底衬与顶栏铭牌
+        var px = bx - 6
+        var plates = [
+            ['panel_bg_l',  w1 + 6, -20, barH + 26],
+            ['panel_bg_m',  w2,     -18, barH + 27],
+            ['panel_bg_m2', w3,     -13, barH + 26],
+            ['panel_bg_r',  w4,     -9,  barH + 24]
+        ]
+        for (i = 0; i < plates.length; i++) {
+            var pl = plates[i]
+            nodes.push({ id: pl[0], type: 'rect', x: px, y: by + pl[2], w: pl[1], h: pl[3], color: th.plateBg })
+            px += pl[1]
+        }
+
+        nodes.push({ id: 'bulkhead_v',   type: 'rect', x: bx - 5,  y: by - 4,    w: 1.5, h: barH + 10, color: th.accent })
+        nodes.push({ id: 'bulkhead_cap', type: 'rect', x: bx - 5,  y: by - 4,    w: 22,  h: 1.5,       color: th.accent })
+        nodes.push({ id: 'ef_tag_plate', type: 'rect', x: bx,      y: by - 18.5, w: 69,  h: 11,        color: th.warn })
+        nodes.push({ id: 'ef_pip_1',     type: 'rect', x: bx + 73, y: by - 15.5, w: 3.5, h: 6,         color: th.accent })
+        nodes.push({ id: 'ef_pip_2',     type: 'rect', x: bx + 79, y: by - 15.5, w: 3.5, h: 6,         color: th.warn, bind: { stepHz: 4, seed: 19, jitterH: 1.5 } })
+        nodes.push({ id: 'ef_pip_3',     type: 'rect', x: bx + 85, y: by - 15.5, w: 3.5, h: 6,         color: 0x44FFFFFF })
+
+        // 下沿阶梯底轨与景深视差场
+        nodes.push({ id: 'rail_1', type: 'rect', x: bx - 5,  y: by + barH + 3, w: s1 + 5,         h: 1.2, color: 0x6BFFFFFF })
+        nodes.push({ id: 'rail_2', type: 'rect', x: bx + s1, y: by + barH + 7, w: s2 - s1,        h: 1.2, color: th.accent })
+        nodes.push({ id: 'rail_3', type: 'rect', x: bx + s2, y: by + barH + 7, w: barW - s2 + 16, h: 1.5, color: th.mB })
+
+        nodes.push({
+            id: 'under_ripples', type: 'rect', x: bx, y: by + barH + 9, w: barW, h: 16,
+            fill: {
+                mode: 'parallax',
+                layers: [
+                    { kind: 'ripples',   rows: 3, rowGap: 5.0, offsetY: 1.5, segments: 7, baseLen: 38, ampLen: 22, speedX: 11,  thickness: 0.75, seed: 7,   color: 0x3826A69A, altColor: 0x2626A69A, alpha: 0.90 },
+                    { kind: 'ripples',   rows: 4, rowGap: 3.6, offsetY: 0.5, segments: 6, baseLen: 22, ampLen: 14, speedX: -27, thickness: 1.0,  seed: 43,  color: th.mB,      altColor: th.mC,      alpha: 0.95 },
+                    { kind: 'particles', count: 22, speedX: 52,  speedY: 0, minW: 1.5, maxW: 6.0, thickness: 1.0, seed: 89,  color: th.accent, altColor: th.pure, alpha: 0.88 },
+                    { kind: 'particles', count: 14, speedX: -38, speedY: 0, minW: 1.0, maxW: 3.0, thickness: 0.9, seed: 131, color: th.warn,   altColor: th.pure, alpha: 0.72 }
+                ]
+            }
+        })
+        nodes.push({
+            id: 'frame_top_steps', type: 'rect', x: bx, y: by - 6, w: barW, h: 4.5,
+            fill: {
+                mode: 'parallax',
+                layers: [{ kind: 'steps', count: 13, stepHz: 9, risers: true, thickness: 1.2, color: th.accent, altColor: th.mB, alpha: 0.92 }]
+            }
+        })
+
+        // 进度槽核心与 5 层视差内胆
+        nodes.push({ id: 'bar_bg',    type: 'rect', x: bx, y: by,     w: barW, h: barH,     color: 0xEA04070B, bind: impBind })
+        nodes.push({ id: 'bar_trail', type: 'rect', x: bx, y: by + 1, w: barW, h: barH - 2, color: th.trail,   clip: { dir: 'left', ratio: '$progressTrail', mode: 'local' } })
+        nodes.push({
+            id: 'bar_main', type: 'rect', x: bx, y: by + 1, w: barW, h: barH - 2,
+            bind: impBind,
+            clip: { dir: 'left', ratio: '$progress', mode: 'local' },
+            fill: {
+                mode: 'parallax',
+                bloomWidth: 24,
+                bloomColor: 0xE0FFFFFF,
+                layers: [
+                    { kind: 'gradient',  from: th.from, mid: th.mid, to: th.to, midPos: 0.62, alpha: 1.0 },
+                    { kind: 'stripes',   step: 18, width: 7, skew: 7, speedX: 20, color: 0x3D000000, alpha: 0.95 },
+                    { kind: 'ripples',   rows: 4, rowGap: 3.4, offsetY: 1.2, segments: 7, baseLen: 26, ampLen: 14, speedX: 34, thickness: 1.1, seed: 23, color: 0x52FFFFFF, altColor: 0x2BFFFFFF, alpha: 0.95 },
+                    { kind: 'particles', count: 24, speedX: 15,  speedY: 0, minW: 1,   maxW: 2, thickness: 1.3, color: 0x7AFFFFFF, seed: 11, alpha: 0.85 },
+                    { kind: 'particles', count: 20, speedX: -44, speedY: 0, minW: 1.5, maxW: 5, thickness: 1.2, color: th.pure, altColor: th.accent, seed: 31, alpha: 0.92 }
+                ]
+            }
+        })
+        var tickRatios = [0.25, 0.50, 0.75]
+        for (i = 0; i < tickRatios.length; i++) {
+            nodes.push({ id: 'bar_tick_' + i, type: 'rect', x: bx + Math.round(barW * tickRatios[i]), y: by - 2, w: 1, h: barH + 8, color: 0x38FFFFFF })
+        }
+        nodes.push({ id: 'bar_sub_rail', type: 'rect', x: bx, y: by + barH + 1, w: barW, h: 1.5, color: th.warn, clip: { dir: 'left', ratio: '$subProgress', mode: 'local' } })
+
+        var rightPin = buildPinNodes(bx + barW + 17.25, by + 1, 8.5, 34, -0.25, th.accent, 'right_pin')
+        for (i = 0; i < rightPin.length; i++) nodes.push(rightPin[i])
+
+        // 推进前缘动态跟随组
+        var curChildren = buildPinNodes(0, -12, 7, barH + 26, 0, th.pure, 'cur_pin')
+        curChildren.push({ id: 'cur_vox_hi',  type: 'rect', x: -6,  y: -4,       w: 8,  h: 4.5, color: th.mA, bind: { stepHz: 9, seed: 7,  jitterX: 2, jitterW: 2 } })
+        curChildren.push({ id: 'cur_vox_mid', type: 'rect', x: 2,   y: 2,        w: 9,  h: 5.5, color: th.mB, bind: { stepHz: 9, seed: 13, jitterX: 2, jitterW: 2 } })
+        curChildren.push({ id: 'cur_vox_lo',  type: 'rect', x: -11, y: barH - 3, w: 10, h: 4.5, color: th.mB, bind: { stepHz: 9, seed: 19, jitterX: 2, jitterW: 2 } })
+        curChildren.push({ id: 'cur_vox_lo2', type: 'rect', x: 3,   y: barH - 5, w: 7,  h: 6.5, color: th.mC, bind: { stepHz: 9, seed: 29, jitterX: 1, jitterW: 2 } })
+        curChildren.push({ id: 'cur_vox_tr',  type: 'rect', x: 10,  y: 5,        w: 5,  h: 4.5, color: th.mA, bind: { stepHz: 9, seed: 37, jitterX: 1 } })
+        curChildren.push({ id: 'cur_pct_flag', type: 'text', x: 4, y: barH + 12, text: '$pctText', scale: 0.80, color: th.pure })
+        nodes.push({
+            id: 'cursor_group', type: 'group', x: bx, y: by,
+            bind: { x: { var: 'progress', mult: barW }, seed: 5, impulseVar: 'impulse', shakeX: 1.4 },
+            children: curChildren
+        })
+
+        // 集中放置文本节点减少批次刷新
+        nodes.push({ id: 'ef_tag_text',  type: 'text', x: bx + 4,            y: by - 16.5,     text: '$efTag',     scale: 0.85, color: 0x090C10, shadow: false })
+        nodes.push({ id: 'title',        type: 'text', x: bx + 93,           y: by - 17,       text: '$title',     scale: 0.96, color: th.pure })
+        nodes.push({ id: 'sub',          type: 'text', x: bx,                y: by + barH + 28, text: '$sub',      scale: 0.88, color: 0xD4FFFFFF })
+        nodes.push({ id: 'footer_right', type: 'text', x: bx + barW,         y: by + barH + 28, text: '$footRight', scale: 0.88, color: th.accent, anchor: 'top_right' })
+        nodes.push({ id: 'right_unit',   type: 'text', x: bx + barW + 25,    y: by - 6,        text: '$unitLabel', scale: 0.72, color: 0xAAFFFFFF })
+        nodes.push({ id: 'right_readout', type: 'text', x: bx + barW + 25,   y: by + 2,        text: '$rightVal',  scale: 1.24, color: th.pure })
+        nodes.push({ id: 'right_sub',    type: 'text', x: bx + barW + 25,    y: by + 15,       text: '$rightSub',  scale: 0.90, color: th.warn })
 
         return {
-            surface:   'screen',
-            namespace: c.namespace || DANMAKU_NAMESPACE,
-            group:     c.group || TELEMETRY_GROUP,
-            id:        c.id,
-            text:      vars.title,
-            sub:       vars.sub,
-            layout: {
-                pos:   c.pos || [0.27, 0.14],
-                scale: c.size != null ? c.size : 0.56,
-                tilt:  c.tilt != null ? c.tilt : 0
-            },
-            life: {
-                mode:     c.lifeMode || 'active',
-                priority: c.priority || 'active',
-                hold:     c.activeHold != null ? c.activeHold : 22,
-                fade:     c.fadeStyle || 'char_last',
-                fadeOut:  c.fadeOut != null ? c.fadeOut : 14
-            },
-            motion: {
-                shake: c.shakeMode || 'none',
-                amp:   c.shakeAmp != null ? c.shakeAmp : 0.0
-            },
-            data:   vars,
-            nodes:  nodes,
-            tracks: h.progressTracks(c.tracks || {
-                impulse: {
-                    onChange: '$impulseEvent',
-                    initPeak: c.initPeak !== undefined ? c.initPeak : 0.90,
-                    decayMs:  420
-                }
-            })
+            action:     'push',
+            surface:    'screen',
+            namespace:  c.namespace || DANMAKU_NAMESPACE,
+            group:      c.group || TELEMETRY_GROUP,
+            slotId:     slotId,
+            pos:        c.pos || [0.27, 0.14],
+            scale:      c.size != null ? c.size : 0.56,
+            angle:      c.tilt != null ? c.tilt : 0,
+            lifeMode:   c.lifeMode || 'active',
+            priority:   c.priority || 'active',
+            activeHold: c.activeHold != null ? c.activeHold : 22,
+            fadeStyle:  c.fadeStyle || 'char_last',
+            fadeOut:    c.fadeOut != null ? c.fadeOut : 14,
+            shakeMode:  c.shakeMode || 'none',
+            shakeAmp:   c.shakeAmp != null ? c.shakeAmp : 0.0,
+            vars:       vars,
+            nodes:      nodes,
+            tracks:     c.tracks || {
+                progress:      { mode: 'lerp', source: 'progress', durationMs: 220, easing: 'out_cubic' },
+                progressTrail: { mode: 'trail', source: 'progress', delayMs: 280, speed: 0.82 },
+                subProgress:   { mode: 'lerp', source: 'subProgress', durationMs: 180, easing: 'out_quad' },
+                impulse:       { mode: 'impulse', onChange: '$impulseEvent', initPeak: c.initPeak !== undefined ? c.initPeak : 0.90, decayMs: 420 }
+            }
         }
-    })
+    }
 
     var DANMAKU_NAMESPACE = 'uncrafting_chaos'
     var DANMAKU_GROUP     = 'uncrafting_chaos'
     var TELEMETRY_GROUP   = 'uncrafting_telemetry'
 
-    // 绑定命名空间、默认分组与 HUD 禁区防线的作用域通道（消除手动透传 namespace/group 与 _tlm* 状态字段）
-    var HUD_CH = DANMAKU.channel({
-        namespace:   DANMAKU_NAMESPACE,
-        group:       DANMAKU_GROUP,
-        resyncTicks: 48,
-        beforeSend: function (pktOpts) {
-            if (Array.isArray(pktOpts.pos) && pktOpts.pos.length >= 2 && isInHudForbiddenZone(pktOpts.pos[0], pktOpts.pos[1])) {
-                pktOpts.pos = [pktOpts.pos[0], 0.43 + Math.random() * 0.35]
-            } else if (pktOpts.layout != null && typeof pktOpts.layout === 'object' && Array.isArray(pktOpts.layout.pos) && pktOpts.layout.pos.length >= 2 && isInHudForbiddenZone(pktOpts.layout.pos[0], pktOpts.layout.pos[1])) {
-                var layoutCopy = {}
-                for (var lk in pktOpts.layout) {
-                    if (Object.prototype.hasOwnProperty.call(pktOpts.layout, lk)) layoutCopy[lk] = pktOpts.layout[lk]
-                }
-                layoutCopy.pos = [pktOpts.layout.pos[0], 0.43 + Math.random() * 0.35]
-                pktOpts.layout = layoutCopy
-            }
-            return pktOpts
-        }
-    })
-
-    // 遥测 HUD 智能推送：委托给 HUD_CH.slot 自动管理首次/切阶段/每 48 tick 全量与同阶段 action:'patch' 增量更新
+    // 遥测 HUD 纯数据推送：首次/切阶段/每 48 tick 发完整节点树，同阶段仅发轻量 action:'patch'
     function emitTelemetryHud(job, radius, slotId, stageKey, fullCfg) {
-        if (job && (job._tlmSlot == null || job._tlmSlot.id !== slotId)) {
-            job._tlmSlot = HUD_CH.slot(slotId, {
-                preset:         'v18_telemetry',
-                group:          TELEMETRY_GROUP,
-                resyncTicks:    48,
-                buildPatchVars: function (cfg) { return buildTelemetryVars(cfg, false) }
-            })
+        var rawLv = resolveServerLevel(job != null ? job.level : null)
+        if (rawLv == null) return
+        var curTick = (job && typeof job.t === 'number') ? job.t : tickCounter
+        var needFull = !job || job._tlmStage !== stageKey || job._tlmSlotId !== slotId || (Math.abs(curTick - (job._tlmLastFullTick || -999)) >= 48)
+        if (needFull) {
+            if (job) {
+                job._tlmStage        = stageKey
+                job._tlmSlotId       = slotId
+                job._tlmLastFullTick = curTick
+            }
+            var fullEnv = buildTelemetryPureEnvelope(slotId, fullCfg)
+            SURFACE2D.pushNear(rawLv, job.x, job.y, job.z, radius, fullEnv)
+        } else {
+            var patchVars = buildTelemetryVars(fullCfg, false)
+            var holdTicks = fullCfg.activeHold != null ? Number(fullCfg.activeHold) : 22
+            SURFACE2D.patchNear(rawLv, job.x, job.y, job.z, radius, DANMAKU_NAMESPACE, slotId, patchVars, holdTicks)
         }
-        var slot = (job && job._tlmSlot) ? job._tlmSlot : HUD_CH.slot(slotId, {
-            preset:         'v18_telemetry',
-            group:          TELEMETRY_GROUP,
-            resyncTicks:    48,
-            buildPatchVars: function (cfg) { return buildTelemetryVars(cfg, false) }
-        })
-        fullCfg.variant = stageKey
-        fullCfg.tick    = (job && typeof job.t === 'number') ? job.t : tickCounter
-        slot.syncNear(job.level, job.x, job.y, job.z, radius, fullCfg)
     }
 
     // ------------------------------------------------------------------------
@@ -1847,15 +1855,31 @@
     }
 
     function sendDanmakuNear(level, x, y, z, radius, opts) {
-        HUD_CH.pushNear(level, x, y, z, radius, opts)
+        var rawLv = resolveServerLevel(level)
+        if (rawLv == null || opts == null) return
+        var pkt = {}
+        for (var k in opts) {
+            if (Object.prototype.hasOwnProperty.call(opts, k)) pkt[k] = opts[k]
+        }
+        if (!pkt.namespace) pkt.namespace = DANMAKU_NAMESPACE
+        if (!pkt.group) pkt.group = DANMAKU_GROUP
+        if (Array.isArray(pkt.pos) && pkt.pos.length >= 2 && isInHudForbiddenZone(pkt.pos[0], pkt.pos[1])) {
+            pkt.pos = [pkt.pos[0], 0.43 + Math.random() * 0.35]
+        }
+        SURFACE2D.pushNear(rawLv, x, y, z, radius, pkt)
     }
 
     function deactivateTelemetryNear(level, x, y, z, radius, slotId, fadeOutTicks) {
-        HUD_CH.deactivateNear(level, x, y, z, radius, slotId, fadeOutTicks, TELEMETRY_GROUP)
+        var rawLv = resolveServerLevel(level)
+        if (rawLv == null) return
+        SURFACE2D.deactivateNear(rawLv, x, y, z, radius, DANMAKU_NAMESPACE, TELEMETRY_GROUP, slotId || '', fadeOutTicks != null ? fadeOutTicks : 10, 10)
     }
 
     function clearDanmakuNear(level, x, y, z, radius, maxPriority) {
-        HUD_CH.clearNear(level, x, y, z, radius, maxPriority)
+        var rawLv = resolveServerLevel(level)
+        if (rawLv == null) return
+        var maxP = typeof maxPriority === 'number' ? maxPriority : 10
+        SURFACE2D.clearNear(rawLv, x, y, z, radius, DANMAKU_NAMESPACE, DANMAKU_GROUP, maxP)
     }
 
     function triggerRapidFinalErrorStream(job, remainTicks) {

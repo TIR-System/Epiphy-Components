@@ -166,7 +166,7 @@ public final class NativeTextBatchEngine {
     }
 
     /**
-     * 将 JS 侧已分段好的 {@code charUnits} 编译为纯原生扁平结构（每条富文本生命周期内仅需编译 1 次）。
+     * 将已分段好的富文本单元列表编译为纯原生扁平数组结构（每条富文本生命周期内仅需编译 1 次）。
      */
     public CompiledPerCharScene compileScene(
             List<?> rawUnits,
@@ -300,6 +300,105 @@ public final class NativeTextBatchEngine {
         );
     }
 
+    /**
+     * 原生强类型场景编译入口：直接接管预分配好的原始类型扁平数组，消除脚本时代遗留的 {@code Map<String, Object>} 装箱与哈希查找开销。
+     */
+    public CompiledPerCharScene compileSceneDirect(
+            int topCount,
+            int totalNodes,
+            String[] rawTexts,
+            boolean[] isMerged,
+            boolean[] isBlank,
+            int[] subStart,
+            int[] subEnd,
+            int[] visIndex,
+            int[] visStart,
+            int[] visEnd,
+            float[] baseX,
+            float[] baseY,
+            float[] width,
+            float[] charScale,
+            int[] colorRgb,
+            byte[] shakeFlag,
+            byte[] outlineCode,
+            int[] outlineColor,
+            double[] cSeed,
+            double[] periodMs,
+            double[] phaseOff,
+            boolean unifiedFreq,
+            double sharedPeriodMs,
+            int styleCode,
+            double shiftXScale,
+            double shiftYScale,
+            double swayXScale,
+            double swayYScale,
+            double rotDegAmp,
+            double swayWin,
+            boolean isSnap,
+            double transWin,
+            double jitterWin,
+            double maxDxPx,
+            double maxDyPx
+    ) {
+        if (topCount <= 0 || totalNodes < topCount) return null;
+        double[] invPeriod = new double[totalNodes];
+        for (int i = 0; i < totalNodes; i++) {
+            double p = periodMs[i] > 1.0 ? periodMs[i] : 180.0;
+            periodMs[i] = p;
+            invPeriod[i] = 1.0 / p;
+        }
+        scenesCompiled.incrementAndGet();
+        return new CompiledPerCharScene(
+                topCount,
+                totalNodes,
+                rawTexts,
+                isMerged,
+                isBlank,
+                subStart,
+                subEnd,
+                visIndex,
+                visStart,
+                visEnd,
+                baseX,
+                baseY,
+                width,
+                charScale,
+                colorRgb,
+                shakeFlag,
+                outlineCode,
+                outlineColor,
+                cSeed,
+                periodMs,
+                invPeriod,
+                phaseOff,
+                unifiedFreq,
+                sharedPeriodMs,
+                styleCode,
+                (float) shiftXScale,
+                (float) shiftYScale,
+                (float) swayXScale,
+                (float) swayYScale,
+                (float) rotDegAmp,
+                swayWin,
+                isSnap,
+                transWin,
+                jitterWin,
+                (float) maxDxPx,
+                (float) maxDyPx
+        );
+    }
+
+    public static byte encodeOutlineModeCode(String mode) {
+        if (mode == null) return OUT_INHERIT;
+        return switch (mode) {
+            case "none" -> OUT_NONE;
+            case "glow" -> OUT_GLOW;
+            case "stroke" -> OUT_STROKE;
+            case "mui_stroke" -> OUT_MUI_STROKE;
+            default -> OUT_INHERIT;
+        };
+    }
+
     private static void populateNodeFromMap(
             Map<?, ?> m,
             int idx,
@@ -377,7 +476,7 @@ public final class NativeTextBatchEngine {
     /**
      * 单次调用完成整条富文本所有可见字素的运动学更新、视口裁剪、按 Pass 分组与纹理图集分桶批量绘制。
      *
-     * @return 成功绘制返回最后一个可见字素的打包坐标锚点（或 {@code true}）；若环境不支持捕获则安全返回 {@code false} 交由脚本层兜底。
+     * @return 成功绘制返回 {@code true}；若当前环境不满足字形捕获前置条件则安全返回 {@code false}。
      */
     public boolean renderScene(
             Object sceneHandle,

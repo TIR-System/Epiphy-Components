@@ -141,7 +141,6 @@ dependencies {
     testImplementation(coreMainOutput)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")
-    testImplementation("dev.latvian.mods:rhino-forge:2001.2.2-build.17")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

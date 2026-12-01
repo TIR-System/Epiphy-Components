@@ -2,7 +2,7 @@
 
 **Modular audiovisual & server infrastructure mod suite for Minecraft 1.20.1**
 
-Built for **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** (Kotlin 2.2.21 + Java 17). Install it as one bundled JAR, or pick individual modules.
+Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** (Kotlin 2.2.21 + Java 17). Install it as one bundled JAR, or pick individual modules.
 
 | I want to… | Start here |
 | :--- | :--- |
@@ -73,7 +73,8 @@ The V7 base (parsing, validation, two-phase load/rollback, gateways) is complete
 | :--- | :--- |
 | `object_model@1` | Registered (`epiphy-core`) |
 | `fx3d.item` | Registered (`epiphy-fx3d`) |
-| `surface2d.hud` · `surface2d.block` · `fx3d.world` · `audio.field` | Not yet registered; use `validateV7Program(...)` for contract checks |
+| `surface2d.hud` · `surface2d.block` | Registered (`epiphy-surface2d`) |
+| `fx3d.world` · `audio.field` | Not yet registered; use `validateV7Program(...)` for contract checks |
 
 ### Example 1: Strongly-typed Kotlin / Java API
 
@@ -122,14 +123,15 @@ val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog")
         params = mapOf("mat" to "\$locals.materials.ribbon_glow")
     )
 
-    // [static] bind a sound field to a block (loads once the audio.field executor is registered)
+    // [static] bind a periodic 2D surface broadcast to a block (wired by epiphy-surface2d)
     step(
-        on = V7Capability.AUDIO_FIELD.id,
+        on = V7Capability.SURFACE2D_BLOCK.id,
         op = "bind",
         target = "example_pack:demo_block",
         params = mapOf(
-            "range" to "\$vars.effectRadius",
-            "fadeIn" to "\$vars.fadeDur"
+            "radius" to "\$vars.effectRadius",
+            "interval" to "\$vars.fadeDur",
+            "title" to "Local energy surge"
         )
     )
 
@@ -154,15 +156,17 @@ runtime.revokeProgram("demo_prog")                                             /
 ### Example 2: KubeJS script
 
 ```js
-// 1. Check capability availability
+// 1. Check capability availability (module & executor presence)
 //    AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH / NOT_BOOTSTRAPPED
 var status = EpiphyNative.checkCapability('fx3d.item', 2)
 
-// 2. Module facades
-//    require*: throws naming the missing modId; get*: returns null so you can write a fallback
-var item3d = EpiphyNative.requireItem3D()
+// 2. Optional direct facade probe (direct-access permission: available on core-lite / -Depiphy.devMode=true; returns null on core-bus — use V7 in step 3)
+var item3d = EpiphyNative.getItem3D()
+if (item3d == null) {
+  // Under governed core-bus, submit V7 manifests or EpiphyControlBus.submitV7(...) instead of calling requireItem3D()
+}
 
-// 3. Dry-run validation (does not change runtime state)
+// 3. Dry-run contract validation (checks syntax, units and refs only; does not check executor registration or bus permissions)
 var checkRes = EpiphyNative.validateV7Program({
   format: 7,
   owner: 'example_pack',
@@ -185,7 +189,9 @@ if (!checkRes.valid) {
 ```
 
 > [!TIP]
-> On the `core-bus` base, direct engine access through `EpiphyNative.get*` / `require*` is off by default. Submit V7 manifests or use `EpiphyControlBus.submitV7(...)` instead; pass `-Depiphy.devMode=true` only when debugging.
+> **Semantic layers**:
+> - **Capability availability ≠ direct engine access**: `checkCapability(...) == 'AVAILABLE'` only reports module/executor presence. On the `core-bus` base (including the default `bundle` JAR), `EpiphyNative.get*` returns `null` and `require*` throws `SecurityException` by default. Submit V7 manifests or use `EpiphyControlBus.submitV7(...)` instead (use `-Depiphy.devMode=true` only for local debugging, or check `EpiphyNative.isDirectEngineAccessAllowed()`).
+> - **Dry-run validation ≠ runtime loading**: `validateV7Program(...)` checks schema and dimensional contracts even when a capability executor is not yet registered; `loadV7Programs(...)` enforces executor registration and bus permission gates.
 
 ---
 
@@ -238,7 +244,7 @@ public final class ItemOverlayV7 {
 Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each inner `static @Mixin` picks a target class, and each `@EomNode` declares that method's slots, topology and fault policy. `.mixins.json` keeps empty class lists; inner Mixins are discovered by the plugin. Full rules, per-annotation fallbacks and known limits are in the **[EOM guide](docs/eom-guide-and-examples.md)**.
 
 > [!NOTE]
-> Known limits: the physical order between Java Mixin injection points is still decided by Mixin itself; on that path `before` / `after` are used for dependency checks and decision-tree export. Strict topological execution and `mergeGroup` reduction happen on the `object_model@1` dispatch path. Inheritance and relation rewrites are evaluated at load time only and never change the JVM class hierarchy.
+> Known limits: the physical order between Java Mixin injection points is still decided by Mixin itself; on that path `before` / `after` are used for dependency checks and decision-tree export. Strict topological execution and `mergeGroup` reduction happen on the `object_model@1` dispatch path. Physical Mixin weaving and Stage-A slot activation are separate dimensions — rejected nodes remain woven but are bypassed immediately at method entry via their integer slot. Inheritance and relation rewrites are evaluated at load time only and never change the JVM class hierarchy.
 
 ---
 
@@ -322,7 +328,7 @@ Requires **JDK 17** (Gradle detects it under `~/.jdks`):
 | `epiphy-object-model:test` | Five-tier sovereignty and anti-squatting arbitration, Kahn DAG & `mergeGroup` reduction, cross-target inheritance and relation rewrites, `@V7Envelope` processor checks, per-method switch and fault-policy bytecode weaving |
 | `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, high-risk Mixin annotations, EOM wrapping), storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
 | `epiphy-bus:test` | Permission valve, revocation tombstones, single claim, foreign Mixin audit, single active engine binding |
-| `epiphy-surface2d:test` · `epiphy-fx3d:test` | Module regressions, JS-vs-native parity matrices, `fx3d.item` executor binding |
+| `epiphy-surface2d:test` · `epiphy-fx3d:test` | Pure native module regressions, binary codec & Dedicated Server isolation, `surface2d.*` / `fx3d.item` executor bindings |
 | Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, UTF-8 encoding, valid bundle metadata |
 
 Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/rules/epiphy-engineering-charter.md) before contributing.

@@ -2,7 +2,7 @@
 
 **Minecraft 1.20.1 模块化视听表现与服务端基础设施模组**
 
-面向 **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** 构建，Kotlin 2.2.21 + Java 17 混编。可以作为单个聚合包一键安装，也可以按需分模块安装。
+面向 **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** 构建，Kotlin 2.2.21 + Java 17 混编。可以作为单个聚合包一键安装，也可以按需分模块安装。
 
 | 我想… | 从这里开始 |
 | :--- | :--- |
@@ -73,7 +73,8 @@ V7 基座（解析、校验、两阶段加载/回滚与网关）已完成。各�
 | :--- | :--- |
 | `object_model@1` | 已挂接（`epiphy-core`） |
 | `fx3d.item` | 已挂接（`epiphy-fx3d`） |
-| `surface2d.hud` · `surface2d.block` · `fx3d.world` · `audio.field` | 未挂接，可先用 `validateV7Program(...)` 做契约校验 |
+| `surface2d.hud` · `surface2d.block` | 已挂接（`epiphy-surface2d`） |
+| `fx3d.world` · `audio.field` | 未挂接，可先用 `validateV7Program(...)` 做契约校验 |
 
 ### 示例 1：Kotlin / Java 强类型 API
 
@@ -122,14 +123,15 @@ val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog")
         params = mapOf("mat" to "\$locals.materials.ribbon_glow")
     )
 
-    // [静态] 为方块绑定声场（需 audio.field 执行器挂接后才能实际加载）
+    // [静态] 为方块绑定周期 2D 平面广播（已由 epiphy-surface2d 挂接）
     step(
-        on = V7Capability.AUDIO_FIELD.id,
+        on = V7Capability.SURFACE2D_BLOCK.id,
         op = "bind",
         target = "example_pack:demo_block",
         params = mapOf(
-            "range" to "\$vars.effectRadius",
-            "fadeIn" to "\$vars.fadeDur"
+            "radius" to "\$vars.effectRadius",
+            "interval" to "\$vars.fadeDur",
+            "title" to "区域能量波动"
         )
     )
 
@@ -154,15 +156,17 @@ runtime.revokeProgram("demo_prog")                                             /
 ### 示例 2：KubeJS 脚本
 
 ```js
-// 1. 查询能力可用状态
+// 1. 查询能力可用状态（模块与执行器维度）
 //    AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH / NOT_BOOTSTRAPPED
 var status = EpiphyNative.checkCapability('fx3d.item', 2)
 
-// 2. 获取子模块门面
-//    require*：未安装时抛出指明缺失 modId 的异常；get*：缺失时返回 null，便于自写回退
-var item3d = EpiphyNative.requireItem3D()
+// 2. 可选探测底层门面（直取许可维度：core-lite / -Depiphy.devMode=true 下可用；core-bus 默认返回 null，请走第 3 步 V7）
+var item3d = EpiphyNative.getItem3D()
+if (item3d == null) {
+  // core-bus 受控模式下应走 V7 清单或 EpiphyControlBus.submitV7(...)，勿直接调用 requireItem3D()
+}
 
-// 3. 对清单做静态预演校验（不改变运行状态）
+// 3. 对清单做静态契约预演（仅校验格式、量纲与引用，不检查执行器是否已挂接或总线权限）
 var checkRes = EpiphyNative.validateV7Program({
   format: 7,
   owner: 'example_pack',
@@ -185,7 +189,9 @@ if (!checkRes.valid) {
 ```
 
 > [!TIP]
-> 在 `core-bus` 底座下，`EpiphyNative.get*` / `require*` 直接获取底层引擎默认关闭，推荐通过 V7 清单或 `EpiphyControlBus.submitV7(...)` 提交；仅开发排错时可用 JVM 参数 `-Depiphy.devMode=true` 打开。
+> **语义分层提醒**：
+> - **能力状态 ≠ 直取许可**：`checkCapability(...) == 'AVAILABLE'` 仅表示模块与执行器在位；在 `core-bus` 底座（含默认聚合包 `bundle`）下，`EpiphyNative.get*` 默认返回 `null`、`require*` 直接抛出 `SecurityException`，需通过 V7 清单或 `EpiphyControlBus.submitV7(...)` 提交（仅本地开发排错可加 `-Depiphy.devMode=true`，或用 `EpiphyNative.isDirectEngineAccessAllowed()` 预判）。
+> - **静态预演 ≠ 运行期加载**：`validateV7Program(...)` 只校验清单语法与量纲契约（即便目标能力执行器尚未挂接也可通过）；实际调用 `loadV7Programs(...)` 时才会校验执行器挂接状态与总线权限阀。
 
 ---
 
@@ -238,7 +244,7 @@ public final class ItemOverlayV7 {
 三层结构对应三种职责：`@V7Envelope` 声明归属与默认策略，内部 `static @Mixin` 指定目标类，`@EomNode` 声明每个注入方法自己的槽位、拓扑与故障策略。`.mixins.json` 只需保留空的类列表，内部 Mixin 由插件自动发现。完整规则、各注解回退行为与已知边界见 **[EOM 使用指南与受管 Mixin 示范手册](docs/eom-guide-and-examples.md)**。
 
 > [!NOTE]
-> 已知边界：Java Mixin 注入点之间的物理执行先后仍由 Mixin 自身决定，`before` / `after` 在此路径上用于依赖检查与决策树导出；严格按拓扑执行与 `mergeGroup` 归约发生在 `object_model@1` 分派路径。多继承与关系改写只在加载期求值，不在运行期修改 JVM 类继承结构。
+> 已知边界：Java Mixin 注入点之间的物理执行先后仍由 Mixin 自身决定，`before` / `after` 在此路径上用于依赖检查与决策树导出；严格按拓扑执行与 `mergeGroup` 归约发生在 `object_model@1` 分派路径。Mixin 类被物理织入与阶段 A 槽位激活属于两个独立维度，落选节点在方法首部由整数槽即时旁路。多继承与关系改写只在加载期求值，不在运行期修改 JVM 类继承结构。
 
 ---
 
@@ -322,7 +328,7 @@ flowchart TB
 | `epiphy-object-model:test` | 五档主权与防抢注仲裁、Kahn DAG 与 `mergeGroup` 归约、跨注入点多继承与关系改写、`@V7Envelope` 注解处理器校验、方法级开关与故障策略字节码织入 |
 | `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、Mixin 高危注解、EOM 包裹）、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
 | `epiphy-bus:test` | 权限阀、撤销墓碑、单次认领、外部 Mixin 反向审计、引擎唯一绑定 |
-| `epiphy-surface2d:test` · `epiphy-fx3d:test` | 模块回归、JS 与原生实现的对等测试矩阵、`fx3d.item` 执行器绑定 |
+| `epiphy-surface2d:test` · `epiphy-fx3d:test` | 纯原生模块回归、二进制编解码与 Dedicated Server 字节码隔离、`surface2d.*` / `fx3d.item` 执行器闭环 |
 | 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、UTF-8 编码、聚合包清单有效 |
 
 参与开发前请先阅读 [AI 协作宪章](AGENTS.md) 与 [工程宪章](.agent/rules/epiphy-engineering-charter.md)。

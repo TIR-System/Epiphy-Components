@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 面向 2D 平面渲染管线的原生加速门面（同时供脚本层 `Epiphy2DRenderer` 与原生调用方使用）：
+ * 面向 2D 平面渲染管线的底层原生图形加速门面：
  * 1. 转发 `GuiInterceptionHooks` 界面隔离纹理重映射与基于资源管理器的纹理存在性缓存（在 F3+T 资源重载时清空）；
  * 2. 提供基于 `Tesselator` 的双色/三色渐变矩形，以及基于 `POSITION_COLOR_TEX` 与双 UV 变换 uniform 的抗锯齿双采样器蒙版填充（`epiphy:ui_masked_fill`）；
  * 3. 转发 `NativeTextBatchEngine` 的逐字富文本预编译与按图集分桶合批接口，以及 `WorldPlaneInteraction` 世界 2D 平面视线求交接口。

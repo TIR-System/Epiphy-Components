@@ -7,9 +7,18 @@ import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.core.EpiphyRuntime
+import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.debug.EpiphyDebugProvider
+import dev.epiphy.core.debug.HealthCheckItem
 import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
 import dev.epiphy.surface2d.config.Surface2DConfig
+import dev.epiphy.surface2d.server.Surface2DBlockTracker
+import dev.epiphy.surface2d.server.Surface2DServerDispatcher
+import dev.epiphy.surface2d.v7.Surface2DBlockV7Executor
+import dev.epiphy.surface2d.v7.Surface2DClientBridgeHooks
+import dev.epiphy.surface2d.v7.Surface2DFacade
+import dev.epiphy.surface2d.v7.Surface2DHudV7Executor
 import net.minecraftforge.fml.ModLoadingContext
 import net.minecraftforge.fml.common.Mod
 import net.minecraftforge.fml.config.ModConfig
@@ -32,7 +41,7 @@ object EpiphySurface2DMod {
                 moduleId = ID,
                 displayName = "Epiphy Surface2D",
                 version = VERSION,
-                capabilities = setOf("surface2d.masked_fill"),
+                capabilities = setOf("surface2d.masked_fill", "surface2d.compositor", "surface2d.server_dispatch"),
                 capabilityContracts = mapOf(
                     AcceleratorDomain.SURFACE2D_ACCEL.domainId to setOf(AcceleratorDomain.SURFACE2D_ACCEL.contractMajor),
                     AcceleratorDomain.SURFACE2D_FBO.domainId to setOf(AcceleratorDomain.SURFACE2D_FBO.contractMajor),
@@ -46,6 +55,16 @@ object EpiphySurface2DMod {
         )
         EpiphyConfig.registerSnapshotSupplier(ID, Surface2DConfig::snapshotMap)
 
+        // 注册原生 V7 能力执行器（双端均生效）与单向纯数据门面
+        EpiphyRuntime.v7Runtime.registerExecutor(V7Capability.SURFACE2D_HUD, Surface2DHudV7Executor)
+        EpiphyRuntime.v7Runtime.registerExecutor(V7Capability.SURFACE2D_BLOCK, Surface2DBlockV7Executor)
+        EpiphyBridgeRegistry.registerGlobalComponent("EpiphySurface2D", Surface2DFacade)
+
+        // 注册双端服务端空间分发与方块绑定追踪监听
+        Surface2DServerDispatcher.registerEvents(FORGE_BUS)
+        Surface2DBlockTracker.registerEvents(FORGE_BUS)
+        registerDebugProvider()
+
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, Surface2DConfig.CLIENT_SPEC, "epiphy_surface2d-client.toml")
 
         MOD_BUS.addListener(::onConfigLoading)
@@ -56,9 +75,63 @@ object EpiphySurface2DMod {
                 EpiphySurface2DClientBootstrap.init(MOD_BUS, FORGE_BUS)
             },
             serverTarget = {
-                LOGGER.info("[EpiphySurface2D] Dedicated server mode active (client-only 2D rendering pipeline skipped).")
+                LOGGER.info("[EpiphySurface2D] Dedicated server mode active (server dispatcher & block tracker ready; client compositor skipped).")
             }
         )
+    }
+
+    private fun registerDebugProvider() {
+        EpiphyRuntime.debugHub.register(object : EpiphyDebugProvider {
+            override val id: String = "surface2d"
+            override val label: String = "Epiphy Surface2D Compositor & Dispatcher"
+            override val order: Int = 30
+
+            override fun summary(): String {
+                val srv = Surface2DServerDispatcher.collectStats()
+                val cli = Surface2DClientBridgeHooks.collectClientStats?.invoke() ?: emptyMap()
+                val cliOverlays = cli["activeOverlays"] ?: "N/A(server)"
+                return "dispatched=${srv["framesDispatched"]} | boundBlocks=${Surface2DBlockTracker.boundBlockIds().size} | activeOverlays=$cliOverlays"
+            }
+
+            override fun metrics(): Map<String, Any?> {
+                val out = LinkedHashMap<String, Any?>()
+                out["server"] = Surface2DServerDispatcher.collectStats()
+                out["boundBlocks"] = Surface2DBlockTracker.boundBlockIds().toList()
+                out["trackedBlockInstances"] = Surface2DBlockTracker.trackedInstanceCount()
+                Surface2DClientBridgeHooks.collectClientStats?.invoke()?.let { out["client"] = it }
+                return out
+            }
+
+            override fun runHealthChecks(): List<HealthCheckItem> {
+                val hudExec = EpiphyRuntime.v7Runtime.hasExecutor(V7Capability.SURFACE2D_HUD)
+                val blkExec = EpiphyRuntime.v7Runtime.hasExecutor(V7Capability.SURFACE2D_BLOCK)
+                val cliStats = Surface2DClientBridgeHooks.collectClientStats?.invoke()
+                val tripped = (cliStats?.get("circuitBreakerTripped") as? Boolean) == true
+                return listOf(
+                    HealthCheckItem(
+                        providerId = "surface2d",
+                        checkName = "v7_executors_registered",
+                        ok = hudExec && blkExec,
+                        detail = "hud=$hudExec, block=$blkExec"
+                    ),
+                    HealthCheckItem(
+                        providerId = "surface2d",
+                        checkName = "compositor_circuit_breaker",
+                        ok = !tripped,
+                        detail = "tripped=$tripped"
+                    )
+                )
+            }
+
+            override fun invokeAction(actionName: String, args: List<String>): String? = when (actionName) {
+                "clear" -> {
+                    Surface2DServerDispatcher.clearAll()
+                    Surface2DClientBridgeHooks.clearAllLocal?.invoke()
+                    "Cleared active Surface2D world planes and local client overlays."
+                }
+                else -> null
+            }
+        })
     }
 
     private fun onConfigLoading(event: ModConfigEvent.Loading) {

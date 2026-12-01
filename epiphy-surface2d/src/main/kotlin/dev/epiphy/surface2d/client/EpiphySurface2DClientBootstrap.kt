@@ -20,10 +20,12 @@ import dev.epiphy.surface2d.client.compat.Surface2DCompatModule
 import dev.epiphy.surface2d.client.fbo.FboCachePool
 import dev.epiphy.surface2d.client.fbo.SurfaceFboCompositor
 import dev.epiphy.surface2d.client.hook.GuiInterceptionHooks
+import dev.epiphy.surface2d.client.scene.Surface2DClientEngine
 import dev.epiphy.surface2d.client.text.NativeTextBatchEngine
 import dev.epiphy.surface2d.client.world.WorldPlaneInteraction
 import dev.epiphy.surface2d.config.Surface2DConfig
 import dev.epiphy.surface2d.config.Surface2DConfig.TextOutlineQuality
+import dev.epiphy.surface2d.v7.Surface2DClientBridgeHooks
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener
@@ -40,7 +42,7 @@ import java.util.ServiceLoader
 /**
  * `epiphy-surface2d` 客户端初始化入口。
  *
- * 负责向 `epiphy-core` 注册配置分区、五元组遥测采样源、`epiphy:ui_masked_fill` 核心着色器与 KubeJS 桥接门面，
+ * 负责向 `epiphy-core` 注册配置分区、五元组遥测采样源、`epiphy:ui_masked_fill` 核心着色器与客户端全载体合成引擎 [Surface2DClientEngine]，
  * 并在检测到 ModernUI 安装时启用 SDF 字形捕获适配层。
  */
 object EpiphySurface2DClientBootstrap {
@@ -171,6 +173,7 @@ object EpiphySurface2DClientBootstrap {
             val snap = sampler.snapshot()
             val txtCounters = NativeTextBatchEngine.INSTANCE.collectStats()
             val counters = linkedMapOf<String, Any?>(
+                "activeOverlays" to Surface2DClientEngine.activeCount(),
                 "framesRendered" to txtCounters["framesRendered"],
                 "quadsSubmitted" to txtCounters["quadsSubmitted"],
                 "bucketFlushes" to txtCounters["bucketFlushes"],
@@ -198,9 +201,22 @@ object EpiphySurface2DClientBootstrap {
             listOf("MaskThreshold", "BaseUvTransform", "MaskUvTransform")
         )
 
+        Surface2DClientBridgeHooks.enqueueLocalEnvelope = Surface2DClientEngine::enqueueEnvelope
+        Surface2DClientBridgeHooks.clearLocalByNamespace = Surface2DClientEngine::clearByOwnerNamespace
+        Surface2DClientBridgeHooks.clearAllLocal = Surface2DClientEngine::clearAll
+        Surface2DClientBridgeHooks.collectClientStats = {
+            linkedMapOf(
+                "activeOverlays" to Surface2DClientEngine.activeCount(),
+                "circuitBreakerTripped" to (Surface2DClientEngine.circuitBreaker.isTripped || GuiInterceptionHooks.circuitBreaker.isTripped),
+                "fbo" to (if (fboCompositorLazy.isInitialized()) sharedFboCompositor.collectStats() else emptyMap<String, Any>()),
+                "textBatch" to NativeTextBatchEngine.INSTANCE.collectStats()
+            )
+        }
+
         modBus.addListener(::onClientSetup)
         modBus.addListener(::onRegisterReloadListeners)
         GuiInterceptionHooks.registerForgeEvents(forgeBus)
+        Surface2DClientEngine.initClient(forgeBus)
         forgeBus.addListener(::onClientLoggingOut)
         forgeBus.addListener(::onClientTick)
         forgeBus.addListener(::onRenderTick)
@@ -234,6 +250,7 @@ object EpiphySurface2DClientBootstrap {
     private fun onClientSetup(event: FMLClientSetupEvent) {
         event.enqueueWork {
             Surface2DConfig.syncFromSpec()
+            Surface2DClientEngine.bindControlBusWindows()
             val activeCompat = ArrayList<String>()
             runCatching {
                 val loader = ServiceLoader.load(
@@ -261,6 +278,7 @@ object EpiphySurface2DClientBootstrap {
             }
             NativeSurface2DAccelerator.INSTANCE.clearResourceCache()
             GuiInterceptionHooks.resetCircuitBreaker()
+            Surface2DClientEngine.circuitBreaker.reset()
         })
     }
 
@@ -282,6 +300,7 @@ object EpiphySurface2DClientBootstrap {
     }
 
     private fun onClientLoggingOut(event: ClientPlayerNetworkEvent.LoggingOut) {
+        Surface2DClientEngine.clearAll()
         GuiInterceptionHooks.clearAllTextureRemaps()
         NativeSurface2DAccelerator.INSTANCE.clearResourceCache()
         if (fboPoolLazy.isInitialized() && RenderSystem.isOnRenderThread()) {

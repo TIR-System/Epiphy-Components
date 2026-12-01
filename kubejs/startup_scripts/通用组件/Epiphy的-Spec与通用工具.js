@@ -1858,21 +1858,11 @@
             computeSphereMergeClusters: computeSphereMergeClusters
         };
 
-        // 客户端原生 Forge 渲染相位统一桥接（零第三方 Mod 依赖，仅在客户端首次启动阶段挂接一次，专用服自动跳过）：
-        //   1. RenderGuiEvent$Pre -> global.Epiphy2DRenderer._onRenderGuiPre(event)：
-        //      使默认弹幕 (renderPriority: 0) 与默认自绘 HUD (renderPriority: 50) 均绘制在原版 HUD 与 GUI 之下，
-        //      同时保持自绘 HUD 位于弹幕之上；renderPriority >= aboveVanillaHudPriority (100) 时自动进入 Post 层。
-        //   2. RenderLevelStageEvent -> global.Epiphy3DFX._onRenderLevelStage(event)
-        //      与 global.Epiphy2DRenderer._onRenderLevelStage(event)：
-        //      同时承载世界空间 3D 特效 (`surface: 'world'`) 与世界悬浮 2D 平面 (`surface: 'world_plane'`)，
-        //      无活跃实例时通过布尔标志直接返回，并与物品 3D 渲染管线相互独立。
+        // 客户端世界 3D 特效桥接（2D 平面合成与 world_plane 已全量迁入原生模组 epiphy-surface2d，此处仅保留尚未迁出的空间 3D 特效脚本事件转发）：
         if (global.EpiphyRenderHooks == null || typeof global.EpiphyRenderHooks !== 'object') {
             global.EpiphyRenderHooks = {
-                preHudActive:      false,
-                preHudRegistered:  false,
                 world3dActive:     false,
-                world3dRegistered: false,
-                registered:        false
+                world3dRegistered: false
             };
         }
         if (typeof ForgeEvents !== 'undefined' && ForgeEvents != null &&
@@ -1885,51 +1875,25 @@
             } catch (eCliCheck) {
                 isClientEnv = false;
             }
-            if (isClientEnv) {
-                if (!global.EpiphyRenderHooks.preHudRegistered && !global.EpiphyRenderHooks.registered) {
+            if (isClientEnv && !global.EpiphyRenderHooks.world3dRegistered) {
+                try {
+                    ForgeEvents.onEvent('net.minecraftforge.client.event.RenderLevelStageEvent', function (forgeEvent) {
+                        var g = (typeof global !== 'undefined' && global != null) ? global : null;
+                        if (g == null) return;
+                        var fx3d = g.Epiphy3DFX;
+                        if (fx3d != null && typeof fx3d._hasActiveWorldFx === 'function' && fx3d._hasActiveWorldFx()) {
+                            if (typeof fx3d._onRenderLevelStage === 'function') {
+                                fx3d._onRenderLevelStage(forgeEvent);
+                            }
+                        }
+                    });
+                    global.EpiphyRenderHooks.world3dActive     = true;
+                    global.EpiphyRenderHooks.world3dRegistered = true;
+                } catch (eWorldHook) {
+                    global.EpiphyRenderHooks.world3dActive = false;
                     try {
-                        ForgeEvents.onEvent('net.minecraftforge.client.event.RenderGuiEvent$Pre', function (forgeEvent) {
-                            var r2d = (typeof global !== 'undefined' && global != null) ? global.Epiphy2DRenderer : null;
-                            if (r2d != null && typeof r2d._onRenderGuiPre === 'function') {
-                                r2d._onRenderGuiPre(forgeEvent);
-                            }
-                        });
-                        global.EpiphyRenderHooks.preHudActive     = true;
-                        global.EpiphyRenderHooks.preHudRegistered = true;
-                        global.EpiphyRenderHooks.registered       = true;
-                    } catch (ePreHook) {
-                        global.EpiphyRenderHooks.preHudActive = false;
-                        try {
-                            console.warn('[EpiphySpec] RenderGuiEvent$Pre 桥接挂接失败，客户端将自动回退至 ClientEvents.paintScreen: ' + ePreHook);
-                        } catch (eLogHook) { }
-                    }
-                }
-                if (!global.EpiphyRenderHooks.world3dRegistered) {
-                    try {
-                        ForgeEvents.onEvent('net.minecraftforge.client.event.RenderLevelStageEvent', function (forgeEvent) {
-                            var g = (typeof global !== 'undefined' && global != null) ? global : null;
-                            if (g == null) return;
-                            var fx3d = g.Epiphy3DFX;
-                            if (fx3d != null && typeof fx3d._hasActiveWorldFx === 'function' && fx3d._hasActiveWorldFx()) {
-                                if (typeof fx3d._onRenderLevelStage === 'function') {
-                                    fx3d._onRenderLevelStage(forgeEvent);
-                                }
-                            }
-                            var r2d = g.Epiphy2DRenderer;
-                            if (r2d != null && typeof r2d._hasActiveWorldPlanes === 'function' && r2d._hasActiveWorldPlanes()) {
-                                if (typeof r2d._onRenderLevelStage === 'function') {
-                                    r2d._onRenderLevelStage(forgeEvent);
-                                }
-                            }
-                        });
-                        global.EpiphyRenderHooks.world3dActive     = true;
-                        global.EpiphyRenderHooks.world3dRegistered = true;
-                    } catch (eWorldHook) {
-                        global.EpiphyRenderHooks.world3dActive = false;
-                        try {
-                            console.warn('[EpiphySpec] RenderLevelStageEvent 桥接挂接失败，世界 3D 特效渲染已跳过: ' + eWorldHook);
-                        } catch (eWorldLog) { }
-                    }
+                        console.warn('[EpiphySpec] RenderLevelStageEvent 桥接挂接失败，世界 3D 特效渲染已跳过: ' + eWorldHook);
+                    } catch (eWorldLog) { }
                 }
             }
         }

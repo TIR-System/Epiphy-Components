@@ -4,12 +4,33 @@ package dev.epiphy.surface2d
 import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
+import dev.epiphy.api.module.EpiphyModuleDescriptor
+import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.v7.V7Capability
+import dev.epiphy.api.v7.V7Program
+import dev.epiphy.api.v7.V7Values
+import dev.epiphy.core.EpiphyRuntime
+import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.surface2d.client.fbo.FboCachePool
 import dev.epiphy.surface2d.client.hook.GuiInterceptionHooks
+import dev.epiphy.surface2d.client.scene.RichTextLayoutCompiler
+import dev.epiphy.surface2d.client.scene.Surface2DClientEngine
 import dev.epiphy.surface2d.client.text.GlyphCaptureBackend
 import dev.epiphy.surface2d.client.text.NativeTextBatchEngine
-import dev.latvian.mods.rhino.Context
-import dev.latvian.mods.rhino.ScriptableObject
+import dev.epiphy.surface2d.common.FillSpec
+import dev.epiphy.surface2d.common.Surface2DBinaryCodec
+import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
+import dev.epiphy.surface2d.common.SurfaceAction
+import dev.epiphy.surface2d.common.SurfaceCarrier
+import dev.epiphy.surface2d.common.SurfaceLifeMode
+import dev.epiphy.surface2d.common.SurfaceNode
+import dev.epiphy.surface2d.common.SurfaceVarValue
+import dev.epiphy.surface2d.common.WorldPlaneClickPayload
+import dev.epiphy.surface2d.server.Surface2DBlockTracker
+import dev.epiphy.surface2d.server.Surface2DServerDispatcher
+import dev.epiphy.surface2d.v7.Surface2DBlockV7Executor
+import dev.epiphy.surface2d.v7.Surface2DClientBridgeHooks
+import dev.epiphy.surface2d.v7.Surface2DHudV7Executor
 import net.minecraft.SharedConstants
 import net.minecraft.client.gui.Font
 import net.minecraft.client.renderer.MultiBufferSource
@@ -20,6 +41,8 @@ import org.joml.Matrix4f
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -28,10 +51,8 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import java.io.File
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.Paths
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -39,7 +60,10 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * `epiphy-surface2d` 独立模块的回归测试、服务端字节码隔离检查与 Rhino 逐字抖动对等性校验。
+ * `epiphy-surface2d` 纯原生独立模块回归测试（零脚本引擎依赖）：
+ * 1. 全包 Dedicated Server 字节码隔离检查（覆盖 `EpiphySurface2DMod`、`config`、`common`、`server`、`v7` 全部编译类）；
+ * 2. 界面隔离纹理重映射、FBO 分桶对齐、字形图集分桶合批、打字机切片、描边档位与淡出几何；
+ * 3. 纯数据归一化解析器（拒绝可执行闭包）、紧凑二进制帧往返无损编解码、富文本内联标签排版、客户端队列原地合并与 V7 执行器闭环。
  */
 class Surface2DModuleRegressionTest {
 
@@ -49,15 +73,6 @@ class Surface2DModuleRegressionTest {
         fun bootstrapMinecraft() {
             SharedConstants.tryDetectVersion()
             Bootstrap.bootStrap()
-        }
-
-        private fun locateRepoRoot(): Path {
-            val candidates = listOf(
-                Paths.get("").toAbsolutePath().normalize(),
-                Paths.get("..").toAbsolutePath().normalize()
-            )
-            return candidates.firstOrNull { Files.isRegularFile(it.resolve("settings.gradle.kts")) }
-                ?: error("Cannot locate repository root containing settings.gradle.kts")
         }
     }
 
@@ -100,11 +115,15 @@ class Surface2DModuleRegressionTest {
         GuiInterceptionHooks.resetCircuitBreaker()
         NativeTextBatchEngine.INSTANCE.optionalBackend = null
         NativeTextBatchEngine.INSTANCE.clearCache()
+        Surface2DClientEngine.clearAll()
+        Surface2DServerDispatcher.clearAll()
+        Surface2DBlockTracker.clearRuntimeWorldState()
+        EpiphyBridgeRegistry.setClientDistOverrideForTest(null)
         dev.epiphy.surface2d.config.Surface2DConfig.outlineQualityLevel = 3
     }
 
     @Test
-    fun `EpiphySurface2DMod and Surface2DConfig avoid direct client-only class references for Dedicated Server safety`() {
+    fun `all non-client Surface2D packages contain zero client-only class references for Dedicated Server safety`() {
         val rawDirs = System.getProperty("epiphy.surface2dClassesDirs").orEmpty()
         val roots = rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }
         val forbiddenClientPrefixes = listOf(
@@ -113,35 +132,47 @@ class Surface2DModuleRegressionTest {
             "net/minecraftforge/client/event/"
         )
 
-        for (rel in listOf("dev/epiphy/surface2d/EpiphySurface2DMod.class", "dev/epiphy/surface2d/config/Surface2DConfig.class")) {
-            val clsFile = roots.map { it.resolve(rel) }.firstOrNull { Files.isRegularFile(it) }
-                ?: error("Missing compiled class $rel in $roots")
-            val refs = LinkedHashSet<String>()
-            ClassReader(Files.readAllBytes(clsFile)).accept(object : ClassVisitor(Opcodes.ASM9) {
-                override fun visitMethod(access: Int, name: String?, descriptor: String?, signature: String?, exceptions: Array<out String>?): MethodVisitor {
-                    descriptor?.let { refs.add(it) }
-                    return object : MethodVisitor(Opcodes.ASM9) {
-                        override fun visitMethodInsn(opcode: Int, owner: String?, name: String?, descriptor: String?, isInterface: Boolean) {
-                            owner?.let { refs.add(it) }
+        var scannedServerSafeClasses = 0
+        for (root in roots) {
+            val s2dRoot = root.resolve("dev/epiphy/surface2d")
+            if (!Files.isDirectory(s2dRoot)) continue
+            Files.walk(s2dRoot).use { stream ->
+                for (clsFile in stream) {
+                    if (!Files.isRegularFile(clsFile) || !clsFile.fileName.toString().endsWith(".class")) continue
+                    val rel = root.relativize(clsFile).toString().replace('\\', '/')
+                    if (rel.startsWith("dev/epiphy/surface2d/client/") || rel.startsWith("dev/epiphy/surface2d/mixin/client/")) {
+                        continue
+                    }
+                    scannedServerSafeClasses++
+                    val refs = LinkedHashSet<String>()
+                    ClassReader(Files.readAllBytes(clsFile)).accept(object : ClassVisitor(Opcodes.ASM9) {
+                        override fun visitMethod(access: Int, name: String?, descriptor: String?, signature: String?, exceptions: Array<out String>?): MethodVisitor {
                             descriptor?.let { refs.add(it) }
+                            return object : MethodVisitor(Opcodes.ASM9) {
+                                override fun visitMethodInsn(opcode: Int, owner: String?, name: String?, descriptor: String?, isInterface: Boolean) {
+                                    owner?.let { refs.add(it) }
+                                    descriptor?.let { refs.add(it) }
+                                }
+                                override fun visitFieldInsn(opcode: Int, owner: String?, name: String?, descriptor: String?) {
+                                    owner?.let { refs.add(it) }
+                                    descriptor?.let { refs.add(it) }
+                                }
+                                override fun visitTypeInsn(opcode: Int, type: String?) {
+                                    type?.let { refs.add(it) }
+                                }
+                            }
                         }
-                        override fun visitFieldInsn(opcode: Int, owner: String?, name: String?, descriptor: String?) {
-                            owner?.let { refs.add(it) }
-                            descriptor?.let { refs.add(it) }
-                        }
-                        override fun visitTypeInsn(opcode: Int, type: String?) {
-                            type?.let { refs.add(it) }
+                    }, 0)
+
+                    for (r in refs) {
+                        for (prefix in forbiddenClientPrefixes) {
+                            assertFalse(r.contains(prefix), "Dedicated Server safety violation in $rel -> $r")
                         }
                     }
                 }
-            }, 0)
-
-            for (r in refs) {
-                for (prefix in forbiddenClientPrefixes) {
-                    assertFalse(r.contains(prefix), "Server safety violation in $rel -> $r")
-                }
             }
         }
+        assertTrue(scannedServerSafeClasses >= 12, "Expected at least 12 non-client Surface2D classes, scanned $scannedServerSafeClasses")
     }
 
     @Test
@@ -164,22 +195,18 @@ class Surface2DModuleRegressionTest {
         GuiInterceptionHooks.setTextureRemap(origTex, repA)
         assertEquals(repA, GuiInterceptionHooks.remapTexture(origTex))
 
-        // 打开嵌套子界面 screenB 并注册独立映射，不会覆盖父界面 screenA 的映射表
         currentScreen = screenB
         assertEquals(origTex, GuiInterceptionHooks.remapTexture(origTex))
         GuiInterceptionHooks.setTextureRemap(origTex, repB)
         assertEquals(repB, GuiInterceptionHooks.remapTexture(origTex))
 
-        // 未注册映射的界面互不影响
         currentScreen = screenUnmapped
         assertEquals(origTex, GuiInterceptionHooks.remapTexture(origTex))
 
-        // 关闭子界面 screenB 回到父界面 screenA，父界面的映射依然保持生效
         GuiInterceptionHooks.onScreenClosing(screenB)
         currentScreen = screenA
         assertEquals(repA, GuiInterceptionHooks.remapTexture(origTex))
 
-        // 关闭父界面 screenA 后，全部活跃重映射清零
         GuiInterceptionHooks.onScreenClosing(screenA)
         assertFalse(GuiInterceptionHooks.hasTextureRemaps)
         assertEquals(origTex, GuiInterceptionHooks.remapTexture(origTex))
@@ -267,50 +294,11 @@ class Surface2DModuleRegressionTest {
     }
 
     @Test
-    fun `Surface2D per-char shake kinematics match within 1e-3f across JS pure sampler and NativeTextBatchEngine`() {
-        val root = locateRepoRoot()
-        val cx = Context.enter()
-        val scope: ScriptableObject = cx.initStandardObjects()
-        val prelude = """
-            var global = {};
-            var console = { info: function() {}, warn: function() {}, error: function() {}, log: function() {} };
-            var Platform = { isClientEnvironment: function() { return false; } };
-            var ClientEvents = { paintScreen: function() {}, loggedIn: function() {}, loggedOut: function() {}, tick: function() {} };
-            var NetworkEvents = { dataReceived: function() {} };
-            var StartupEvents = { registry: function() {}, init: function() {} };
-            var ForgeEvents = { onEvent: function() {} };
-            var ForgeModEvents = { onEvent: function() {} };
-            var Java = { loadClass: function() { return null; } };
-        """.trimIndent()
-        cx.evaluateString(scope, prelude, "prelude.js", 1, null)
-        for (rel in listOf(
-            "kubejs/startup_scripts/通用组件/Epiphy的-Spec与通用工具.js",
-            "kubejs/client_scripts/通用组件/Epiphy的-平面渲染器.js"
-        )) {
-            val p = root.resolve(rel)
-            cx.evaluateString(scope, Files.readString(p, StandardCharsets.UTF_8), rel, 1, null)
-        }
-
+    fun `NativeTextBatchEngine per-char shake kinematics stay deterministic and bounded across omni, horizontal_step, and smooth styles`() {
         val unitAtlas = DummyRenderType("eq_text_atlas")
-        NativeTextBatchEngine.INSTANCE.optionalBackend = object : GlyphCaptureBackend {
-            override fun currentEpoch(): Int = 1
-            override fun captureGlyphs(
-                font: Font?, rawText: String, seeThrough: Boolean, preferSdf: Boolean,
-                capturer: MultiBufferSource, sentinelR: Int, sentinelG: Int, sentinelB: Int
-            ): Boolean {
-                val vc = capturer.getBuffer(unitAtlas)
-                vc.vertex(0.0, 0.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(0f, 0f).endVertex()
-                vc.vertex(0.0, 1.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(0f, 1f).endVertex()
-                vc.vertex(1.0, 1.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(1f, 1f).endVertex()
-                vc.vertex(1.0, 0.0, 0.0).color(sentinelR, sentinelG, sentinelB, 255).uv(1f, 0f).endVertex()
-                return true
-            }
-        }
+        installUnitGlyphBackend(unitAtlas)
 
-        val styles = listOf("omni" to 0, "horizontal_step" to 1, "smooth" to 2)
-        val sampleAges = listOf(0.0, 95.0, 260.0, 800.0, 1135.0)
-
-        for ((styleName, styleCode) in styles) {
+        for (styleCode in listOf(0, 1, 2)) {
             val units = (0 until 6).map { idx ->
                 mapOf(
                     "rawText" to "G$idx",
@@ -329,7 +317,6 @@ class Surface2DModuleRegressionTest {
                     "outlineColor" to -1,
                     "cSeed" to (37.0 + idx * 31.73),
                     "periodMs" to 800.0,
-                    "invPeriod" to (1.0 / 800.0),
                     "phaseOff" to 0.0
                 )
             }
@@ -339,83 +326,215 @@ class Surface2DModuleRegressionTest {
                 0.32, 0.24, 0.88, 0.0, 0.0, 0.38, false, 0.16, 0.26, 4.5, 4.5
             )
 
-            for (ageMs in sampleAges) {
-                val nativePositions = ArrayList<Pair<Float, Float>>()
-                var vertIdx = 0
-                val captureOut = MultiBufferSource {
-                    object : VertexConsumer {
-                        private var lx = 0f
-                        private var ly = 0f
-                        override fun vertex(x: Double, y: Double, z: Double): VertexConsumer {
-                            lx = x.toFloat(); ly = y.toFloat(); return this
-                        }
-                        override fun color(r: Int, g: Int, b: Int, a: Int): VertexConsumer = this
-                        override fun uv(u: Float, v: Float): VertexConsumer = this
-                        override fun overlayCoords(u: Int, v: Int): VertexConsumer = this
-                        override fun uv2(u: Int, v: Int): VertexConsumer = this
-                        override fun normal(x: Float, y: Float, z: Float): VertexConsumer = this
-                        override fun defaultColor(r: Int, g: Int, b: Int, a: Int) {}
-                        override fun unsetDefaultColor() {}
-                        override fun endVertex() {
-                            if ((vertIdx and 3) == 0) nativePositions.add(lx to ly)
-                            vertIdx++
-                        }
-                    }
-                }
-
+            for (ageMs in listOf(0.0, 95.0, 260.0, 800.0, 1135.0)) {
+                val runA = ArrayList<EmittedQuadRecord>()
+                val runB = ArrayList<EmittedQuadRecord>()
                 NativeTextBatchEngine.INSTANCE.beginRenderFrame()
                 assertTrue(
                     NativeTextBatchEngine.INSTANCE.renderScene(
-                        scene, Matrix4f(), captureOut, null, false,
+                        scene, Matrix4f(), createQuadRecorder(runA), null, false,
                         0, 6, ageMs, 1.15, true, false, "none", -1, 0.0f,
-                        false, "shrink", 0.0f,
-                        0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
+                        false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
                     )
                 )
-
-                val jsCode = """
-                    (function() {
-                        var P = global.Epiphy2DRenderer._pure;
-                        var item = {
-                            charShakeStyle: '$styleName',
-                            _charShakeUnifiedFreq: true,
-                            _charShakeSharedPeriodMs: 800.0,
-                            shakeFreqMin: 800.0,
-                            shakeFreqMax: 800.0
-                        };
-                        var frags = [];
-                        for (var i = 0; i < 6; i++) {
-                            frags.push({
-                                baseX: i * 10.0,
-                                baseY: 20.0,
-                                cSeed: 37.0 + i * 31.73,
-                                periodMs: 800.0,
-                                invPeriod: 1.0 / 800.0,
-                                phaseOff: 0.0
-                            });
-                        }
-                        var shared = P.prepareSharedCharShakeTiming(item, $ageMs, frags);
-                        var out = [];
-                        for (var j = 0; j < frags.length; j++) {
-                            var off = P.sampleCharShakeOffset(frags[j], $ageMs, 1.15, item, { dx: 0, dy: 0, rotDeg: 0 }, shared);
-                            out.push([frags[j].baseX + off.dx, frags[j].baseY + off.dy]);
-                        }
-                        return out;
-                    })();
-                """.trimIndent()
-
-                @Suppress("UNCHECKED_CAST")
-                val jsPositions = cx.evaluateString(scope, jsCode, "shake_eq_$styleName.js", 1, null) as List<List<Number>>
-                for (cIdx in 0 until 6) {
-                    val jx = jsPositions[cIdx][0].toFloat()
-                    val jy = jsPositions[cIdx][1].toFloat()
-                    val (nx, ny) = nativePositions[cIdx]
-                    assertTrue(
-                        abs(jx - nx) <= 1e-3f && abs(jy - ny) <= 1e-3f,
-                        "Shake kinematics mismatch for style='$styleName', ageMs=$ageMs, char=$cIdx: JS=($jx, $jy) vs Native=($nx, $ny)"
+                NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+                assertTrue(
+                    NativeTextBatchEngine.INSTANCE.renderScene(
+                        scene, Matrix4f(), createQuadRecorder(runB), null, false,
+                        0, 6, ageMs, 1.15, true, false, "none", -1, 0.0f,
+                        false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f
                     )
+                )
+                assertEquals(6, runA.size)
+                assertEquals(runA, runB, "Per-char shake kinematics must be pure and repeatable for styleCode=$styleCode, ageMs=$ageMs")
+                for (i in 0 until 6) {
+                    val dx = runA[i].x0 - (i * 10.0f)
+                    val dy = runA[i].y0 - 20.0f
+                    assertTrue(abs(dx) <= 4.501f && abs(dy) <= 4.501f, "Offset exceeded configured clamp bounds: dx=$dx, dy=$dy")
                 }
             }
+        }
+    }
+
+    @Test
+    fun `Surface2DEnvelopeParser and Surface2DBinaryCodec round-trip full scene trees, tracks, short patches, and reject non-pure closures`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            Surface2DEnvelopeParser.parsePureEnvelope(
+                mapOf("title" to "bad", "callback" to Runnable {})
+            )
+        }
+
+        val rawPush = mapOf(
+            "act" to "push",
+            "carrier" to "world_plane",
+            "ns" to "epiphy_test",
+            "group" to "holo",
+            "id" to "panel_alpha",
+            "lifeMode" to "persistent",
+            "zIndex" to 120,
+            "cachePolicy" to "subtree_on_patch",
+            "at" to listOf(12.5, 70.0, -34.25),
+            "facing" to "vertical",
+            "xray" to true,
+            "interactive" to true,
+            "text" to "§b<b>Core</b> <glow=#FF3366>Alert</glow>",
+            "subtitle" to "Sub line",
+            "size" to 1.25,
+            "tilt" to -12.0,
+            "outline" to "glow",
+            "outlineColor" to "#D82038",
+            "texMap" to mapOf("minecraft:textures/gui/a.png" to "epiphy:textures/gui/b.png"),
+            "vars" to mapOf("progress" to 0.75, "label" to "READY", "armed" to true),
+            "tracks" to mapOf(
+                "progressSmooth" to mapOf("mode" to "lerp", "source" to "progress", "durationMs" to 240, "easing" to "out_cubic"),
+                "progressTrail" to mapOf("mode" to "trail", "source" to "progress", "delayMs" to 300, "speed" to 0.9),
+                "pulse" to mapOf("mode" to "impulse", "onChange" to "\$label", "initPeak" to 1.0, "decayMs" to 420)
+            ),
+            "layers" to listOf(
+                mapOf(
+                    "kind" to "group",
+                    "id" to "root_grp",
+                    "x" to -40,
+                    "y" to -10,
+                    "items" to listOf(
+                        mapOf(
+                            "kind" to "rect",
+                            "id" to "bar",
+                            "w" to 160,
+                            "h" to 14,
+                            "clip" to mapOf("dir" to "left", "ratio" to "\$progressSmooth", "mode" to "local"),
+                            "bind" to mapOf("x" to mapOf("var" to "progress", "mult" to 20.0), "stepHz" to 9, "jitterX" to 1.5),
+                            "fill" to mapOf(
+                                "mode" to "parallax",
+                                "bloomWidth" to 16,
+                                "bloomColor" to 0xE0FFFFFF.toInt(),
+                                "layers" to listOf(
+                                    mapOf("kind" to "gradient", "from" to 0x174A5A, "mid" to 0x26A69A, "to" to 0x80DEEA, "midPos" to 0.6),
+                                    mapOf("kind" to "ripples", "rows" to 3, "segments" to 5, "speedX" to 18)
+                                )
+                            )
+                        ),
+                        mapOf("kind" to "text", "id" to "lbl", "x" to 4, "y" to 2, "text" to "\$label", "tint" to "#4DD0E1")
+                    )
+                )
+            )
+        )
+
+        val parsed = Surface2DEnvelopeParser.parsePureEnvelope(rawPush)
+        assertEquals(SurfaceAction.PUSH, parsed.action)
+        assertEquals(SurfaceCarrier.WORLD_PLANE, parsed.surface)
+        assertEquals("epiphy_test", parsed.namespace)
+        assertEquals("panel_alpha", parsed.slotId)
+        assertEquals(SurfaceLifeMode.PERSISTENT, parsed.lifeMode)
+        assertEquals(12.5, parsed.worldX, 1e-6)
+        assertEquals(1, parsed.nodes.size)
+        val grp = parsed.nodes.first() as SurfaceNode.Group
+        assertEquals(2, grp.children.size)
+        assertTrue((grp.children[0] as SurfaceNode.Rect).fill is FillSpec.Parallax)
+
+        val encoded = Surface2DBinaryCodec.encodeFrame(parsed)
+        val decoded = Surface2DBinaryCodec.decodeFrame(encoded)
+        assertEquals(parsed, decoded)
+
+        // 短 PATCH 帧编解码
+        val patchEnv = Surface2DEnvelopeParser.parsePureEnvelope(
+            mapOf("action" to "patch", "namespace" to "epiphy_test", "slotId" to "panel_alpha", "vars" to mapOf("progress" to 0.42)),
+            SurfaceAction.PATCH
+        )
+        val patchBytes = Surface2DBinaryCodec.encodeFrame(patchEnv)
+        assertTrue(patchBytes.size < encoded.size / 3, "Short PATCH frame (${patchBytes.size}B) should be much smaller than full PUSH (${encoded.size}B)")
+        assertEquals(patchEnv, Surface2DBinaryCodec.decodeFrame(patchBytes))
+
+        // 点击帧编解码
+        val click = WorldPlaneClickPayload("epiphy_test", "panel_alpha", 18.5f, -6.25f, 0)
+        assertEquals(click, Surface2DBinaryCodec.decodeClick(Surface2DBinaryCodec.encodeClick(click)))
+    }
+
+    @Test
+    fun `RichTextLayoutCompiler, Surface2DClientEngine queue coalescing, and V7 surface2d executors operate end to end`() {
+        EpiphyBridgeRegistry.setClientDistOverrideForTest { true }
+        Surface2DClientBridgeHooks.enqueueLocalEnvelope = Surface2DClientEngine::enqueueEnvelope
+        Surface2DClientBridgeHooks.clearLocalByNamespace = Surface2DClientEngine::clearByOwnerNamespace
+
+        EpiphyModuleRegistry.register(
+            EpiphyModuleDescriptor(
+                moduleId = EpiphySurface2DMod.ID,
+                displayName = "Epiphy Surface2D",
+                version = "0.1.0",
+                capabilities = setOf("surface2d.compositor"),
+                capabilityContracts = mapOf(
+                    V7Capability.SURFACE2D_HUD.id to setOf(1),
+                    V7Capability.SURFACE2D_BLOCK.id to setOf(1)
+                )
+            )
+        )
+        EpiphyRuntime.v7Runtime.registerExecutor(V7Capability.SURFACE2D_HUD, Surface2DHudV7Executor)
+        EpiphyRuntime.v7Runtime.registerExecutor(V7Capability.SURFACE2D_BLOCK, Surface2DBlockV7Executor)
+
+        try {
+            val manifest = V7Program.create(owner = "epiphy", programId = "s2d_v7_e2e") {
+                commonDefaults(namespace = "epiphy_e2e", group = "hud_grp")
+                runtimeDefaults(tier = "system", lifeMode = "channel", priority = 6, renderPriority = 50, cost = 4)
+                step(
+                    on = "surface2d.block@1",
+                    op = "bind",
+                    target = "minecraft:beacon",
+                    params = mapOf(
+                        "radius" to V7Values.blocks(24.0),
+                        "interval" to V7Values.ticks(80.0),
+                        "textPool" to listOf("Signal for {random_player}")
+                    )
+                )
+                step(
+                    on = "surface2d.hud@1",
+                    op = "open",
+                    target = "tlm_main",
+                    params = mapOf(
+                        "text" to "<b>SYSTEM</b> <scale=1.25>ONLINE</scale>",
+                        "duration" to V7Values.ticks(60.0),
+                        "vars" to mapOf("hp" to 1.0)
+                    )
+                )
+            }
+
+            val loadReport = EpiphyRuntime.v7Runtime.loadBatch(listOf(manifest))
+            assertTrue(loadReport.valid, "Expected V7 manifest to load cleanly, errors=${loadReport.errors}")
+            assertTrue("minecraft:beacon" in Surface2DBlockTracker.boundBlockIds())
+
+            // 触发运行期 HUD 步骤 -> 进入客户端队列
+            assertEquals(1, EpiphyRuntime.v7Runtime.triggerRuntimeSteps("s2d_v7_e2e"))
+
+            // 连续入队两条未消费的同 slotId PATCH -> 自动在队列内原地合并最新键值
+            Surface2DClientEngine.enqueueEnvelope(
+                Surface2DEnvelopeParser.parsePureEnvelope(
+                    mapOf("action" to "patch", "namespace" to "epiphy_e2e", "slotId" to "tlm_main", "vars" to mapOf("hp" to 0.65, "tag" to "S1")),
+                    SurfaceAction.PATCH
+                )
+            )
+            Surface2DClientEngine.enqueueEnvelope(
+                Surface2DEnvelopeParser.parsePureEnvelope(
+                    mapOf("action" to "patch", "namespace" to "epiphy_e2e", "slotId" to "tlm_main", "vars" to mapOf("hp" to 0.30)),
+                    SurfaceAction.PATCH
+                )
+            )
+
+            Surface2DClientEngine.pumpQueueAndLifecycle(nowMs = 1_000.0, screenW = 960, font = null)
+            val snaps = Surface2DClientEngine.activeSnapshotsForTest()
+            assertEquals(1, snaps.size)
+            val inst = snaps.first()
+            assertEquals(SurfaceVarValue.Num(0.30), inst.vars["hp"])
+            assertEquals(SurfaceVarValue.Str("S1"), inst.vars["tag"])
+            assertNotNull(inst.textCompiled?.mainScene)
+            assertEquals(13, inst.textCompiled?.mainVisCount) // "SYSTEM ONLINE" = 6 + 1 + 6 = 13
+
+            // 撤销 V7 程序 -> 同步摘除方块绑定与活跃 HUD 实例
+            assertTrue(EpiphyRuntime.v7Runtime.revokeProgram("s2d_v7_e2e"))
+            assertFalse("minecraft:beacon" in Surface2DBlockTracker.boundBlockIds())
+            assertEquals(0, Surface2DClientEngine.activeCount())
+        } finally {
+            EpiphyRuntime.v7Runtime.revokeProgram("s2d_v7_e2e")
+            EpiphyRuntime.v7Runtime.unregisterExecutor(V7Capability.SURFACE2D_HUD)
+            EpiphyRuntime.v7Runtime.unregisterExecutor(V7Capability.SURFACE2D_BLOCK)
         }
     }
 
@@ -481,7 +600,6 @@ class Surface2DModuleRegressionTest {
         val captured = ArrayList<String>()
         installUnitGlyphBackend(atlas, captured)
 
-        // 构造混合场景：[0..3) 合并长句 "你好!"（带 subFrags）、[3..4) 空白字符、[4..6) 两个单字节点 "A","B"
         val subFrags = listOf(
             mapOf("rawText" to "你", "isBlank" to false, "visIndex" to 0, "baseX" to 0.0f, "baseY" to 10.0f, "w" to 8.0f, "charScale" to 1.0f, "color" to 0xFFFFFF, "outlineMode" to "inherit", "outlineColor" to -1),
             mapOf("rawText" to "好", "isBlank" to false, "visIndex" to 1, "baseX" to 8.0f, "baseY" to 10.0f, "w" to 8.0f, "charScale" to 1.0f, "color" to 0xFFFFFF, "outlineMode" to "inherit", "outlineColor" to -1),
@@ -518,7 +636,6 @@ class Surface2DModuleRegressionTest {
             units, false, 800.0, 0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.25, false, 0.12, 0.35, 0.0, 0.0
         )
 
-        // 窗口 [0, 0)：完全不可见
         val quadsEmpty = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
         assertTrue(
@@ -530,7 +647,6 @@ class Surface2DModuleRegressionTest {
         )
         assertEquals(0, quadsEmpty.size)
 
-        // 窗口 [0, 2)：命中合并节点内部，拆分为 subFrags ["你", "好"]，共 2 个 Quad（x=0, x=8）
         captured.clear()
         val quadsMid = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
@@ -546,7 +662,6 @@ class Surface2DModuleRegressionTest {
         assertEquals(0.0f, quadsMid[0].x0, 1e-3f)
         assertEquals(8.0f, quadsMid[1].x0, 1e-3f)
 
-        // 窗口 [1, 5)：char_first 裁头 + 跳过空白节点 3 + 保留单字 "A" -> ["好", "!", "A"]
         captured.clear()
         val quadsHeadTrim = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
@@ -561,7 +676,6 @@ class Surface2DModuleRegressionTest {
         assertEquals(3, quadsHeadTrim.size)
         assertEquals(24.0f, quadsHeadTrim[2].x0, 1e-3f)
 
-        // 窗口 [0, 6)：整段合并节点命中快速路径，发射 ["你好!", "A", "B"]（空白 3 跳过）
         captured.clear()
         val quadsFull = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
@@ -607,27 +721,22 @@ class Surface2DModuleRegressionTest {
             return out
         }
 
-        // quality=0 (OFF): 描边关闭，shadow=true 时输出 1 阴影 + 1 前景 = 2 Quads
         assertEquals(2, runOutlineCase(0, "stroke", -1, 1.2f, shadow = true).size)
 
-        // glow: 4 向柔光 + 1 前景 = 5 Quads（有描边抑制阴影）；outlineColor=-1 时继承前景色 0x33AAFF
         val glowQuads = runOutlineCase(3, "glow", -1, 1.0f, shadow = true)
         assertEquals(5, glowQuads.size)
         assertEquals(0x33, glowQuads[0].r)
         assertEquals(0xAA, glowQuads[0].g)
         assertEquals(0xFF, glowQuads[0].b)
 
-        // stroke quality=1 (PERFORMANCE): 4 向轮廓 + 1 前景 = 5 Quads；outlineColor=-1 时回退深色 0x050A10
         val strokeQ1 = runOutlineCase(1, "stroke", -1, 1.2f, shadow = true)
         assertEquals(5, strokeQ1.size)
         assertEquals(0x05, strokeQ1[0].r)
         assertEquals(0x0A, strokeQ1[0].g)
         assertEquals(0x10, strokeQ1[0].b)
 
-        // stroke quality=2 (BALANCED): 8 向轮廓 + 1 前景 = 9 Quads
         assertEquals(9, runOutlineCase(2, "stroke", 0xFF2200, 1.4f, shadow = true).size)
 
-        // stroke quality=3 (HIGH) 且 outlineWidth=1.4f > midThresh(1.15f): 8 外圈 + 4 内圈 + 1 前景 = 13 Quads
         val strokeQ3 = runOutlineCase(3, "mui_stroke", 0xFF2200, 1.4f, shadow = true)
         assertEquals(13, strokeQ3.size)
         assertEquals(0xFF, strokeQ3[0].r)
@@ -652,7 +761,6 @@ class Surface2DModuleRegressionTest {
             units, false, 800.0, 0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.25, false, 0.12, 0.35, 0.0, 0.0
         )
 
-        // 1. split fade @ 0.20 (shadow=true < 0.42): 4 光晕 + 1 核阴影 + 1 核心 = 6 Quads
         val splitEarly = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
         assertTrue(
@@ -667,7 +775,6 @@ class Surface2DModuleRegressionTest {
         assertEquals(100.0f - expectedSpread, splitEarly[0].x0, 1e-3f)
         assertEquals(100.0f + expectedSpread, splitEarly[1].x0, 1e-3f)
 
-        // 2. split fade @ 0.65 (>= 0.42 无核阴影): 4 光晕 + 1 核心 = 5 Quads
         val splitLate = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
         assertTrue(
@@ -679,7 +786,6 @@ class Surface2DModuleRegressionTest {
         )
         assertEquals(5, splitLate.size)
 
-        // 3. blur fade @ 0.20 (glow + shadow=true): 4 柔光 + 2 迷雾 + 1 核心 = 7 Quads（有 glow 抑制常规阴影）
         val blurEarly = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
         assertTrue(
@@ -691,7 +797,6 @@ class Surface2DModuleRegressionTest {
         )
         assertEquals(7, blurEarly.size)
 
-        // 4. blur fade @ 0.55 (>= 0.42 柔光归零，>= 0.35 阴影关闭): 仅 2 迷雾 + 1 核心 = 3 Quads
         val blurLate = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
         assertTrue(
@@ -706,7 +811,6 @@ class Surface2DModuleRegressionTest {
         assertEquals(100.0f - expectedBlurRad, blurLate[0].x0, 1e-3f)
         assertEquals(100.0f + expectedBlurRad, blurLate[1].x0, 1e-3f)
 
-        // 5. split / blur fade >= 0.97 早退：0 Quads
         val fadeDone = ArrayList<EmittedQuadRecord>()
         NativeTextBatchEngine.INSTANCE.beginRenderFrame()
         assertTrue(

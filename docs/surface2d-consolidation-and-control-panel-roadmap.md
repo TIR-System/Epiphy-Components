@@ -1,0 +1,240 @@
+# Surface2D 全面原生化并入与游戏内控制面板演进流程规范
+
+> **文档定位**：定义「平面渲染全量能力并入 `epiphy-surface2d`」与「由 `epiphy-surface2d` 承载的跨组件横向控制面板及高级 V7 调试工作台」的架构边界、前置机制拆解与分阶段实施门禁。  
+> **状态**：架构与演进流程基线（草案待审）  
+> **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) · [`docs/native-mod-migration-plan.md`](native-mod-migration-plan.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
+> **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
+
+---
+
+## 1. 核心架构决策与职责定位
+
+围绕 `epiphy-bus`（控制总线）已落地的工程现状，确立以下六条核心决策作为后续编码的唯一准绳：
+
+1. **归属与运行模式降级**：
+   - 游戏内图形控制面板及其高级调试台**直接由 `epiphy-surface2d` 模块负责实现与渲染**；
+   - 当标准受控底座 `core-bus`（`BusOperatingMode.GOVERNED_CORE_BUS`）在场时，开放完整的客户端与服务端受控治理功能；
+   - 当极简直通底座 `core-lite`（`BusOperatingMode.PASSTHROUGH_CORE_LITE`，物理不含 `epiphy-bus`）在场时，自动降级隐藏依赖服务端权限阀与受控总线的治理分页，保留本地配置、预设映射、性能遥测、本地沙盒预览与 V7 参数导出；
+   - 当 `core-bus` 发生引导握手异常处于 `BusOperatingMode.FAULT_QUARANTINED` 时，严格维持 Fail-Closed 封锁，面板仅以只读模式展示故障诊断摘要与修复指引，拒绝一切状态变更与动态派发。
+2. **横向连接件而非模块依赖关系**：
+   - 其他组件（如 `epiphy-bus`、`epiphy-fx3d`、后续音频组件或受管扩展模块）可向控制面板提交「可配置项、可调用动作、运行遥测卡片与高级参数 Schema」，但**各组件与 `epiphy-surface2d` 之间严禁产生编译期或字节码层面的相互依赖**；
+   - 所有提交均面向 `epiphy-api` 中的纯数据描述符契约（横向注册表 / 总线协同契约）：若未安装 `epiphy-surface2d`，各组件照常运行且回退至 `epiphy-core` 内置的基础 [`EpiphyConfigScreen`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) 与 `/epiphy` 指令中心；若未安装某功能组件，面板中不渲染对应分区。
+3. **平面渲染能力完整并入 `epiphy-surface2d`（严禁任何 Mod 调用脚本，不为旧组件无限兜底）**：
+   - 原过渡脚本承载的 2D 图元树、插值轨道、富文本排版动效、空间目标调度、世界悬浮平面追踪及方块静态绑定能力，全量原生化迁入 `epiphy-surface2d`（划分双端安全包结构），正式注册 `surface2d.hud` 与 `surface2d.block` 原生 V7 能力执行器；
+   - **单向纯数据红线**：任何原生模组（含主模块、兼容层与单元测试）严禁读取、依赖或反向调用任何 `.js` 脚本与可执行闭包；旧平面渲染 `.js` 脚本直接进入 EOL 并从 `main` 移除，不为其保留旧网络通道或伪装兼容壳。
+4. **主次分层定位（常用控制面板为主，创作调试台为进阶功能）**：
+   - **主形态（日常高频控制面板）**：作为使用 Epiphy 组件时的常规交互中枢，打开即呈现清晰直接的日常管控入口；
+   - **高级功能（可视化创作与 V7 调试工作台）**：作为面板内的进阶页签/工作模式按需切入，提供屏幕空间鼠标拖拽/旋转摆放、RGB/Alpha 可视化调色、双轨预览广播与标准 V7 参数反向导出，并在契约层为非 2D 能力预留扩展接口。
+5. **四大运行期治理支柱全部纳入标准面板**：
+   - 除玩家分层权限管理与模块/能力开关外，控制面板原生集成：**① 熔断与异常复位**、**② 活跃实例与 `owner` 紧急清理/封禁**、**③ 预设映射（`PresetRegistry`）在线切换**、**④ 五元组性能遥测与健康自检面板**。
+6. **严守客户端不可信与外置存储红线**：
+   - 客户端 GUI 仅承担「状态快照渲染、客户端本地配置修改、本地沙盒演练」以及「向服务端发送纯数据变更意图」；
+   - 一切涉及玩家权限授予/撤销、跨玩家空间广播、服务端能力开关与 `owner` 封禁的请求，必须在服务端经 `NativePermissionValve` 核验真实 `ServerPlayer` 身份与作用域策略，安全文件始终落盘于 `<gameDir>/epiphy-data/`，严禁落入 `saves/<world>/` 或客户端信任缓存。
+
+---
+
+## 2. 前置机制拆解（「底层机制 ➔ 通用能力 ➔ 下游案例」）
+
+遵循工程宪章 §1，在编写任何业务代码前，先将需求还原为四组通用底层机制与明确边界：
+
+```mermaid
+flowchart TB
+    subgraph API["[1. epiphy-api 薄契约层 · 零 MC/Forge 类依赖]"]
+        C_PANEL["横向面板贡献契约<br/>PanelContribution / Setting / Action / Telemetry / StudioSchema"]
+        C_EXPORTER["V7 规范化反向导出器<br/>V7CanonicalExporter (默认值差分 + 量纲单位还原)"]
+        C_DTO["跨端纯数据协议模型<br/>Surface2D 帧模型 & 总线治理快照/意图 DTO"]
+    end
+
+    subgraph CORE["[2. epiphy-core 基础设施层]"]
+        NET["epiphy:main 多路复用二进制信道<br/>帧大小硬限 / 协议版本校验 / 端侧分发桥"]
+        FALLBACK["EpiphyConfigScreen 基础列表兜底<br/>(当 epiphy-surface2d 未安装时继续生效)"]
+    end
+
+    subgraph PRODUCERS["[横向提交方 · 零引用 surface2d]"]
+        P_BUS["epiphy-bus (服务端)<br/>提交权限阀快照/变更处理器、owner 与熔断治理项"]
+        P_FX3D["epiphy-fx3d<br/>提交 3D 开关、缓存清理动作、未来 Studio 参数 Schema"]
+        P_OTHER["后续音频 / 扩展模块<br/>按需注册描述符"]
+    end
+
+    subgraph S2D["[epiphy-surface2d · 平面引擎与控制面板宿主 · 零引用 bus/fx3d]"]
+        S2D_SRV["服务端编排 (dev.epiphy.surface2d.server)<br/>空间目标解析 / 配额限流 / world_plane 视距追踪 / block 绑定"]
+        S2D_CLI["客户端渲染核 (dev.epiphy.surface2d.client)<br/>2D 图元树 / 插值轨道 / FBO 合成 / 文本分桶合批 / V7 执行器"]
+        S2D_UI["自绘控制面板与高级工作台 (dev.epiphy.surface2d.client.panel)<br/>日常治理四分区 + 2D 变换手柄 Gizmo + RGB 色盘 + 双轨派发"]
+    end
+
+    P_BUS & P_FX3D & P_OTHER -- "仅注册纯数据描述符" --> C_PANEL
+    S2D_UI -- "聚合渲染描述符 & 导出 V7" --> C_PANEL & C_EXPORTER
+    S2D_SRV & P_BUS <-->|"C2S 意图 / S2C 快照与渲染帧"| NET
+    NET <--> S2D_CLI & S2D_UI
+```
+
+### 2.1 机制一：零耦合横向面板贡献契约（`epiphy-api.panel`）
+- **底层机制**：在 `epiphy-api` 中定义不含任何 `Screen`、`GuiGraphics` 或 `AbstractWidget` 引用的纯声明数据模型与线程安全注册表：
+  - `PanelSectionDescriptor`：声明所属模块 ID、标题键、排序权重、要求的底座模式（如 `REQUIRE_GOVERNED_BUS` 或 `ANY`）及可见端要求；
+  - `PanelControlItem`（密封代数类型）：涵盖布尔开关（`Toggle`）、枚举循环（`Choice`）、带 `QuantityDimension` 的量纲数值/滑块（`QuantityRange`）、颜色值（`ColorField`）、只读指标徽章（`StatBadge`）及可触发动作（`ActionTrigger`）；每项显式标注执行域为 `CLIENT_LOCAL`（客户端即时生效）或 `SERVER_GOVERNED(requiredScope, policyHint)`（封装为 C2S 治理意图发往服务端裁决）；
+  - `StudioTargetDescriptor`（面向高级调试台的扩展槽）：声明某项 V7 能力（如 `surface2d.hud`、`surface2d.block`，后续可扩展至 `fx3d.item`、`audio.field`）的参数字段表、物理量纲、默认值字典，以及可选的空间操纵特征（如 `PLANE_2D_TRANSFORM` 支持归一化平移/旋转/缩放手柄，`VIEWPORT_3D_PREVIEW` 支持局部三维预览窗）。
+- **通用能力与已知边界**：
+  - 任意模块只需向 `epiphy-api` 注册描述符即可出现在 `epiphy-surface2d` 的控制面板中，满足 `:epiphy-bundle:verifyModularArchitectureAndBundle` 的零横向字节码引用约束；
+  - **已知边界**：`epiphy-api` 描述符仅表达结构化控件语义与纯数据载荷，不支持外部模块直接塞入自定义 OpenGL 绘制闭包（确需专用视口的模块通过标准预览特征枚举交由宿主渲染器按契约绘制）。
+
+### 2.2 机制二：双端原生平面渲染管线与 V7 执行器（`epiphy-surface2d`）
+- **底层机制**：
+  - **公共纯模型（`dev.epiphy.surface2d.common`）**：2D 图元树节点（`rect` 含 5 种 `fill` 策略与 `mask`、`sprite`、`nine_slice`、`item`、`text`、`group`）、插值轨道定义（`lerp`、`trail`、`impulse`）、归一化锚点与紧凑 `FriendlyByteBuf` 编解码器（输入入口单点完成主名 + 至多 2 个官方别名的归一化，内部管线与网络帧零别名）；
+  - **服务端调度层（`dev.epiphy.surface2d.server`）**：管理空间范围广播（按维度与半径筛选在线 `ServerPlayer`）、同组冲突淘汰策略、玩家命名空间 `u:<uuid>` 配额限流、`world_plane` 区块视距同步及 `surface2d.block` 方块静态绑定生命周期；**字节码严禁引用任何 `net.minecraft.client.*` 或 `com.mojang.blaze3d.*` 类**；
+  - **客户端合成与执行层（`dev.epiphy.surface2d.client`）**：整合活跃面板队列、单调时钟轨道求值（单帧 `dt` 上限钳制 `100 ms`）、HUD 禁区避让与旋转包围盒内缩裁剪、打字机/逐字抖动/淡出状态机，复用已落地的 [`NativeTextBatchEngine`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/text/NativeTextBatchEngine.java)、[`FboCachePool`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/fbo/FboCachePool.kt) 与 [`GuiInterceptionHooks`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt)，并向运行时注册 `surface2d.hud` 与 `surface2d.block` 的 `V7CapabilityExecutor`。
+- **通用能力与已知边界**：
+  - 消除 Rhino 解释器逐帧桥接与字符串 JSON 组包开销，打通 `V7ProgramManifest` 到原生 2D 渲染的完整闭环；
+  - **已知边界**：`glScissor` 硬件裁剪受限于屏幕轴对齐矩形，带旋转角（`tilt != 0`）节点的比例裁剪继续默认采用局部几何/UV 收缩（`clip.mode = "local"`）；开启第三方光影包时，`world_plane` 遵循既有光影兼容策略保护主帧缓冲绑定状态。
+
+### 2.3 机制三：自绘轻量 UI 组件库与「日常面板 + 高级画布」双模式交互
+- **底层机制**：
+  - 复用 `epiphy-surface2d` 自身的九宫格/矩形填充、裁剪视口与批处理文本渲染，构建一套不依赖外部 GUI 框架的自绘面板组件集（左侧模块/功能导航树、虚拟滚动属性表、搜索过滤框、三态权限作用域开关矩阵、HSV 色相环/明度饱和度拾色板 + Alpha 滑条 + `#RRGGBB` 十六进制双向输入框、屏幕 2D 变换手柄 Gizmo）；
+  - **双轨派发状态机**：画布编辑器的内部工作模型直接采用强类型 V7 参数结构——「本地预览轨」直接写入客户端本地沙盒图层（带独立沙盒命名空间前缀，关闭或重置时一键清空，无需服务端权限）；「受控广播轨」将纯数据参数与目标范围封装进 `epiphy:main` C2S 请求，由服务端权限阀按真实调用源与作用域策略（`PUBLIC / CHEATS / AUTHORIZED / ADMIN`）审批、裁剪配额后派发。
+- **通用能力与已知边界**：
+  - 同一套界面框架在日常模式下承载高频运维与玩家设置，切入高级模式后成为所见即所得的空间排版与样式调参器；
+  - **已知边界**：客户端界面看到的权限勾选态与实例列表属于最近一次 S2C 同步快照，多人并发修改时以服务端原子存储的最终裁决回包为准；单包 C2S 提交严格限制字节上限与发送冷却间隔，防止恶意客户端构造超大报文刷屏。
+
+### 2.4 机制四：V7 规范化反向序列化器（`V7CanonicalExporter`）
+- **底层机制**：在 `epiphy-api` 中实现与正向解析器对称的无状态导出纯函数：
+  - 对照目标能力的标准默认值表执行**差分提取（Delta Extraction）**，默认省略未偏离默认值的冗余字段（亦支持切换“完整显式导出”）；
+  - 按当前选定的 [`V7UnitContext`](../epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Units.kt) 将内部归一化值还原为带显式单位的可读字面量（如角度输出 `"15 deg"`、时长输出 `"60 tick"` 或 `"1200 ms"`、颜色输出 `"#FF5555"` 或 `"#CCFF5555"`），支持输出为 **标准 V7 JSON 清单**、**可复用 `define` 预设片段** 或 **KubeJS 调用代码片段**。
+- **通用能力与已知边界**：
+  - 保证 `导出文本 ➔ V7 正向解析器 ➔ 内存 IR` 往返语义等价（Round-Trip Equivalence）；草稿文件仅按需保存在客户端外置 `<gameDir>/epiphy-data/studio-drafts/` 目录；
+  - **已知边界**：反向导出仅针对纯数据声明参数与表达式绑定，无法反向还原外部脚本自定义的动态闭包函数逻辑。
+
+---
+
+## 3. 底座三态与组件组合降级矩阵
+
+面板的所有入口与子分页必须严格按运行期探针确定性展示或降级，不在界面上残留点击无效的悬空按钮：
+
+| 环境组合状态 | 日常配置与模块本地开关 | 服务端权限阀 / `owner` 封禁 / 广播审批 | 熔断复位 / 实例清理 / 预设映射 / 遥测 | 高级调试台（画布拖拽 + 本地预览 + V7 导出） |
+| :--- | :--- | :--- | :--- | :--- |
+| **`core-bus` + `surface2d`（OP / 获权管理员）** | 完整可用 | **完整可用**（读写外置权限树、撤销墓碑、审批范围广播） | **双端完整可用**（含客户端与服务端状态复位/清理） | **完整可用**（支持本地预览 + 向周围玩家受控广播 + V7 导出） |
+| **`core-bus` + `surface2d`（普通未授权玩家）** | 完整可用（仅限本人客户端配置） | **只读提示本机授权摘要**（隐藏管理修改入口；服务端二次拦截越权包） | **仅限客户端本机域**（清理本机沙盒、查看本机帧耗时与健康状态） | **本地沙盒预览 + V7 导出完整可用**；广播按钮按服务端公开策略开放或置灰提示所需作用域 |
+| **`core-lite` + `surface2d`（极简直通底座）** | 完整可用 | **自动折叠隐藏**，顶部状态栏明示当前为 `core-lite` 无权限阀模式 | **可用**（管理本地模块开关、熔断复位、预设重定向与遥测） | **完整可用**（本地预览、V7 导出，单机/直通环境下按无权限阀规则运行） |
+| **`FAULT_QUARANTINED` + `surface2d`（握手故障隔离态）** | **锁定只读** | **锁定封禁**（Fail-Closed） | **仅开放只读故障诊断页**（展示握手异常堆栈与审计告警） | **锁定禁用**（禁止任何动态提交） |
+| **未安装 `surface2d`（仅 `core-bus` 或 `core-lite`）** | 回退至 `epiphy-core` 原生 [`EpiphyConfigScreen`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) | 通过 `/epiphy auth` 指令中心完整操作 | 通过 `/epiphy debug` 指令中心完整操作 | 不可用（按需安装 `epiphy-surface2d` 解锁） |
+
+---
+
+## 4. 分阶段严格演进流程（Stage S0 ～ Stage S5）
+
+每个阶段均须保持仓库可独立编译，并在准出时完整跑通 `./gradlew check build`，严禁跨阶段堆积无法编译的半成品代码。
+
+```mermaid
+flowchart LR
+    S0["Stage S0<br/>API 横向契约 + V7 反向导出器<br/>+ epiphy:main 帧协议"] --> S1["Stage S1<br/>平面渲染双端内核<br/>全量并入 surface2d"]
+    S1 --> S2["Stage S2<br/>V7 执行器 & 特权快道接入<br/>+ 旧平面 JS 脚本退役"]
+    S2 --> S3["Stage S3<br/>日常高频控制面板落地<br/>+ 跨模块横向提交接入"]
+    S3 --> S4["Stage S4<br/>高级模式：2D 拖拽画布<br/>+ 双轨广播 + V7 导出台"]
+    S4 --> S5["Stage S5<br/>跨领域 Schema 扩展验真<br/>+ 可见性收紧与五元组基线"]
+```
+
+---
+
+### Stage S0：契约与信道先行（`epiphy-api` 横向契约 + V7 反向导出器 + `epiphy:main` 协议骨架）
+
+- **阶段目标**：在不触碰上层 GUI 渲染细节的前提下，先把零横向耦合的公共契约、V7 往返序列化器与主网络通道编解码防线定死。
+- **核心工作项**：
+  1. **`epiphy-api` 横向面板贡献模型**：新增 `dev.epiphy.api.panel.*`，定义 `PanelSectionDescriptor`、`PanelControlItem`、`PanelActionRequest`、`PanelGovernanceSnapshot` 与预留的 `StudioTargetDescriptor`，以及无游戏类依赖的 `ControlPanelRegistry`；
+  2. **`epiphy-api` V7 规范化反向导出器**：新增 `dev.epiphy.api.v7.V7CanonicalExporter`，实现默认值差分提取、物理量纲字面量还原（`deg / rad / ms / tick / s / block / px@64 / #RRGGBB`）以及标准 V7 JSON 与 KubeJS 片段双格式输出；
+  3. **`epiphy-core` `epiphy:main` 多路复用报文分发表**：在 [`EpiphyNetwork`](../epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyNetwork.kt) 上建立按子通道 ID 分发的二进制帧注册机制（含单包字节上限校验、协议版本头核验、服务端主线程 `enqueueWork` 投递与客户端发包速率节流器），使 `epiphy-bus` 与 `epiphy-surface2d` 可各自向 `epiphy:main` 注册独立业务帧处理器而互不引用。
+- **准出验收门禁**：
+  - `epiphy-api:test` 新增 `V7CanonicalExporterTest`：断言任意带单位参数经「正向解析 ➔ 反向导出 ➔ 二次正向解析」后 IR 完全一致，且默认值字段按差分规则准确剔除；
+  - `epiphy-api` 编译产物经字节码守卫校验，确认零 Minecraft / Forge 类混入、零子模块依赖；
+  - 新增核心契约类注释全部包含如实的 `已知边界` 说明，并登记进 `EngineeringCharterGuardTest`。
+
+---
+
+### Stage S1：平面渲染双端内核全面并入 `epiphy-surface2d`
+
+- **阶段目标**：将存量 KubeJS 平面渲染器（客户端）与平面渲染调度器（服务端）的通用机制完整迁入 `epiphy-surface2d`，使 `epiphy-surface2d` 成为真正自包含的双端平面合成模组。
+- **核心工作项**：
+  1. **双端包结构切分（严守 Dedicated Server 安全）**：
+     - `dev.epiphy.surface2d.common.*`：纯数据图元节点模型（`rect / sprite / nine_slice / item / text / group`）、5 种统一 `fill` 描述、插值轨道模型、主名+双官方别名归一化器与 `FriendlyByteBuf` 紧凑编解码器；
+     - `dev.epiphy.surface2d.server.*`：服务端调度状态机（`toPlayer / inDimension / deactivate / clear`）、同组冲突策略（`overlap / merge / nearest / latest / stagger`）、玩家命名空间配额隔离、`world_plane` 视距追踪器及 `/epiphy surface2d`（含 `danmaku` 官方别名）子命令定义（通过 `ControlBusSpi` / 软协议注册，不硬引 `dev.epiphy.bus.*`）；
+     - `dev.epiphy.surface2d.client.scene.*`：客户端活跃覆盖层生命周期管理、`vars` 队列内原地合并与 `tracks` 单调时钟求值、HUD 禁区自动避让、旋转包围盒防出屏钳制、富文本内联标签解析与打字机/逐字震动/七种淡出状态机，底层直接驱动 `NativeTextBatchEngine`、`FboCachePool` 与 `NativeSurface2DAccelerator`。
+  2. **双端入口升级**：更新 [`EpiphySurface2DMod`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt) 的 `serverTarget` 与公共初始化逻辑，挂载服务端调度器与网络报文处理器。
+- **准出验收门禁**：
+  - `Surface2DModuleRegressionTest` 扩展 Dedicated Server 字节码隔离扫描范围，强制覆盖 `dev/epiphy/surface2d/common/**` 与 `dev/epiphy/surface2d/server/**` 全部编译类，断言零 `net/minecraft/client/` 与 `com/mojang/blaze3d/` 引用；
+  - 结构不变量单测：校验同一深度阶段跨 $K$ 张字形图集页的合批调用次数上界、队列内同 `slotId` 连续 `patch` 原地合并行为、以及 `proto` 帧越界字段的有限性钳制。
+
+---
+
+### Stage S2：注册 `surface2d` V7 执行器、开通渲染特权快道并退役旧平面渲染脚本
+
+- **阶段目标**：打通控制总线 V7 闭环，接通热路径 `DirectCoreWindow`，并按断代原则清理已原生化的旧 JS 脚本与历史包袱。
+- **核心工作项**：
+  1. **原生 V7 执行器挂载**：在 `epiphy-surface2d` 注册 `Surface2DHudV7Executor`（处理 `surface2d.hud` 的 `open / push / patch / close`）与 `Surface2DBlockV7Executor`（处理 `surface2d.block` 的 `bind / unbind`，对接核心区块段扫描器），支持按 `programId` 与 `owner` 原子撤销；
+  2. **`DirectCoreWindow` 热路径实装**：`epiphy-surface2d` 向 `ControlBusSpi.requestDirectWindow` 提交带明确 `featureId` 与非空 `reason` 的窗口申请，通过顶层 `inline` `withDirectCore` 读取核心着色器句柄、帧同步时钟并写入五元组遥测采样器，并在触发 `RenderFaultCircuitBreaker` 时通过 `bus.signal (op="trip")` 上报控制总线；
+  3. **单向纯数据门面**：向桥接中心提供仅接受不可变纯数据 `Map` 与服务端目标实体的 `Surface2DFacade`（`EpiphySurface2D`），严格拒绝任何脚本闭包回调；
+  4. **测试脱钩与旧脚本正式 EOL 删除（已完成）**：
+     - 已移除 `epiphy-surface2d` 测试配置中的 Rhino 依赖，将 [`Surface2DModuleRegressionTest`](../epiphy-surface2d/src/test/kotlin/dev/epiphy/surface2d/Surface2DModuleRegressionTest.kt) 升级为纯原生回归测试；
+     - 已将仓库内存量演示脚本直接改写对齐 V7 `surface2d.block` 与纯数据接口，并从 `main` 分支正式移除 `Epiphy的-平面渲染器.js` 与 `Epiphy的-平面渲染组件.js`。
+- **准出验收门禁**：
+  - 控制总线向 `surface2d.hud` 与 `surface2d.block` 提交 V7 清单返回 `AVAILABLE -> PROCEED`，`revokeOwner` 可即时摘除对应常驻面板并使 `DirectCoreWindow` 世代号失效；
+  - `BytecodeSafetyGuardTest` 校验 `epiphy-surface2d` 内的 `withDirectCore` 调用点无 `Function1` 闭包分配与基本类型装箱指令；
+  - 删除旧 `.js` 平面脚本后，全仓 `./gradlew check build` 与 `EngineeringCharterGuardTest` 全绿通过。
+
+---
+
+### Stage S3：日常高频控制面板（主形态）落地与跨组件横向提交接入
+
+- **阶段目标**：在 `epiphy-surface2d` 客户端落地默认打开的「常用控制面板」，并通过横向契约接入 `epiphy-bus`、`epiphy-core` 与 `epiphy-fx3d` 的治理与配置项。
+- **核心工作项**：
+  1. **`epiphy-surface2d` 自绘面板容器与基础控件集（`dev.epiphy.surface2d.client.panel`）**：
+     - 实现响应式分栏容器、键盘快捷键呼出（默认可配置按键，并兼容模组列表「配置」按钮与 `/epiphy panel` 指令直达）、关键词过滤框、开关、下拉/循环选择、带单位滑块与确认弹窗；
+  2. **四大标准治理分区实现**：
+     - **分区 A · 模块与功能开关**：自动聚合所有已安装模块的 `CLIENT_LOCAL` 与 `SERVER_GOVERNED` 开关及快捷动作（`epiphy-fx3d` 与 `epiphy-surface2d` 各自通过 `ControlPanelRegistry` 横向注册）；
+     - **分区 B · 玩家权限与作用域管理（`core-bus` 专属）**：`epiphy-bus` 在服务端监听治理查询/变更包，校验真实 `STRICT_OP / ADMIN` 身份后返回在线/历史玩家授权快照、可用作用域树与 `allowNameGrant` 状态；支持勾选授予（`grant`）、单节点/子树撤销（`revoke`，同步写入外置 `revocations.json` 墓碑）及 8 位口令二次确认开启按名授权；
+     - **分区 C · 熔断复位、活跃实例/`owner` 清理与预设切换**：展示客户端/服务端熔断器状态、EOM `@EomNode` 节点开关与摘除记录、外部 Mixin 审计摘要，提供一键复位；列出按 `owner` / `programId` / `u:<uuid>` 聚合的活跃实例计数并提供一键清理（`revoke`）与封禁（`denyOwner`）；提供 `PresetRegistry` 预设重定向下拉切换与复原；
+     - **分区 D · 性能遥测与健康自检**：实时渲染五元组上下文（当前分辨率、`GUI Scale`、ModernUI / 光影状态、活跃实例/字素负载）与各子系统 `Avg / P50 / P95 / P99 / Max` 耗时指标，以及一键运行健康自检列表。
+- **准出验收门禁**：
+  - 伪造非 OP 普通玩家身份向服务端发送权限修改、`denyOwner` 或全局开关 C2S 报文的无头安全单测：断言服务端 `NativePermissionValve` 逐一拒绝全部越权测试向量，且外置 JSON 文件字节未发生任何改动；
+  - 校验 `core-bus`、`core-lite` 与 `FAULT_QUARANTINED` 三种模式下面板可见分区与只读锁定的状态机单测；
+  - `:epiphy-bundle:verifyModularArchitectureAndBundle` 通过，确认 `bus`、`surface2d`、`fx3d` 彼此依旧零字节码交叉引用。
+
+---
+
+### Stage S4：高级模式 —— 2D 可视化操纵画布、双轨广播与 V7 调试导出台
+
+- **阶段目标**：在控制面板内解锁进阶「创作与调试工作台（Studio）」视图，完成屏幕直接拖拽/旋转放置、可视化调色、双轨受控派发与标准 V7 反向导出闭环。
+- **核心工作项**：
+  1. **直接操纵画布（Direct Manipulation Overlay）**：
+     - 开启画布聚焦态时可半透明收起侧边栏，直接在真实游戏 HUD 背景上操作目标元素：提供鼠标拖拽平移 `(rx, ry)`、9 宫格与命名 HUD 锚点磁吸、外圈旋转手柄调 `tilt`、角点拖拽调 `size`，实时绘制旋转包围盒与 HUD 避让参考框；
+  2. **HSV/RGB 可视化颜色表与量纲属性检查器**：
+     - 提供色相/饱和度/明度色盘、Alpha 透明度条、近期取色板与 `#RRGGBB / #AARRGGBB` 输入框（可一键切换编辑主文本色、副标题色、描边/发光色或矩形渐变色标）；
+     - 动态挂载 `surface2d.hud` 的排版、打字机、震动（含逐字抖动周期与幅度）、淡出样式与生命周期选项控件；
+  3. **双轨触发（「仅自己可见」vs「受控范围生成」）**：
+     - **本地预览模式**：参数改动即时驱动本机沙盒图层，支持重播入场/淡出动画，无需任何管理员或作弊权限；
+     - **场景派发模式**：配置目标选择器（仅自己 / 周围半径 $R$ 方块内玩家 / 当前维度）并提交服务端；服务端按权限阀策略裁决——具备管理员或 `surface2d.broadcast` 授权时直接向目标玩家屏幕下发，普通玩家则按服务端当前预设策略（如允许受限自用或驳回广播）执行；
+  4. **一键导出标准 V7 与本地外置草稿箱**：
+     - 底部代码抽屉实时预览 `V7CanonicalExporter` 产出的精简标准 V7 JSON 或 KubeJS 调用片段，支持一键复制到系统剪贴板、从剪贴板粘贴反向载入画布，或保存至 `<gameDir>/epiphy-data/studio-drafts/*.json`（调用 `EpiphyDataManager.isPathInsideWorldSave` 守卫确保存储位于存档外部）。
+- **准出验收门禁**：
+  - 画布坐标正逆投影单测：在不同窗口宽高与 `GUI Scale` 下，验证鼠标屏幕坐标 ➔ 归一化 `(rx, ry)` / 旋转角 `deg` ➔ `V7CanonicalExporter` 导出文本 ➔ 重新解析回画布的数值精度与量纲一致性；
+  - 服务端广播权限与配额限流单测：验证未授权玩家请求大半径周围广播时被服务端拦截，获权玩家或合规预设请求按半径准确筛选目标并受 `u:<uuid>` 同屏条数上限约束；
+  - 外置草稿存储路径安全单测：验证草稿读写拒绝任何位于 `saves/<world>/` 内的路径。
+
+---
+
+### Stage S5：跨领域扩展接口验真、可见性收紧与实机五元组基线归档
+
+- **阶段目标**：验证控制面板与高级调试台的预留接口对其他非 2D 组件真正通用，并完成模块内部封装收口。
+- **核心工作项**：
+  1. **非 2D 组件横向接入验真**：在 `epiphy-fx3d` 中仅引用 `epiphy-api` 的 `StudioTargetDescriptor`，注册一份 `fx3d.item` 参数检视与颜色/速率调参 Schema，在不修改 `epiphy-surface2d` 核心画布代码的前提下，验证面板可自动渲染其属性检查器并导出标准 `fx3d.item` V7 片段（为后续空间特效 `fx3d.world` 与空间音频 `audio.field` 铺平标准范式）；
+  2. **内部可见性收敛**：将 `epiphy-surface2d` 内部的批处理队列、FBO 合成状态机与面板内部渲染辅助类收敛为 Kotlin `internal` 或包级私有，仅保留 `epiphy-api` 契约注册、V7 执行器与受控入口；
+  3. **文档与实机测量五元组同步**：按工程宪章 §3 记录面板常驻关闭态、日常面板打开态与高负载 2D 画布预览态在明确五元组环境（计时边界、分辨率与 `GUI Scale`、原版/ModernUI/Iris 管线栈、并发实例与字符负载、连续 $\ge 300$ 帧 `Avg / P95 / P99 / Max`）下的实测基线，同步更新主 `README.md` / `README_EN.md` 与架构状态表。
+- **准出验收门禁**：
+  - 全仓 7 子模块 `./gradlew check build`（含 `EngineeringCharterGuardTest`、`BytecodeSafetyGuardTest`、`ControlBusGovernanceAndValveTest`、`Surface2DModuleRegressionTest`、`Fx3DModuleRegressionTest` 及 `verifyModularArchitectureAndBundle`）全部通过。
+
+---
+
+## 5. 全流程硬性约束核查表（每阶段合并前必检）
+
+1. **零横向硬耦合检查**：`epiphy-surface2d` 是否误引用了 `dev.epiphy.bus.*` 或 `dev.epiphy.fx3d.*`？`epiphy-bus` 或 `epiphy-fx3d` 是否误引用了 `dev.epiphy.surface2d.*`？
+2. **专用服务端（Dedicated Server）安全检查**：`epiphy-surface2d` 的模组入口、配置类、`common` 包与 `server` 包是否在方法签名、字段或内联闭包中混入了任何客户端专属类？
+3. **客户端不可信检查**：服务端 C2S 报文处理器是否对每一笔权限变更、能力挂起、`owner` 封禁与跨玩家广播都重新执行了服务端 `NativePermissionValve` 真实调用源鉴权与参数有限性钳制？
+4. **外置存储红线检查**：新增的客户端草稿或服务端配置是否全部位于 `<gameDir>/epiphy-data/` 或 `<gameDir>/config/` 下，且绝不触碰 `saves/<world>/`？
+5. **Mixin 与 EOM 兜底检查**：若阶段实施中确需新增客户端交互钩子，是否已优先评估 Forge 原生事件（`ScreenEvent`、`RenderGuiOverlayEvent`）？确需在 `epiphy-surface2d` 新增 Mixin 时，是否已用 `@V7Envelope` + 方法级 `@EomNode` 包裹且未使用 `@Overwrite` / `@Redirect`？
+6. **宪章文风与零案例倒灌检查**：新增代码、注释与文档是否已如实写明 `已知边界`，且未混入任何下游测试案例标识、具象器械词汇、主观自夸措辞或无五元组上下文的裸耗时数字？

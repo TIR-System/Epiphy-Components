@@ -39,7 +39,7 @@ enum class V7Capability(
     SURFACE2D_HUD(
         id = "surface2d.hud",
         ownerModId = "epiphy_surface2d",
-        clientOnly = true
+        clientOnly = false
     ),
     SURFACE2D_BLOCK(
         id = "surface2d.block",

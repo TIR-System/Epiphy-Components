@@ -44,7 +44,18 @@ open class EomMixinPluginBase : IMixinConfigPlugin {
             MixinEnvironment.getDefaultEnvironment().side != MixinEnvironment.Side.SERVER
         }.getOrDefault(true)
         val discovered = EomFastGate.discoverRelativeMixinClasses(pkg, isClient)
-        return if (discovered.isEmpty()) null else ArrayList(discovered)
+        if (discovered.isEmpty()) {
+            val totalIndexed = EomFastGate.allLoadedNodes().size
+            System.err.println(
+                "[Epiphy/EOM][WARN] EomMixinPluginBase($pkg, side=${if (isClient) "CLIENT" else "SERVER"}) " +
+                    "discovered 0 managed Mixin classes (total indexed @EomNode=$totalIndexed). " +
+                    "If this module declares @V7Envelope/@EomNode classes, verify build.gradle.kts configures " +
+                    "annotationProcessor(project(\":epiphy-api\")) and annotationProcessor(project(\":epiphy-object-model\")) " +
+                    "and that META-INF/epiphy/eom-nodes.index is present in the JAR."
+            )
+            return null
+        }
+        return ArrayList(discovered)
     }
 
     override fun preApply(targetClassName: String, targetClass: ClassNode, mixinClassName: String, mixinInfo: IMixinInfo) {}

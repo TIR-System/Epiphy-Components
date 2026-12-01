@@ -1,0 +1,345 @@
+// 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+package dev.epiphy.surface2d.server
+
+import dev.epiphy.api.bus.ControlBusHolder
+import dev.epiphy.core.network.EpiphyNetwork
+import dev.epiphy.surface2d.EpiphySurface2DMod
+import dev.epiphy.surface2d.common.Surface2DBinaryCodec
+import dev.epiphy.surface2d.common.Surface2DConstants
+import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
+import dev.epiphy.surface2d.common.Surface2DFrameEnvelope
+import dev.epiphy.surface2d.common.SurfaceAction
+import dev.epiphy.surface2d.common.SurfaceCarrier
+import dev.epiphy.surface2d.common.SurfaceLifeMode
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.level.ClipContext
+import net.minecraft.world.phys.HitResult
+import net.minecraft.world.phys.Vec3
+import net.minecraftforge.event.entity.player.PlayerEvent
+import net.minecraftforge.event.server.ServerStoppedEvent
+import net.minecraftforge.eventbus.api.IEventBus
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * `epiphy-surface2d` 服务端空间分发器与持久化世界悬浮平面（`world_plane`）同步中心。
+ *
+ * 工作机制：
+ * 1. 将归一化后的 [Surface2DFrameEnvelope] 编码为紧凑二进制帧，经 `epiphy:main` 子通道下发给单个玩家、球形半径内玩家或同维度玩家；
+ * 2. 对 `surface = world_plane` 且处于常驻/激活态的平面按 `namespace::slotId` 维护服务端镜像，在玩家登录或切换维度进入视距范围时自动补发；
+ * 3. 接收客户端上报的 `world_plane` 点击报文，在服务端复核维度、距离上界与实体方块碰撞遮挡，核验通过后投递至控制总线 `coordinationBroker`。
+ *
+ * 已知边界：
+ * - 本类严格位于双端安全的服务端包路径，零客户端类引用；
+ * - 服务端 `world_plane` 镜像属于运行期会话状态，服务器重启后由对应的静态 V7 清单或业务数据源重新注册。
+ */
+object Surface2DServerDispatcher {
+    private const val MAX_TRACKED_WORLD_PLANES: Int = 256
+
+    private val activeWorldPlanes = ConcurrentHashMap<String, Surface2DFrameEnvelope>()
+
+    val framesDispatched = AtomicLong(0L)
+    val bytesDispatched = AtomicLong(0L)
+    val validatedPlaneClicks = AtomicLong(0L)
+    val rejectedPlaneClicks = AtomicLong(0L)
+
+    fun registerEvents(forgeBus: IEventBus) {
+        EpiphyNetwork.registerC2SHandler(Surface2DConstants.SUBCHANNEL_C2S_INTERACT) { sender, _, payload ->
+            handleClientInteract(sender, payload)
+        }
+        forgeBus.addListener(::onPlayerLoggedIn)
+        forgeBus.addListener(::onPlayerChangedDimension)
+        forgeBus.addListener(::onServerStopped)
+    }
+
+    fun sendToPlayer(player: ServerPlayer, envelope: Surface2DFrameEnvelope): Boolean {
+        trackWorldPlaneMutation(envelope, player.serverLevel())
+        val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
+        if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return false
+        val ok = EpiphyNetwork.sendToPlayer(player, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
+        if (ok) {
+            framesDispatched.incrementAndGet()
+            bytesDispatched.addAndGet(bytes.size.toLong())
+        }
+        return ok
+    }
+
+    fun sendToPlayers(players: Iterable<ServerPlayer>, envelope: Surface2DFrameEnvelope): Int {
+        val list = players.toList()
+        if (list.isEmpty()) return 0
+        trackWorldPlaneMutation(envelope, list.first().serverLevel())
+        val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
+        if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
+        var count = 0
+        for (p in list) {
+            if (!p.isRemoved && EpiphyNetwork.sendToPlayer(p, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)) {
+                count++
+            }
+        }
+        if (count > 0) {
+            framesDispatched.addAndGet(count.toLong())
+            bytesDispatched.addAndGet(bytes.size.toLong() * count)
+        }
+        return count
+    }
+
+    fun sendNear(
+        level: ServerLevel,
+        x: Double,
+        y: Double,
+        z: Double,
+        radius: Double,
+        envelope: Surface2DFrameEnvelope
+    ): Int {
+        trackWorldPlaneMutation(envelope, level)
+        val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
+        if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
+        val count = EpiphyNetwork.sendNear(level, x, y, z, radius, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
+        if (count > 0) {
+            framesDispatched.addAndGet(count.toLong())
+            bytesDispatched.addAndGet(bytes.size.toLong() * count)
+        }
+        return count
+    }
+
+    fun sendInDimension(level: ServerLevel, envelope: Surface2DFrameEnvelope): Int {
+        trackWorldPlaneMutation(envelope, level)
+        val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
+        if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
+        val count = EpiphyNetwork.sendToDimension(level, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
+        if (count > 0) {
+            framesDispatched.addAndGet(count.toLong())
+            bytesDispatched.addAndGet(bytes.size.toLong() * count)
+        }
+        return count
+    }
+
+    fun pushMapToPlayer(player: ServerPlayer, rawMap: Map<*, *>): Boolean {
+        val env = Surface2DEnvelopeParser.parsePureEnvelope(rawMap)
+        return sendToPlayer(player, env)
+    }
+
+    fun pushMapNear(level: ServerLevel, x: Double, y: Double, z: Double, radius: Double, rawMap: Map<*, *>): Int {
+        val env = Surface2DEnvelopeParser.parsePureEnvelope(rawMap)
+        return sendNear(level, x, y, z, radius, env)
+    }
+
+    fun patchMapNear(
+        level: ServerLevel,
+        x: Double,
+        y: Double,
+        z: Double,
+        radius: Double,
+        namespace: String,
+        slotId: String,
+        vars: Map<*, *>,
+        activeHoldTicks: Int = 28
+    ): Int {
+        val merged = linkedMapOf<String, Any?>(
+            "action" to "patch",
+            "namespace" to namespace,
+            "slotId" to slotId,
+            "activeHold" to activeHoldTicks,
+            "vars" to vars
+        )
+        val env = Surface2DEnvelopeParser.parsePureEnvelope(merged, SurfaceAction.PATCH)
+        return sendNear(level, x, y, z, radius, env)
+    }
+
+    fun deactivateNear(
+        level: ServerLevel,
+        x: Double,
+        y: Double,
+        z: Double,
+        radius: Double,
+        namespace: String,
+        group: String = "",
+        slotIdOrKey: String = "",
+        fadeOutTicks: Int = 10,
+        maxPriority: Int = 10
+    ): Int {
+        val env = Surface2DFrameEnvelope(
+            action = SurfaceAction.DEACTIVATE,
+            namespace = namespace.trim().ifEmpty { "default" },
+            group = group.trim(),
+            slotId = slotIdOrKey.trim(),
+            key = slotIdOrKey.trim(),
+            fadeMs = (fadeOutTicks.coerceIn(0, 600) * 50),
+            priority = maxPriority.coerceIn(0, 10)
+        )
+        return sendNear(level, x, y, z, radius, env)
+    }
+
+    fun clearNear(
+        level: ServerLevel,
+        x: Double,
+        y: Double,
+        z: Double,
+        radius: Double,
+        namespace: String,
+        group: String = "",
+        maxPriority: Int = 10
+    ): Int {
+        val env = Surface2DFrameEnvelope(
+            action = SurfaceAction.CLEAR,
+            namespace = namespace.trim().ifEmpty { "default" },
+            group = group.trim(),
+            priority = maxPriority.coerceIn(0, 10)
+        )
+        return sendNear(level, x, y, z, radius, env)
+    }
+
+    fun clearByOwnerNamespace(namespace: String) {
+        val clean = namespace.trim()
+        if (clean.isEmpty()) return
+        activeWorldPlanes.keys.removeIf { it.startsWith("$clean::") }
+    }
+
+    fun clearAll() {
+        activeWorldPlanes.clear()
+    }
+
+    fun collectStats(): Map<String, Any> = linkedMapOf(
+        "framesDispatched" to framesDispatched.get(),
+        "bytesDispatched" to bytesDispatched.get(),
+        "activeWorldPlanes" to activeWorldPlanes.size,
+        "validatedPlaneClicks" to validatedPlaneClicks.get(),
+        "rejectedPlaneClicks" to rejectedPlaneClicks.get()
+    )
+
+    private fun trackWorldPlaneMutation(env: Surface2DFrameEnvelope, level: ServerLevel?) {
+        if (env.surface != SurfaceCarrier.WORLD_PLANE && env.action != SurfaceAction.CLEAR && env.action != SurfaceAction.DEACTIVATE) {
+            return
+        }
+        val slotKey = env.slotId.ifEmpty { env.key }
+        when (env.action) {
+            SurfaceAction.CLEAR -> {
+                if (slotKey.isNotEmpty()) {
+                    activeWorldPlanes.remove("${env.namespace}::$slotKey")
+                } else if (env.group.isNotEmpty()) {
+                    activeWorldPlanes.entries.removeIf { it.value.namespace == env.namespace && it.value.group == env.group }
+                } else {
+                    activeWorldPlanes.keys.removeIf { it.startsWith("${env.namespace}::") }
+                }
+            }
+            SurfaceAction.DEACTIVATE -> {
+                if (slotKey.isNotEmpty()) {
+                    activeWorldPlanes.remove("${env.namespace}::$slotKey")
+                } else if (env.group.isNotEmpty()) {
+                    activeWorldPlanes.entries.removeIf {
+                        it.value.namespace == env.namespace &&
+                            it.value.group == env.group &&
+                            it.value.priority <= env.priority
+                    }
+                } else {
+                    activeWorldPlanes.entries.removeIf {
+                        it.value.namespace == env.namespace && it.value.priority <= env.priority
+                    }
+                }
+            }
+            SurfaceAction.PATCH -> {
+                if (slotKey.isNotEmpty()) {
+                    val mapKey = "${env.namespace}::$slotKey"
+                    activeWorldPlanes.computeIfPresent(mapKey) { _, prev ->
+                        prev.copy(vars = prev.vars + env.vars)
+                    }
+                }
+            }
+            SurfaceAction.PUSH -> {
+                if (env.surface == SurfaceCarrier.WORLD_PLANE &&
+                    slotKey.isNotEmpty() &&
+                    (env.lifeMode == SurfaceLifeMode.PERSISTENT || env.lifeMode == SurfaceLifeMode.ACTIVE)
+                ) {
+                    if (activeWorldPlanes.size < MAX_TRACKED_WORLD_PLANES) {
+                        val dimId = env.worldDimension.ifEmpty { level?.dimension()?.location()?.toString().orEmpty() }
+                        activeWorldPlanes["${env.namespace}::$slotKey"] = env.copy(worldDimension = dimId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syncVisibleWorldPlanesToPlayer(player: ServerPlayer) {
+        if (activeWorldPlanes.isEmpty()) return
+        val dimStr = player.serverLevel().dimension().location().toString()
+        for (plane in activeWorldPlanes.values) {
+            if (plane.worldDimension.isNotEmpty() && plane.worldDimension != dimStr) continue
+            val maxR = plane.maxDistance.toDouble() + 24.0
+            val dx = player.x - plane.worldX
+            val dy = player.y - plane.worldY
+            val dz = player.z - plane.worldZ
+            if (dx * dx + dy * dy + dz * dz <= maxR * maxR) {
+                val bytes = Surface2DBinaryCodec.encodeFrame(plane)
+                if (bytes.size <= EpiphyNetwork.MAX_S2C_FRAME_BYTES) {
+                    EpiphyNetwork.sendToPlayer(player, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
+                }
+            }
+        }
+    }
+
+    private fun handleClientInteract(sender: ServerPlayer, payload: ByteArray) {
+        val click = runCatching { Surface2DBinaryCodec.decodeClick(payload) }.getOrNull()
+        if (click == null) {
+            rejectedPlaneClicks.incrementAndGet()
+            return
+        }
+        val plane = activeWorldPlanes["${click.namespace}::${click.slotId}"]
+        if (plane == null || !plane.interactive) {
+            rejectedPlaneClicks.incrementAndGet()
+            return
+        }
+        val level = sender.serverLevel()
+        val dimStr = level.dimension().location().toString()
+        if (plane.worldDimension.isNotEmpty() && plane.worldDimension != dimStr) {
+            rejectedPlaneClicks.incrementAndGet()
+            return
+        }
+        val eye = sender.eyePosition
+        val targetCenter = Vec3(plane.worldX, plane.worldY, plane.worldZ)
+        val limitDist = plane.maxDistance.toDouble() + 2.0
+        if (eye.distanceToSqr(targetCenter) > limitDist * limitDist) {
+            rejectedPlaneClicks.incrementAndGet()
+            return
+        }
+        if (!plane.seeThrough) {
+            val hit = level.clip(
+                ClipContext(eye, targetCenter, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, sender)
+            )
+            if (hit.type != HitResult.Type.MISS && eye.distanceToSqr(hit.location) + 0.25 < eye.distanceToSqr(targetCenter)) {
+                rejectedPlaneClicks.incrementAndGet()
+                return
+            }
+        }
+
+        validatedPlaneClicks.incrementAndGet()
+        ControlBusHolder.currentOrNull()?.coordinationBroker?.publish(
+            ownerModuleId = EpiphySurface2DMod.ID,
+            channelKey = "surface2d.world_plane.click",
+            payload = linkedMapOf(
+                "namespace" to click.namespace,
+                "slotId" to click.slotId,
+                "playerUuid" to sender.stringUUID,
+                "playerName" to (sender.gameProfile.name ?: ""),
+                "localX" to click.localX,
+                "localY" to click.localY,
+                "button" to click.button,
+                "dimension" to dimStr
+            )
+        )
+    }
+
+    private fun onPlayerLoggedIn(event: PlayerEvent.PlayerLoggedInEvent) {
+        val sp = event.entity as? ServerPlayer ?: return
+        syncVisibleWorldPlanesToPlayer(sp)
+    }
+
+    private fun onPlayerChangedDimension(event: PlayerEvent.PlayerChangedDimensionEvent) {
+        val sp = event.entity as? ServerPlayer ?: return
+        syncVisibleWorldPlanesToPlayer(sp)
+    }
+
+    private fun onServerStopped(event: ServerStoppedEvent) {
+        clearAll()
+    }
+}

@@ -291,9 +291,8 @@ flowchart LR
    - 实现每次访问强制校验 `epoch` 的 `DirectCoreWindow`、`INTERNAL_MODULE_ONLY` 的 `bus.signal` 上行通道、`MAX_HOP_DEPTH = 4` 的 `bus.coord` 横向协同中介，以及准备后非空断言的 `ForeignMixinAuditor`，补齐五条不变量的机检守卫；
    - 功能模块 Mixin 统一改为 `@V7Envelope` + 方法级 `@EomNode` 受管写法。
 2. **阶段二（部分完成）：接入功能模块执行器并开通渲染特权快道**
-   - 已完成：`object_model@1`（`epiphy-core`）与 `fx3d.item`（`epiphy-fx3d`）执行器已注册；
-   - 未完成：`surface2d.hud`、`surface2d.block`、`fx3d.world`、`audio.field` 尚无执行器，提交这些能力的清单会返回 `EXECUTOR_NOT_REGISTERED`；
-   - 未完成：`DirectCoreWindow` 签发机制已在两类底座中实现，但功能模块中尚无调用方，着色器句柄读取、帧时钟与遥测采样仍走原有路径。
+   - 已完成：`object_model@1`（`epiphy-core`）、`fx3d.item`（`epiphy-fx3d`）、`surface2d.hud` 与 `surface2d.block`（`epiphy-surface2d`，并已接通 `DirectCoreWindow` 帧时钟与遥测采样快道，原平面渲染过渡 `.js` 脚本已正式退役删除）均已注册生效；
+   - 未完成：`fx3d.world` 与 `audio.field` 尚无原生 V7 执行器，提交这些能力的清单会返回 `EXECUTOR_NOT_REGISTERED`。
 3. **阶段三（未开始）：逐步收紧底层引擎可见性与后续模块演进**
    - 在控制总线稳定后，评估音频脚本原生化与底层引擎类的 `internal` 收敛。
 

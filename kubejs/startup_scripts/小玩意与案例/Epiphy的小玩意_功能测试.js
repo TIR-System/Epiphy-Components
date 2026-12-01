@@ -3,15 +3,11 @@
 //  许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 //  放置位置：kubejs/startup_scripts/小玩意与案例/Epiphy的小玩意_功能测试.js
 //  依赖组件：
-//    - 原生模组 epiphy-fx3d (通过 V7 声明式语法 on='fx3d.item@2' 绑定物品 3D 几何与核心着色器)
-//    - kubejs/client_scripts/通用组件/Epiphy的-空间特效渲染器.js  (global.Epiphy3DFX / global.EpiphySpatialFX)
-//    - kubejs/client_scripts/通用组件/Epiphy的-平面渲染器.js     (Epiphy2DRenderer / ScreenDanmakuClient)
-//    - kubejs/server_scripts/通用组件/Epiphy的-平面渲染组件.js   (global.Epiphy2DSurface / global.ScreenDanmaku)
+//    - 原生模组 epiphy-fx3d      (通过 V7 声明式语法 on='fx3d.item@2' 绑定物品 3D 几何与核心着色器)
+//    - 原生模组 epiphy-surface2d (通过 V7 声明式语法 on='surface2d.block@1' 绑定方块周围平面富文本广播)
 //    - kubejs/client_scripts/通用组件/Epiphy的-音频播放器.js     (EpiphyAudioClient)
 //    - kubejs/server_scripts/通用组件/Epiphy的-音频组件.js       (global.EpiphyAudio)
 //    - kubejs/startup_scripts/通用组件/创造模式栏-epiphy.js
-//
-//  注意：本脚本的 "……" → 随机在线玩家名 替换仅在本脚本内部生效，不影响通用弹幕组件。
 // ============================================================================
 
 ;(function () {
@@ -27,26 +23,26 @@
     var EMIT_STEP_TICK = 140 // 约 7.0 秒推送一条新弹幕（配合 64ms/字慢速打字与停留时长，避免屏幕拥挤）
 
     var PRESCRIPT_TEXTS = [
-        '致…… :制作便当，在下午1点时于11区内的垃圾桶上享用它。',
-        '致…… :在时针位于7与8之间时制作蛋白酥皮奶油卷筒并一边看电影一边享用它。',
-        '致…… :和你今天遇到的前五个人中的第5位进行折手指游戏。手指折下去时需要被折断。',
-        '致…… :将你所遇到的第62个人的指甲修剪整齐。',
-        '致…… :抚摸5次用四足行走的动物。',
-        '致…… :通过旋转转盘选出某个被指定的人并朝他扔蛋糕。',
-        '致…… :吃放置在常温环境下的螃蟹与熟透了的柿子，每样各吃8个。',
-        '致…… :在屋顶的围栏上大声喊出你所厌恶的人的名字后跳下屋顶。屋顶距离地面的高度无关紧要。',
-        '致…… :将用餐后余下的碗全部丢弃。',
-        '致…… :于接受指令后的第二天早上睁开眼睛时便立刻喝下3杯水。',
-        '致…… :与居住在同一栋楼中的居民们一同进行一场目的地为7区的赛跑比赛。每隔23分钟便测量一次距离，测量距离时与7区相距最远的人将会被淘汰。',
-        '致…… :在3天内织好一条带有蝴蝶图案的围巾。',
-        '致…… :随意地拨一通电话。为接电话的人送上新年贺词。',
-        '致…… :在白色的墙壁上看到绿色。',
-        '致…… :在你肚子饿时吃添加了洋葱的鸡肉奶酪汉堡。',
-        '致…… :折39个纸鹤并令它们在屋顶上飞扬。',
-        '致…… :把首个在职场中大声训斥你的人的耳朵剪掉。',
-        '致…… :与和自己视线相交了的人打招呼。',
-        '致…… :立刻回家。有狗在家门前叫过一次后才可以出来。',
-        '致…… :身着淡绿色的衣物并在三角形的街道上走十步。'
+        '致{random_player} :制作便当，在下午1点时于11区内的垃圾桶上享用它。',
+        '致{random_player} :在时针位于7与8之间时制作蛋白酥皮奶油卷筒并一边看电影一边享用它。',
+        '致{random_player} :和你今天遇到的前五个人中的第5位进行折手指游戏。手指折下去时需要被折断。',
+        '致{random_player} :将你所遇到的第62个人的指甲修剪整齐。',
+        '致{random_player} :抚摸5次用四足行走的动物。',
+        '致{random_player} :通过旋转转盘选出某个被指定的人并朝他扔蛋糕。',
+        '致{random_player} :吃放置在常温环境下的螃蟹与熟透了的柿子，每样各吃8个。',
+        '致{random_player} :在屋顶的围栏上大声喊出你所厌恶的人的名字后跳下屋顶。屋顶距离地面的高度无关紧要。',
+        '致{random_player} :将用餐后余下的碗全部丢弃。',
+        '致{random_player} :于接受指令后的第二天早上睁开眼睛时便立刻喝下3杯水。',
+        '致{random_player} :与居住在同一栋楼中的居民们一同进行一场目的地为7区的赛跑比赛。每隔23分钟便测量一次距离，测量距离时与7区相距最远的人将会被淘汰。',
+        '致{random_player} :在3天内织好一条带有蝴蝶图案的围巾。',
+        '致{random_player} :随意地拨一通电话。为接电话的人送上新年贺词。',
+        '致{random_player} :在白色的墙壁上看到绿色。',
+        '致{random_player} :在你肚子饿时吃添加了洋葱的鸡肉奶酪汉堡。',
+        '致{random_player} :折39个纸鹤并令它们在屋顶上飞扬。',
+        '致{random_player} :把首个在职场中大声训斥你的人的耳朵剪掉。',
+        '致{random_player} :与和自己视线相交了的人打招呼。',
+        '致{random_player} :立刻回家。有狗在家门前叫过一次后才可以出来。',
+        '致{random_player} :身着淡绿色的衣物并在三角形的街道上走十步。'
     ]
 
     function registerToEpiphyTab(itemId) {
@@ -111,8 +107,6 @@
     registerToEpiphyTab(BLOCK_ID)
     registerToEpiphyTab(SWORD_ID)
 
-    // 热重载材质补丁：若当前游戏进程已启动过且 Builder 已在 RegistryInfo 内存中，
-    // 直接为其补齐贴图，使 /kubejs reload startup_scripts 后按 F3+T 即可恢复材质而无需重启游戏
     try {
         var RegistryInfo     = Java.loadClass('dev.latvian.mods.kubejs.registry.RegistryInfo')
         var ResourceLocation = Java.loadClass('net.minecraft.resources.ResourceLocation')
@@ -130,179 +124,91 @@
         }
     } catch (ePatch) { }
 
-    // ======================================================================== 2. 在线玩家名提取与指令文本生成
-    function toSafeArray(listObj) {
-        var out = []
-        if (listObj == null) return out
-        var i, n
-        if (typeof listObj.size === 'function' && typeof listObj.get === 'function') {
-            n = Number(listObj.size())
-            for (i = 0; i < n; i++) out.push(listObj.get(i))
-            return out
-        }
-        if (typeof listObj.length === 'number') {
-            n = Number(listObj.length)
-            for (i = 0; i < n; i++) out.push(listObj[i])
-        }
-        return out
+    // ======================================================================== 2. 音频预设（音频组件当前暂驻 KubeJS）
+    var AUDIO_PRESET_ID = 'rnfmabj_test_bgm'
+    var SPEC            = global.EpiphySpec
+
+    if (SPEC && typeof SPEC.registerPreset === 'function') {
+        SPEC.registerPreset('audio', AUDIO_PRESET_ID, {
+            sound:            SOUND_ID,
+            category:         'records',
+            range:            EFFECT_RADIUS,
+            volume:           1.0,
+            loop:             true,
+            duckMusic:        true,
+            falloff:          'smooth',
+            fadeIn:           '1s',
+            fadeOut:          '1s',
+            outOfRangeMode:   'mute',
+            conflictMode:     'merge',
+            conflictScope:    'sound',
+            stopOnBlockBreak: true
+        })
     }
-
-    function getServerPlayers(srv, fallbackLevel) {
-        if (srv != null) {
-            if (srv.players != null && typeof srv.players !== 'function') {
-                var arr = toSafeArray(srv.players)
-                if (arr.length > 0) return arr
-            }
-            if (typeof srv.getPlayerList === 'function') {
-                var pl = srv.getPlayerList()
-                if (pl != null && typeof pl.getPlayers === 'function') {
-                    var arrPl = toSafeArray(pl.getPlayers())
-                    if (arrPl.length > 0) return arrPl
-                }
-            }
-        }
-        if (fallbackLevel != null && fallbackLevel.players != null && typeof fallbackLevel.players !== 'function') {
-            return toSafeArray(fallbackLevel.players)
-        }
-        return []
-    }
-
-    function extractPlayerName(p) {
-        if (p == null) return '某人'
-        if (p.username != null) return String(p.username)
-        if (typeof p.getGameProfile === 'function') {
-            var gp = p.getGameProfile()
-            if (gp != null && typeof gp.getName === 'function') return String(gp.getName())
-        }
-        if (p.name != null && typeof p.name.getString === 'function') return String(p.name.getString())
-        return '某人'
-    }
-
-    function pickPrescriptForOnlinePlayer(srv, rawLevel) {
-        var rawTemplate = PRESCRIPT_TEXTS[Math.floor(Math.random() * PRESCRIPT_TEXTS.length)]
-        var chosenName  = '某人'
-        var plist       = getServerPlayers(srv, rawLevel)
-        if (plist.length > 0) {
-            chosenName = extractPlayerName(plist[Math.floor(Math.random() * plist.length)])
-        }
-        return rawTemplate.replace('……', chosenName)
-    }
-
-    // ======================================================================== 3. 向上提交音频/渲染预设并绑定到通用组件 bindBlock 接口
-    // 渐进式区块分段扫描、坐标持久化、放置与破坏事件生命周期均由通用组件的 bindBlock 接口统一托管
-    var AUDIO_PRESET_ID   = 'rnfmabj_test_bgm'
-    var DANMAKU_PRESET_ID = 'rnfmabj_test_prescript'
-    var SPEC              = global.EpiphySpec
-
-    SPEC.registerPreset('audio', AUDIO_PRESET_ID, {
-        sound:            SOUND_ID,
-        category:         'records',
-        range:            EFFECT_RADIUS,
-        volume:           1.0,
-        loop:             true,
-        duckMusic:        true,          // BGM 生效期间自动避让原版背景音乐
-        falloff:          'smooth',
-        fadeIn:           '1s',
-        fadeOut:          '1s',
-        outOfRangeMode:   'mute',        // 出界后静音保活，再进入接续当前进度
-        conflictMode:     'merge',       // 多块相邻合并：以最先放置的方块为准、其余静默不单独建句柄，范围取并集并在敲掉时重算
-        conflictScope:    'sound',
-        stopOnBlockBreak: true
-    })
-
-    SPEC.registerPreset('surface', DANMAKU_PRESET_ID, {
-        scale:             [1.15, 1.60],    // 原先 small_random (~0.76) 的 1.5~2.0 倍随机缩放
-        color:             0x8CE6FF,        // 冰青蓝主字色（保留明显青色调，与红色外圈形成对比）
-        outline:           'glow',          // 柔和发光外圈
-        outlineColor:      0xD82038,        // 绯红色外圈光晕
-        outlineWidth:      1.05,            // 外圈发光半径
-        shadow:            false,           // 使用外圈发光替代默认右下硬阴影，字形更干净
-        letterSpacing:     1.0,             // 相对字宽等比字间距（全角汉字 +1.0px，英文按真实字宽等比缩放）
-        letterSpacingMode: 'relative',      // 避免英文窄字符被固定像素撑得过宽
-        pos:               'spread',
-        tilt:              [-40, 40],       // 以水平为 0，±40° 随机倾斜
-        typewriter:        true,
-        charMs:            64,              // 打字速度降至原先一半（64ms/字）
-        duration:          130,             // 打字全部显示完毕后，额外完整停留 130 tick (6.5 秒)
-        fade:              'blur',          // 柔和失焦虚化淡出（不放大字号、不分裂重影）
-        fadeOut:           28,              // 1.4 秒平滑虚化消散
-        shake:             'per_char',      // 逐字独立微抖动
-        charShakeStyle:    'horizontal_step', // 每周期 1 次轻微位移 + 水平/垂直与朝向晃动
-        charShakeShiftX:   0.31,            // 水平落点微位移幅度倍率（约 ±0.23px 轻微位移）
-        charShakeShiftY:   0.36,            // 垂直落点微位移幅度倍率（约 ±0.27px 轻微位移）
-        charShakeSwayX:    0.32,            // 水平方向轻度阻尼晃动幅度倍率
-        charShakeSwayY:    0.22,            // 垂直方向轻度阻尼晃动幅度倍率
-        charShakeRotDeg:   2.5,             // 单字朝向（角度）轻微随机变更与晃动幅度（度）
-        charShakeWin:      0.38,            // 周期初段晃动窗口占比
-        charShakeSnap:     true,            // false=平滑过渡位移，true=每周期直接瞬移
-        shakeFreq:         800,             // 每 0.8 秒触发 1 次
-        shakeAmp:          0.75,            // 轻微且清晰可辨的逐字微抖动幅度
-        avoidOverlap:      true,            // 随机落点时尽量避开同组近期弹幕，防止几乎重叠
-        minSepX:           0.28,
-        minSepY:           0.22,
-        group:             DANMAKU_GROUP,
-        maxGroup:          3,               // 同屏最多 3 条
-        debug:             false            // 调试日志默认关闭
-    })
 
     var audioBindingSpec = { preset: AUDIO_PRESET_ID }
-
-    function buildDanmakuSpec(ctx) {
-        return {
-            preset: DANMAKU_PRESET_ID,
-            text:   pickPrescriptForOnlinePlayer(ctx != null ? ctx.server : null, ctx != null ? ctx.level : null)
-        }
-    }
-
-    var danmakuBindingExtra = {
-        radius:        EFFECT_RADIUS,
-        intervalTicks: EMIT_STEP_TICK,
-        group:         DANMAKU_GROUP,
-        conflictMode:  'merge',          // 同组相邻方块合并：以最先放置方块为主控运行，其余静默合并、范围取并集并在敲掉时重算
-        conflictScope: 'block'           // 'block'(同类方块) | 'group'(同组) | 'all'(全局)
-    }
-
-    // 写入全局绑定表（当 server_scripts 晚于 startup_scripts 加载或 /reload 时自动吸收）
     if (!global.EpiphyAudioBlockBindings || typeof global.EpiphyAudioBlockBindings !== 'object') {
         global.EpiphyAudioBlockBindings = {}
     }
     global.EpiphyAudioBlockBindings[BLOCK_ID] = audioBindingSpec
 
-    if (!global.ScreenDanmakuBlockBindings || typeof global.ScreenDanmakuBlockBindings !== 'object') {
-        global.ScreenDanmakuBlockBindings = {}
-    }
-    global.ScreenDanmakuBlockBindings[BLOCK_ID] = {
-        specOrFn:  buildDanmakuSpec,
-        extraOpts: danmakuBindingExtra
+    if (global.EpiphyAudio && typeof global.EpiphyAudio.bindBlock === 'function') {
+        global.EpiphyAudio.bindBlock(BLOCK_ID, audioBindingSpec)
     }
 
-    // 声明旧版持久化数据一次性迁移（由方块追踪组件在服务端就绪后统一迁入并分发给所有订阅者，防重复入队）
-    if (!Array.isArray(global.EpiphyLegacyBlockMigrations)) {
-        global.EpiphyLegacyBlockMigrations = []
-    }
-    var hasSameMigration = global.EpiphyLegacyBlockMigrations.some(function (m) {
-        return m != null && m.serverKey === 'epiphy_rnfmabj_emitters' && m.levelField === 'danmakuLoop' && m.blockId === BLOCK_ID
-    })
-    if (!hasSameMigration) {
-        global.EpiphyLegacyBlockMigrations.push({
-            serverKey:  'epiphy_rnfmabj_emitters',
-            levelField: 'danmakuLoop',
-            blockId:    BLOCK_ID
-        })
-    }
-
-    // ======================================================================== 4. 案例装配：使用 V7 声明式语法向控制总线绑定【英佩瑞斯-测试中】三维图层
+    // ======================================================================== 3. 案例装配：统一通过 V7 声明式语法向原生控制总线绑定 2D 方块弹幕与 3D 物品特效
     var IMPERIUS_SHADER_ID = 'epiphy:epiphy_cosmos'
 
-    // 校正中轴 pixelOrigin=[23.4, 42.3] 后，环带、悬浮残弧、双股螺旋与外围星芒的半径与轴向起点均保持在模型本体包络外侧。
-    var imperiusV7Manifest = {
+    var showcaseV7Manifest = {
         format: 7,
-        programId: 'epiphy_showcase_imperius',
+        programId: 'epiphy_showcase_gadgets',
         owner: 'epiphy',
         defaults: {
-            common: { namespace: 'epiphy', group: 'showcase_imperius' }
+            common: { namespace: 'epiphy', group: DANMAKU_GROUP }
         },
         run: [
+            {
+                on: 'surface2d.block@1',
+                op: 'bind',
+                target: BLOCK_ID,
+                params: {
+                    radius:            '30 block',
+                    interval:          '140 tick',
+                    conflictMode:      'merge',
+                    clearOnBreak:      true,
+                    textPool:          PRESCRIPT_TEXTS,
+                    scale:             [1.15, 1.60],
+                    color:             0x8CE6FF,
+                    outline:           'glow',
+                    outlineColor:      0xD82038,
+                    outlineWidth:      1.05,
+                    shadow:            false,
+                    letterSpacing:     1.0,
+                    letterSpacingMode: 'relative',
+                    pos:               'spread',
+                    tilt:              [-40, 40],
+                    typewriter:        true,
+                    charMs:            64,
+                    duration:          130,
+                    fade:              'blur',
+                    fadeOut:           28,
+                    shake:             'per_char',
+                    charShakeStyle:    'horizontal_step',
+                    charShakeShiftX:   0.31,
+                    charShakeShiftY:   0.36,
+                    charShakeSwayX:    0.32,
+                    charShakeSwayY:    0.22,
+                    charShakeRotDeg:   2.5,
+                    charShakeWin:      0.38,
+                    charShakeSnap:     true,
+                    shakeFreq:         800,
+                    shakeAmp:          0.75,
+                    avoidOverlap:      true,
+                    minSepX:           0.28,
+                    minSepY:           0.22,
+                    maxGroup:          3
+                }
+            },
             {
                 on: 'fx3d.item@2',
                 op: 'bind',
@@ -389,14 +295,14 @@
         ]
     }
 
-    function submitImperiusV7Binding() {
+    function submitShowcaseV7Bindings() {
         var bus = (typeof EpiphyControlBus !== 'undefined' && EpiphyControlBus != null)
             ? EpiphyControlBus
             : ((typeof global !== 'undefined' && global != null) ? global.EpiphyControlBus : null)
         if (bus != null && typeof bus.submitV7 === 'function') {
-            var res = bus.submitV7(imperiusV7Manifest)
+            var res = bus.submitV7(showcaseV7Manifest)
             if (!res.valid && res.errors) {
-                console.warn('[EpiphyShowcase] V7 物品绑定未通过: ' + res.errors)
+                console.warn('[EpiphyShowcase] V7 绑定未通过: ' + res.errors)
             }
             return
         }
@@ -404,18 +310,11 @@
             ? EpiphyNative
             : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null)
         if (nat != null && typeof nat.submitV7Program === 'function') {
-            nat.submitV7Program(imperiusV7Manifest)
+            nat.submitV7Program(showcaseV7Manifest)
         }
     }
 
     StartupEvents.init(function () {
-        submitImperiusV7Binding()
+        submitShowcaseV7Bindings()
     })
-
-    if (global.EpiphyAudio && typeof global.EpiphyAudio.bindBlock === 'function') {
-        global.EpiphyAudio.bindBlock(BLOCK_ID, audioBindingSpec)
-    }
-    if (global.ScreenDanmaku && typeof global.ScreenDanmaku.bindBlock === 'function') {
-        global.ScreenDanmaku.bindBlock(BLOCK_ID, buildDanmakuSpec, danmakuBindingExtra)
-    }
 })()

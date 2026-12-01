@@ -94,6 +94,7 @@ class BytecodeSafetyGuardTest {
         assertZeroClientReferences("dev/epiphy/EpiphyMod.class")
         assertZeroClientReferences("dev/epiphy/core/config/EpiphyConfig.class")
         assertZeroClientReferences("dev/epiphy/core/kernel/CoreKernelBridge.class")
+        assertZeroClientReferences("dev/epiphy/core/network/EpiphyNetwork.class")
     }
 
     @Test

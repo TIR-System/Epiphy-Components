@@ -24,7 +24,7 @@ Epiphy 核心组件底座 — Epiphy 模块化体系共享基础设施底座（M
 [[dependencies.epiphy]]
 modId = "forge"
 mandatory = true
-versionRange = "[47.2,)"
+versionRange = "[47.2.20,)"
 ordering = "NONE"
 side = "BOTH"
 
