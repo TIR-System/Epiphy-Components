@@ -26,7 +26,7 @@
 
 1. **模块划分**：
    - `epiphy-api`：通用薄契约层（Thin Contract，零 Minecraft/Forge 依赖，不含重型编译器实现），包含 **V7 通用声明式基座与 `object_model@1` 能力契约（`dev.epiphy.api.v7.*`）**、**最小控制总线契约与非泛型窄视图特权窗口（`dev.epiphy.api.bus.*`）**、**Epiphyllum oxypetalum [昙]（`Epiphy Object Model` / `EOM`）纯声明模型与 `EomEngineSpi` 接口（`dev.epiphy.api.objectmodel.*`）**、`PROTO v6` 契约、`AcceleratorDomain`、`EpiphyModuleRegistry`、`BoundedCache`、`TrackInterpolator`、`PlaneRayProjector`、`SemVer` 与遥测 SPI。
-   - `epiphy-object-model`：独立纯 JVM 受管对象模型与冲突仲裁拓扑编译内核（代号 **Epiphyllum oxypetalum [昙]**，全称 **`Epiphy Object Model` / `EOM`**，零游戏依赖，仅依赖 `epiphy-api`），实现五级准入仲裁、Kahn DAG 拓扑排序、冷路径多继承字段展平与运行期连续异常熔断摘除，在打包期随底座嵌合。
+   - `epiphy-object-model`：独立纯 JVM 受管对象模型与冲突仲裁拓扑编译内核（代号 **Epiphyllum oxypetalum [昙]**，全称 **`Epiphy Object Model` / `EOM`**，零游戏依赖，仅依赖 `epiphy-api`），实现五档主权准入仲裁、Kahn DAG 非线性拓扑与 `mergeGroup` 汇合、跨目标冷路径多继承展平、预设重定向、注入点重定义、类关系改写、`@V7Envelope` / `@EomNode` 编译期静态校验与 `postApply` 方法级快速门禁织入，在打包期随底座嵌合。
    - `epiphy-core` + `epiphy-bus`（`modId: epiphy`）：
      - 开发期分离编译（`core` 零依赖 `bus`），发行期提供嵌合受控底座 **`core-bus`**（内含原生三态权限阀、外置撤销墓碑、每次校验世代号的 `DirectCoreWindow`、准备后非空反向 Mixin 审计、握手故障 `FAULT_QUARANTINED` Fail-Closed 隔离及默认关闭直通引擎获取）以及不含总线的极简底座 **`core-lite`**（共用 `modId = "epiphy"` 互斥）；
      - `src/compat`：可选 KubeJS 软兼容插件，暴露受控网关 `EpiphyNative` 与 `EpiphyControlBus`（遵循“破坏性改动当断则断”原则，不为已退役旧脚本保留历史伪装壳）。
@@ -35,7 +35,7 @@
    - 运行时复用 KFF `4.12.0` 提供的 `Kotlin 2.2.21`、`kotlinx-coroutines-core 1.10.2` 与 `kotlinx-serialization-json 1.9.0`，构建产物严禁自行打包 `kotlin/` 或 `kotlinx/` 字节码（由 `verifyNoBundledKotlin` 门禁检查）。
    - `runForDist` 为 `inline` 函数，`EpiphyMod` 与 `dev.epiphy.core.*` 严禁在字节码中直接引用 `net.minecraft.client.*`、`com.mojang.blaze3d.*` 或客户端专属事件类，统一通过无客户端参数类型的 `EpiphyClientBootstrap.init(MOD_BUS, FORGE_BUS)` 跳板转发（由 `BytecodeSafetyGuardTest` 检查）。
    - 矩阵栈推弹须使用带 `try / finally` 的 `PoseStack.withPose`（避免使用 `kfflib` 中无异常表的 `PoseStack.use`）。
-   - **Mixin 使用四原则**：① 凡可用 Forge 钩子直接实现、性能无区别且写法同样优雅的场景，不使用 Mixin；② 可以使用 `MixinExtras` 语法，在其提供的注解方法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@Share` 等）确实比传统写法更好时选用；③ 尽可能保证兼容性，只有确认修改部位绝大多数 Mod 不会动、且技术上必须如此的不情愿情况下，才使用高风险排他语法；④ **功能模块若需独立 Mixin，必须注册内部 `EOM`（`Epiphy Object Model`）受管单元作准入与异常熔断安全兜底**。
+   - **Mixin 使用四原则**：① 凡可用 Forge 钩子直接实现、性能无区别且写法同样优雅的场景，不使用 Mixin；② 可以使用 `MixinExtras` 语法，在其提供的注解方法（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@Share` 等）确实比传统写法更好时选用；③ 尽可能保证兼容性，只有确认修改部位绝大多数 Mod 不会动、且技术上必须如此的不情愿情况下，才使用高风险排他语法；④ **功能模块若需独立 Mixin，必须使用 `@V7Envelope` + 方法级 `@EomNode`（默认 `COMPOSABLE`）注册内部 `EOM`（`Epiphy Object Model`）受管单元作准入与故障策略兜底**。
    - **破坏性改动断代原则**：当明确存在破坏性升级时当断则断，不在上游底座或总线无限兜底兼容债；已实现模组化的脚本直接从 `main` 移除，存量脚本主动改用 V7 语法。
 3. **开源依赖查阅准则**：
    - 调研开源第三方 Mod（如 KFF、MixinBooster、MixinExtras、KubeJS、ModernUI、Curios 等）时，优先查阅其官方开源源码或编译期签名以确认准确契约；反编译手段仅用于无公开源码的闭源 Mod 或核对最终打包产物元数据。

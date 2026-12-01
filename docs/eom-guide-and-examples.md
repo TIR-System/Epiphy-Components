@@ -1,6 +1,6 @@
 # Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM）使用指南与受管 Mixin 示范手册
 
-> **定位**：本文档专门介绍 **Epiphyllum oxypetalum [昙]**（工程全称 **`Epiphy Object Model`**，简称 **`EOM`**）的三层结构设计、面向 Java Mixin 的专用包装语法（**`@V7Envelope` 顶层程序信封 + `static @Mixin` 宿主载体 + 方法级 `@EomNode` 织入节点**）、与标准 V7 协议（`object_model@1`）的同构关系，以及完整的多宿主/多方法写法案例。  
+> **定位**：本文档专门介绍 **Epiphyllum oxypetalum [昙]**（工程全称 **`Epiphy Object Model`**，简称 **`EOM`**）的三层结构设计、面向 Java Mixin 的专用包装语法（**`@V7Envelope` 顶层程序信封 + `static @Mixin` 宿主载体 + 方法级 `@EomNode` 织入节点**）、与标准 V7 协议（`object_model@1`）及冷路径对象模型（预设重定向、注入点重定义、多继承展平、类间关系图与非线性 DAG 汇合）的协同关系，以及完整用法示范。  
 > **关联文档**：[主 README](../README.md) · [五层控制总线架构规范](control-bus-architecture-proposal.md) · [AI 协作宪章](../AGENTS.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
@@ -8,20 +8,20 @@
 
 ## 1. 核心分层思想：为什么采用「信封 ➔ 宿主 ➔ 方法节点」三层结构？
 
-一个完整的模组功能（例如 3D 物品叠加渲染）通常不会只修改单个方法——它往往需要同时介入 `ModelManager` 的烘焙阶段、`ItemRenderer` 的局部缓冲借还，以及渲染尾部的自定义图层追加。如果把槽位、侵入度与熔断阈值粗粒度地挂在外层类上，会导致不同宿主和不同方法的槽位无法分别声明、DAG 前后置关系互相锁死，且单个边缘方法报错会连坐关停整套功能。
+一个完整的模组功能（例如 3D 物品叠加渲染）通常不会只修改单个方法——它往往需要同时介入 `ModelManager` 的烘焙阶段、`ItemRenderer` 的局部缓冲借还，以及渲染尾部的自定义图层追加。如果把槽位、侵入度与故障阈值粗粒度地挂在外层类上，会导致不同宿主和不同方法的槽位无法分别声明、前后置关系互相锁死，且单个边缘方法报错会连坐关停整套功能。
 
 因此，EOM 严格对齐标准 V7 清单的层次，将专用语法划分为**各司其职的三层**，同时保证被包裹的 Mixin 代码与官方 SpongePowered Mixin + MixinExtras 写法完全一致：
 
 1. **第一层 — 程序级顶层信封（`@V7Envelope`）**：
-   - 标注在顶层 `final` 封装类上，仅承载程序级元信息：`format = 7`、`owner`、`programId`，以及供内部节点缺省继承的 `defaultScope`、`defaultFaultTripThreshold`、`defaultOnMissingDep` 与 `side`；
-   - 顶层封装类内的 `private static` 字段与辅助方法天然构成跨多个内部 `@Mixin` 共享的私有局部作用域（对应 V7 的 `$locals`），无需对外暴露 `public` 辅助类。
+   - 标注在顶层 `final` 封装类上，仅承载程序级元信息：`format = 7`、`owner`、`programId`，以及供内部节点缺省继承的 `defaultScope`（默认 `EomScope.COMPOSABLE`）、`defaultFaultTripThreshold`、`defaultOnFault`、`defaultOnMissingDep` 与 `side`；
+   - **重要约束（Mixin 包边界与 nestmate 限制）**：由于 `@V7Envelope` 封装类位于 `.mixins.json` 声明的 `mixinPackage` 内且与目标类并非同一 JVM nest，合并进目标类的字节码一旦引用外层类非常量字段或静态辅助方法，Sponge `MixinProcessor` 会抛出 `IllegalClassLoadError`。因此外层信封除私有无参构造器、编译期常量（`static final` 基本类型/`String`）及内部 `static @Mixin` 类外，不得声明非常量字段或静态辅助方法（违规将在 `javac` 编译期被 `EomMixinAnnotationProcessor` 直接拦截）；跨内部 `@Mixin` 共享的运行时状态应置于 `mixinPackage` 之外的普通宿主状态类，或利用 MixinExtras `@Share` 传递。
 2. **第二层 — 目标宿主定位层（`static @Mixin` 内部类）**：
    - 一个 `@V7Envelope` 内可封装任意多个 `static @Mixin(Target.class)` 内部类；
    - 内部类由 `EomMixinPluginBase.getMixins()` 根据包路径与当前运行端（Client / Dedicated Server）自动发现并注入加载，**外部 `.mixins.json` 只需保留空的 `"mixins": [], "client": []` 引导壳，无需重复手抄内部类名**。
 3. **第三层 — 方法级织入节点（`@EomNode`）**：
-   - 下沉标注在每一个具体的注入方法（`@Inject`、`@WrapMethod`、`@WrapOperation`、`@ModifyVariable` 等）上，合成独立全局标识 `<owner>:<programId>/<nodeId>`；
-   - 每个 `@EomNode` 独立声明**本次织入**的 `targetPoint`、`isolatedSlots`、`intrusiveness`、`exclusiveSlot`、`before / after` 拓扑边及独立的 `EomFastGate` 整数开关槽与熔断计数；
-   - 对于必须共进退的成对钩子（如 `HEAD` 压栈与 `RETURN` 弹栈），可通过可选的 `faultGroup = "..."` 显式绑定同一开关槽，既保证成对安全，又不连累同信封或同类下的其他独立方法。
+   - 下沉标注在每一个具体的注入方法（`@Inject`、`@WrapMethod`、`@WrapOperation`、`@WrapWithCondition`、`@ModifyVariable` 等）上，合成独立全局标识 `<owner>:<programId>/<nodeId>`；
+   - 每个 `@EomNode` 独立声明**本次织入**的 `targetPoint`、`scope`、`sealedSlots` / `isolatedSlots`、`intrusiveness`、`exclusiveSlot`、`before / after / mergeGroup`、`onFault`（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`），以及冷路径多继承（`coldParents`、`coldFields`）、预设重定向（`presetRedirects`）、注入点重定义（`injectionRedirects`）和类间关系补丁（`relationPatches`）；
+   - 对于必须共进退的成对钩子（如 `HEAD` 与 `RETURN`），可通过可选的 `faultGroup = "..."` 显式绑定同一开关槽；组内任一成员熔断或撤销后，仅当组内全部成员均处于激活态时该共享槽才允许开启，不会因另一成员所属目标点重编译而错误重开。
 
 ---
 
@@ -30,24 +30,24 @@
 ```mermaid
 flowchart LR
     SRC["单文件 @V7Envelope 封装类<br/>├── static @Mixin 宿主 A (方法级 @EomNode)<br/>└── static @Mixin 宿主 B (方法级 @EomNode)"]
-    AP["javac 编译期<br/>EomMixinAnnotationProcessor<br/>校验注入方法必标 @EomNode、禁 @Overwrite<br/>产出 META-INF/epiphy/eom-nodes/*"]
-    DISC["类转换准备期 (EomMixinPluginBase)<br/>getMixins() 按 Side 自动发现内部 @Mixin<br/>阶段 A 五级准入仲裁 + 阶段 B Kahn DAG 排序"]
-    WEAVE["织入后期 (postApply · EomMixinBytecodeWeaver)<br/>按方法级 @EomNode / @MixinRenamed 精确匹配<br/>为每个方法织入独立 slotId 门禁与异常捕获回退"]
-    BUS["运行期控制总线 (ControlBusSpi.eomRegistry)<br/>支持按单节点/owner 热撤销、单方法或 faultGroup 熔断<br/>与 /epiphy debug 白盒决策树导出"]
+    AP["javac 编译期<br/>EomMixinAnnotationProcessor<br/>校验 @EomNode、禁 @Overwrite/@Redirect 与外层非常量成员<br/>产出 META-INF/epiphy/eom-nodes/*"]
+    DISC["类转换准备期 (EomMixinPluginBase)<br/>getMixins() 按 Side 自动发现内部 @Mixin<br/>阶段 A 按归属五档仲裁 + 阶段 B Kahn DAG 预编译"]
+    WEAVE["织入后期 (postApply · EomMixinBytecodeWeaver)<br/>按 @EomNode / @MixinRenamed 精确匹配各合并方法<br/>织入独立 slotId 门禁与逐节点 faultPolicy 处理"]
+    BUS["运行期控制总线 (ControlBusSpi.eomRegistry)<br/>支持按单节点/owner 热撤销、faultGroup 逻辑与同步<br/>PresetRegistry 冷重定向、冷对象关系图与决策树导出"]
 
     SRC --> AP --> DISC --> WEAVE --> BUS
 ```
 
 ---
 
-## 3. 与 V7 同构的四级生效域（默认非全局）
+## 3. 与 V7 同构的四级生效域（默认 `COMPOSABLE`）
 
 | 作用域 (`EomScope`) | 默认行为与隔离边界 | 必填约束与审计行为 |
 | :--- | :--- | :--- |
-| **`ISOLATED`** *(默认)* | 仅在声明模块自身的隔离空间生效，拒绝外部模块触碰该节点保护的槽位 | **对应 `@EomNode` 必须在 `isolatedSlots` 显式列出非空最小保护槽位**，漏填在编译期直接报错 |
-| **`COMPOSABLE`** | 允许其他受管节点向内叠加组合，同时可通过 `sealedSlots` 锁定局部不可变槽位 | 未列入 `sealedSlots` 的槽位开放给下游节点拼入或包裹 |
+| **`COMPOSABLE`** *(默认)* | 允许外部受管节点向内叠加组合、键合多继承或改写冷模型关系，同时可通过 `sealedSlots` 锁定局部不可变槽位 | 若同时使用 `REPLACE` 或 `REWIRE` 侵入度却未声明 `sealedSlots`，编译期输出 `WARNING` 提示 |
+| **`ISOLATED`** | 仅在声明模块自身的最小隔离槽位生效，拒绝低/同主权的外部模块触碰保护槽位 | **对应 `@EomNode` 必须在 `isolatedSlots` 显式列出非空最小保护槽位**，漏填在编译期直接报错；外部非宿主模块不会压过真实宿主（`HOST_BASELINE`） |
 | **`SCOPED`** | 同级显式协同：① 声明 `exportTag` 供宿主通过 `optInTags` 主动拉取；② 通过 `targetModules` 定向推送 | 若既未被任何在场节点主动拉取，也未匹配在场目标模块，阶段 A 自动将该方法节点置为非活跃 |
-| **`GLOBAL`** | 对受管范围内非 `ISOLATED` / 非 `sealed` 的兼容目标生效 | 无需手动在配置界面开启，常规业务不推荐使用；采纳时自动记录 `[EOM][WARN]` 审计条目 |
+| **`GLOBAL`** | 对受管范围内非 `ISOLATED` / 非 `sealed` 的兼容目标生效 | 无需手动在配置界面开启，常规业务不推荐使用；采纳时自动记录 `[EOM][WARN]` 审计条目，主权低于 `HOST_BASELINE / OPT_IN / TARGETED / PEER` |
 
 ---
 
@@ -73,12 +73,15 @@ flowchart LR
 ```
 
 #### 第二步：编写 `@V7Envelope` + 多宿主 `static @Mixin` + 方法级 `@EomNode`
+注意跨宿主共享状态类 `ItemOverlayHooks` 放在 `com.example.mymod.client`（`mixinPackage` 之外），而非 `@V7Envelope` 内部：
 ```java
 package com.example.mymod.mixin.client;
 
+import com.example.mymod.client.ItemOverlayHooks;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.epiphy.api.objectmodel.EomFaultPolicy;
 import dev.epiphy.api.objectmodel.EomIntrusiveness;
 import dev.epiphy.api.objectmodel.EomMixinSide;
 import dev.epiphy.api.objectmodel.EomNode;
@@ -99,15 +102,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
     format = 7,
     owner = "example_mod",
     programId = "item_3d_overlay",
-    defaultScope = EomScope.ISOLATED,
+    defaultScope = EomScope.COMPOSABLE,
     defaultFaultTripThreshold = 3,
     side = EomMixinSide.CLIENT
 )
 public final class Item3DOverlayV7 {
     private Item3DOverlayV7() {}
-
-    // 信封内跨宿主共享的私有状态（对应 V7 $locals，不向外部暴露 public 字段）
-    private static volatile boolean modelCacheReady = false;
 
     // 宿主 1：介入模型管理器（只读观察 OBSERVE）
     @Mixin(ModelManager.class)
@@ -116,24 +116,23 @@ public final class Item3DOverlayV7 {
         @EomNode(
             id = "bake_ready_observer",
             targetPoint = "minecraft.model_manager.bake_tail",
-            isolatedSlots = {"model_manager.bake_tail"},
-            intrusiveness = EomIntrusiveness.OBSERVE,
-            after = {"other_mod:bakery_prepare/init"}
+            intrusiveness = EomIntrusiveness.OBSERVE
         )
         @Inject(method = "close", at = @At("HEAD"))
         private void onManagerReset(CallbackInfo ci) {
-            modelCacheReady = false;
+            ItemOverlayHooks.resetCacheFlag();
         }
     }
 
-    // 宿主 2：介入物品渲染器（缓冲包裹 WRAP 与尾部追加 APPEND 拥有各自独立的槽位、拓扑与熔断计数）
+    // 宿主 2：介入物品渲染器
+    // sealedSlots 仅封存缓冲租借与基础模型覆盖；appendOverlay 对下游默认保持开放可组合
     @Mixin(ItemRenderer.class)
     public static abstract class RenderHooks {
 
         @EomNode(
-            id = "isolated_buffer_lease",
+            id = "sealed_buffer_lease",
             targetPoint = "minecraft.item_renderer.render_buffer",
-            isolatedSlots = {"item_renderer.buffer_lease"},
+            sealedSlots = {"item_renderer.buffer_lease"},
             intrusiveness = EomIntrusiveness.WRAP
         )
         @WrapMethod(
@@ -153,12 +152,43 @@ public final class Item3DOverlayV7 {
             original.call(stack, ctx, leftHand, pose, buffer, light, overlay, model);
         }
 
+        // 涉及 PoseStack 或 cancellable 取消逻辑时，显式使用 RECORD_AND_RETHROW，避免吞异常后状态栈失衡
+        @EomNode(
+            id = "base_override",
+            targetPoint = "minecraft.item_renderer.base_model",
+            sealedSlots = {"item_renderer.base_model_gate"},
+            intrusiveness = EomIntrusiveness.REPLACE,
+            onFault = EomFaultPolicy.RECORD_AND_RETHROW
+        )
+        @Inject(
+            method = "render(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemDisplayContext;ZLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;IILnet/minecraft/client/resources/model/BakedModel;)V",
+            at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/PoseStack;translate(FFF)V", shift = At.Shift.AFTER),
+            cancellable = true
+        )
+        private void replaceBaseModel(
+            ItemStack stack,
+            ItemDisplayContext ctx,
+            boolean leftHand,
+            PoseStack pose,
+            MultiBufferSource buffer,
+            int light,
+            int overlay,
+            BakedModel model,
+            CallbackInfo ci
+        ) {
+            if (!ItemOverlayHooks.shouldSkipVanillaModel(stack)) return;
+            try {
+                ItemOverlayHooks.renderReplacement(stack, ctx, pose, buffer, light, overlay);
+            } finally {
+                pose.popPose();
+                ci.cancel();
+            }
+        }
+
         @EomNode(
             id = "tail_layer_append",
             targetPoint = "minecraft.item_renderer.tail_overlay",
-            isolatedSlots = {"item_renderer.tail_overlay"},
             intrusiveness = EomIntrusiveness.APPEND,
-            before = {"other_mod:hud_glint/post_pass"},
             faultTripThreshold = 5
         )
         @Inject(
@@ -176,8 +206,7 @@ public final class Item3DOverlayV7 {
             BakedModel model,
             CallbackInfo ci
         ) {
-            if (!modelCacheReady) return;
-            // 若本方法连续报错达 5 次，仅自动旁路 tail_layer_append，不会连坐关停 wrapBuffer 或 BakeryHooks
+            ItemOverlayHooks.renderTailLayer(stack, pose, buffer, light, overlay);
         }
     }
 }
@@ -185,48 +214,46 @@ public final class Item3DOverlayV7 {
 
 ---
 
-### 示范 2：成对钩子的 `faultGroup` 共进退绑定（互不连累其他功能）
+### 示范 2：成对钩子的 `faultGroup` 共进退绑定与 `@WrapWithCondition`
 
 仓库真实落点参考：[Surface2DGuiMixins.java](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/mixin/client/Surface2DGuiMixins.java)。
 
-当 `HEAD` 与 `RETURN` 两个方法存在配对状态关系（如进入时设置标记/压栈、退出时复位/弹栈）时，为它们指定相同的 `faultGroup` 即可绑定同一快速开关槽，同时与同信封下的贴图替换节点保持隔离：
+当 `HEAD` 与 `RETURN` 两个方法存在配对状态关系（如进入时推进局部上下文、退出时弹回上下文）时，将外部状态持有类（`SlotPassContext`）放在 `mixinPackage` 之外，并在两个 `@EomNode` 上指定相同的 `faultGroup`：
 
 ```java
 @V7Envelope(
     format = 7,
     owner = "example_mod",
     programId = "gui_interception",
-    defaultScope = EomScope.ISOLATED,
+    defaultScope = EomScope.COMPOSABLE,
     side = EomMixinSide.CLIENT
 )
 public final class GuiInterceptionV7 {
     private GuiInterceptionV7() {}
-
-    private static final ThreadLocal<Boolean> IN_SLOT_PASS = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Mixin(AbstractContainerScreen.class)
     public static abstract class SlotMixin {
 
         @EomNode(
             id = "slot_before",
-            isolatedSlots = {"container_screen.render_slot_head"},
+            sealedSlots = {"container_screen.render_slot_head"},
             intrusiveness = EomIntrusiveness.OBSERVE,
-            faultGroup = "slot_sandwich_pair" // 与 slot_after 绑定共进退
+            faultGroup = "slot_sandwich_pair" // 与 slot_after 共享开关槽，取组内成员状态逻辑与
         )
         @Inject(method = "renderSlot", at = @At("HEAD"))
         private void beforeSlot(GuiGraphics g, Slot slot, CallbackInfo ci) {
-            IN_SLOT_PASS.set(Boolean.TRUE);
+            SlotPassContext.enter();
         }
 
         @EomNode(
             id = "slot_after",
-            isolatedSlots = {"container_screen.render_slot_return"},
+            sealedSlots = {"container_screen.render_slot_return"},
             intrusiveness = EomIntrusiveness.OBSERVE,
             faultGroup = "slot_sandwich_pair"
         )
         @Inject(method = "renderSlot", at = @At("RETURN"))
         private void afterSlot(GuiGraphics g, Slot slot, CallbackInfo ci) {
-            IN_SLOT_PASS.set(Boolean.FALSE);
+            SlotPassContext.exit();
         }
     }
 
@@ -235,8 +262,8 @@ public final class GuiInterceptionV7 {
 
         @EomNode(
             id = "blit_remap",
-            isolatedSlots = {"gui_graphics.inner_blit"},
-            intrusiveness = EomIntrusiveness.WRAP // 未归入 slot_sandwich_pair，独立计错与开关
+            sealedSlots = {"gui_graphics.inner_blit"},
+            intrusiveness = EomIntrusiveness.WRAP // 未归入 slot_sandwich_pair，独立开关
         )
         @ModifyVariable(
             method = "innerBlit(Lnet/minecraft/resources/ResourceLocation;IIIIIFFFF)V",
@@ -251,14 +278,16 @@ public final class GuiInterceptionV7 {
 }
 ```
 
+若信封内使用了 `@WrapWithCondition` 条件拦截注入点，节点被撤销、熔断或抛异常回退时，`EomMixinBytecodeWeaver` 会自动返回 `true`，使原目标调用继续正常执行。
+
 ---
 
-### 示范 3：跨模块协同叠加、「准入仲裁」与「DAG 执行拓扑」分离（`COMPOSABLE` + `SCOPED`）
+### 示范 3：跨模块协同叠加（默认 `COMPOSABLE` + `SCOPED` + 主权保护）
 
-在 `@EomNode` 中，Java 单元素数组语法允许直接简写 `scope = EomScope.COMPOSABLE` 或 `scope = EomScope.SCOPED`（覆盖外层 `@V7Envelope.defaultScope`），并结合官方 MixinExtras 的 `@Share(value = "...", namespace = "...")` 跨类传递调用栈数据：
+主权优先级在阶段 A 按真实归属分级：**`HOST_BASELINE` > `OPT_IN` > `TARGETED` > `PEER` > `GLOBAL`**。外部模块即使显式声明 `ISOLATED` 也不能抢注拦截真实宿主。
 
 ```java
-// 上游宿主信封
+// 上游宿主信封（epiphy_host 对 host_ui.* 拥有 HOST_BASELINE 主权）
 @V7Envelope(format = 7, owner = "host_ui", programId = "panel_pipeline", side = EomMixinSide.CLIENT)
 public final class HostPanelPipelineV7 {
     private HostPanelPipelineV7() {}
@@ -269,11 +298,9 @@ public final class HostPanelPipelineV7 {
         @EomNode(
             id = "backdrop_base",
             targetPoint = "host_ui.panel.backdrop",
-            scope = EomScope.COMPOSABLE,
             intrusiveness = EomIntrusiveness.OBSERVE,
             sealedSlots = {"panel.root_matrix"},
             optInTags = {"addon.backdrop_glow"},
-            sharedStateKeys = {"panel_alpha"},
             isHostBaseline = true
         )
         @Inject(method = "renderBackground", at = @At("HEAD"))
@@ -289,7 +316,7 @@ public final class HostPanelPipelineV7 {
 ```
 
 ```java
-// 下游扩展信封：参与 exclusiveSlot = "backdrop.post_effect" 裁决，并在 DAG 中声明排在宿主节点之后执行
+// 下游扩展信封：主动导出标签被宿主 opt-in，拥有 OPT_IN 主权，高于普通 GLOBAL / PEER 竞争者
 @V7Envelope(format = 7, owner = "glow_addon", programId = "amber_glow", side = EomMixinSide.CLIENT)
 public final class GlowAddonV7 {
     private GlowAddonV7() {}
@@ -305,9 +332,7 @@ public final class GlowAddonV7 {
             exportTag = "addon.backdrop_glow",
             exclusiveSlot = "backdrop.post_effect",
             arbitrationPriority = 15,
-            after = {"host_ui:panel_pipeline/backdrop_base"},
-            onMissingDep = EomMissingDepPolicy.SKIP,
-            sharedStateKeys = {"panel_alpha"}
+            onMissingDep = EomMissingDepPolicy.SKIP
         )
         @Inject(method = "renderBackground", at = @At("TAIL"))
         private void readSharedAlphaAndDraw(
@@ -323,9 +348,9 @@ public final class GlowAddonV7 {
 
 ---
 
-### 示范 4：在标准 V7 清单中使用 `on: "object_model@1"`（冷路径多继承与动态管控）
+### 示范 4：冷路径对象模型完整能力（预设重定向、注入点重定义、跨目标多继承、类关系改写与非线性 DAG 汇合）
 
-在 KubeJS 脚本或 Kotlin `V7Program.create` 中，可通过 `on: "object_model@1"` 向同一 `eomRegistry` 提交受管单元或执行冷路径字段多继承展平：
+通过 V7 清单 `on: "object_model@1"`（或在 `@EomNode` 上直接声明对应注解属性），可以在冷路径编排完整的对象模型变换：
 
 ```javascript
 EpiphyControlBus.submitV7({
@@ -339,48 +364,67 @@ EpiphyControlBus.submitV7({
       target: 'pack_tweaks:high_contrast_panel',
       params: {
         targetPoint: 'surface2d.panel.theme',
-        scope: 'SCOPED',
-        intrusiveness: 'APPEND',
+        // 默认 COMPOSABLE，支持拼入、预设重定向与跨目标冷多继承
         targetModules: ['epiphy_surface2d'],
-        exclusiveSlot: 'theme.palette',
-        coldParents: ['epiphy_surface2d:dark_base', 'epiphy_surface2d:thin_border'],
+        mergeGroup: 'panel_theme_pipeline',
+        coldParents: ['epiphy_surface2d:dark_base', 'epiphy_other:border_preset'],
         coldFields: {
           borderColor: '#E89B24',
           backgroundOpacity: 0.92
-        }
+        },
+        presetRedirects: [
+          'fx3d.material:vanilla_amber->pack_tweaks_amber_v2'
+        ],
+        injectionRedirects: {
+          'epiphy_fx3d.item.render': 'pack_tweaks.item.custom_render'
+        },
+        relationPatches: [
+          'REPLACE_PARENT:epiphy_surface2d:card_base:epiphy_surface2d:old_frame->pack_tweaks:high_contrast_panel',
+          'LINK_EDGE:pack_tweaks:high_contrast_panel->epiphy_fx3d:halo_ring@companion'
+        ]
       }
     }
   ]
 })
 ```
 
+当 `DefaultEomEngine` 激活时：
+1. **预设重定向**会自动同步到 `PresetRegistry.globalRedirectResolver`，调用 `PresetRegistry.domain(...).resolve(...)` 时无需业务代码感知即按有界（最多 8 跳防环）链路跳转到新预设；撤销对应单元或所有者时自动恢复原预设；
+2. **跨目标冷多继承**会跨 `targetPoint` 在 `globalCatalog` 中解析父类字段并线性化祖先链；若引用了未注册或已被淘汰的父节点，会在编译结果记录明确 `[EOM][WARN]`（或当子单元设置 `onMissingDep = FAIL` 时直接拒绝编译）；
+3. **类间关系改写与对象图**：通过 `engine.getObjectGraph()` 查询任意节点改写后的直接父节点、祖先链、展平字段与分类有向连接边；
+4. **非线性 DAG 拓扑调用**：使用 `plan.executeTopology(stateArray, arguments, mergeCombinators) { ... }` 可按 Kahn 拓扑序执行多分支，并在同一 `mergeGroup` 全部分支完成后调用自定义归约器汇总 `ctx.groupResults[group]`。
+
 ---
 
 ## 5. 编译期静态校验与各官方注解自动回退表
 
 ### 5.1 `javac` 编译期强制拦截项（`EomMixinAnnotationProcessor`）
-1. `@V7Envelope` 内所有带注入注解（`@Inject`、`@Modify*`、`@Redirect`、`@Wrap*`）的方法**必须标注 `@EomNode`**（漏标直接在编译期报错，杜绝信封内出现未受管的暗门钩子；`@Shadow`、`@Unique` 普通辅助方法及 `@Accessor` / `@Invoker` 无需标注）；
-2. 有效 `scope == ISOLATED` 的 `@EomNode` 必须声明非空 `isolatedSlots`；
-3. 信封内的 `@Mixin` 类必须声明为 `static`，且同一信封内的 `@EomNode.id` 不可重复；
-4. **信封内严禁出现 `@Overwrite`**（若确需无条件全局强覆盖，必须移出 `@V7Envelope` 编写裸 Mixin 并遵守工程宪章 §5.3 豁免规范）。
+1. 外层 `@V7Envelope` 类不得声明非常量字段（非 `static final` 编译期常量）或任何静态/实例辅助方法（`C1` 防护）；
+2. `@V7Envelope` 内所有带注入注解（`@Inject`、`@Modify*`、`@Wrap*`）的方法**必须标注 `@EomNode`**（漏标直接在编译期报错；`@Shadow`、`@Unique` 内部辅助方法及 `@Accessor` / `@Invoker` 无需标注），且同一 `@Mixin` 类下 `@EomNode` 方法不得同名重载；
+3. 显式声明有效 `scope == ISOLATED` 的 `@EomNode` 必须声明非空 `isolatedSlots`；`COMPOSABLE` 下含 `REPLACE` / `REWIRE` 且未声明 `sealedSlots` 时给出编译期警告；
+4. 涉及 `@Inject(..., cancellable = true)` 且采用默认 `SWALLOW_AND_FALLBACK` 时给出警告建议评估是否需要 `RECORD_AND_RETHROW`；
+5. 信封内的 `@Mixin` 类必须声明为 `static`，同一信封内的 `@EomNode.id` 不可重复；
+6. **信封内严禁出现 `@Overwrite` 与 `@Redirect`**（需替代调用时改用 MixinExtras `@WrapOperation`，若确需全局覆盖请移出 `@V7Envelope` 并遵守工程宪章 §5.3 豁免规范）。
 
-### 5.2 方法级 `postApply` 自动旁路与异常回退表
+### 5.2 方法级 `postApply` 自动旁路与故障策略表
 
-| 方法使用的官方注解 | 该 `@EomNode` 落选、被撤销或熔断后的首部旁路动作 | 运行期抛异常时的保护动作 |
+| 方法使用的官方注解 | 该 `@EomNode` 落选、被撤销或熔断后的首部旁路动作 | 运行期抛异常时的默认保护动作（可配 `onFault`） |
 | :--- | :--- | :--- |
-| `@Inject(..., CallbackInfo)` | 首部直接 `return;` 跳过本方法，同类其他节点与原方法照常运行 | 捕获 `Throwable` 递增本节点（或所属 `faultGroup`）故障计数并安全 `return;` |
-| `@Inject(..., CallbackInfoReturnable<R>)` | 首部直接 `return;`（不触发 `setReturnValue`），保留原返回值 | 捕获 `Throwable` 递增故障计数并安全 `return;` |
-| `@ModifyVariable` / `@ModifyArg` / `@ModifyReturnValue` / `@ModifyExpressionValue` | 首部直接原样返回输入的首个原值参数 | 捕获 `Throwable` 递增故障计数并原样返回输入的首个原值参数 |
-| `@WrapMethod` / `@WrapOperation` | 首部自动将业务入参封装并调用 `original.call(...)` 直通原始实现 | 参见下方「已知边界 1」 |
+| `@Inject(..., CallbackInfo)` | 首部直接 `return;` 跳过本方法 | `SWALLOW_AND_FALLBACK`：记录计数并 `return;`；`RECORD_AND_RETHROW`：计数并向上 `throw` |
+| `@Inject(..., CallbackInfoReturnable<R>)` | 首部直接 `return;`（保留原返回值） | 同上 |
+| `@WrapWithCondition` | 首部直接返回 `true`（放行原始方法调用） | `SWALLOW_AND_FALLBACK`：记录计数并返回 `true`；`RECORD_AND_RETHROW`：计数并向上 `throw` |
+| `@ModifyVariable` / `@ModifyArg` / `@ModifyReturnValue` / `@ModifyExpressionValue` | 首部原样返回首个输入参数 | `SWALLOW_AND_FALLBACK`：记录计数并返回首个输入参数；`RECORD_AND_RETHROW`：计数并向上 `throw` |
+| `@WrapMethod` / `@WrapOperation` | 首部封装入参并直通调用 `original.call(...)` | 参见下方「已知边界 1」 |
 | `@Accessor` / `@Invoker` | 纯字段/方法访问接口桥，保持原样 | 无额外包装 |
 
 ---
 
 ## 6. 运行期诊断与已知边界说明
 
-- **白盒决策树查询**：游戏内可执行 `/epiphy debug module bus`，或在代码/脚本中调用 `ControlBusHolder.requireCurrent().eomRegistry.exportAllDecisionTrees()` / `EpiphyNative.getEomDecisionTrees()`，按 `<owner>:<programId>/<nodeId>` 查看每个方法级节点的准入结果与淘汰原因码。
+- **白盒决策树查询**：游戏内可执行 `/epiphy debug module bus`，或在代码/脚本中调用 `ControlBusHolder.requireCurrent().eomRegistry.exportAllDecisionTrees()` / `getObjectGraph()` 查看每个节点的准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
 - **已知边界（Limitations）**：
-  1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数；渲染矩阵栈平衡仍建议搭配 `PoseStackWatermark` 或局部 `try / finally`。
-  2. **构建配置前置**：使用 `@V7Envelope` + `@EomNode` 的子模块须在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-api"))` 与 `annotationProcessor(project(":epiphy-object-model"))`。
-  3. **跨目标方法织入次序与热开关分工**：`EomMixinPluginBase.shouldApplyMixin` 在某内部 `@Mixin` 类下属全部节点均落选时直接跳过整类织入；部分胜出、部分落选或运行期动态调用 `revokeUnit("owner:programId/nodeId")` 时，通过独立 `EomFastGate` 整数槽在下一次方法进入时即时旁路对应方法。
-  4. **热调用路径多继承暂未启用**：多继承特性当前仅在冷路径针对预设与配置字段求值展平，运行期热调用多继承仍作为远期演进方向保留。
+  1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数。
+  2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复）。
+  3. **两条路径的 DAG 拓扑作用范围边界**：`@EomNode` 上的 `before / after / around / mergeGroup` 会参与冷路径阶段 B 拓扑编译与依赖缺失检查（`SKIP / DEGRADE / FAIL`），并在决策树中完整导出；针对原版目标类同一注入点的 Java Mixin 物理织入相对次序仍由 Mixin 自身目标位置与优先级决定，非线性多分支 `mergeGroup` 归约通过 `CompiledDispatchPlan.executeTopology(...)` 执行。
+  4. **字节码栈帧处理边界**：Sponge Mixin 0.8.5 `TreeTransformer` 读取目标类时展开帧（`EXPAND_FRAMES`）并在写出时重算栈帧（`COMPUTE_MAXS | COMPUTE_FRAMES`），离线单测与运行期织入行为均以此为准。
+  5. **构建配置前置**：使用 `@V7Envelope` + `@EomNode` 的子模块须在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-api"))` 与 `annotationProcessor(project(":epiphy-object-model"))`；`epiphy-core` 运行期 Jar 不打包处理器 SPI，防止污染未显式启用的下游工程。

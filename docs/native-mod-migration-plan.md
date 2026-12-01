@@ -302,7 +302,7 @@ side = "BOTH"
    - 在着色器加载回调中一次性缓存 `Uniform` 引用，每帧直接调用 `uniform.set(...)` 免去按名称查找。
 3. **原生预烘焙网格（`BakedQuadMesh` / GPU `VertexBuffer`）**：
    - 模型烘焙期（或资源重载时）按声明式图层（`surface_overlay`、`ribbon_ring`、`ribbon_helix`、`sprite_cluster` 及注册的自定义部件）在 Java 侧预先计算顶点坐标、UV 与颜色并存为紧凑基本类型数组；
-   - 每帧在 Java 侧计算轨道旋转与缩放变换后写入 `VertexConsumer`（注：在未开启光影与开启 Iris 等光影扩展顶点格式缓冲时，底层 `VertexConsumer` 写入路径与驱动提交开销存在显著差异，实机耗时需按 §7.2 测量协议分别评估）。
+   - 每帧在 Java 侧计算轨道旋转与缩放变换后写入 `VertexConsumer`（注：在未开启光影与开启 Iris 等光影扩展顶点格式缓冲时，底层 `VertexConsumer` 写入路径与驱动提交开销存在显著差异，实机耗时需按 §7.3 测量协议分别评估）。
 
 ### 5.2 解锁 Phase 2/3 受限渲染能力（Mixin + FBO + Mask Shader）
 1. **`TextureTarget` (FBO) 按需离屏缓存池（`dev.epiphy.client.surface2d.fbo`）**：
@@ -424,26 +424,41 @@ side = "BOTH"
 
 遵循 §1.4 确立的 **「`legacy-kubejs` 封存 & `main` 根目录铺开 ➔ 夯实 `Core` 鲁棒底座并攻克 KubeJS 阻塞原语（不急于吞并脚本）➔ 改动脚本将低效高危部分绑定至原生 `Core` ➔ 引擎全量深化与收口」** 路线推进：
 
+### 7.1 进度总览（截至 2026-12-01，按仓库源码核对）
+
+下图中的状态只依据当前 `main` 分支源码是否存在对应实现来标注；「部分完成」节点在下表「当前状态」列写明已落地与未落地的具体项。
+
 ```mermaid
-flowchart TD
-    M0["M0 (已完成): legacy-kubejs 封存 & 根目录铺开 KFF 4.12 工程<br/>(Kotlin 2.2.21 + MixinBooster + Schema/字节码 JUnit 门禁)"] --> M1
-    M1["M1 (当前核心): 夯实 Core 鲁棒底座 & 落地原 KubeJS 阻塞原语<br/>(AtomicJsonStore + DataManager + AsyncLog + DebugHub + FBO池/GUI真夹心Mixin/Mask着色器/零CCL钩子/Audio Accessor)"] --> M2
-    M2["M2: 视听几何/批绘制算子完善 & 改造脚本绑定原生 Core<br/>(将脚本中低效热循环、缓存池、全局贴图篡改、SRG反射与CCL依赖全部绑至 EpiphyNative)"] --> M3
-    M3["M3: 世界区块引擎原生化<br/>(LevelChunk 咽喉 Mixin + Palette 直读 BlockTracker + 三级门控 WorldOps)"] --> M4
-    M4["M4: 视听双端原生调度器与 BitMask 二进制网络通道<br/>(epiphy:main 18~32B 增量帧 + world_plane 射线交互 + 条件 UI 挟持管线)"] --> M5
-    M5["M5: 低频治理模块按需收口、单向存档迁移与正式封版<br/>(PermissionValve / Bugfix Mixin / CreativeTab + 全量压测验收)"]
+flowchart LR
+    M0["M0 分支封存与工程脚手架"]:::done --> M1["M1 Core 底座与阻塞原语"]:::done
+    M1 --> M2["M2 批算子与脚本绑定"]:::partial
+    M2 --> M3["M3 区块引擎原生化"]:::partial
+    M3 --> M4["M4 双端调度与二进制协议"]:::todo
+    M4 --> M5["M5 治理收编与封版"]:::partial
+
+    M1 --> X1["插入阶段 · 控制总线与 EOM<br/>(epiphy-bus / epiphy-object-model)"]:::done
+    X1 -. "权限阀原生化提前完成" .-> M5
+    X1 -. "fx3d.item 执行器接替脚本" .-> M2
+
+    classDef done fill:#d9f2d9,stroke:#3c8d3c,color:#1b3d1b
+    classDef partial fill:#fff1cc,stroke:#c99a1a,color:#4d3a00
+    classDef todo fill:#eeeeee,stroke:#888888,color:#333333
 ```
 
-| 里程碑 | 核心交付物 | 关键验收门禁（Definition of Done） |
-| :--- | :--- | :--- |
-| **M0：分支封存与根目录模组脚手架** | 纯脚本归档至 **`legacy-kubejs`**（`v6.3.0-kubejs-eol`）；在 `main` 根目录铺开 `kotlinforforge 4.12.0` + `MixinBooster` + `mixinextras-forge` 工程、双别名 Schema JUnit 与字节码隔离门禁 | `./gradlew check build` 全绿；无 `kotlin/` `kotlinx/` 字节码打入模组包；`EpiphyMod.class` 无直接客户端类引用 |
-| **M1：Core 鲁棒底座与 KubeJS 阻塞原语攻坚** | 不急于合并业务脚本，打磨 **`AtomicJsonStore`、`EpiphyDataManager`、`EpiphyLogEngine`、`EpiphyDebugHub`**，并实现原 KubeJS 阶段受限的 **`FboCachePool`、`AbstractContainerScreen`/`GuiGraphics` 夹心与贴图重映射 Mixin、`ui_masked_fill` 着色器、去 CCL `ItemRendererMixin` 钩子与 `SoundEngine` `@Accessor`** | 存储损坏隔离锁、`.bak` 自愈、复制存档分叉、异步日志限频折叠 JUnit 全部通过；客户端 Mixin 生成完整 SRG `epiphy.refmap.json` 且 `reobfJar` 构建通过 |
-| **M2：热路径批算子补齐与脚本侧绑定改造** | 补齐 2D 图集分桶逐字批引擎与 3D 顶点批发射算子，并改造实机 KubeJS 脚本：通过顶层网关 `EpiphyNative` 将脚本中的逐字渲染、缓存池、GUI 贴图重映射、音频字段访问与物品 3D 渲染挂载至原生 `Core` 上 | 卸载 `CodeChickenLib` 后声明式 3D 物品仍正常绘制多层几何与着色器；同一深度阶段跨 $K$ 张字体图集页的逐字渲染 `getBuffer` 调用次数收敛至 $K$，且单件物品渲染不打断容器界面其他槽位的共享缓冲批次 |
-| **M3：方块追踪与地形批处理引擎原生化** | 完成 `LevelChunk.setBlockState` 观察 Mixin、`LevelChunkSection` Palette 预筛扫描算子与三级开销门控 `WorldOps` | 未含目标方块的区块段在调色板预筛阶段直接跳过 4096 格状态遍历；方块变更事件与流体剥离算子通过单元测试验证 |
-| **M4：视听双端原生调度与紧凑二进制协议** | 落地原生 2D/3D/音频双端状态机、`epiphy:main` `FriendlyByteBuf` BitMask 二进制帧、`world_plane` 3D 射线交互及三级条件 UI 挟持管线 | 协议编解码往返单测全过；按 §7.2 五元组协议导出压测场景实测遥测报告；界面切换或关闭时自动回收会话级重映射与过期离屏 FBO |
-| **M5：低频治理模块收编、单向迁移与封版** | 收编前期留在脚本层的 `PermissionValve`、`Bugfix`（`LivingEntityMixin`）、`CreativeTab` 并提供旧档 `kubejs_epiphy_*.json` 单向导入器（合成表等纯数据层保留在 KubeJS） | 客户端与 Dedicated Server 双环境集成验证通过，正式发布原生 Mod（纯 KubeJS 旧版进入 EOL） |
+> 图例：绿色 = 已完成；黄色 = 部分完成；灰色 = 未开始。「插入阶段」是原计划之外、在 M1 之后插入的控制总线与对象模型工作，详见 [`control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) §5.2。
 
-### 7.2 性能验收度量方法与五元组协议
+### 7.2 里程碑交付物与验收门禁
+
+| 里程碑 | 核心交付物 | 关键验收门禁（Definition of Done） | 当前状态 |
+| :--- | :--- | :--- | :--- |
+| **M0：分支封存与根目录模组脚手架** | 纯脚本归档至 **`legacy-kubejs`**（`v6.3.0-kubejs-eol`）；在 `main` 根目录铺开 `kotlinforforge 4.12.0` + `MixinBooster` + `mixinextras-forge` 工程、双别名 Schema JUnit 与字节码隔离门禁 | `./gradlew check build` 全绿；无 `kotlin/` `kotlinx/` 字节码打入模组包；`EpiphyMod.class` 无直接客户端类引用 | 已完成 |
+| **M1：Core 鲁棒底座与 KubeJS 阻塞原语攻坚** | 不急于合并业务脚本，打磨 **`AtomicJsonStore`、`EpiphyDataManager`、`EpiphyLogEngine`、`EpiphyDebugHub`**，并实现原 KubeJS 阶段受限的 **`FboCachePool`、`AbstractContainerScreen`/`GuiGraphics` 夹心与贴图重映射 Mixin、`ui_masked_fill` 着色器、去 CCL 物品渲染钩子与 `SoundEngine` `@Accessor`** | 存储损坏隔离锁、`.bak` 自愈、复制存档分叉、异步日志限频折叠 JUnit 全部通过；客户端 Mixin 生成完整 SRG `epiphy.refmap.json` 且 `reobfJar` 构建通过 | 已完成（功能模块 Mixin 已改为 `@V7Envelope` + `@EomNode` 受管写法） |
+| **M2：热路径批算子补齐与脚本侧绑定改造** | 补齐 2D 图集分桶逐字批引擎与 3D 顶点批发射算子，并改造实机 KubeJS 脚本：通过顶层网关 `EpiphyNative` 将脚本中的逐字渲染、缓存池、GUI 贴图重映射、音频字段访问与物品 3D 渲染挂载至原生 `Core` 上 | 卸载 `CodeChickenLib` 后声明式 3D 物品仍正常绘制多层几何与着色器；同一深度阶段跨 $K$ 张字体图集页的逐字渲染 `getBuffer` 调用次数收敛至 $K$，且单件物品渲染不打断容器界面其他槽位的共享缓冲批次 | 部分完成：原生批算子与 `fx3d.item` V7 执行器已落地，物品三维渲染脚本已移除；平面渲染、空间特效与音频的 `通用组件` 脚本仍在 `kubejs/` 中 |
+| **M3：方块追踪与地形批处理引擎原生化** | 完成 `LevelChunk.setBlockState` 观察 Mixin、`LevelChunkSection` Palette 预筛扫描算子与三级开销门控 `WorldOps` | 未含目标方块的区块段在调色板预筛阶段直接跳过 4096 格状态遍历；方块变更事件与流体剥离算子通过单元测试验证 | 部分完成：`NativeSectionScanner` 调色板预筛与 `EpiphyNative.scanChunkSection` 已落地；`setBlockState` 观察 Mixin 与 `WorldOps` 尚未实现 |
+| **M4：视听双端原生调度与紧凑二进制协议** | 落地原生 2D/3D/音频双端状态机、`epiphy:main` `FriendlyByteBuf` BitMask 二进制帧、`world_plane` 3D 射线交互及三级条件 UI 接管管线 | 协议编解码往返单测全过；按 §7.3 五元组协议导出压测场景实测遥测报告；界面切换或关闭时自动回收会话级重映射与过期离屏 FBO | 未开始（仅 `WorldPlaneInteraction` 射线求交原语先行落地） |
+| **M5：低频治理模块收编、单向迁移与封版** | 收编前期留在脚本层的 `PermissionValve`、`Bugfix`（`LivingEntityMixin`）、`CreativeTab` 并提供旧档 `kubejs_epiphy_*.json` 单向导入器（合成表等纯数据层保留在 KubeJS） | 客户端与 Dedicated Server 双环境集成验证通过，正式发布原生 Mod（纯 KubeJS 旧版进入 EOL） | 部分完成：权限阀已原生化至 `epiphy-bus`；基础 bug 修复与创造模式栏仍为 KubeJS 脚本，旧档导入器未实现 |
+
+### 7.3 性能验收度量方法与五元组协议
 为杜绝脱离测量口径与环境前提的主观数字声明，所有渲染与服务端热路径的性能评估统一遵守以下规范：
 
 1. **自动化 CI 结构复杂度门禁（硬件无关）**：
@@ -501,6 +516,8 @@ flowchart BT
     CORE_LITE --> API & EOM
     S2D --> API
     FX3D --> API
+    S2D -. "编译期注解处理<br/>(@V7Envelope / @EomNode)" .-> EOM
+    FX3D -. "编译期注解处理" .-> EOM
 
     BUNDLE -. jarJar 聚合 .-> CORE_BUS
     BUNDLE -. jarJar 聚合 .-> S2D

@@ -79,7 +79,7 @@ flowchart TB
 
     %% 三类非单向受控连接工具
     I_S2D & I_FX3D -. "A. 跨阶层特权直连窗口 (DirectCoreWindow + Epoch 校验)<br/>帧内直读 ShaderInstance / 帧时钟 / 写入遥测槽" .-> CORE_INFRA
-    I_S2D & I_FX3D & I_AUD -. "B. 自下而上 V7 消息上报 (on=bus.signal, op=report/trip)<br/>复用 V7 语法上报熔断跳闸 / 光影切换 / FBO 压力" .-> BUS_GATE
+    I_S2D & I_FX3D & I_AUD -. "B. 自下而上 V7 消息上报 (on=bus.signal, op=pipeline/trip/pressure/telemetry)<br/>复用 V7 语法上报熔断跳闸 / 光影切换 / FBO 压力" .-> BUS_GATE
     F_S2D <-. "C. 横向协同中介槽 (V7 on=bus.coord)<br/>共享不可变实体锚点快照 / 时间轴节拍信号" .-> F_FX3D
     F_FX3D <-. "C. 横向协同中介槽 (V7 on=bus.coord)" .-> F_AUD
 ```
@@ -264,7 +264,7 @@ sequenceDiagram
 避免为尚未拆出的脚本功能提前虚设空壳工程，同时防止编译器实现撑胖公共契约包，物理子模块按职责切分如下：
 
 - **`epiphy-api`**（`[1. 通用薄契约集]` · Thin Contract）：仅包含纯 JVM 声明式数据结构、V7 IR 与 `object_model@1` 能力契约、量纲契约、`ControlBusSpi`、`DirectCoreWindow<F : CoreWindowFacet>`、六态可用性决策枚举，以及 **`Epiphy Object Model`（`EOM`）纯声明模型与 `EomEngineSpi` 薄接口**（**不含任何编译器或调度器实现**，确保只想引入 V7/总线契约的第三方无需拖入整个仲裁与 DAG 编译器）；
-- **`epiphy-object-model`**（**`Epiphyllum oxypetalum` [昙] · `Epiphy Object Model` / `EOM`** 纯 JVM 编译内核）：零 Minecraft/Forge 依赖，仅依赖 `epiphy-api` 薄契约，独立承载 **EOM 五级准入仲裁器、Kahn DAG 拓扑排序器、冷路径多继承字段展平器与运行期异常计数熔断器**；打包期并入底座，未来可直接作为 MixinExtras 之上的独立纯 JVM 扩展库发布；
+- **`epiphy-object-model`**（**`Epiphyllum oxypetalum` [昙] · `Epiphy Object Model` / `EOM`** 纯 JVM 编译内核）：零 Minecraft/Forge 依赖，仅依赖 `epiphy-api` 薄契约，独立承载 **EOM 五级准入仲裁器、Kahn DAG 非线性拓扑排序与 `mergeGroup` 归约器、跨目标冷路径多继承展平器、预设重定向与类关系图编译器、`@V7Envelope` / `@EomNode` 注解处理器与 `postApply` 方法级快速门禁织入器**；打包期并入底座，未来可直接作为 MixinExtras 之上的独立纯 JVM 扩展库发布；
 - **`epiphy-core` + `epiphy-bus`（源码双模块编译，发行提供 `core-bus` 标准底座与 `core-lite` 极简底座）**：
   - 开发期：`epiphy-core`（`[2. 核心]`）与 `epiphy-bus`（`[3. 控制总线]`，含原生化的权限阀与控制治理行为）作为两个独立 Gradle 子模块分开编译与单测，核心对外仅留 `log / debug` 与单次认领槽；原脚本侧已实现原生化的 `Epiphy的-权限阀.js`、`Epiphy的-日志.js`、`Epiphy的-调试组件.js` 均正式进入生命周期终止（EOL）退役并从 `main` 移除；
   - 打包期：将 `epiphy-core + epiphy-object-model + epiphy-bus` 嵌合为统一的 `core-bus` 标准受控底座 JAR，在引导期内部闭环完成唯一握手认领（握手失败则锁定至 `FAULT_QUARANTINED`）；同时由 `epiphy-core + epiphy-object-model` 构建不包含、不外借控制总线的轻量 `core-lite` JAR（显式标注无权限治理、默认开放 `get*`，两者共用 `modId = "epiphy"` 互斥）；
@@ -272,15 +272,29 @@ sequenceDiagram
 - **`epiphy-surface2d` / `epiphy-fx3d`**（已拆分的同级独立功能模块）：每个模块内部划清状态编排与底层驱动，原 `Epiphy的-物品三维渲染器.js` 已由 `epiphy-fx3d` 原生 V7 `fx3d.item` 执行器接替并从 `main` 移除；**凡功能模块引入的独立 Mixin（如容器槽位夹心、贴图重映射、物品渲染钩子）统一注册为内部 `EOM` 受管单元作准入与异常熔断安全兜底**；
 - **`epiphy-bundle`**：通过 Forge Jar-in-Jar 将 `core-bus + epiphy-surface2d + epiphy-fx3d` 组装为单文件全量发行包，并同步产出独立 `core-lite` 产物。
 
-### 5.2 分阶段平滑演进路径
+### 5.2 分阶段平滑演进路径（截至 2026-12-01，按仓库源码核对）
 
-1. **阶段一（当前落地）：立住控制总线（原权限阀 + 控制行为）、三类连接原语与内部 EOM 内核**
+```mermaid
+flowchart LR
+    P1["阶段一<br/>控制总线 + 三类连接原语 + EOM 内核"]:::done --> P2["阶段二<br/>功能模块执行器 + 渲染特权快道"]:::partial
+    P2 --> P3["阶段三<br/>收紧引擎可见性 + 音频迁移评估"]:::todo
+
+    classDef done fill:#d9f2d9,stroke:#3c8d3c,color:#1b3d1b
+    classDef partial fill:#fff1cc,stroke:#c99a1a,color:#4d3a00
+    classDef todo fill:#eeeeee,stroke:#888888,color:#333333
+```
+
+> 图例：绿色 = 已完成；黄色 = 部分完成；灰色 = 未开始。
+
+1. **阶段一（已完成）：立住控制总线（原权限阀 + 控制行为）、三类连接原语与内部 EOM 内核**
    - 将原脚本侧 `EpiphyPermissionValve`（三态授权 + 抗回滚墓碑 + 真实玩家核验 + `namegrant` 二次确认 + `/epiphy` 命令中心）原生化迁入 `epiphy-bus`，并与 `V7ProgramRuntime`、六态消费矩阵及内部 `Epiphy Object Model`（`EOM`）仲裁/DAG 编译器整合成受控总线；
-   - 实现每次访问强制校验 `epoch` 的 `DirectCoreWindow`、`INTERNAL_MODULE_ONLY` 的 `bus.signal` 上行通道、`MAX_HOP_DEPTH = 4` 的 `bus.coord` 横向协同中介，以及准备后非空断言的 `ForeignMixinAuditor`，补齐五条不变量的全部机检守卫。
-2. **阶段二：接入功能模块执行器并开通渲染特权快道**
-   - 为 `fx3d`、`surface2d`（及后续迁入的模块）注册受总线管控的 `V7CapabilityExecutor`；
-   - 将着色器句柄读取、帧同步时钟与五元组遥测采样改为向总线申请带显式 `reason` 的 `DirectCoreWindow`。
-3. **阶段三：逐步收紧底层引擎可见性与后续模块演进**
+   - 实现每次访问强制校验 `epoch` 的 `DirectCoreWindow`、`INTERNAL_MODULE_ONLY` 的 `bus.signal` 上行通道、`MAX_HOP_DEPTH = 4` 的 `bus.coord` 横向协同中介，以及准备后非空断言的 `ForeignMixinAuditor`，补齐五条不变量的机检守卫；
+   - 功能模块 Mixin 统一改为 `@V7Envelope` + 方法级 `@EomNode` 受管写法。
+2. **阶段二（部分完成）：接入功能模块执行器并开通渲染特权快道**
+   - 已完成：`object_model@1`（`epiphy-core`）与 `fx3d.item`（`epiphy-fx3d`）执行器已注册；
+   - 未完成：`surface2d.hud`、`surface2d.block`、`fx3d.world`、`audio.field` 尚无执行器，提交这些能力的清单会返回 `EXECUTOR_NOT_REGISTERED`；
+   - 未完成：`DirectCoreWindow` 签发机制已在两类底座中实现，但功能模块中尚无调用方，着色器句柄读取、帧时钟与遥测采样仍走原有路径。
+3. **阶段三（未开始）：逐步收紧底层引擎可见性与后续模块演进**
    - 在控制总线稳定后，评估音频脚本原生化与底层引擎类的 `internal` 收敛。
 
 ---
@@ -297,7 +311,7 @@ sequenceDiagram
 7. **控制总线严格自限于 Epiphy 自身接口（不越界管辖外部 Mod）**：控制总线与三态权限阀仅约束通过 Epiphy 自身接口发起的能力调用（包括未来迁入的 Epiphy 自研高敏感能力模块）；对于 KubeJS 原生功能或其他 Mod 自带的方块修改、实体操作与命令执行，总线一律不触碰、不拦截。
 8. **可观测防篡改审计与逃生舱机制**：`epiphy-core`、`epiphy-bus` 与 `epiphy-api` 通过内部状态收敛与引导期单次认领闭环防绕过，并在 Mixin `prepare()` 完成后执行带自身非空自检的 `Mixins.getConfigs()` 反向审计——默认输出 `WARN` 并在 `/epiphy debug` 披露 `configName + targets`（支持 `allowForeignMixin` 豁免），避免无差别启动崩溃误伤良性兼容补丁。
 9. **准入仲裁结果与执行拓扑正交分离（独立 `epiphy-object-model` 内核落地，保持 `epiphy-api` 薄契约）**：仲裁优先度仅用于裁决“互斥冲突时哪些节点有资格进入计划”，不直接决定幸存节点的运行先后顺序；获准入场节点的实际调用次序与分支汇合统一由显式 DAG 拓扑关系决定。`epiphy-api` 仅保留纯声明模型、`object_model@1` 能力标识与 `EomEngineSpi` 薄接口，编译器与状态槽内核放在独立纯 JVM 模块 `epiphy-object-model` 中随底座嵌合，避免第三方拉取契约包时被迫拖入重型编译器。
-10. **功能模块独立 Mixin 统一使用内部 EOM 安全兜底**：`epiphy-surface2d`、`epiphy-fx3d` 等功能模块凡引入独立 Mixin，均须注册为 `EOM`（`Epiphy Object Model`）受管单元（默认 `ISOLATED` 最小作用域），在薄跳板入口校验激活快照并绑定连续异常自动摘除保护。
+10. **功能模块独立 Mixin 统一使用内部 EOM 受管包裹语法**：`epiphy-surface2d`、`epiphy-fx3d` 等功能模块凡引入独立 Mixin，均须使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 并下沉声明方法级 `@EomNode`（默认 `COMPOSABLE` 作用域，支持 `sealedSlots` 或显式 `ISOLATED` 保护），由 `EomMixinPluginBase` 在 `postApply` 阶段为各注入方法织入独立 `EomFastGate` 开关槽与节点故障策略（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`）。
 11. **破坏性改动当断则断（上游不背无底线兼容债）**：当明确存在破坏性架构升级时，不再修改控制总线形态去伪装已退役旧脚本的兼容接口；已实现模组化的旧脚本直接从 `main` 删除，其余存量脚本主动对齐 V7 语法与现代总线接口。
 12. **音频脚本暂缓迁移**：空间音频具体业务当前继续保留在 KubeJS 脚本中（底层 OpenAL 访问器暂驻 `epiphy-core`），待后续阶段按需迁移。
 
@@ -312,15 +326,15 @@ sequenceDiagram
 1. **内部孵化期**：先在 Epiphy 组件体系内部试炼成熟，仅对声明采用 V7 包装语法的受管单元生效，与外部普通原生 Mixin 和平共存、互不干扰；
 2. **独立平台期**：验证稳定后，将 `core + bus` 中的纯 JVM 仲裁与组合内核剥离Minecraft 具体业务耦合，作为 **MixinExtras 之上的通用标准化扩展平台**对外发布。因此，仲裁器、DAG 拓扑编译器、跨 Mixin 状态槽分配器与决策树导出器从设计之初即保持零游戏业务类依赖。
 
-### 7.2 默认非全局的四级生效域（避开原生 `@Shadow` 命名歧义）
-借鉴现代 Hook 框架**「作用域默认非全局、显式声明目标范围」**的设计思路，同时避开原生 Mixin `@Shadow` 关键字的术语歧义，通过 V7 包装声明以下四级生效域：
+### 7.2 默认可组合的四级生效域（避开原生 `@Shadow` 命名歧义）
+借鉴现代 Hook 框架**「默认开放合规组合、显式声明隔离与封存边界」**的设计思路，同时避开原生 Mixin `@Shadow` 关键字的术语歧义，通过 `@V7Envelope` / `@EomNode` 或 V7 `object_model@1` 声明以下四级生效域：
 
 | 生效域 | 默认属性与作用范围 | 准入与审计规则 |
 | :--- | :--- | :--- |
-| **`ISOLATED`**<br>*(默认)* | 仅在声明方自身的隔离空间内生效，排斥外部模块的修改叠加 | 必须显式声明最小目标槽位集合，避免大范围无谓复制与冷路径烘焙开销 |
-| **`COMPOSABLE`** | 在自身空间生效的同时，开放指定槽位允许其他受管模块向内叠加组合 | 支持将特定关键槽位标记为 `sealed` 以保留局部不可变基线 |
-| **`SCOPED`** | 同级显式协同：① 声明标识符供其他模块主动拉取（`opt-in`）；② 定向指定目标模块生效 | 定向推送受接收方 `ISOLATED` 隔离与显式拒绝声明（`deny`）约束 |
-| **`GLOBAL`** | 对受管范围内全部非 `ISOLATED` 的兼容目标生效 | **无需用户在配置界面手动开启**（避免门槛过高迫使开发者退回不受管的裸 Mixin），但常规场景不推荐使用，生效时自动输出 `WARN` 级审计日志；仍完整享受仲裁、优先度、非线性拓扑与键合撤销能力（若确需无条件底层强覆盖，直接使用不包 V7 的原生 Mixin 语法即可） |
+| **`COMPOSABLE`**<br>*(默认)* | 允许外部受管模块向内拼入叠加、继承键合或改写冷模型关系，同时支持通过 `sealedSlots` 封存局部不可变基线 | 若同时使用 `REPLACE` / `REWIRE` 侵入度却未声明 `sealedSlots`，编译期输出警告提示 |
+| **`ISOLATED`** | 仅在声明方自身的最小隔离槽位内生效，排斥外部模块的触碰叠加 | 必须显式声明非空 `isolatedSlots` 集合，编译期校验拦截空槽位；外部非宿主模块不能靠注册顺序抢注覆盖真实宿主的准入资格 |
+| **`SCOPED`** | 同级显式协同：① 声明 `exportTag` 供其他模块主动拉取（`opt-in`）；② 通过 `targetModules` 定向指定目标模块生效 | 定向推送受接收方 `ISOLATED` / `sealedSlots` 与显式拒绝声明（`deny`）约束 |
+| **`GLOBAL`** | 对受管范围内全部非 `ISOLATED` 的兼容目标生效 | 无需在配置界面手动开启，常规场景不推荐使用，生效时自动输出 `WARN` 级审计日志；主权档位低于 `HOST_BASELINE` / `OPT_IN` / `TARGETED` / `PEER` |
 
 ### 7.3 核心正交原则：「准入仲裁」与「执行拓扑」分离
 传统 Mixin 兼容性混乱的一大根源，在于将**冲突胜负裁决**与**协作执行先后**混绑在同一个整数 `priority` 上（为了排在某模块之后执行而调整 `priority`，结果意外输掉了另一处互斥裁决；或为了抢赢控制权把 `priority` 拉满，结果破坏了正常的计算时序）。
@@ -329,25 +343,20 @@ sequenceDiagram
 
 1. **阶段 A — 准入与冲突仲裁（决定“谁有资格进入计划”）**：
    - 仅针对同一目标点上的准入资格与互斥竞争（如 `replaces`、`conflictsWith` 或排他槽位争夺），按以下五级确定性仲裁序筛选出**获准节点集合（Admitted Set）**：
-     1. **否定优先（`DENY > ALLOW`）**：命中 `ISOLATED` 排他范围、`sealed` 封锁、接收方拒绝声明或控制总线撤销墓碑时直接淘汰；
-     2. **声明主权优先**：`主动拉取声明 (Opt-In) > 被动定向推送 (Targeted) > 受管全局 (Global)`；
+     1. **否定优先（`DENY > ALLOW`）**：命中高/同级主权的 `ISOLATED` 排他范围、`sealed` 封锁、宿主拒绝声明或控制总线撤销墓碑时直接淘汰；
+     2. **声明主权优先（按真实归属与协同关系判定）**：`真实宿主基线 (HOST_BASELINE) > 主动拉取 (OPT_IN) > 定向推送 (TARGETED) > 默认同级单元 (PEER) > 受管全局 (GLOBAL)`；
      3. **行为侵入性分级**：按操作对原逻辑的侵入程度裁决（`只读观察 < 增量拼入 < 包装拦截 < 槽位替换 < 拓扑连接改写`）；
      4. **仲裁优先度表（`arbitrationPriority`）**：同级互斥时按声明权重裁决胜负（纯修改/补丁类操作默认处于最低档位）；**该权重仅决定互斥去留，不参与后续执行顺序排队**；
      5. **显式决胜策略**：前四级打平时按冲突策略报错或做确定性字典序裁决并输出冲突报告。
 2. **阶段 B — DAG 执行拓扑编排（决定“获准节点如何执行”）**：
    - 输入仅为阶段 A 胜出的获准节点集合；
-   - 依据节点声明的显式拓扑语义边（`before` / `after` / `around` / 非线性多分支 `merge` 汇合函数）构建执行有向无环图（DAG），并运行 Kahn 拓扑排序与环检测（若已声明依赖的目标节点在阶段 A 被淘汰，按节点声明的 `onMissingDep = skip | degrade | fail` 策略显式处理）；
+   - 依据节点声明的显式拓扑语义边（`before` / `after` / `around` / 非线性多分支 `mergeGroup` 汇合函数）构建执行有向无环图（DAG），并运行 Kahn 拓扑排序与环检测（若已声明依赖的目标节点在阶段 A 被淘汰，按节点声明的 `onMissingDep = skip | degrade | fail` 策略显式处理）；
    - 互不依赖的独立分支保持正交或按显式汇合算子组合，不再受 `arbitrationPriority` 数值大小干扰。
 
-### 7.4 核心运行机制：薄跳板、动态撤销、跨 Mixin 状态共享与远期卫星
-1. **薄字节码跳板 + 冷路径编译 `CompiledDispatchPlan`**：
-   - 目标方法字节码内仅织入极薄的标准 Mixin / MixinExtras 跳板，内部读取由控制总线托管的 `volatile CompiledDispatchPlan` 快照引用（无受管节点时直通原方法）；
-   - 控制总线在冷路径依次运行 §7.3 的**阶段 A（准入仲裁）**与**阶段 B（DAG 拓扑编译）**，生成扁平分派计划并原子替换引用；
-   - 当某模块被撤销、权限变更或因运行期连续抛异常触发单节点热摘除时，总线剔除对应节点并重跑冷路径编译替换 `CompiledDispatchPlan`，无需卸载字节码即可在下一次调用时生效。
-2. **跨 Mixin 结构化状态共享（定长槽位数组）**：
-   - 弥补 `@Share` 仅限单次调用栈帧的局限：由底层薄 Mixin 在目标实例上挂载单一紧凑 `Object[]` 状态槽数组，控制总线在冷路径为各获批模块的状态键分配固定整数下标，运行期以定长数组下标寻址读写，并在模块撤销时按分配下标精准清空。
-3. **全局可观测决策树导出**：
-   - 控制总线内置血统与仲裁快照导出能力，可针对任意受管目标点输出最终 DAG 调用拓扑、胜出单元及被拦截单元的具体否决原因。
-4. **远期卫星备忘（冷路径多继承先行，热调用多继承暂缓）**：
-   - **冷路径对象模型**：预设重定向、字段多继承与类间连接关系改写仅在冷路径（加载/重载编译期）通过 `epiphy-object-model` 编译内核求值并展平为 `epiphy-api` 中的不可变视图，避免污染薄契约包或进入高频热循环；
-   - **热调用多继承卫星**：由于 Java 原生语法不支持多继承，在尚未验证成熟的运行期低损耗方案（后续可探索 `java.lang.invoke` 的 `invokedynamic` + `MethodHandle` 组合树 + `SwitchPoint` 内联失效机制）之前，**不在热调用路径启用多继承特性**，先作为远期技术卫星保留。
+### 7.4 两条并行执行通路与冷路径对象模型边界
+1. **`@V7Envelope` + 方法级 `@EomNode` 路线（Java Mixin 注入点治理）**：
+   - 各业务注入方法经 `EomMixinAnnotationProcessor` 编译期校验后，在 `EomMixinPluginBase.postApply` 阶段由 `EomMixinBytecodeWeaver` 为单个方法织入独立整数槽 `EomFastGate.isSlotActive(slotId)` 旁路检查与可配置的故障处置策略（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`）；
+   - **已验证边界**：Sponge Mixin 0.8.5 对 `getMixins()` 返回的类绕过 `shouldApplyMixin`，因此阶段 A 落选节点在方法入口通过开关槽（初始 `false`）实现旁路，并支持运行期热激活；同时原版 Java Mixin 方法体内的字节码触发顺序仍由 Mixin 注入点与目标方法位置决定，阶段 B DAG 拓扑主要用于 `CompiledDispatchPlan` 分派链与决策树校验。
+2. **冷路径对象模型与 `CompiledDispatchPlan` 路线（`object_model@1` + `PresetRegistry`）**：
+   - 冷路径对象模型在 `epiphy-object-model` 中统一执行 **阶段 A（仲裁）+ 阶段 B（Kahn DAG 拓扑）**：提供 `CompiledDispatchPlan.executeTopology(...)` 非线性多分支 `mergeGroup` 归约执行、跨 `targetPoint` 的冷路径字段多继承展平、类间关系补丁图（`CompiledObjectGraph`）、注入点重定义表，以及挂载到 `PresetRegistry.globalRedirectResolver` 的冷路径预设重定向解析与定长 `Object[]` 跨单元共享状态槽；
+   - **远期演进边界**：类间关系改写与多继承字段求值目前全部在加载/重载冷路径完成展平，运行期不动态修改 JVM 类继承树（热调用动态组合方法分派树仍作为远期探索保留）。

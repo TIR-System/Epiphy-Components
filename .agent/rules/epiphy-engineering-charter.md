@@ -3,20 +3,30 @@
 > **适用范围**：本规则对接入本仓库的任何 AI 协作者与人类开发者强制生效，并由 `./gradlew check` 中的 `EngineeringCharterGuardTest` 在编译测试期执行自动化校验。  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
+**速查目录**：[§1 先拆机制再动代码](#1-强制前置拆解流程底层机制--通用能力--下游案例) · [§2 平实注释](#2-默认不完美原则与平实自然的注释规范) · [§3 性能测量](#3-性能指标与实机测量五元组协议) · [§4 版本与数据红线](#4-版本单一真值源ssot与数据安全红线) · [§5 Mixin 选型](#5-mixin-与-forge-钩子选型原则) · [§6 断代原则](#6-破坏性改动断代原则当断则断上游不背无底线兼容债) · [§7 提交前自检](#7-提交前自检清单)
+
 ---
 
 ## 1. 强制前置拆解流程：「底层机制 ➔ 通用能力 ➔ 下游案例」
 
-在修复任何缺陷、优化性能或新增功能前，**严禁直接针对具体报错表象、某张截图或某件测试道具去修补核心模块（`epiphy-api`、`epiphy-core` 及 `kubejs/*/通用组件/`）**。
+在修复任何缺陷、优化性能或新增功能前，**严禁直接针对具体报错表象、某张截图或某件测试道具去修补通用层**。本条所称「通用层」包括：`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`，以及 `kubejs/*/通用组件/`。
 
 动笔修改代码前，必须按以下四步完成问题降维：
+
+```mermaid
+flowchart LR
+    S["① 表层现象<br/>在哪个场景看到了什么"] --> M["② 底层机制归因<br/>还原为管线/时序/状态机/线程/I/O 问题<br/>（禁止出现具体道具或玩法词汇）"]
+    M --> C["③ 通用能力契约与已知边界<br/>参数化原语 + 前置条件 + 退化边界"]
+    C --> D["④ 下游案例消费<br/>仅在案例层通过公开配置调用"]
+    D -. "案例暴露新缺口时，回到 ②" .-> M
+```
 
 1. **表层现象（Symptom）**：记录在哪个具体测试场景观察到了什么现象（例如某件测试物品的光环被贴图遮挡、某段富文本帧率下降）。
 2. **底层机制归因（Mechanism — 禁止出现任何具体道具/玩法词汇）**：将问题还原为通用图形管线、缓冲提交时序、状态机转换、线程可见性或存储 I/O 机制（例如 `MultiBufferSource` 延迟固定缓冲与流式自定义 `RenderType` 的提交顺序未隔离）。
 3. **通用能力契约与已知边界（Capability & Boundaries）**：核心层应提供什么参数化原语或状态契约？成立的前置条件是什么（如调用线程、OpenGL 状态假设）？在什么边界下不适用或会退化？
-4. **下游案例消费（Downstream Case）**：仅在案例层（如 `kubejs/*/小玩意与案例/` 或独立演示包）通过公开配置调用该能力；核心层源码、默认值、API 命名与注释对下游案例保持完全无感知。
+4. **下游案例消费（Downstream Case）**：仅在案例层（如 `kubejs/*/小玩意与案例/` 或独立演示包）通过公开配置调用该能力；通用层源码、默认值、API 命名与注释对下游案例保持完全无感知。
 
-**机器门禁**：`EngineeringCharterGuardTest` 会自动扫描案例目录中注册的物品 ID、预设 ID、着色器名与贴图标识，连同具象器械部位词表（如剑、刀、刃、护手等），反向检查 `epiphy-api`、`epiphy-core` 与 `通用组件`；一旦出现案例概念倒灌，构建直接失败。
+**机器门禁**：`EngineeringCharterGuardTest` 会自动扫描案例目录中注册的物品 ID、预设 ID、着色器名与贴图标识，连同具象器械部位词表（如剑、刀、刃、护手等），反向检查上述通用层；一旦出现案例概念倒灌，构建直接失败。
 
 ### 1.1 能力与预设的边界（结果归预设，机制归能力）
 - 具体视觉或玩法结果（例如“三正交面片星芒/光点”）应当作为**某项底层通用能力的预设参数（Preset / Configuration）**提供，而不应作为能力主体本身来命名和设计模块（例如底层能力是“锚点几何实例化”，三正交面片星芒只是其中的一种形态预设）。
@@ -30,7 +40,8 @@
 
 ### 2.1 写作要求（自然语言 + 诚实边界）
 - **保持流畅自然的陈述句**：用平实、好读的自然语言解释设计意图、协作关系和关键步骤，让接手者顺畅读懂来龙去脉，不要写成生硬的口号或堆砌修辞。
-- **如实交代已知边界与折中**：核心子系统的类注释应自然说明其前置条件与当前已知限制（例如：“仅限客户端渲染线程调用”、“分桶按 32px 对齐会产生少量边缘显存留白”、“若外部提前中断渲染流需依赖下一次界面切换清理”）。尚未实现的保护能力绝不可在注释中提前宣称已经具备。
+- **如实交代已知边界与折中**：核心子系统的类注释应自然说明其前置条件与当前已知限制（例如：“仅限客户端渲染线程调用”、“分桶按 32px 对齐会产生少量边缘显存留白”、“若外部提前中断渲染流需依赖下一次界面切换清理”），并包含 `已知边界` 或 `Limitations` 字样（由门禁检查）。
+- **尚未实现的不写成已实现**：尚未落地的保护能力或尚未挂接的执行器，绝不可在注释或文档中提前宣称已经具备；进度状态须与代码一致。
 
 ### 2.2 严禁出现的说服性与绝对化措辞
 <!-- charter-banned-examples-start -->
@@ -52,12 +63,14 @@
 2. **CI 自动化门禁优先验证「确定性结构不变量」**：
    在 `./gradlew check` 中，用与硬件配置无关的结构指标作为验收标准——例如同一深度阶段内跨 $K$ 张纹理图集页时 `MultiBufferSource.getBuffer` 的调用次数上界、单次场景跨界调用次数、是否误刷外层共享缓冲等。
 3. **实机耗时报告必须附带「测量五元组」**：
-   凡在文档或测试记录中引用具体耗时数据，必须注明：
-   - **计时边界**：明确是渲染线程 CPU 提交段耗时（`System.nanoTime()` 包裹顶点计算与缓冲写入，不含 GPU 异步光栅化），还是 OpenGL `GL_TIME_ELAPSED` GPU 查询耗时；
-   - **分辨率与缩放**：窗口像素宽高与 `GUI Scale`（如 `1920x1080 @ GUI Scale 2` vs `3840x2160 @ GUI Scale 4`）；
-   - **管线栈环境**：纯原版 `BufferBuilder` / 是否安装 `ModernUI`（是否开启 SDF）/ 是否安装 `Iris` 及是否开启具体光影包（开启光影后顶点格式与缓冲刷写路径完全不同）；
-   - **负载规模**：并发活跃实例数、可见字符/顶点数、描边采样档位；
-   - **统计分布**：连续采样不少于 300 帧后的 `Avg / P95 / P99 / Max`。
+
+   | 要素 | 必须注明的内容 |
+   | :--- | :--- |
+   | **计时边界** | 渲染线程 CPU 提交段（`System.nanoTime()` 包裹顶点计算与缓冲写入，不含 GPU 异步光栅化），或 OpenGL `GL_TIME_ELAPSED` GPU 查询 |
+   | **分辨率与缩放** | 窗口像素宽高与 `GUI Scale`（如 `1920x1080 @ GUI Scale 2` vs `3840x2160 @ GUI Scale 4`） |
+   | **管线栈环境** | 纯原版 `BufferBuilder` / 是否安装 `ModernUI`（是否开启 SDF）/ 是否安装 `Iris` 及具体光影包（开启光影后顶点格式与缓冲刷写路径不同） |
+   | **负载规模** | 并发活跃实例数、可见字符/顶点数、描边采样档位 |
+   | **统计分布** | 连续采样不少于 300 帧后的 `Avg / P95 / P99 / Max` |
 
 ---
 
@@ -69,23 +82,41 @@
 2. **存储隔离红线**：
    - 权限授权、撤销墓碑、认证模式与模组全局配置必须存放在 `<gameDir>/epiphy-data/` 或 `<gameDir>/config/` 下，严禁存放在 `saves/<world>/` 世界存档内部，亦不得从存档内部导入权限配置。
 3. **改动验证**：
-   - 修改代码、注释或文档后，必须运行 `./gradlew check` 确认协议契约、字节码双端隔离、无 Kotlin 标准库捆绑及工程宪章门禁全部通过；
+   - 修改代码、注释或文档后，必须在仓库根目录运行 `./gradlew check build`，确认协议契约、字节码双端隔离、无 Kotlin 标准库捆绑、模块化装配及工程宪章门禁全部通过；
    - Git 提交信息遵循双语格式：`<subject> [(<scope>)] <中文说明> | <English description>`。
 
 ---
 
 ## 5. Mixin 与 Forge 钩子选型原则
 
-在需要介入原版或第三方类行为时，按以下三条优先级顺序决策：
+在需要介入原版或第三方类行为时，按以下**四条原则依次决策**（前三条决定「用不用、用什么」，第四条决定「功能模块里怎么写」）：
+
+```mermaid
+flowchart TD
+    Q1{"Forge 原生事件/扩展 API<br/>能否同样清晰地实现？"} -- 能 --> A1["① 使用 Forge 钩子，不引入 Mixin"]
+    Q1 -- 不能 --> Q2{"MixinExtras 写法是否<br/>更兼容或更简洁？"}
+    Q2 -- 是 --> A2["② 选用 MixinExtras<br/>(@WrapOperation / @WrapWithCondition / @ModifyExpressionValue …)"]
+    Q2 -- 否 --> A3["普通 @Inject / @Accessor"]
+    A2 --> Q3{"是否必须使用排他语法？<br/>(@Overwrite / 硬 @Redirect)"}
+    A3 --> Q3
+    Q3 -- "否" --> Q4
+    Q3 -- "是，且目标部位极少被其他 Mod 触碰" --> A4["③ 允许，但须写明原因与冲突边界<br/>(charter-approved-exclusive-mixin:)"]
+    Q4{"代码位于功能模块？"} -- 是 --> A5["④ 必须使用 @V7Envelope + @EomNode 包裹"]
+    Q4 -- "否（core 内部访问器等）" --> A6["按原版规范写在 .mixins.json"]
+```
 
 1. **Forge 原生钩子优先**：
-   凡可通过 Forge 标准事件或扩展 API（如 `RenderGuiOverlayEvent`、`ScreenEvent`、`RenderLevelStageEvent`、`IClientItemExtensions` 等）直接实现，且性能无实质差异、代码结构同样清晰优雅的场景，直接采用 Forge 钩子，不额外引入 Mixin。
+   凡可通过 Forge 标准事件或扩展 API（如 `RenderGuiOverlayEvent`、`ScreenEvent`、`RenderLevelStageEvent`、`IClientItemExtensions` 等）直接实现，且性能无实质差异、代码结构同样清晰的场景，直接采用 Forge 钩子，不额外引入 Mixin。
 2. **按优选用 `MixinExtras` 语法**：
-   项目中可以使用已随包内嵌的 `MixinExtras`（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local`）。当 `MixinExtras` 提供的方式在具体场景下确实比传统 Mixin 语法更好（例如兼容性更佳、可避免排他拦截或表达更简洁）时选用它；普通 `@Accessor` 或简单 `@Inject` 已足够清晰时，按实际最合适的方式编写。
+   项目中可以使用已随包内嵌的 `MixinExtras`（如 `@WrapOperation`、`@WrapWithCondition`、`@ModifyExpressionValue`、`@ModifyReturnValue`、`@WrapMethod`、`@Share`、`@Local`）。当它在具体场景下确实比传统 Mixin 语法更好（例如兼容性更佳、可避免排他拦截或表达更简洁）时选用；普通 `@Accessor` 或简单 `@Inject` 已足够清晰时，按实际最合适的方式编写。
 3. **兼容性底线与高危语法克制**：
-   尽可能保障与其他 Mod 的字节码共存兼容。只有在确认**【被修改的目标部位绝大多数 Mod 不会触碰】**且**【技术上必须如此、无其他温和钩子可替代】**的不情愿前提下，才允许使用具有排他性或高冲突风险的危险语法（如 `@Overwrite`、硬 `@Redirect` 等），并须在注释中写明原因与潜在冲突边界。
-4. **功能模块独立 Mixin 的内部 EOM 受管兜底（`@V7Envelope` + 方法级 `@EomNode`）**：
-   内部 **Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM，受管对象模型与冲突仲裁拓扑层，对应子工程 `epiphy-object-model`、`@V7Envelope` / `@EomNode` 专用语法与 V7 能力 `object_model@1`，详见 `docs/eom-guide-and-examples.md`）** 落地后，凡 `[功能模块]`（如 `epiphy-surface2d`、`epiphy-fx3d` 及后续业务子模块）确需引入独立 Mixin 时，必须使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 类，并将槽位、侵入度、拓扑与熔断策略下沉声明在每个具体注入方法的 `@EomNode` 上，禁止在功能模块中编写未受管的裸 Mixin。
+   尽可能保障与其他 Mod 的字节码共存兼容。只有在确认**【被修改的目标部位绝大多数 Mod 不会触碰】**且**【技术上必须如此、无其他温和钩子可替代】**的不情愿前提下，才允许使用具有排他性或高冲突风险的语法（如 `@Overwrite`、硬 `@Redirect` 等），并须在注释中以 `charter-approved-exclusive-mixin:` 写明原因与潜在冲突边界。
+4. **功能模块独立 Mixin 必须接入 EOM 受管兜底（`@V7Envelope` + 方法级 `@EomNode`）**：
+   内部受管对象模型 **Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM）**（子工程 `epiphy-object-model`，V7 能力 `object_model@1`，写法详见 [`docs/eom-guide-and-examples.md`](../../docs/eom-guide-and-examples.md)）对功能模块（如 `epiphy-surface2d`、`epiphy-fx3d` 及后续业务子模块）提出以下要求：
+   - **包裹结构**：使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 类，禁止在功能模块中编写未受管的裸 Mixin；
+   - **方法级声明**：槽位、侵入度、冷对象模型声明与故障策略（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`）下沉声明在每个具体注入方法的 `@EomNode` 上；
+   - **作用域**：默认 `COMPOSABLE`；确需排他隔离时显式声明 `ISOLATED` 并给出非空 `isolatedSlots`；
+   - **信封禁区**：外层 `@V7Envelope` 位于 `mixinPackage` 内且不是目标类的 nestmate，不得声明非常量字段或静态辅助方法；信封内部禁止使用 `@Overwrite` 与 `@Redirect`（需要替换调用时改用 `@WrapOperation`）。
 
 ---
 
@@ -95,3 +126,17 @@
    当架构演进明确引入破坏性变更（如控制总线收口、V7 统一声明契约切换、内部可见性收紧、旧组件退役）时，该不兼容就不兼容，禁止为了让旧调用方“一行不改”而扭曲 `epiphy-core`、`epiphy-bus` 或 `epiphy-api` 的职责形态与接口纯度。
 2. **存量调用方主动对齐新契约**：
    功能提供方没有义务无底线适配历史过渡写法。仓库内的存量脚本、案例与下游模块在遇到上游契约升级时，应直接改写对齐当前标准语法（如改用 V7 声明式语法与控制总线现代入口），及时斩断历史兼容债。
+
+---
+
+## 7. 提交前自检清单
+
+本节只是把前文规则汇总成一张可勾选的表，不新增规则。
+
+- [ ] 改动通用层前，已按 §1 写清「现象 ➔ 机制 ➔ 能力边界 ➔ 案例消费」，通用层没有出现案例词汇；
+- [ ] 新增或修改的核心类注释包含 `已知边界` / `Limitations`，没有 §2.2 禁用措辞，没有把未完成的东西写成已完成；
+- [ ] 引用的耗时数字都带 §3 五元组，CI 只断言结构不变量；
+- [ ] 版本号只改了 `gradle.properties`，安全配置没有落进 `saves/<world>/`；
+- [ ] 新增 Mixin 已按 §5 决策树选型，功能模块内的 Mixin 已用 `@V7Envelope` + `@EomNode` 包裹；
+- [ ] 破坏性变更已按 §6 同步改写存量调用方，没有在上游堆兼容壳；
+- [ ] `./gradlew check build` 全部通过，提交信息为双语格式。

@@ -1,227 +1,335 @@
-# Epiphy (`epiphy`) — Minecraft 1.20.1 模块化视听表现与服务端基础设施模组
+# Epiphy (`epiphy`)
 
-[中文 (默认)](README.md) · [English](README_EN.md) · [AI 协作宪章](AGENTS.md) · [EOM 对象模型与受管 Mixin 手册](docs/eom-guide-and-examples.md) · [控制总线架构规范](docs/control-bus-architecture-proposal.md) · [原生迁移工程计划书](docs/native-mod-migration-plan.md) · [渲染子系统规范](docs/rendering-subsystem-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
+**Minecraft 1.20.1 模块化视听表现与服务端基础设施模组**
 
-面向 **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** 构建的模块化原生模组体系（**Kotlin 2.2.21 + Java 17** 混编）。  
-它面向整合包与下游模组，提供**屏幕弹幕与自定义 2D 面板**、**不依赖 `CodeChickenLib` 的物品 3D 外观与空间特效**、**3D 空间音频控制**，以及**带损坏隔离锁与复制存档分叉保护的外置存储底座**；同时支持**单 JAR 聚合包（`epiphy-bundle`）一键安装**与**按需分散安装**两种形态。
+面向 **Minecraft 1.20.1 · Forge 47.2+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** 构建，Kotlin 2.2.21 + Java 17 混编。可以作为单个聚合包一键安装，也可以按需分模块安装。
 
-> [!IMPORTANT]
-> **安装方式、分支与兼容性契约**
-> 1. **两种安装形态**：懒得拆选可以直接将单个聚合包 **`epiphy-<版本>-bundle.jar`** 放入 `mods/`（内含 Core + Surface2D + 3DFX）；需要按需裁剪（如专用服务端或仅需部分组件）时，可放入核心包 `epiphy`，再按需搭配 `epiphy-surface2d` 或 `epiphy-fx3d`。
-> 2. **KubeJS 联动推荐模式**：安装 KubeJS 时，`epiphy-core` 会自动激活软兼容插件并暴露全局网关 **`EpiphyNative`**（同时提供缺失即报错指明 `modId` 的 `require*` 入口，以及返回 `null` 便于自写降级的 `get*` 入口）。通过 KubeJS 脚本调用原生 Mod 接口是长期支持的推荐用法。
-> 3. **V6 协议暂时过渡映射声明**：旧版 **PROTO v6** 声明语法不会在底层维护双套并行的冲突引擎，而是通过**独立前置映射层**暂时映射至 V7 单一内核运行，保留若干版本作为过渡期后整层移除（开启配置中的 `deprecationWarnings` 可查看迁移提醒；过渡期结束后不兼容的旧版边缘特性不再逆向修补）。
-> 4. **历史纯 KubeJS 脚本归档与单向升级**：纯 KubeJS 脚本与沙盒测试已归档于 **`legacy-kubejs`** 分支（Tag `v6.3.0-kubejs-eol`）并进入 **EOL**（无共存期、无 Maintenance LTS）；**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请先备份存档与 `epiphy-data/`。
-> 5. **仅支持 Forge**：基于 `Forge 47.2+` 与 `Kotlin for Forge`，**暂不推出 Fabric 版**。
+| 我想… | 从这里开始 |
+| :--- | :--- |
+| 装进整合包直接用 | [安装](#安装) · [兼容性与生命周期](#兼容性与生命周期) |
+| 用 KubeJS 或 Kotlin/Java 调用功能 | [V7 声明式 API](#v7-声明式-api) · [KubeJS 网关](#示例-2kubejs-脚本) |
+| 在功能模块里写受管 Mixin | [EOM 受管对象模型](#eom受管对象模型与-mixin-治理) · [EOM 手册](docs/eom-guide-and-examples.md) |
+| 了解整体架构 | [架构一览](#架构一览) · [控制总线架构规范](docs/control-bus-architecture-proposal.md) |
+| 参与开发 | [构建与门禁](#构建与自动化门禁) · [AI 协作宪章](AGENTS.md) · [工程宪章](.agent/rules/epiphy-engineering-charter.md) |
+
+[English](README_EN.md) · [原生迁移计划书](docs/native-mod-migration-plan.md) · [渲染子系统规范](docs/rendering-subsystem-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
 
 ---
 
-## 快速上手：V7 通用声明式 API（`dev.epiphy.api.v7`）
+## 功能概览
 
-V7 把原先分散在 2D、3D、音频里的声明方式收敛到同一套规则下：写模组时直接调用 **Kotlin / Java 强类型 API**，写 KubeJS 脚本时直接传入**普通配置对象**；两者都会进入同一条静态校验与两阶段加载管线，把常见错误挡在运行之前：
+| 领域 | 提供的能力 | 所在模块 |
+| :--- | :--- | :--- |
+| **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字抖动/打字机/淡出动画、可选 ModernUI SDF 描边、离屏 FBO 合成、容器槽位叠加与界面贴图替换、世界内悬浮平面的视线求交 | `epiphy-surface2d` |
+| **3D 物品与空间特效** | 不依赖 `CodeChickenLib` 的物品 3D 图层（声明式材质与程序化网格）、世界空间圆环/球壳/螺旋等批量图元，对齐原版与常见光影管线的顶点格式 | `epiphy-fx3d` |
+| **音频** | 客户端声道访问器与受管音乐播放时的原版背景音乐避让（声场调度业务目前仍在 KubeJS 脚本中） | `epiphy-core` |
+| **存储与诊断** | 原子写盘与损坏隔离的外置 JSON 存储、复制存档自动分叉、异步限频日志、诊断汇总与带环境五元组的性能报告 | `epiphy-core` |
+| **治理与扩展** | 控制总线与三态权限阀、V7 声明式协议、EOM 受管对象模型（受管 Mixin、冲突仲裁、预设重定向、冷路径多继承） | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
+| **KubeJS 联动** | 安装 KubeJS 时自动暴露 `EpiphyNative` 与 `EpiphyControlBus` 全局网关 | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
 
-- **值自带单位，少踩错填坑**：距离写 `"30 block"` 或 `"12 px@64"`，时间写 `"20 tick"` 或 `"1000 ms"`，角速度写 `"90 deg/s"`（速率基准固定为每秒 `/s`），颜色写 `"#E89B24"`。同维度单位会自动换算，把时间填进距离字段会在加载期直接报错。
-- **不写模组小版本号，也不用重复手抄 `requires`**：只需在步骤里写明要调用的能力（如 `fx3d.item`、`audio.field`、`surface2d.hud`），加载器会自动推导依赖并核对已安装模块与能力主版本。
-- **私用与全局导出分开**：只在当前清单内部复用的贴图/材质放 `locals`（`$locals.*`）；想开放给其他清单共享的放 `define`（强制归属 `<owner>:` 命名空间、禁止跨所有者覆盖、禁止引用私有的 `$locals.*` / `$vars.*`，重载或卸载时按清单整批原子撤销）。
-- **静态绑定与运行期触发分开**：给物品绑 3D 图层、给方块绑声场属于静态操作，加载完立即生效；弹幕、世界特效等运行期操作加载时仅登记为模板，不会一进游戏就误弹出，等实际事件触发时再执行。
-- **具体效果归预设，底层机制归能力**：例如“三正交面片星芒”作为底层通用能力 `fx3d.point_instance`（锚点几何实例化）的一个预设参数来注册，不把具体视觉形态做成独立能力主体。
+---
 
-### 示例 1：在 Kotlin / Java 模组中调用 V7 强类型 API
+## 安装
+
+**必需前置**：`Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+`（`MixinExtras` 已随包内嵌）  
+**可选软兼容**（安装后自动启用，未安装不影响基础功能）：`KubeJS 2001.6.5+` · `ModernUI` · `Curios API`
+
+| 安装形态 | 放入 `mods/` 的文件 | 适合场景 |
+| :--- | :--- | :--- |
+| **聚合包** | `epiphy-<版本>-bundle.jar` | 不想挑选，一次装全（含 `core-bus` + Surface2D + 3DFX） |
+| **分模块** | 底座二选一：`epiphy-<版本>-core-bus.jar`（带控制总线与权限治理）或 `epiphy-<版本>-core-lite.jar`（无权限治理的极简底座）；再按需加 `epiphy-surface2d`、`epiphy-fx3d` | 专用服务端、只需部分组件 |
+
+> [!NOTE]
+> `core-bus` 与 `core-lite` 共用 `modId = "epiphy"`，只能装一个。功能模块在两种底座上都能运行，无需区分版本。
+
+---
+
+## 兼容性与生命周期
+
+> [!IMPORTANT]
+> 1. **仅支持 Forge**：暂不推出 Fabric 版。
+> 2. **V6 协议过渡**：旧版 PROTO v6 语法通过独立的前置映射层转换到 V7 单一内核运行，过渡若干版本后整层移除；开启配置项 `deprecationWarnings` 可查看迁移提醒。过渡期结束后，不兼容的旧版边缘特性不再修补。
+> 3. **纯 KubeJS 旧版已停止维护**：历史脚本与沙盒测试归档于 `legacy-kubejs` 分支（Tag `v6.3.0-kubejs-eol`），无共存期。**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请备份存档与 `epiphy-data/`。
+
+---
+
+## V7 声明式 API
+
+V7 把 2D、3D、音频与对象模型的声明方式收敛到同一套规则：模组里调用 **Kotlin / Java 强类型 API**，KubeJS 里传入**普通配置对象**，两者进入同一条静态校验与两阶段加载管线。
+
+| 设计规则 | 对使用者意味着什么 |
+| :--- | :--- |
+| **值自带单位** | 距离写 `"30 block"` / `"12 px@64"`，时间写 `"20 tick"` / `"1000 ms"`，角速度写 `"90 deg/s"`，颜色写 `"#E89B24"`；同维度自动换算，把时间填进距离字段会在加载期报错 |
+| **按能力声明依赖** | 步骤里写明要调用的能力（如 `fx3d.item`），加载器自动推导依赖并核对已安装模块的能力主版本，不用手抄 `requires` |
+| **私用与导出分开** | 清单内部复用的放 `locals`（`$locals.*`）；共享给其他清单的放 `define`（强制 `<owner>:` 命名空间，禁止跨所有者覆盖，按清单整批撤销） |
+| **静态绑定与运行期触发分开** | 给物品绑图层、给方块绑声场加载后立即生效；弹幕、世界特效等加载时只登记模板，等事件触发再执行 |
+| **结果归预设，机制归能力** | 例如“三正交面片星芒”是通用能力 `fx3d.point_instance` 的一个预设，不单独做成能力 |
+
+### 能力执行器挂接进度
+
+V7 基座（解析、校验、两阶段加载/回滚与网关）已完成。各能力需要对应模块注册执行器后才能真正加载；未注册时 `loadV7Programs(...)` 会明确返回 `EXECUTOR_NOT_REGISTERED` 并拒绝加载，不会静默丢弃步骤。
+
+| 能力 | 执行器状态 |
+| :--- | :--- |
+| `object_model@1` | 已挂接（`epiphy-core`） |
+| `fx3d.item` | 已挂接（`epiphy-fx3d`） |
+| `surface2d.hud` · `surface2d.block` · `fx3d.world` · `audio.field` | 未挂接，可先用 `validateV7Program(...)` 做契约校验 |
+
+### 示例 1：Kotlin / Java 强类型 API
 
 ```kotlin
-// 创建一个归属于 "example_pack" 命名空间的 V7 清单
-// programId 用于后续单独触发运行期模板，或在重载/卸载时整批撤销本清单注册的内容
+// 创建归属于 "example_pack" 的 V7 清单；programId 用于单独触发运行期模板或整批撤销
 val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog") {
 
-    // 1. 局部材质：仅当前清单内部可见，不写入全局注册表，避免与其他清单重名
+    // 1. 局部材质：仅本清单可见，不写入全局注册表
     localMaterial("ribbon_glow", mapOf(
         "texture" to "epiphy:textures/effect/glow_ribbon.png",
         "blend" to "additive"
     ))
 
-    // 2. 全局定义：导出给其他清单共享，自动补全为 "example_pack:flare_mat"
-    //    规则：define 内部禁止引用文件私有的 $locals.* 或 $vars.*，防止跨文件引用失效
+    // 2. 全局定义：导出为 "example_pack:flare_mat"，define 内禁止引用 $locals.* / $vars.*
     defineMaterial("flare_mat", mapOf(
         "texture" to "epiphy:textures/effect/star_flare.png",
         "blend" to "additive"
     ))
 
-    //    将具体的“三正交面片星芒”注册为底层能力 fx3d.point_instance 的预设参数
+    //    具体形态注册为通用能力 fx3d.point_instance 的预设
     definePreset("cross3_flare", V7Capability.FX3D_POINT_INSTANCE.id, mapOf(
-        "shape" to "cross3",                // 可选基础形态：quad / cross2 / cross3 / octa
-        "mat" to "example_pack:flare_mat"   // 引用上面导出的全局材质
+        "shape" to "cross3",                // quad / cross2 / cross3 / octa
+        "mat" to "example_pack:flare_mat"
     ))
 
-    // 3. 公共默认值：跨组件共享的分组，以及仅作用于运行期触发操作的信封默认值
+    // 3. 公共默认值与仅作用于运行期操作的信封默认值
     commonDefaults(namespace = "example_pack", group = "demo_group")
     runtimeDefaults(
-        tier = "high",                      // 词表：low / normal / high / critical / system
-        lifeMode = "timed",                 // 词表：timed / persistent / manual / channel
+        tier = "high",                      // low / normal / high / critical / system
+        lifeMode = "timed",                 // timed / persistent / manual / channel
         priority = 80,
-        cost = 2                            // 配额限制：单步 <= 24，单清单运行期累计 <= 600
+        cost = 2                            // 单步 <= 24，单清单运行期累计 <= 600
     )
 
-    // 4. 带量纲变量：引用处自动执行维度校验
-    variable("effectRadius", V7Values.blocks(30.0)) // 30 格距离（WORLD_LENGTH）
-    variable("fadeDur", V7Values.ticks(20.0))       // 20 tick = 1000 ms（DURATION）
+    // 4. 带量纲变量，引用处自动校验维度
+    variable("effectRadius", V7Values.blocks(30.0))
+    variable("fadeDur", V7Values.ticks(20.0))
 
-    // 5. 执行步骤（全部严格同构：on / op / target / meta / params）
+    // 5. 执行步骤（统一结构：on / op / target / meta / params）
 
-    // [STATIC_LOAD] 加载阶段立即执行：为目标物品绑定 3D 图层
+    // [静态] 加载时立即为物品绑定 3D 图层
     step(
         on = V7Capability.FX3D_ITEM.id,
         op = "bind",
         target = "example_pack:demo_tool",
-        params = mapOf(
-            "mat" to "\$locals.materials.ribbon_glow" // 引用本清单局部材质
-        )
+        params = mapOf("mat" to "\$locals.materials.ribbon_glow")
     )
 
-    // [STATIC_LOAD] 加载阶段立即执行：为目标方块绑定空间声场
+    // [静态] 为方块绑定声场（需 audio.field 执行器挂接后才能实际加载）
     step(
         on = V7Capability.AUDIO_FIELD.id,
         op = "bind",
         target = "example_pack:demo_block",
         params = mapOf(
-            "range" to "\$vars.effectRadius",         // 自动校验为 WORLD_LENGTH
-            "fadeIn" to "\$vars.fadeDur"              // 自动校验为 DURATION 并换算为毫秒
+            "range" to "\$vars.effectRadius",
+            "fadeIn" to "\$vars.fadeDur"
         )
     )
 
-    // [RUNTIME_DISPATCH] 加载阶段仅登记模板，不会在加载瞬间直接弹出 HUD
+    // [运行期] 加载时只登记模板，不会立即弹出
     step(
         on = V7Capability.SURFACE2D_HUD.id,
         op = "open",
         target = "hud",
-        meta = mapOf("includeOnce" to true),          // 局部覆盖运行期信封字段
+        meta = mapOf("includeOnce" to true),
         params = mapOf(
-            "duration" to "3000 ms",                  // 也可直接写带单位字面量
-            "text" to "系统已就绪"                      // 显式归属 STRING 维度，防止 "#FF0000" 等文案被误解析
+            "duration" to "3000 ms",
+            "text" to "系统已就绪"             // 显式归属 STRING 维度，避免被误解析为颜色
         )
     )
 }
 
-// 两阶段加载：Phase 1 锁内预演并提交状态 -> Phase 2 锁外按阶段分流派发；任一步异常自动回滚
-val report = runtime.loadBatch(listOf(manifest))
-
-// 在实际游戏事件触发时，显式运行该清单登记的运行期模板
-runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact"))
-
-// 卸载或重载时，按 programId 原子撤销本清单的全部全局定义与运行期模板
-runtime.revokeProgram("demo_prog")
+val report = runtime.loadBatch(listOf(manifest))                               // 两阶段加载，异常自动回滚
+runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact")) // 事件发生时触发运行期模板
+runtime.revokeProgram("demo_prog")                                             // 整批撤销
 ```
 
-### 示例 2：在 KubeJS 脚本中通过 `EpiphyNative` 使用
+### 示例 2：KubeJS 脚本
 
 ```js
-// 1. 查询某项能力或加速域的当前可用状态
-//    返回值：AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH
+// 1. 查询能力可用状态
+//    AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH / NOT_BOOTSTRAPPED
 var status = EpiphyNative.checkCapability('fx3d.item', 2)
 
-// 2. 获取原生子模块门面
-//    - require* 系列：未安装对应子模组时直接抛出指明缺失 modId 的可读异常（避免 "Cannot call method of null"）
-//    - get* 系列：缺失时返回 null 并记一次性告警，适合自行编写纯 JS 回退路径的脚本
+// 2. 获取子模块门面
+//    require*：未安装时抛出指明缺失 modId 的异常；get*：缺失时返回 null，便于自写回退
 var item3d = EpiphyNative.requireItem3D()
 
-// 3. 对不可信纯数据清单做静态预演校验（检查结构、单位、配额与模块依赖，不改变当前运行状态）
+// 3. 对清单做静态预演校验（不改变运行状态）
 var checkRes = EpiphyNative.validateV7Program({
   format: 7,
   owner: 'example_pack',
   defaults: {
     common: { namespace: 'example_pack', group: 'demo_group' },
-    runtime: { tier: 'normal', lifeMode: 'timed', cost: 1 },
-    vars: {
-      effectRadius: '30 block',             // 带距离单位；若误填入时长字段会在校验期直接拒绝
-      fadeInTime: '20 tick'                 // 同维度自动换算为 1000 ms
-    }
+    vars: { effectRadius: '30 block', fadeInTime: '20 tick' }
   },
   run: [
     {
-      on: 'audio.field',                    // 能力域（大小写统一规范化）
-      op: 'bind',                           // 操作动词（受 on × op 合法矩阵约束）
+      on: 'audio.field',
+      op: 'bind',
       target: 'example_pack:demo_block',
-      params: {
-        range: '$vars.effectRadius',        // 引用带量纲变量
-        fadeIn: '$vars.fadeInTime'
-      }
+      params: { range: '$vars.effectRadius', fadeIn: '$vars.fadeInTime' }
     }
   ]
 })
-
-// 校验未通过时，checkRes.errors 会列出全部具体错误原因
 if (!checkRes.valid) {
   console.warn('[Epiphy V7] 清单校验失败: ' + checkRes.errors.join('; '))
 }
 ```
 
-> [!NOTE]
-> **当前执行器挂接进度**：V7 通用基座（解析器、校验器、两阶段加载/回滚重播引擎与 `EpiphyNative` 网关）已完成并投入验证，可直接调用 `validateV7Program(...)` 做契约校验；各 2D / 3D / 音频子模块的运行期 `V7CapabilityExecutor` 将在后续里程碑按模块挂接。在对应执行器未注册前，调用 `loadV7Programs(...)` 会明确返回 `EXECUTOR_NOT_REGISTERED` 并拒绝加载，不静默丢弃步骤。
+> [!TIP]
+> 在 `core-bus` 底座下，`EpiphyNative.get*` / `require*` 直接获取底层引擎默认关闭，推荐通过 V7 清单或 `EpiphyControlBus.submitV7(...)` 提交；仅开发排错时可用 JVM 参数 `-Depiphy.devMode=true` 打开。
 
 ---
 
-## 工程模块结构与核心子系统机制
+## EOM：受管对象模型与 Mixin 治理
+
+**Epiphyllum oxypetalum [昙]**（工程名 **Epiphy Object Model / EOM**）是建立在 Mixin 与 MixinExtras 之上的一层治理与组合机制。它不替换 Mixin 语法，而是给每个注入点加上身份、冲突规则和故障开关，并提供一套只在加载期求值的对象模型。
+
+### 它解决什么问题
+
+| 原生 Mixin 的常见痛点 | EOM 的做法 |
+| :--- | :--- |
+| 多个模块改同一处时，只能靠整数 `priority` 同时决定“谁赢”和“谁先跑” | **准入仲裁与执行顺序分离**：先按主权、侵入度、仲裁权重决定谁能进入，再按显式 `before` / `after` 拓扑决定执行顺序 |
+| 某个注入方法反复抛异常会拖垮整个功能 | **方法级熔断**：每个注入方法有独立开关槽与故障计数，连续失败达到阈值后只关掉这一个方法；成对钩子可用 `faultGroup` 共进退 |
+| 出问题后无法在运行期关掉某个补丁 | **运行期撤销**：控制总线可按节点或按模块撤销，下一次进入方法时即生效，不需要卸载字节码 |
+| 不知道谁改了什么、为什么没生效 | **决策树导出**：`/epiphy debug` 或 `getEomDecisionTrees()` 列出每个注入点的准入结果与淘汰原因 |
+| 下游想改写上游预设、复用上游配置，只能复制粘贴 | **冷路径对象模型**：预设重定向、注入点重定义、跨模块字段多继承、对象间关系改写，在加载/重载时编译展平 |
+
+### 能做什么
+
+- **拼入与改写**：默认 `COMPOSABLE` 作用域，允许下游模块在上游注入点叠加行为；上游可用 `sealedSlots` 封存关键槽位，或显式声明 `ISOLATED` 排他。
+- **拦截与替换**：完整支持 `@Inject`、`@WrapMethod`、`@WrapOperation`、`@WrapWithCondition`、`@Modify*`；节点被撤销或熔断时自动回退到原版行为（例如 `@WrapOperation` 直通原调用，`@WrapWithCondition` 返回 `true`）。
+- **故障策略可选**：普通钩子默认吞掉异常并回退；涉及矩阵栈或取消逻辑的钩子可用 `RECORD_AND_RETHROW`，计数熔断的同时把异常继续抛出，避免状态失衡被掩盖。
+- **重定向上游预设**：声明 `domain:旧预设->新预设` 后，`PresetRegistry` 解析时自动跳转，撤销后恢复。
+- **冷路径多继承与关系改写**：对象可声明多个父对象并合并字段（支持跨注入点查找）；也可增删、替换父对象或添加有类型的连接边。
+- **非线性拓扑调用**：在 V7 `object_model@1` 分派路径中，多个分支可归入同一 `mergeGroup`，全部完成后由归约函数汇总结果。
+
+### 最小示例：受管 Mixin
+
+```java
+@V7Envelope(owner = "example_mod", programId = "item_overlay", side = EomMixinSide.CLIENT)
+public final class ItemOverlayV7 {
+    private ItemOverlayV7() {}
+
+    @Mixin(ItemRenderer.class)
+    public static abstract class RenderHooks {
+
+        @EomNode(
+            id = "tail_layer",
+            targetPoint = "minecraft.item_renderer.tail_overlay",
+            intrusiveness = EomIntrusiveness.APPEND
+        )
+        @Inject(method = "render(...)V", at = @At("TAIL"))
+        private void appendOverlay(/* 与官方 Mixin 写法一致的参数 */ CallbackInfo ci) {
+            ItemOverlayHooks.renderTailLayer(/* ... */);   // 共享状态放在 mixin 包之外的类中
+        }
+    }
+}
+```
+
+三层结构对应三种职责：`@V7Envelope` 声明归属与默认策略，内部 `static @Mixin` 指定目标类，`@EomNode` 声明每个注入方法自己的槽位、拓扑与故障策略。`.mixins.json` 只需保留空的类列表，内部 Mixin 由插件自动发现。完整规则、各注解回退行为与已知边界见 **[EOM 使用指南与受管 Mixin 示范手册](docs/eom-guide-and-examples.md)**。
+
+> [!NOTE]
+> 已知边界：Java Mixin 注入点之间的物理执行先后仍由 Mixin 自身决定，`before` / `after` 在此路径上用于依赖检查与决策树导出；严格按拓扑执行与 `mergeGroup` 归约发生在 `object_model@1` 分派路径。多继承与关系改写只在加载期求值，不在运行期修改 JVM 类继承结构。
+
+---
+
+## 架构一览
+
+```mermaid
+flowchart TB
+    EXT["外部调用方<br/>KubeJS 脚本 · DataPack · 管理员指令"]
+    BUS["控制总线 epiphy-bus<br/>权限阀 · V7 校验与配额 · EOM 编排 · 审计"]
+    FEAT["功能模块<br/>epiphy-surface2d · epiphy-fx3d"]
+    CORE["核心 epiphy-core + 对象模型编译核 epiphy-object-model<br/>存储 · 日志 · 诊断 · 着色器池 · EOM 仲裁与拓扑编译"]
+    API["薄契约 epiphy-api<br/>V7 IR · ControlBusSpi · EOM 声明模型（零游戏依赖）"]
+
+    EXT -- "提交清单 / 指令" --> BUS
+    BUS -- "审批后下放" --> FEAT
+    BUS -. "受控读写" .-> CORE
+    FEAT -. "特权窗口（按功能申请、可吊销）" .-> CORE
+    FEAT -. "状态上报 bus.signal" .-> BUS
+    BUS & FEAT & CORE -. "编译期只依赖" .-> API
+```
+
+运行期请求自上而下经过控制总线审批；编译期依赖自下而上只指向 `epiphy-api`，因此功能模块可以分开安装，也能在 `core-bus` 与 `core-lite` 上零分叉运行。完整的五层职责、三类受控连接与故障隔离机制见 [控制总线架构规范](docs/control-bus-architecture-proposal.md)。
+
+<details>
+<summary><b>仓库目录结构</b></summary>
 
 ```text
 .
-├── AGENTS.md                 # AI 协作入口宪章（前置机制拆解、平实注释规范、测量协议、Mixin 四原则与断代原则）
-├── epiphy-api/               # 公共薄契约层（Thin Contract，零游戏依赖，不含编译器实现）
-│   └── dev.epiphy.api.*      #   V7 通用基座与 object_model@1（v7.*）、ControlBusSpi & DirectCoreWindow（bus.*）、Epiphy Object Model / EOM 纯声明契约（objectmodel.*）、PROTO v6 契约、BoundedCache、TrackInterpolator、PlaneRayProjector
-├── epiphy-object-model/      # Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM）：独立纯 JVM 五级准入仲裁、Kahn DAG 拓扑编排、冷多继承展平与异常熔断编译核，随底座嵌合
-├── epiphy-core/              # 核心基础设施子工程（modId: epiphy，嵌合 epiphy-object-model 后即为极简无控制总线底座 core-lite）
-│   ├── src/main/             #   AtomicJsonStore、EpiphyDataManager、异步限频日志、可插拔配置中心、五元组遥测聚合、通用着色器注册服务、音频访问器、带握手隔离回滚的 CoreKernelBridge
-│   └── src/compat/           #   EpiphyKubeJSPlugin：暴露受控网关 EpiphyNative（支持 -Depiphy.devMode=true 直通门控、六态可用性决策、V7 与 EOM 接口）
-├── epiphy-bus/               # 控制总线独立子工程（在打包期与 epiphy-core + epiphy-object-model 嵌合为标准受控底座 core-bus）
-│   └── src/main/             #   GovernedControlBus、原生三态权限阀 NativePermissionValve & 外置撤销墓碑、准备后非空反向 Mixin 审计器 ForeignMixinAuditor
-├── epiphy-surface2d/         # 同级独立模块（modId: epiphy_surface2d，独立 Mixin 接入 EOM 安全兜底，兼容 core-bus 与 core-lite）
-│   ├── src/main/             #   NativeTextBatchEngine、FboCachePool & SurfaceFboCompositor、Forge 界面事件 + 受管槽位/贴图 Mixin、抗锯齿蒙版填充、世界平面视线求交
-│   └── src/compat/           #   ModernUiGlyphCaptureBackend：可选 ModernUI SDF 字形捕获适配
-├── epiphy-fx3d/              # 同级独立模块（modId: epiphy_fx3d，内置原生 fx3d.item V7 执行器与 EOM Mixin 兜底，兼容 core-bus 与 core-lite）
-│   └── src/main/             #   NativeItem3DEngine（4 槽可重入局部缓冲 + 有界 LRU 缓存 + 受控声明式 Material 注册）、Fx3DItemV7Executor、ProceduralItemMeshBuilder、NativeWorld3DBatchRenderer
-├── epiphy-bundle/            # 聚合构建工程（同时产出 core-bus、core-lite 以及通过 Forge Jar-in-Jar 组装的全量单包 epiphy-<ver>-bundle.jar）
-└── docs/                     # PROTO v6 Schema (proto_v6_schema.json)、渲染路线图、迁移计划书（含 §5.4 光影分层与 §5.5 V7 协议规划）与历史归档
+├── epiphy-api/            # 薄契约层：V7 基座与 object_model@1、ControlBusSpi 与 DirectCoreWindow、EOM 声明模型、PROTO v6 契约、通用工具
+├── epiphy-object-model/   # EOM 编译核：五档主权准入仲裁、Kahn DAG 拓扑、冷路径对象模型、@V7Envelope 注解处理器与字节码织入器
+├── epiphy-core/           # 核心基础设施（modId: epiphy）；与对象模型编译核合并即为 core-lite 底座
+│   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、遥测、着色器注册、音频访问器、内核认领与握手隔离
+│   └── src/compat/        #   KubeJS 网关 EpiphyNative
+├── epiphy-bus/            # 控制总线；打包期与 core + object-model 合并为 core-bus 底座
+│   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、外部 Mixin 反向审计
+│   └── src/compat/        #   KubeJS 网关 EpiphyControlBus
+├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、世界平面交互
+├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item 执行器、程序化网格、世界批量图元
+├── epiphy-bundle/         # 聚合构建：产出 core-bus、core-lite 与 Jar-in-Jar 全量包
+├── kubejs/                # 尚未原生化的过渡脚本与示例
+└── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范、V6 Schema
 ```
 
-### 核心子系统技术机制与已知边界
+</details>
 
-1. **存储、配置、日志与诊断底座 (`epiphy-core` · `dev.epiphy.core.*`)**
-   - **`AtomicJsonStore<T>`**：先写入同目录 `.tmp` 并执行 `FileChannel.force(true)` 刷盘后再移动替换；区分“文件未创建”与“文件损坏”；正本解析失败时尝试从 `.bak` 恢复，若正本与备份均损坏则重命名为 `.corrupt.<ts>.bak` 并置 `corruptLocked` 拒写标志，防止内存默认状态覆盖现场（仅针对单进程写盘场景，不提供跨进程文件锁）。
-   - **`EpiphyDataManager` & `EpiphyConfig`**：管理 `<gameDir>/epiphy-data/` 外置目录与 `<gameDir>/config/epiphy-*.toml` 双端配置，拦截写入 `saves/<world>/` 内部的安全配置路径；通过比对存档内 `epiphy_world_id.json` 与外部 `meta.json` 的路径记录，在检测到复制存档时自动分叉独立目录。
-   - **`EpiphyLogEngine`、`EpiphyDebugHub` & `EpiphyRenderPerfReporter`**：通过有界阻塞队列在独立守护线程写盘，支持按时间窗口折叠重复日志并在进退存档时切换日志目录；配套环形数组耗时采样器 `RollingNanoSampler`、单提供者异常隔离的诊断汇总中心，以及带运行环境五元组与 512 帧 P50/P95/Max CPU 提交段统计的性能报告导出器（游戏内配置页可一键生成至 `epiphy-data/logs/render-perf-report.md`）。
-   - **V7 通用运行时与统一能力表**：`EpiphyModuleRegistry` 与 `EpiphyBridgeRegistry` 共用强类型 `AcceleratorDomain` / `V7Capability` 及唯一 `Locale.ROOT` 小写规范化入口；`V7ProgramRuntime` 在锁内执行影子预演与状态提交、在锁外执行阶段分流派发与 `reloadAll` 异常重播恢复。
-2. **2D 平面合成与富文本模块 (`epiphy-surface2d` · `dev.epiphy.surface2d.*`)**
-   - **`NativeTextBatchEngine`**：在单渲染帧内对相同文本片段与 SDF 偏好组合做字形捕获去重（跨帧刷新以跟随动态字体图集重排与分辨率缩放），在 Java 侧计算逐字偏移并在各深度阶段内部按 `RenderType` 分桶归并提交，支持 4 档描边精度及可选 ModernUI SDF 适配。
-   - **`FboCachePool` & `SurfaceFboCompositor`**：按 32px 步进分桶管理 `TextureTarget` 离屏缓冲，使用预乘 Alpha（`GL_ONE, GL_ONE_MINUS_SRC_ALPHA`）缓解半透明边缘二次混合发暗问题，并在 `finally` 中重新绑定主 `RenderTarget`（注：2D HUD/Screen 阶段安全；3D 世界平面与光影共存时的 FBO 保护策略见 [`docs/native-mod-migration-plan.md`](docs/native-mod-migration-plan.md) §5.4）。
-   - **界面分层与贴图重映射**：容器背景/前景层与普通 `Screen` 夹心使用 Forge 原生事件（`ContainerScreenEvent` / `ScreenEvent`），并在 `ContainerScreenEvent.Render.Foreground` 内通过独立 `pushPose / popPose` 平移 `(-guiLeft, -guiTop)` 归一化回屏幕绝对坐标；仅单槽位底/顶叠加保留轻量 `AbstractContainerScreenSlotMixin`；`GuiGraphicsMixin` 在 `innerBlit` 入口按当前活跃 `Screen` 实例隔离替换纹理路径。
-3. **三维物品与空间特效模块 (`epiphy-fx3d` · `dev.epiphy.fx3d.*`)**
-   - **`NativeItem3DEngine` & `NativeItem3DBridge`**：基于原版 `ShaderInstance` 与 4 槽位可重入局部 `BufferSource` 槽池提交声明式物品 3D 图层，支持嵌套 BEWLR 渲染且不打断外部容器多槽位共享批次；`RenderType` 缓存受 LRU 上限（256）约束，通过受控声明式 `registerMaterial(id, spec)` 暴露命名材质预设，不向脚本暴露原生 `RenderStateShard` 回调。
-   - **`NativeWorld3DBatchRenderer`**：内置单位圆周与球壳有界预烘焙模板缓存及 64 槽线性插值螺旋发射器；`acquireWorldBuffer` 与 `emitVert` 统一对齐 `DefaultVertexFormat.NEW_ENTITY` 与原版发光着色器，兼顾原版与 Oculus / Monocle 等光影扩展顶点管线。
-4. **客户端音频访问器与游戏内配置界面 (`epiphy-core` · `dev.epiphy.client.*`)**
-   - 通过编译期生成的 `@Accessor` 接口访问 `SoundEngine` 声道映射与 `AbstractSoundInstance` 属性，在播放受管音乐时暂停 `minecraft:` 命名空间背景音乐；提供游戏内模组列表可直达、按已安装模块自动聚合分区的 `EpiphyConfigScreen` 可视化设置页。
+<details>
+<summary><b>核心子系统机制与已知边界</b></summary>
+
+1. **存储、配置、日志与诊断（`epiphy-core`）**
+   - **`AtomicJsonStore<T>`**：先写入同目录 `.tmp` 并 `FileChannel.force(true)` 刷盘后再替换；区分“文件未创建”与“文件损坏”；正本损坏时尝试从 `.bak` 恢复，正本与备份均损坏则重命名为 `.corrupt.<ts>.bak` 并置拒写标志，防止默认状态覆盖现场。仅针对单进程写盘，不提供跨进程文件锁。
+   - **`EpiphyDataManager` 与 `EpiphyConfig`**：管理 `<gameDir>/epiphy-data/` 与 `<gameDir>/config/epiphy-*.toml`，拦截写入 `saves/<world>/` 的安全配置路径；比对存档内 `epiphy_world_id.json` 与外部记录，检测到复制存档时自动分叉独立目录。
+   - **`EpiphyLogEngine`、`EpiphyDebugHub` 与 `EpiphyRenderPerfReporter`**：有界队列 + 独立守护线程写盘，按时间窗口折叠重复日志；诊断中心对单个提供者异常隔离；性能报告附带运行环境五元组与 512 帧 P50/P95/Max CPU 提交段统计，可在游戏内配置页导出。
+   - **V7 运行时**：`V7ProgramRuntime` 在锁内做影子预演与状态提交、锁外做阶段分流派发与 `reloadAll` 异常重播恢复；能力 ID 全链路统一 `Locale.ROOT` 小写规范化。
+2. **2D 平面合成与富文本（`epiphy-surface2d`）**
+   - **`NativeTextBatchEngine`**：单帧内对相同文本与 SDF 偏好做字形捕获去重（跨帧刷新以跟随图集重排），在各深度阶段内按 `RenderType` 分桶提交，支持 4 档描边精度与可选 ModernUI SDF。
+   - **`FboCachePool` 与 `SurfaceFboCompositor`**：按 32px 步进分桶管理离屏缓冲，使用预乘 Alpha 缓解半透明边缘发暗，并在 `finally` 中重新绑定主 `RenderTarget`。2D HUD/Screen 阶段安全；3D 世界平面与光影共存时的策略见 [迁移计划书](docs/native-mod-migration-plan.md) §5.4。
+   - **界面分层与贴图替换**：容器背景/前景与普通 `Screen` 夹心用 Forge 原生事件；单槽位叠加与 `innerBlit` 贴图替换使用受管 Mixin，按当前活跃 `Screen` 实例隔离。
+3. **3D 物品与空间特效（`epiphy-fx3d`）**
+   - **`NativeItem3DEngine` 与 `NativeItem3DBridge`**：基于原版 `ShaderInstance` 与 4 槽可重入局部缓冲提交物品 3D 图层，支持嵌套 BEWLR 且不打断容器其他槽位的共享批次；`RenderType` 缓存受 LRU 上限 256 约束；通过声明式 `registerMaterial(id, spec)` 暴露材质预设，不向脚本暴露原生渲染状态回调。
+   - **`NativeWorld3DBatchRenderer`**：单位圆周与球壳预烘焙模板、64 槽线性插值螺旋发射器；顶点格式统一对齐 `DefaultVertexFormat.NEW_ENTITY`，兼顾原版与 Oculus / Monocle 等光影扩展管线。
+4. **客户端音频与配置界面（`epiphy-core`）**
+   - 通过编译期生成的 `@Accessor` 访问 `SoundEngine` 声道映射，播放受管音乐时暂停 `minecraft:` 背景音乐；`EpiphyConfigScreen` 按已安装模块自动聚合设置分区，可从模组列表直达。
+
+</details>
 
 ---
 
-## 运行前置与构建门禁
+## 构建与自动化门禁
 
-### 运行时前置
-- **必需**：`Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+`（`MixinExtras` 已通过 Jar-in-Jar 随包内嵌）
-- **可选软兼容**（已安装时自动启用桥接，未安装时保持基础功能运行）：`KubeJS 2001.6.5+` · `ModernUI` · `Curios API`
-
-### 本地构建与自动化校验
 需要 **JDK 17**（Gradle 会自动从 `~/.jdks` 检测）：
 
 ```bash
 ./gradlew check build
 ```
 
-`check` 任务自动执行全 7 个子模块的工程门禁（含 `epiphy-object-model:test` 与 `epiphy-bus:test`）：
-1. `epiphy-api:test`（`ProtoV6ContractAndAliasTest`、`ApiPrimitivesAndPlaneRaycastTest`、`V7ProgramBaseTest`）：对照 [`docs/proto_v6_schema.json`](docs/proto_v6_schema.json) 校验 V6 契约与别名上限、SemVer 2.0 预发布序、模块能力契约表，以及 V7 基座全套契约（量纲换算与跨维度拒绝、强类型 API 与纯数据 IR 同构、执行器缺失拦截、`STATIC`/`RUNTIME` 分流、锁外派发并发无死锁、Phase 2 异常回滚与 `reloadAll` 重播恢复、`define` 拦截 `$locals`/`$vars`、全链路大小写规范化、`V7Capability` 矩阵绑定门禁、词表与 `cost` 配额）；
-2. `epiphy-core:test`（`EngineeringCharterGuardTest`、`CoreInfrastructureRobustnessTest`、`ClientSubsystemsRegressionTest`、`BytecodeSafetyGuardTest`）：执行动态反向案例隔离检查、平实注释/主干文档禁词与无依据耗时拦截、Mixin 高危注解守卫、文件 I/O 故障注入、`requireAccelerator` 缺失模块诊断、`checkCapabilityAvailability` V7/加速域分表检查、`PoseStackWatermark` 含 `size == 0` 弹空恢复、音频单调终态观测与 Dedicated Server 字节码隔离校验；
-3. `epiphy-surface2d:test`（`Surface2DModuleRegressionTest`）：覆盖按界面实例隔离的纹理重映射、图集分桶与逐帧刷新，以及基于内嵌 `rhino-forge` 的 JS vs Native 双路径对等测试矩阵（3 种逐字抖动、`typewriter` 合并子段切片、`outline` 4 档质量与颜色继承、`fade` `split`/`blur` 扩散与阴影阈值）；
-4. `epiphy-fx3d:test`（`Fx3DModuleRegressionTest`）：覆盖 4 槽可重入局部缓冲池与异常退栈释放、声明式材质预设与有界 `renderTypeCache`、`acquireWorldBuffer` 的 `NEW_ENTITY` 顶点格式对齐、`emitHelix` 64 槽线性插值连续性，以及 JS vs Native 物品 3D 顶点数/材质键/变换指纹对等性；
-5. 产物与模块化架构门禁（`verifyNoBundledKotlin`、`verifySurface2DJar`、`verifyFx3DJar`、`verifyModularArchitectureAndBundle`）：检查未打入 `kotlin/` `kotlinx/` 标准库字节码、各模块 JPMS 零拆分包、同级模块零横向耦合、`META-INF/mods.toml` 前置声明、完整 Mixin `refmap` 映射、严格 UTF-8 编码，以及 `epiphy-bundle` 聚合清单有效性。
+`check` 会运行全部 7 个子模块的测试与产物门禁：
+
+| 门禁 | 主要检查内容 |
+| :--- | :--- |
+| `epiphy-api:test` | V6 Schema 与别名、V7 基座契约（量纲、两阶段加载与回滚、执行器缺失拦截、配额）、预设重定向环路回退、`object_model@1` 能力矩阵 |
+| `epiphy-object-model:test` | 五档主权与防抢注仲裁、Kahn DAG 与 `mergeGroup` 归约、跨注入点多继承与关系改写、`@V7Envelope` 注解处理器校验、方法级开关与故障策略字节码织入 |
+| `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、Mixin 高危注解、EOM 包裹）、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
+| `epiphy-bus:test` | 权限阀、撤销墓碑、单次认领、外部 Mixin 反向审计、引擎唯一绑定 |
+| `epiphy-surface2d:test` · `epiphy-fx3d:test` | 模块回归、JS 与原生实现的对等测试矩阵、`fx3d.item` 执行器绑定 |
+| 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、UTF-8 编码、聚合包清单有效 |
+
+参与开发前请先阅读 [AI 协作宪章](AGENTS.md) 与 [工程宪章](.agent/rules/epiphy-engineering-charter.md)。
 
 ---
 
-## 作者与许可证 (Authors & License)
+## 作者与许可证
 
 - **Epiphy-iLLUMs**：项目发起人、玩法设计、核心维护者；负责核心功能设计与实现、工程结构制定、模块化构思、纠错与重构方向。
 - **Gemini 4 系列** / **Claude 5.5 系列**：架构协助、组件开发、纠错与优化建议。
@@ -230,5 +338,4 @@ if (!checkRes.valid) {
 本项目源码与文档适用 **RAL 1.6（Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6）**，完整条款以 [`LICENSE.md`](LICENSE.md) 中文正式文本为准。
 
 > [!TIP]
-> **下游 KubeJS `.js` 脚本免许可证声明**  
-> 由于 KubeJS 的 `.js` 脚本在整合包分发时原本就需要将明文源码直接下载到玩家的电脑上，因此**基于 KubeJS 和 Epiphy 组件编写的下游 `.js` 脚本无需声明许可证**。
+> **下游 KubeJS `.js` 脚本无需声明许可证**：KubeJS 脚本在整合包分发时本就以明文下载到玩家电脑，因此基于 KubeJS 与 Epiphy 组件编写的下游 `.js` 脚本无需声明许可证。
