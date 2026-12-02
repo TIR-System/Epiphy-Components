@@ -34,35 +34,27 @@ object EpiphyClientBootstrap {
     private val LOGGER = LogUtils.getLogger()
 
     private object CoreConfigContributor : EpiphyConfigSectionContributor {
-        override val sectionId: String = "core_audio_debug"
+        override val sectionId: String = "core_debug"
         override val sortOrder: Int = 300
         override val categoryTitleKey: String = "epiphy.config.category.audio_debug"
 
-        private var draftSpatialAudio: Boolean = true
-        private var draftMusicDucking: Boolean = true
         private var draftDebugPerf: Boolean = false
         private var draftAsyncLog: Boolean = true
         private var draftDeprecationWarn: Boolean = false
 
         override fun loadDrafts() {
-            draftSpatialAudio = EpiphyConfig.spatialAudioEnabled
-            draftMusicDucking = EpiphyConfig.vanillaMusicDuckingEnabled
             draftDebugPerf = EpiphyConfig.debugPerfSamplingEnabled
             draftAsyncLog = EpiphyConfig.asyncFileLogging
             draftDeprecationWarn = EpiphyConfig.deprecationWarnings
         }
 
         override fun resetDraftsToDefault() {
-            draftSpatialAudio = true
-            draftMusicDucking = true
             draftDebugPerf = false
             draftAsyncLog = true
             draftDeprecationWarn = false
         }
 
         override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy.config.client.enableSpatialAudio", { draftSpatialAudio }) { draftSpatialAudio = it }
-            builder.addBoolean("epiphy.config.client.enableVanillaMusicDucking", { draftMusicDucking }) { draftMusicDucking = it }
             builder.addBoolean("epiphy.config.client.debugPerfSampling", { draftDebugPerf }) { draftDebugPerf = it }
             builder.addActionButton(
                 translationKey = "epiphy.config.client.exportPerfReport",
@@ -80,8 +72,6 @@ object EpiphyClientBootstrap {
         override fun commitAndSave() {
             runCatching {
                 if (EpiphyConfig.CLIENT_SPEC.isLoaded) {
-                    EpiphyConfig.CLIENT.enableSpatialAudio.set(draftSpatialAudio)
-                    EpiphyConfig.CLIENT.enableVanillaMusicDucking.set(draftMusicDucking)
                     EpiphyConfig.CLIENT.debugPerfSampling.set(draftDebugPerf)
                 }
                 if (EpiphyConfig.COMMON_SPEC.isLoaded) {
@@ -89,8 +79,6 @@ object EpiphyClientBootstrap {
                     EpiphyConfig.COMMON.logDeprecationWarnings.set(draftDeprecationWarn)
                 }
             }
-            EpiphyConfig.spatialAudioEnabled = draftSpatialAudio
-            EpiphyConfig.vanillaMusicDuckingEnabled = draftMusicDucking
             EpiphyConfig.debugPerfSamplingEnabled = draftDebugPerf
             EpiphyConfig.asyncFileLogging = draftAsyncLog
             EpiphyConfig.deprecationWarnings = draftDeprecationWarn

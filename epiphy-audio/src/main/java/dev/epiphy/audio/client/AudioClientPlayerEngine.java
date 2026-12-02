@@ -7,7 +7,7 @@ import dev.epiphy.audio.common.AudioBinaryCodec;
 import dev.epiphy.audio.common.AudioConstants;
 import dev.epiphy.audio.common.AudioFalloff;
 import dev.epiphy.audio.common.AudioWireFrame;
-import dev.epiphy.core.config.EpiphyConfig;
+import dev.epiphy.audio.config.EpiphyAudioConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -133,7 +133,7 @@ public final class AudioClientPlayerEngine {
     }
 
     private void startHandle(AudioWireFrame frame) {
-        if (!EpiphyConfig.spatialAudioEnabled) {
+        if (!EpiphyAudioConfig.spatialAudioEnabled) {
             return;
         }
         ActiveEntry prev = entries.remove(frame.getHandleId());
@@ -213,7 +213,7 @@ public final class AudioClientPlayerEngine {
 
     public synchronized void onClientTick() {
         clientTicks++;
-        if (!EpiphyConfig.spatialAudioEnabled) {
+        if (!EpiphyAudioConfig.spatialAudioEnabled) {
             if (!entries.isEmpty() || vanillaMusicCurrentlyDucked) {
                 clearAllInternal();
             }
@@ -332,7 +332,7 @@ public final class AudioClientPlayerEngine {
         }
 
         if (clientTicks % MUSIC_DUCK_INTERVAL_TICKS == 0L) {
-            boolean wantDuck = anyDuckRequested && EpiphyConfig.vanillaMusicDuckingEnabled;
+            boolean wantDuck = anyDuckRequested && EpiphyAudioConfig.vanillaMusicDuckingEnabled;
             if (wantDuck || vanillaMusicCurrentlyDucked) {
                 NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(wantDuck, ownInstances);
                 vanillaMusicCurrentlyDucked = wantDuck;

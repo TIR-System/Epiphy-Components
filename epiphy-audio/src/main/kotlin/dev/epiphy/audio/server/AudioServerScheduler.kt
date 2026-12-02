@@ -300,38 +300,11 @@ object AudioServerScheduler {
         return count
     }
 
-    fun bindBlock(
-        rawBlockId: String,
-        soundId: String,
-        ownerProgramId: String = "",
-        params: Map<String, Any?> = emptyMap()
-    ): Boolean {
+    fun bindBlock(binding: BlockAudioBinding): Boolean {
         ensureBlockTrackerSubscribed()
-        val normBlockId = NativeBlockTrackerService.bindBlock(SUBSCRIBER_ID, rawBlockId) ?: return false
-        val range = PureDataGuard.readWorldBlocks(params["range"] ?: params["radius"], AudioConstants.DEFAULT_RANGE)
-            .coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
-        val volume = ((params["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0f, 2f)
-        val pitch = ((params["pitch"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2f)
-        val fadeInMs = PureDataGuard.readDurationMillis(params["fadeIn"], TICK_UNIT_CTX, 400.0).roundToInt().coerceIn(0, 60_000)
-        val fadeOutMs = PureDataGuard.readDurationMillis(params["fadeOut"], TICK_UNIT_CTX, 600.0).roundToInt().coerceIn(0, 60_000)
-        val binding = BlockAudioBinding(
-            blockId = normBlockId,
-            ownerProgramId = ownerProgramId,
-            soundId = soundId.trim(),
-            group = params["group"]?.toString()?.trim().orEmpty().ifEmpty { "block:$normBlockId" },
-            category = AudioCategory.parse(params["category"]?.toString()),
-            falloff = AudioFalloff.parse(params["falloff"]?.toString()),
-            volume = volume,
-            pitch = pitch,
-            range = range,
-            loop = (params["loop"] as? Boolean) ?: true,
-            fadeInMs = fadeInMs,
-            fadeOutMs = fadeOutMs,
-            duckVanillaMusic = (params["duckMusic"] as? Boolean) ?: (params["duckVanillaMusic"] as? Boolean) ?: false,
-            priority = ((params["priority"] as? Number)?.toInt() ?: 2).coerceIn(0, 10),
-            mergeClusters = (params["mergeClusters"] as? Boolean) ?: true
-        )
-        blockBindings[normBlockId] = binding
+        val normBlockId = NativeBlockTrackerService.bindBlock(SUBSCRIBER_ID, binding.blockId) ?: return false
+        val normalizedBinding = if (normBlockId == binding.blockId) binding else binding.copy(blockId = normBlockId)
+        blockBindings[normBlockId] = normalizedBinding
         rebuildBlockAudioClustersFor(normBlockId)
         return true
     }

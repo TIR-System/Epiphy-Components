@@ -53,8 +53,10 @@ repositories {
 }
 
 evaluationDependsOn(":epiphy-core")
+evaluationDependsOn(":epiphy-object-model")
 
 val apiProject = project(":epiphy-api")
+val objectModelProject = project(":epiphy-object-model")
 val coreProject = project(":epiphy-core")
 val coreMainOutput = coreProject.extensions.getByType<SourceSetContainer>().getByName("main").output
 val mainSourceSet: SourceSet = sourceSets.getByName("main")
@@ -90,8 +92,9 @@ minecraft {
 dependencies {
     minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
 
-    // 单向依赖 epiphy-api 与 epiphy-core 未重映射编译输出（零横向引用 surface2d / fx3d / bus）
+    // 单向依赖 epiphy-api、epiphy-object-model 与 epiphy-core 未重映射编译输出（零横向引用 surface2d / fx3d / bus）
     compileOnly(apiProject)
+    compileOnly(objectModelProject)
     compileOnly(coreMainOutput)
 
     implementation("thedarkcolour:kotlinforforge:$kffVersion")
@@ -99,8 +102,10 @@ dependencies {
     annotationProcessor("net.fabricmc:sponge-mixin:$fabricMixinVersion")
     compileOnly("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
     annotationProcessor("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
+    annotationProcessor(objectModelProject)
 
     testImplementation(apiProject)
+    testImplementation(objectModelProject)
     testImplementation(coreMainOutput)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")

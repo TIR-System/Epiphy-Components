@@ -3,8 +3,11 @@ package dev.epiphy.audio.client
 
 import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.audio.common.AudioConstants
+import dev.epiphy.audio.config.EpiphyAudioConfig
+import dev.epiphy.client.config.EpiphyConfigSectionBuilder
+import dev.epiphy.client.config.EpiphyConfigSectionContributor
+import dev.epiphy.client.config.EpiphyConfigSectionRegistry
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
-import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.network.EpiphyNetwork
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
 import net.minecraftforge.event.TickEvent
@@ -18,13 +21,50 @@ import net.minecraftforge.eventbus.api.IEventBus
  */
 object EpiphyAudioClientBootstrap {
 
+    private object AudioConfigContributor : EpiphyConfigSectionContributor {
+        override val sectionId: String = "epiphy_audio"
+        override val sortOrder: Int = 250
+        override val categoryTitleKey: String = "epiphy_audio.config.category"
+
+        private var draftSpatialAudio: Boolean = true
+        private var draftMusicDucking: Boolean = true
+
+        override fun loadDrafts() {
+            draftSpatialAudio = EpiphyAudioConfig.spatialAudioEnabled
+            draftMusicDucking = EpiphyAudioConfig.vanillaMusicDuckingEnabled
+        }
+
+        override fun resetDraftsToDefault() {
+            draftSpatialAudio = true
+            draftMusicDucking = true
+        }
+
+        override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
+            builder.addBoolean("epiphy_audio.config.enableSpatialAudio", { draftSpatialAudio }) { draftSpatialAudio = it }
+            builder.addBoolean("epiphy_audio.config.enableVanillaMusicDucking", { draftMusicDucking }) { draftMusicDucking = it }
+        }
+
+        override fun commitAndSave() {
+            runCatching {
+                if (EpiphyAudioConfig.CLIENT_SPEC.isLoaded) {
+                    EpiphyAudioConfig.CLIENT.enableSpatialAudio.set(draftSpatialAudio)
+                    EpiphyAudioConfig.CLIENT.enableVanillaMusicDucking.set(draftMusicDucking)
+                }
+            }
+            EpiphyAudioConfig.spatialAudioEnabled = draftSpatialAudio
+            EpiphyAudioConfig.vanillaMusicDuckingEnabled = draftMusicDucking
+            EpiphyAudioConfig.saveAndSync()
+        }
+    }
+
     fun init(forgeBus: IEventBus) {
+        EpiphyConfigSectionRegistry.register(AudioConfigContributor)
         EpiphyBridgeRegistry.registerAccelerator(AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess.INSTANCE)
         EpiphyNetwork.registerS2CHandler(AudioConstants.SUBCHANNEL_S2C_FRAME) { _, payload ->
             AudioClientPlayerEngine.INSTANCE.onNetworkFrame(payload)
         }
-        EpiphyConfig.addSyncListener {
-            if (!EpiphyConfig.spatialAudioEnabled || !EpiphyConfig.vanillaMusicDuckingEnabled) {
+        EpiphyAudioConfig.addSyncListener {
+            if (!EpiphyAudioConfig.spatialAudioEnabled || !EpiphyAudioConfig.vanillaMusicDuckingEnabled) {
                 NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(false)
             }
         }

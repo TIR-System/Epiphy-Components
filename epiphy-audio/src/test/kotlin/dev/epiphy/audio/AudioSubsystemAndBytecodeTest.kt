@@ -14,6 +14,7 @@ import dev.epiphy.audio.common.AudioWireFrame
 import dev.epiphy.audio.server.AudioServerScheduler
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.ClassReader
@@ -168,6 +169,21 @@ class AudioSubsystemAndBytecodeTest {
             assertEquals(AudioConstants.MAX_PLAYER_HANDLES_SERVER + 1, AudioServerScheduler.activeHandleCount())
         } finally {
             AudioServerScheduler.clearAllRuntimeState()
+        }
+    }
+
+    @Test
+    fun `AudioSpecParser enforces PureDataGuard boundary and rejects live callbacks`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            dev.epiphy.audio.common.AudioSpecParser.parsePlayRequest(
+                soundId = "minecraft:music_disc.cat",
+                anchor = AudioAnchor.Global2D,
+                audience = AudioServerScheduler.AudienceMode.ALL,
+                rawOpts = mapOf("callback" to Runnable {})
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            dev.epiphy.audio.common.AudioSpecParser.parseUpdatePatch(mapOf("volume" to Double.NaN))
         }
     }
 

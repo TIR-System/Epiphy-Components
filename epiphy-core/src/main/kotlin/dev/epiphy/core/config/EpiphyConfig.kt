@@ -9,8 +9,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Epiphy Core 双端通用与客户端底座配置定义（基于 `ForgeConfigSpec`，生成于 `<gameDir>/config/`，独立于世界存档目录）。
  *
  * 模块边界说明：
- * - `epiphy-core` 仅管理通用日志/兼容告警、客户端遥测采样开关以及当前仍在底座内的音频控制项；
- * - 同级独立模块（如 `epiphy-surface2d`、`epiphy-fx3d`）各自维护独立的 `ForgeConfigSpec` 配置文件，
+ * - `epiphy-core` 仅管理通用日志/兼容告警与客户端遥测采样开关，不持有任何下游功能模块（2D/3D/音频）专属配置项；
+ * - 同级独立模块（如 `epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`）各自维护独立的 `ForgeConfigSpec` 配置文件，
  *   并通过 [registerSnapshotSupplier] 将运行期配置键值汇入统一诊断快照，避免核心底座反向绑定子模块配置字段。
  *
  * 已知边界：
@@ -42,23 +42,11 @@ object EpiphyConfig {
     }
 
     class ClientValues internal constructor(builder: ForgeConfigSpec.Builder) {
-        val enableSpatialAudio: ForgeConfigSpec.BooleanValue
-        val enableVanillaMusicDucking: ForgeConfigSpec.BooleanValue
         val debugPerfSampling: ForgeConfigSpec.BooleanValue
 
         init {
-            builder.comment("Spatial Audio & Diagnostics")
-                .push("audio_and_debug")
-
-            enableSpatialAudio = builder
-                .comment("Enable client spatial audio controller")
-                .translation("epiphy.config.client.enableSpatialAudio")
-                .define("enableSpatialAudio", true)
-
-            enableVanillaMusicDucking = builder
-                .comment("Gently duck vanilla background music while active Epiphy music streams play")
-                .translation("epiphy.config.client.enableVanillaMusicDucking")
-                .define("enableVanillaMusicDucking", true)
+            builder.comment("Core Diagnostics")
+                .push("diagnostics")
 
             debugPerfSampling = builder
                 .comment("Collect microsecond-level native render performance telemetry")
@@ -87,8 +75,6 @@ object EpiphyConfig {
 
     @Volatile @JvmField var asyncFileLogging: Boolean = true
     @Volatile @JvmField var deprecationWarnings: Boolean = false
-    @Volatile @JvmField var spatialAudioEnabled: Boolean = true
-    @Volatile @JvmField var vanillaMusicDuckingEnabled: Boolean = true
     @Volatile @JvmField var debugPerfSamplingEnabled: Boolean = false
 
     @Volatile @JvmField var revision: Long = 1L
@@ -113,8 +99,6 @@ object EpiphyConfig {
         }
         runCatching {
             if (CLIENT_SPEC.isLoaded) {
-                spatialAudioEnabled = CLIENT.enableSpatialAudio.get()
-                vanillaMusicDuckingEnabled = CLIENT.enableVanillaMusicDucking.get()
                 debugPerfSamplingEnabled = CLIENT.debugPerfSampling.get()
             }
         }
@@ -143,8 +127,6 @@ object EpiphyConfig {
         out["revision"] = revision
         out["asyncFileLogging"] = asyncFileLogging
         out["deprecationWarnings"] = deprecationWarnings
-        out["spatialAudioEnabled"] = spatialAudioEnabled
-        out["vanillaMusicDuckingEnabled"] = vanillaMusicDuckingEnabled
         out["debugPerfSamplingEnabled"] = debugPerfSamplingEnabled
         for ((_, supplier) in moduleSnapshotSuppliers.entries.sortedBy { it.key }) {
             runCatching { out.putAll(supplier.invoke()) }

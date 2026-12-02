@@ -32,6 +32,19 @@ class EngineeringCharterGuardTest {
             ?: error("Unable to locate repository root containing settings.gradle.kts from ${Paths.get("").toAbsolutePath()}")
     }
 
+    private fun discoverIncludedModules(root: Path): List<String> {
+        val settingsText = Files.readString(root.resolve("settings.gradle.kts"), StandardCharsets.UTF_8)
+        val includeBlock = Regex("""include\s*\(([^)]*)\)""", RegexOption.DOT_MATCHES_ALL)
+            .find(settingsText)?.groupValues?.get(1)
+            ?: error("Unable to parse include(...) in settings.gradle.kts")
+        return Regex(""""([a-z0-9-]+)"""").findAll(includeBlock).map { it.groupValues[1] }.toList()
+    }
+
+    private fun discoverFeatureModules(root: Path): List<String> {
+        val infraModules = setOf("epiphy-api", "epiphy-object-model", "epiphy-core", "epiphy-bus", "epiphy-bundle")
+        return discoverIncludedModules(root).filter { it !in infraModules }
+    }
+
     @Test
     fun `charter files exist and core subsystem classes document known boundaries`() {
         val root = locateRepoRoot()
@@ -108,13 +121,16 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/java/dev/epiphy/client/util/RenderFaultCircuitBreaker.java",
             "epiphy-core/src/main/java/dev/epiphy/client/shader/EpiphyCoreShaders.java",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/EpiphyAudioMod.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/config/EpiphyAudioConfig.kt",
             "epiphy-audio/src/main/java/dev/epiphy/audio/common/AudioAttenuationMath.java",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/common/AudioFieldModels.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/common/AudioSpecParser.kt",
             "epiphy-audio/src/main/java/dev/epiphy/audio/common/AudioBinaryCodec.java",
             "epiphy-audio/src/main/java/dev/epiphy/audio/client/NativeAudioClientAccess.java",
             "epiphy-audio/src/main/java/dev/epiphy/audio/client/AudioClientPlayerEngine.java",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioServerScheduler.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioCommands.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioJsFacade.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/v7/AudioV7Executor.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt",
@@ -510,13 +526,48 @@ class EngineeringCharterGuardTest {
             )
         }
 
-        val featureMixinDirs = listOf(
-            root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/mixin"),
-            root.resolve("epiphy-fx3d/src/main/java/dev/epiphy/fx3d/mixin")
+        // 动态发现 settings.gradle.kts 中所有功能模块，强制全量接入 EOM（EomMixinPluginBase + annotationProcessor + 行为注入 @V7Envelope/@EomNode）
+        val featureModules = discoverFeatureModules(root)
+        assertTrue(featureModules.size >= 3, "Expected >= 3 dynamically discovered feature modules, got $featureModules")
+        val behaviorInjectorRegex = Regex(
+            """@(?:Inject|WrapOperation|WrapWithCondition|WrapMethod|ModifyVariable|ModifyArg|ModifyArgs|ModifyConstant|ModifyReturnValue|ModifyExpressionValue|ModifyReceiver|Redirect|Overwrite)\b"""
         )
         var verifiedEomEnvelopes = 0
-        for (fDir in featureMixinDirs) {
-            Files.walk(fDir).use { stream ->
+        var verifiedEomPlugins = 0
+        for (modDirName in featureModules) {
+            val modRoot = root.resolve(modDirName)
+            val resDir = modRoot.resolve("src/main/resources")
+            val mixinConfigs = if (Files.isDirectory(resDir)) {
+                Files.list(resDir).use { s -> s.filter { it.fileName.toString().endsWith(".mixins.json") }.toList() }
+            } else emptyList()
+            if (mixinConfigs.isEmpty()) continue
+
+            // 1. 凡携带 Mixin 的功能模块，其 build.gradle.kts 必须挂接 EOM 编译期注解处理器
+            val gradleText = Files.readString(modRoot.resolve("build.gradle.kts"), StandardCharsets.UTF_8)
+            assertTrue(
+                gradleText.contains("annotationProcessor(objectModelProject)"),
+                "Feature module '$modDirName' declares mixins and must wire annotationProcessor(objectModelProject) (Charter §5.2)"
+            )
+
+            // 2. Mixin 插件必须继承 EomMixinPluginBase
+            for (cfg in mixinConfigs) {
+                val cfgText = Files.readString(cfg, StandardCharsets.UTF_8)
+                val pluginFqn = Regex(""""plugin"\s*:\s*"([^"]+)"""").find(cfgText)?.groupValues?.get(1)
+                assertTrue(!pluginFqn.isNullOrBlank(), "Mixin config '${cfg.fileName}' in '$modDirName' must declare an EOM plugin")
+                val pluginSrc = modRoot.resolve("src/main/java/${pluginFqn!!.replace('.', '/')}.java")
+                assertTrue(Files.isRegularFile(pluginSrc), "Mixin plugin source missing: $pluginSrc")
+                val pluginText = Files.readString(pluginSrc, StandardCharsets.UTF_8)
+                assertTrue(
+                    pluginText.contains("extends EomMixinPluginBase"),
+                    "Feature module Mixin plugin '$pluginFqn' in '$modDirName' must extend EomMixinPluginBase (Charter §5.2)"
+                )
+                verifiedEomPlugins++
+            }
+
+            // 3. 扫描该模块全部 @Mixin 文件：行为注入类必须使用 @V7Envelope + @EomNode（纯 @Accessor/@Invoker 接口放行）
+            val javaMain = modRoot.resolve("src/main/java")
+            if (!Files.isDirectory(javaMain)) continue
+            Files.walk(javaMain).use { stream ->
                 for (file in stream) {
                     if (!Files.isRegularFile(file) || !file.fileName.toString().endsWith(".java")) continue
                     val src = Files.readString(file, StandardCharsets.UTF_8)
@@ -526,16 +577,21 @@ class EngineeringCharterGuardTest {
                     }.joinToString("\n")
                     if (Regex("""@Mixin\s*\(""").containsMatchIn(codeLines)) {
                         val relPath = root.relativize(file).toString().replace('\\', '/')
-                        assertTrue(
-                            Regex("""@V7Envelope\s*\(""").containsMatchIn(codeLines) &&
-                                Regex("""@EomNode\s*\(""").containsMatchIn(codeLines),
-                            "Feature module Mixin file '$relPath' must wrap static @Mixin classes inside a @V7Envelope with method-level @EomNode declarations (Charter §5.4)"
-                        )
-                        verifiedEomEnvelopes++
+                        val isPureAccessorInterface = Regex("""\binterface\b""").containsMatchIn(codeLines) &&
+                            !behaviorInjectorRegex.containsMatchIn(codeLines)
+                        if (!isPureAccessorInterface) {
+                            assertTrue(
+                                Regex("""@V7Envelope\s*\(""").containsMatchIn(codeLines) &&
+                                    Regex("""@EomNode\s*\(""").containsMatchIn(codeLines),
+                                "Feature module Mixin file '$relPath' with behavioral injection must wrap static @Mixin classes inside @V7Envelope + @EomNode (Charter §5.2)"
+                            )
+                            verifiedEomEnvelopes++
+                        }
                     }
                 }
             }
         }
+        assertTrue(verifiedEomPlugins >= 3, "Expected at least 3 feature EomMixinPluginBase plugins, got $verifiedEomPlugins")
         assertTrue(verifiedEomEnvelopes >= 2, "Expected at least 2 @V7Envelope Mixin files across feature modules, got $verifiedEomEnvelopes")
     }
 
@@ -1014,6 +1070,61 @@ class EngineeringCharterGuardTest {
             emptyList<String>(),
             jvmStaticBloat,
             "Language-convergence violation: Kotlin files with >6 @JvmStatic methods should be pure Java 17 static utilities: $jvmStaticBloat"
+        )
+
+        // 5. 禁止功能模块核心调度器 (*Scheduler.kt) 接收弱类型 Map 作为业务入参（须由独立 *Parser 在入口单点转强类型）
+        val dictHandoffViolations = ArrayList<String>()
+        val schedulerMapParamRegex = Regex("""fun\s+[a-zA-Z0-9_]+\s*\([^)]*:\s*Map<""")
+        for (mod in discoverFeatureModules(root)) {
+            val mainDir = root.resolve("$mod/src/main")
+            if (!Files.isDirectory(mainDir)) continue
+            Files.walk(mainDir).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (!Files.isRegularFile(f) || !fn.endsWith("Scheduler.kt")) continue
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    for (m in schedulerMapParamRegex.findAll(text)) {
+                        dictHandoffViolations.add("${root.relativize(f).toString().replace('\\', '/')}: ${m.value.trim()}")
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            dictHandoffViolations,
+            "Charter §6.3 violation: core *Scheduler classes must not accept weakly-typed Map<...> business parameters (parse at boundary first): $dictHandoffViolations"
+        )
+
+        // 6. epiphy-core 配置类严禁残留音频等下游功能模块专属字段
+        val coreConfigText = Files.readString(
+            root.resolve("epiphy-core/src/main/kotlin/dev/epiphy/core/config/EpiphyConfig.kt"),
+            StandardCharsets.UTF_8
+        )
+        assertFalse(
+            coreConfigText.contains("spatialAudio", ignoreCase = true) ||
+                coreConfigText.contains("vanillaMusicDucking", ignoreCase = true),
+            "Module ownership violation: EpiphyConfig in epiphy-core must not retain audio-specific config fields (owned by EpiphyAudioConfig)"
+        )
+
+        // 7. 校验 epiphy-audio 双语语言包无悬空死键（每个非 .tooltip 键均须在源码中被实际引用）
+        val audioEnMap = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val audioMainSources = StringBuilder()
+        Files.walk(root.resolve("epiphy-audio/src/main")).use { stream ->
+            for (f in stream) {
+                val fn = f.fileName.toString()
+                if (Files.isRegularFile(f) && (fn.endsWith(".kt") || fn.endsWith(".java"))) {
+                    audioMainSources.append(Files.readString(f, StandardCharsets.UTF_8)).append('\n')
+                }
+            }
+        }
+        val audioSrcAll = audioMainSources.toString()
+        val deadAudioKeys = audioEnMap.keys.filter { k -> !k.endsWith(".tooltip") && !audioSrcAll.contains("\"$k\"") }
+        assertEquals(
+            emptyList<String>(),
+            deadAudioKeys,
+            "Dead localization keys found in epiphy-audio en_us.json (declared without code reference): $deadAudioKeys"
         )
     }
 }

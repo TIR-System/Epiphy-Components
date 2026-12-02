@@ -1,10 +1,11 @@
 {
-  "epiphy_audio.module.name": "Epiphy 空间音频",
+  "epiphy_audio.config.category": "空间音频",
+  "epiphy_audio.config.enableSpatialAudio": "启用空间音频控制器",
+  "epiphy_audio.config.enableVanillaMusicDucking": "温和避让原版背景音乐",
   "epiphy_audio.cmd.play.ok": "[EpiphyAudio] 已启动音频句柄 #%s（%s）。",
   "epiphy_audio.cmd.play.failed": "[EpiphyAudio] 启动音频 '%s' 失败（配额不足或参数无效）。",
   "epiphy_audio.cmd.stop.ok": "[EpiphyAudio] 已停止 %s 个音频句柄。",
   "epiphy_audio.cmd.list.header": "[EpiphyAudio] 当前活跃音频句柄（%s）：",
   "epiphy_audio.cmd.list.empty": "[EpiphyAudio] 当前没有活跃的音频句柄。",
-  "epiphy_audio.cmd.status": "[EpiphyAudio] 活跃句柄=%s，方块绑定=%s，已发帧=%s，已发字节=%s",
-  "epiphy_audio.err.disabled": "[EpiphyAudio] 空间音频已在客户端配置中关闭。"
+  "epiphy_audio.cmd.status": "[EpiphyAudio] 活跃句柄=%s，方块绑定=%s，已发帧=%s，已发字节=%s"
 }

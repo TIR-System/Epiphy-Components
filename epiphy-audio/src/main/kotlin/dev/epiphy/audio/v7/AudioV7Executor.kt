@@ -6,10 +6,9 @@ import dev.epiphy.api.v7.V7CapabilityExecutor
 import dev.epiphy.api.v7.V7ResolvedStep
 import dev.epiphy.api.v7.V7UnitContext
 import dev.epiphy.audio.common.AudioAnchor
-import dev.epiphy.audio.common.AudioCategory
-import dev.epiphy.audio.common.AudioConstants
-import dev.epiphy.audio.common.AudioFalloff
+import dev.epiphy.audio.common.AudioSpecParser
 import dev.epiphy.audio.server.AudioServerScheduler
+import dev.epiphy.core.world.LevelLookup
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -17,7 +16,7 @@ import kotlin.math.roundToInt
  * V7 `audio.field@1` 原生能力执行器（归属 `epiphy-audio`）。
  *
  * 工作机制：
- * - 静态步骤：支持 `bind_block`（订阅 [dev.epiphy.core.world.NativeBlockTrackerService] 自动播放方块声场）；
+ * - 静态步骤：支持 `bind_block`（经 [AudioSpecParser] 一次性转为强类型 `BlockAudioBinding` 后提交给 [AudioServerScheduler]）；
  * - 运行期触发步骤：支持 `play`、`patch`、`stop`，并在 `onProgramRevoked` 时按 `ownerProgramId` 原子撤销全部句柄与方块绑定。
  *
  * 已知边界：
@@ -31,8 +30,10 @@ object AudioV7Executor : V7CapabilityExecutor {
             val blockId = step.target ?: step.params["blockId"]?.toString()?.trim().orEmpty()
             val soundId = step.params["sound"]?.toString()?.trim()
                 ?: step.params["soundId"]?.toString()?.trim().orEmpty()
-            if (blockId.isNotEmpty() && soundId.isNotEmpty()) {
-                AudioServerScheduler.bindBlock(blockId, soundId, step.programId, step.params)
+            val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString().orEmpty()
+            if (normBlockId.isNotEmpty() && soundId.isNotEmpty()) {
+                val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
+                AudioServerScheduler.bindBlock(binding)
             }
         }
     }
@@ -56,30 +57,19 @@ object AudioV7Executor : V7CapabilityExecutor {
                 } else {
                     AudioAnchor.Global2D
                 }
-                val range = PureDataGuard.readWorldBlocks(merged["range"] ?: merged["radius"], AudioConstants.DEFAULT_RANGE)
-                val fadeInMs = PureDataGuard.readDurationMillis(merged["fadeIn"], TICK_CTX, 0.0).roundToInt()
-                val fadeOutMs = PureDataGuard.readDurationMillis(merged["fadeOut"], TICK_CTX, 600.0).roundToInt()
-                AudioServerScheduler.play(
-                    AudioServerScheduler.AudioPlayRequest(
-                        soundId = soundId,
-                        key = merged["key"]?.toString()?.trim().orEmpty(),
-                        tag = merged["tag"]?.toString()?.trim().orEmpty(),
-                        group = merged["group"]?.toString()?.trim().orEmpty(),
-                        ownerProgramId = step.programId,
-                        category = AudioCategory.parse(merged["category"]?.toString()),
-                        falloff = AudioFalloff.parse(merged["falloff"]?.toString()),
-                        anchor = anchor,
-                        audience = if (anchor is AudioAnchor.Global2D) AudioServerScheduler.AudienceMode.ALL else AudioServerScheduler.AudienceMode.NEAR,
-                        volume = ((merged["volume"] as? Number)?.toFloat() ?: 1.0f),
-                        pitch = ((merged["pitch"] as? Number)?.toFloat() ?: 1.0f),
-                        range = range,
-                        loop = (merged["loop"] as? Boolean) ?: false,
-                        fadeInMs = fadeInMs,
-                        fadeOutMs = fadeOutMs,
-                        duckVanillaMusic = (merged["duckMusic"] as? Boolean) ?: (merged["duckVanillaMusic"] as? Boolean) ?: false,
-                        priority = ((merged["priority"] as? Number)?.toInt() ?: 2).coerceIn(0, 10)
-                    )
+                val audience = if (anchor is AudioAnchor.Global2D) {
+                    AudioServerScheduler.AudienceMode.ALL
+                } else {
+                    AudioServerScheduler.AudienceMode.NEAR
+                }
+                val req = AudioSpecParser.parsePlayRequest(
+                    soundId = soundId,
+                    anchor = anchor,
+                    audience = audience,
+                    ownerProgramId = step.programId,
+                    rawOpts = merged
                 )
+                AudioServerScheduler.play(req)
             }
             "stop", "deactivate", "clear" -> {
                 val fadeOutMs = PureDataGuard.readDurationMillis(merged["fadeOut"], TICK_CTX, 600.0).roundToInt()
@@ -95,14 +85,15 @@ object AudioV7Executor : V7CapabilityExecutor {
             }
             "patch", "update" -> {
                 val handleId = (merged["handleId"] as? Number)?.toInt() ?: return
+                val patch = AudioSpecParser.parseUpdatePatch(merged)
                 AudioServerScheduler.update(
                     handleId = handleId,
-                    volume = (merged["volume"] as? Number)?.toFloat(),
-                    pitch = (merged["pitch"] as? Number)?.toFloat(),
-                    range = (merged["range"] as? Number)?.toFloat(),
-                    x = (merged["x"] as? Number)?.toDouble(),
-                    y = (merged["y"] as? Number)?.toDouble(),
-                    z = (merged["z"] as? Number)?.toDouble()
+                    volume = patch.volume,
+                    pitch = patch.pitch,
+                    range = patch.range,
+                    x = patch.x,
+                    y = patch.y,
+                    z = patch.z
                 )
             }
         }

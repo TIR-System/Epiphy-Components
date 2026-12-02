@@ -1,12 +1,8 @@
 {
   "epiphy.config.title": "Epiphy 配置中心",
   "epiphy.config.subtitle": "配置文件位于 <游戏目录>/config/epiphy-*.toml（独立于存档，保存后即时热生效）",
-  "epiphy.config.category.audio_debug": "核心底座、三维空间音频与性能遥测",
+  "epiphy.config.category.audio_debug": "核心底座与性能遥测",
 
-  "epiphy.config.client.enableSpatialAudio": "启用三维空间音频控制",
-  "epiphy.config.client.enableSpatialAudio.tooltip": "启用自定义空间声源的实时距离衰减、坐标追踪与暂停保流机制。",
-  "epiphy.config.client.enableVanillaMusicDucking": "播放受管音乐时避让原版 BGM",
-  "epiphy.config.client.enableVanillaMusicDucking.tooltip": "当存在活跃的受管音乐声源时，自动温和静音原版 minecraft: 背景音乐，防止双曲混响冲突。",
   "epiphy.config.client.debugPerfSampling": "客户端渲染微秒级性能采样",
   "epiphy.config.client.debugPerfSampling.tooltip": "开启客户端渲染提交段 512 帧滑动窗口耗时遥测采样（统计 P50 / P95 / Max）。",
   "epiphy.config.client.exportPerfReport": "导出五元组性能实测报告",

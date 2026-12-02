@@ -1,44 +1,13 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.audio.mixin;
 
-import org.objectweb.asm.tree.ClassNode;
-import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
-import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
-
-import java.util.List;
-import java.util.Set;
+import dev.epiphy.objectmodel.weave.EomMixinPluginBase;
 
 /**
- * `epiphy-audio` 客户端 `@Accessor` Mixin 配置插件（纯 Java 17，零 Kotlin 运行时耦合）。
+ * {@code epiphy-audio} 独立模块的 Mixin 配置插件（继承 {@link EomMixinPluginBase}，统一接入 EOM 受管准入与门禁织入管线）。
  *
  * 已知边界：
- * - 仅管理客户端音频字段 `@Accessor` 接口，不修改任何原版方法体字节码。
+ * - 当前模块仅包含客户端字段 {@code @Accessor} 访问器接口；后续若引入任何方法级行为注入 Mixin，须包裹在 {@code @V7Envelope} + {@code @EomNode} 内由本插件自动织入。
  */
-public final class EpiphyAudioMixinPlugin implements IMixinConfigPlugin {
-    @Override
-    public void onLoad(String mixinPackage) {}
-
-    @Override
-    public String getRefMapperConfig() {
-        return null;
-    }
-
-    @Override
-    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return true;
-    }
-
-    @Override
-    public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) {}
-
-    @Override
-    public List<String> getMixins() {
-        return null;
-    }
-
-    @Override
-    public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {}
-
-    @Override
-    public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {}
+public final class EpiphyAudioMixinPlugin extends EomMixinPluginBase {
 }
