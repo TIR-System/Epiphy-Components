@@ -60,6 +60,14 @@ public class EomMixinPluginBase implements IMixinConfigPlugin {
     public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) {
     }
 
+    /**
+     * 模块是否预期包含由 `@V7Envelope` + `@EomNode` 声明的受管 Mixin 类。
+     * 仅携带纯 `@Accessor` / `@Invoker` 接口的模块可覆写返回 {@code false} 以抑制空索引告警。
+     */
+    protected boolean expectsManagedEnvelopes() {
+        return true;
+    }
+
     @Override
     public List<String> getMixins() {
         String pkg = this.mixinPackagePrefix;
@@ -73,14 +81,16 @@ public class EomMixinPluginBase implements IMixinConfigPlugin {
         }
         List<String> discovered = EomFastGate.discoverRelativeMixinClasses(pkg, isClient);
         if (discovered.isEmpty()) {
-            int totalIndexed = EomFastGate.allLoadedNodes().size();
-            System.err.println(
-                "[Epiphy/EOM][WARN] EomMixinPluginBase(" + pkg + ", side=" + (isClient ? "CLIENT" : "SERVER") + ") "
-                    + "discovered 0 managed Mixin classes (total indexed @EomNode=" + totalIndexed + "). "
-                    + "If this module declares @V7Envelope/@EomNode classes, verify build.gradle.kts configures "
-                    + "annotationProcessor(project(\":epiphy-object-model\")) "
-                    + "and that META-INF/epiphy/eom-nodes.index is present in the JAR."
-            );
+            if (expectsManagedEnvelopes()) {
+                int totalIndexed = EomFastGate.allLoadedNodes().size();
+                System.err.println(
+                    "[Epiphy/EOM][WARN] EomMixinPluginBase(" + pkg + ", side=" + (isClient ? "CLIENT" : "SERVER") + ") "
+                        + "discovered 0 managed Mixin classes (total indexed @EomNode=" + totalIndexed + "). "
+                        + "If this module declares @V7Envelope/@EomNode classes, verify build.gradle.kts configures "
+                        + "annotationProcessor(project(\":epiphy-object-model\")) "
+                        + "and that META-INF/epiphy/eom-nodes.index is present in the JAR."
+                );
+            }
             return null;
         }
         return new ArrayList<>(discovered);

@@ -4,7 +4,6 @@ package dev.epiphy.fx3d.item;
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.epiphy.client.util.PoseStackWatermark;
 import dev.epiphy.client.util.RenderFaultCircuitBreaker;
-import kotlin.Unit;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.world.item.Item;

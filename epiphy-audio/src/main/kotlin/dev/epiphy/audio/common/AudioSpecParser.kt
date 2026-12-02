@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.audio.common
 
+import dev.epiphy.api.spec.EpiphyProtocolSpec
 import dev.epiphy.api.v7.PureDataGuard
 import dev.epiphy.api.v7.V7UnitContext
 import dev.epiphy.audio.server.AudioServerScheduler
@@ -67,7 +68,7 @@ object AudioSpecParser {
             fadeInMs = fadeInMs,
             fadeOutMs = fadeOutMs,
             duckVanillaMusic = (m["duckMusic"] as? Boolean) ?: (m["duckVanillaMusic"] as? Boolean) ?: false,
-            priority = ((m["priority"] as? Number)?.toInt() ?: 2).coerceIn(0, 10),
+            priority = EpiphyProtocolSpec.resolvePriorityLevel(m["priority"], 2).coerceIn(0, 10),
             isPlayerTier = isPlayerTier
         )
     }
@@ -102,7 +103,7 @@ object AudioSpecParser {
             fadeInMs = fadeInMs,
             fadeOutMs = fadeOutMs,
             duckVanillaMusic = (params["duckMusic"] as? Boolean) ?: (params["duckVanillaMusic"] as? Boolean) ?: false,
-            priority = ((params["priority"] as? Number)?.toInt() ?: 2).coerceIn(0, 10),
+            priority = EpiphyProtocolSpec.resolvePriorityLevel(params["priority"], 2).coerceIn(0, 10),
             mergeClusters = (params["mergeClusters"] as? Boolean) ?: true
         )
     }

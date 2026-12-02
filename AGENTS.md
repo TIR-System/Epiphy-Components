@@ -40,7 +40,7 @@
 - `epiphy-api:test`：通用薄契约层（V7 声明式基座、物理量纲、控制总线 `ControlBusSpi` 与 `BusTextCatalog` 跨模块文本拼合、确定性数学与安全二进制线原语）校验；
 - `epiphy-object-model:test` (`EomPlanCompilerTest`、`EomMixinApAndWeaverTest`)：独立纯 Java 17 零前置内核层（Epiphyllum oxypetalum [昙] / `EOM`）五档准入仲裁、Kahn DAG 拓扑、`@V7Envelope` / `@EomNode` 编译期注解处理、方法级 `slotId` 织入与故障自动熔断单测；
 - `epiphy-core:test` (`EngineeringCharterGuardTest`)：动态反向案例隔离、反自夸词表拦截、全模块关键类边界说明检查、Mixin 排他注解与 EOM 兜底守卫、**反硬编码单语提示守卫、分模块双语词表自治对齐守卫及反脚本化热路径守卫**；
-- `epiphy-core:test` (`ClientSubsystemsRegressionTest`、`BytecodeSafetyGuardTest`、`CoreInfrastructureRobustnessTest`)：客户端着色器/栈水位/音频回归、Dedicated Server 字节码隔离、`withDirectCore` 无装箱字节码校验、`core-bus` 握手故障 `FAULT_QUARANTINED` 隔离回滚与外置存储/日志故障注入测试；
+- `epiphy-core:test` (`ClientSubsystemsRegressionTest`、`BytecodeSafetyGuardTest`、`CoreInfrastructureRobustnessTest`)：客户端着色器/栈水位回归、全服唯一 `NativeBlockTrackerService` 共享方块追踪回归、Dedicated Server 字节码隔离、`withDirectCore` 无装箱字节码校验、`core-bus` 握手故障 `FAULT_QUARANTINED` 隔离回滚与外置存储/日志故障注入测试；
 - `epiphy-bus:test`：原生权限阀（三态作用域、防回滚撤销墓碑、`namegrant` 二次确认、真实调用源甄别、双语本地化反馈）、控制总线治理与 Mixin 反向审计单测；
-- `epiphy-surface2d:test` & `epiphy-fx3d:test`：2D/3D 独立模块回归、V7 模板预编译与强类型绑定、自定义着色器填充及 Dedicated Server 安全校验；
-- `verifyNoBundledKotlin` / `verifySurface2DJar` / `verifyFx3DJar` / `verifyBusJar` / `verifyModularArchitectureAndBundle`：非空基数防空转字节码边界扫描、`epiphy-api` 薄契约纯度检查、无 Kotlin 运行时重复打包、JPMS 零分裂包、编译依赖倒置以及 `core-bus` / `core-lite` / `bundle` 装配校验。
+- `epiphy-surface2d:test`、`epiphy-fx3d:test` & `epiphy-audio:test`：2D/3D/空间音频独立模块回归、V7 模板预编译与强类型绑定、自定义着色器填充、音频二进制帧编解码与 Dedicated Server 安全校验；
+- `verifyNoBundledKotlin` / `verifySurface2DJar` / `verifyFx3DJar` / `verifyAudioJar` / `verifyBusJar` / `verifyModularArchitectureAndBundle`：非空基数防空转字节码边界扫描、`epiphy-api` 薄契约纯度检查、`epiphy-object-model` 纯 Java 17 零前置独立产物校验、反碎片化模块归属检查、无 Kotlin 运行时重复打包、JPMS 零分裂包、编译依赖倒置以及 `core-bus` / `core-lite` / `bundle` 装配校验。

@@ -3,112 +3,129 @@ package dev.epiphy.audio.server
 
 import com.mojang.brigadier.arguments.FloatArgumentType
 import com.mojang.brigadier.arguments.IntegerArgumentType
-import com.mojang.brigadier.arguments.StringArgumentType
+import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import dev.epiphy.audio.common.AudioAnchor
 import dev.epiphy.audio.common.AudioConstants
+import dev.epiphy.core.command.EpiphySubcommandRegistry
 import dev.epiphy.core.i18n.BusMessages
+import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
-import net.minecraftforge.event.RegisterCommandsEvent
+import net.minecraft.commands.arguments.ResourceLocationArgument
+import net.minecraft.commands.synchronization.SuggestionProviders
 import net.minecraftforge.eventbus.api.IEventBus
 
 /**
  * `/epiphy audio` 原生服务端指令集（全量通过 [BusMessages] 输出双语提示，零硬编码单语文案）。
  *
+ * 工作机制：
+ * - 通过 [EpiphySubcommandRegistry] 向 `/epiphy` 根指令零横向耦合注册；
+ * - 在 `core-bus` 下由 `NativePermissionValve` 统一执行真实调用源核验与三态权限树（`audio.*`）控制；
+ *   在 `core-lite` 下由核心注册表兜底核验真实 OP 身份，严禁依赖可被 `/execute as` 伪造的 `CommandSourceStack.hasPermission`。
+ *
  * 已知边界：
- * - 指令默认要求权限等级 `>= 2`（服主/OP）；玩家自助分级授权后续可由 `epiphy-bus` 权限阀挂接。
+ * - 玩家层级自助授权依赖 `core-bus` 权限阀开启对应 `audio` 作用域；`core-lite` 仅允许控制台与真实 OP 执行。
  */
 object AudioCommands {
 
-    fun registerEvents(forgeBus: IEventBus) {
-        forgeBus.addListener(::onRegisterCommands)
+    fun registerEvents(@Suppress("UNUSED_PARAMETER") forgeBus: IEventBus) {
+        EpiphySubcommandRegistry.register(
+            name = "audio",
+            scope = "audio",
+            summary = "Spatial audio playback & diagnostics"
+        ) { authorize ->
+            buildAudioNode(authorize)
+        }
     }
 
-    private fun onRegisterCommands(event: RegisterCommandsEvent) {
-        event.dispatcher.register(
-            Commands.literal("epiphy")
-                .then(
-                    Commands.literal("audio")
-                        .requires { it.hasPermission(2) }
-                        .then(
-                            Commands.literal("play")
-                                .then(
-                                    Commands.argument("soundId", StringArgumentType.string())
-                                        .executes { ctx ->
-                                            executePlay(
-                                                ctx.source,
-                                                StringArgumentType.getString(ctx, "soundId"),
-                                                AudioConstants.DEFAULT_RANGE
-                                            )
-                                        }
-                                        .then(
-                                            Commands.argument("range", FloatArgumentType.floatArg(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE))
-                                                .executes { ctx ->
-                                                    executePlay(
-                                                        ctx.source,
-                                                        StringArgumentType.getString(ctx, "soundId"),
-                                                        FloatArgumentType.getFloat(ctx, "range")
-                                                    )
-                                                }
+    private fun buildAudioNode(
+        authorize: (CommandSourceStack, String) -> Boolean
+    ): LiteralArgumentBuilder<CommandSourceStack> {
+        return Commands.literal("audio")
+            .then(
+                Commands.literal("play")
+                    .then(
+                        Commands.argument("soundId", ResourceLocationArgument.id())
+                            .suggests(SuggestionProviders.AVAILABLE_SOUNDS)
+                            .executes { ctx ->
+                                if (!authorize(ctx.source, "audio.play")) return@executes 0
+                                executePlay(
+                                    ctx.source,
+                                    ResourceLocationArgument.getId(ctx, "soundId").toString(),
+                                    AudioConstants.DEFAULT_RANGE
+                                )
+                            }
+                            .then(
+                                Commands.argument("range", FloatArgumentType.floatArg(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE))
+                                    .executes { ctx ->
+                                        if (!authorize(ctx.source, "audio.play")) return@executes 0
+                                        executePlay(
+                                            ctx.source,
+                                            ResourceLocationArgument.getId(ctx, "soundId").toString(),
+                                            FloatArgumentType.getFloat(ctx, "range")
                                         )
-                                )
-                        )
-                        .then(
-                            Commands.literal("stop")
-                                .executes { ctx ->
-                                    val stopped = AudioServerScheduler.stopAll()
-                                    ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.stop.ok", stopped) }, false)
-                                    stopped
-                                }
-                                .then(
-                                    Commands.argument("handleId", IntegerArgumentType.integer(1))
-                                        .executes { ctx ->
-                                            val id = IntegerArgumentType.getInteger(ctx, "handleId")
-                                            val ok = AudioServerScheduler.stopById(id)
-                                            val count = if (ok) 1 else 0
-                                            ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.stop.ok", count) }, false)
-                                            count
-                                        }
-                                )
-                        )
-                        .then(
-                            Commands.literal("list")
-                                .executes { ctx ->
-                                    val list = AudioServerScheduler.snapshotHandleSummaries()
-                                    if (list.isEmpty()) {
-                                        ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.list.empty") }, false)
-                                    } else {
-                                        ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.list.header", list.size) }, false)
-                                        for (line in list.take(20)) {
-                                            ctx.source.sendSuccess({ net.minecraft.network.chat.Component.literal(" - $line") }, false)
-                                        }
                                     }
-                                    list.size
-                                }
+                            )
+                    )
+            )
+            .then(
+                Commands.literal("stop")
+                    .executes { ctx ->
+                        if (!authorize(ctx.source, "audio.stop")) return@executes 0
+                        val stopped = AudioServerScheduler.stopAll()
+                        ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.stop.ok", stopped) }, false)
+                        stopped
+                    }
+                    .then(
+                        Commands.argument("handleId", IntegerArgumentType.integer(1))
+                            .executes { ctx ->
+                                if (!authorize(ctx.source, "audio.stop")) return@executes 0
+                                val id = IntegerArgumentType.getInteger(ctx, "handleId")
+                                val ok = AudioServerScheduler.stopById(id)
+                                val count = if (ok) 1 else 0
+                                ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.stop.ok", count) }, false)
+                                count
+                            }
+                    )
+            )
+            .then(
+                Commands.literal("list")
+                    .executes { ctx ->
+                        if (!authorize(ctx.source, "audio.status")) return@executes 0
+                        val list = AudioServerScheduler.snapshotHandleSummaries()
+                        if (list.isEmpty()) {
+                            ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.list.empty") }, false)
+                        } else {
+                            ctx.source.sendSuccess({ BusMessages.ui("epiphy_audio.cmd.list.header", list.size) }, false)
+                            for (line in list.take(20)) {
+                                ctx.source.sendSuccess({ net.minecraft.network.chat.Component.literal(" - $line") }, false)
+                            }
+                        }
+                        list.size
+                    }
+            )
+            .then(
+                Commands.literal("status")
+                    .executes { ctx ->
+                        if (!authorize(ctx.source, "audio.status")) return@executes 0
+                        val s = AudioServerScheduler.collectStats()
+                        ctx.source.sendSuccess(
+                            {
+                                BusMessages.ui(
+                                    "epiphy_audio.cmd.status",
+                                    s["activeHandles"] ?: 0,
+                                    s["blockBindings"] ?: 0,
+                                    s["framesSent"] ?: 0,
+                                    s["bytesSent"] ?: 0
+                                )
+                            },
+                            false
                         )
-                        .then(
-                            Commands.literal("status")
-                                .executes { ctx ->
-                                    val s = AudioServerScheduler.collectStats()
-                                    ctx.source.sendSuccess(
-                                        {
-                                            BusMessages.ui(
-                                                "epiphy_audio.cmd.status",
-                                                s["activeHandles"] ?: 0,
-                                                s["blockBindings"] ?: 0,
-                                                s["framesSent"] ?: 0,
-                                                s["bytesSent"] ?: 0
-                                            )
-                                        },
-                                        false
-                                    )
-                                    1
-                                }
-                        )
-                )
-        )
+                        1
+                    }
+            )
     }
 
-    private fun executePlay(source: net.minecraft.commands.CommandSourceStack, soundId: String, range: Float): Int {
+    private fun executePlay(source: CommandSourceStack, soundId: String, range: Float): Int {
         val pos = source.position
         val dim = source.level.dimension().location().toString()
         val id = AudioServerScheduler.play(

@@ -4,7 +4,6 @@ package dev.epiphy.surface2d.client.hook;
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.epiphy.client.util.PoseStackWatermark;
 import dev.epiphy.client.util.RenderFaultCircuitBreaker;
-import kotlin.Unit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;

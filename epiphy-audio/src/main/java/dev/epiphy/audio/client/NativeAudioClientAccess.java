@@ -192,6 +192,32 @@ public final class NativeAudioClientAccess {
         return true;
     }
 
+    public boolean updateChannelPitch(SoundInstance instance, float pitch) {
+        if (instance == null || !Float.isFinite(pitch)) {
+            return false;
+        }
+        float clamped = Math.max(0.5f, Math.min(2.0f, pitch));
+        if (instance instanceof AbstractSoundInstanceAccessor acc) {
+            acc.epiphyAudio$setPitch(clamped);
+        }
+        Map<SoundInstance, ChannelAccess.ChannelHandle> map = resolveChannelMap();
+        if (map == null) {
+            return false;
+        }
+        ChannelAccess.ChannelHandle handle = map.get(instance);
+        if (handle == null || handle.isStopped() || observedStoppedHandles.contains(handle)) {
+            return false;
+        }
+        handle.execute(channel -> {
+            if (!channel.stopped()) {
+                channel.setPitch(clamped);
+            } else {
+                observedStoppedHandles.add(handle);
+            }
+        });
+        return true;
+    }
+
     public boolean setChannelPaused(SoundInstance instance, boolean paused) {
         if (instance == null) {
             return false;
@@ -247,7 +273,6 @@ public final class NativeAudioClientAccess {
         if (mc == null || mc.options == null) {
             return 1.0f;
         }
-        float master = mc.options.getSoundSourceVolume(SoundSource.MASTER);
         SoundSource cat = SoundSource.RECORDS;
         if (categoryName != null && !categoryName.isBlank()) {
             try {
@@ -255,8 +280,12 @@ public final class NativeAudioClientAccess {
             } catch (IllegalArgumentException ignored) {
             }
         }
+        // 原版 SoundEngine / OpenAL Listener 已对全局应用 SoundSource.MASTER，此处不再重复叠乘 MASTER
+        if (cat == SoundSource.MASTER) {
+            return 1.0f;
+        }
         float catVol = mc.options.getSoundSourceVolume(cat);
-        return Math.max(0.0f, Math.min(1.0f, master * catVol));
+        return Math.max(0.0f, Math.min(1.0f, catVol));
     }
 
     public synchronized int setVanillaMusicDucked(boolean duckActive) {

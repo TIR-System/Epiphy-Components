@@ -15,8 +15,8 @@ Epiphy 核心组件底座 — Epiphy 模块化体系共享基础设施底座（M
 
 核心职责：
 • 外置数据与日志底座：带备份恢复、损坏拒写锁与复制存档分叉检测的外置 epiphy-data/ 存储管理与异步限频日志；
-• 可插拔配置与遥测中心：聚合各已安装同级模块（如 Epiphy Surface2D、Epiphy 3DFX）的配置分区与五元组帧耗时报告导出；
-• 通用着色器服务、栈水位线/异常熔断原语、客户端声源访问器与可选 KubeJS EpiphyNative 桥接网关。
+• 可插拔配置与遥测中心：聚合各已安装同级模块（如 Epiphy Surface2D、Epiphy 3DFX、Epiphy Audio）的配置分区与五元组帧耗时报告导出；
+• 全服唯一方块追踪与渐进区块段扫描底座（NativeBlockTrackerService）、通用着色器服务、栈水位线/异常熔断原语与可选 KubeJS EpiphyNative 桥接网关。
 
 提示：点击左侧【配置 (Config)】按钮可在游戏内统一管理全部已安装的 Epiphy 模块选项。
 '''

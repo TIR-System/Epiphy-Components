@@ -24,7 +24,8 @@ object ForeignMixinAuditor {
     val OWN_MIXIN_CONFIGS: Set<String> = setOf(
         "epiphy.mixins.json",
         "epiphy_surface2d.mixins.json",
-        "epiphy_fx3d.mixins.json"
+        "epiphy_fx3d.mixins.json",
+        "epiphy_audio.mixins.json"
     )
 
     private val PROTECTED_DOT_PREFIXES: List<String> = listOf(

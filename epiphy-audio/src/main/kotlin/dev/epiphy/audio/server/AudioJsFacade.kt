@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.audio.server
 
+import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.v7.PureDataGuard
 import dev.epiphy.audio.common.AudioAnchor
 import dev.epiphy.audio.common.AudioSpecParser
@@ -97,16 +98,15 @@ object AudioJsFacade {
         )
 
     fun play(spec: Map<*, *>): Int {
-        PureDataGuard.assertPureDataTree(spec, "audio.play.spec")
-        val soundId = spec["sound"]?.toString()?.trim()
-            ?: spec["soundId"]?.toString()?.trim().orEmpty()
-        if (soundId.isEmpty()) return -1
         val dim = resolveDimString(spec["level"] ?: spec["dim"] ?: spec["dimension"])
-        val x = (spec["x"] as? Number)?.toDouble()
-        val y = (spec["y"] as? Number)?.toDouble()
-        val z = (spec["z"] as? Number)?.toDouble()
-        val anchor = if (x != null && y != null && z != null) {
-            AudioAnchor.FixedPos(dim, x, y, z)
+        val pureSpec = stripLiveLevelKey(spec)
+        PureDataGuard.assertPureDataTree(pureSpec, "audio.play.spec")
+        val soundId = pureSpec["sound"]?.toString()?.trim()
+            ?: pureSpec["soundId"]?.toString()?.trim().orEmpty()
+        if (soundId.isEmpty()) return -1
+        val coords = extractCoordinates(pureSpec)
+        val anchor = if (coords != null) {
+            AudioAnchor.FixedPos(dim, coords[0], coords[1], coords[2])
         } else {
             AudioAnchor.Global2D
         }
@@ -116,9 +116,51 @@ object AudioJsFacade {
             AudioServerScheduler.AudienceMode.NEAR
         }
         return AudioServerScheduler.play(
-            AudioSpecParser.parsePlayRequest(soundId = soundId, anchor = anchor, audience = audience, rawOpts = spec)
+            AudioSpecParser.parsePlayRequest(soundId = soundId, anchor = anchor, audience = audience, rawOpts = pureSpec)
         )
     }
+
+    private fun audioPresets(): PresetRegistry<Map<String, Any?>> = PresetRegistry.domain("audio")
+
+    fun registerPreset(name: String, spec: Map<*, *>): Boolean {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return false
+        PureDataGuard.assertPureDataTree(spec, "audio.registerPreset")
+        val cleanMap = LinkedHashMap<String, Any?>()
+        for ((k, v) in spec) {
+            if (k != null) cleanMap[k.toString()] = v
+        }
+        audioPresets().register(cleanName, cleanMap)
+        return true
+    }
+
+    @JvmOverloads
+    fun playPreset(name: String, overrides: Map<*, *>? = null): Int {
+        val base = audioPresets().resolve(name)
+        val merged = LinkedHashMap<Any?, Any?>()
+        if (base != null) {
+            for ((k, v) in base) merged[k] = v
+        }
+        if (overrides != null) {
+            for ((k, v) in overrides) merged[k] = v
+        }
+        return play(merged)
+    }
+
+    @JvmOverloads
+    fun preset(name: String, overrides: Map<*, *>? = null): Map<String, Any?>? {
+        val base = audioPresets().resolve(name) ?: return null
+        if (overrides == null || overrides.isEmpty()) return base
+        val merged = LinkedHashMap<String, Any?>(base)
+        for ((k, v) in overrides) {
+            if (k != null) merged[k.toString()] = v
+        }
+        return merged
+    }
+
+    fun listPresets(): List<String> = audioPresets().listIds()
+
+    fun removePreset(name: String): Boolean = audioPresets().unregister(name)
 
     fun bindBlock(blockId: String, spec: Map<*, *>): Boolean {
         val soundId = spec["sound"]?.toString()?.trim()
@@ -171,6 +213,34 @@ object AudioJsFacade {
     }
 
     fun getStats(): Map<String, Any> = AudioServerScheduler.collectStats()
+
+    private fun stripLiveLevelKey(spec: Map<*, *>): Map<*, *> {
+        if (!spec.containsKey("level")) return spec
+        val out = LinkedHashMap<Any?, Any?>(spec.size)
+        for ((k, v) in spec) {
+            if (k != "level") out[k] = v
+        }
+        return out
+    }
+
+    private fun extractCoordinates(spec: Map<*, *>): DoubleArray? {
+        val x = (spec["x"] as? Number)?.toDouble()
+        val y = (spec["y"] as? Number)?.toDouble()
+        val z = (spec["z"] as? Number)?.toDouble()
+        if (x != null && y != null && z != null) {
+            return doubleArrayOf(x, y, z)
+        }
+        val at = spec["at"] ?: spec["pos"]
+        val nums: List<Double> = when (at) {
+            is List<*> -> at.mapNotNull { (it as? Number)?.toDouble() }
+            is Array<*> -> at.mapNotNull { (it as? Number)?.toDouble() }
+            is DoubleArray -> at.toList()
+            is FloatArray -> at.map { it.toDouble() }
+            is IntArray -> at.map { it.toDouble() }
+            else -> emptyList()
+        }
+        return if (nums.size >= 3) doubleArrayOf(nums[0], nums[1], nums[2]) else null
+    }
 
     private fun resolveDimString(levelOrDim: Any?): String {
         if (levelOrDim == null) return ""

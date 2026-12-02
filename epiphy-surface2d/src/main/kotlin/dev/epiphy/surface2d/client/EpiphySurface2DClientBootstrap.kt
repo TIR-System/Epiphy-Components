@@ -241,7 +241,12 @@ object EpiphySurface2DClientBootstrap {
 
     private fun applyConfigNow() {
         if (!Surface2DConfig.fboCacheEnabled && fboPoolLazy.isInitialized()) {
-            runCatching { sharedFboPool.destroyAll() }
+            val mc = runCatching { net.minecraft.client.Minecraft.getInstance() }.getOrNull()
+            if (mc != null && !mc.isSameThread) {
+                mc.execute { runCatching { sharedFboPool.destroyAll() } }
+            } else {
+                runCatching { sharedFboPool.destroyAll() }
+            }
         }
         if (!Surface2DConfig.guiTextureRemapEnabled) {
             GuiInterceptionHooks.clearAllTextureRemaps()

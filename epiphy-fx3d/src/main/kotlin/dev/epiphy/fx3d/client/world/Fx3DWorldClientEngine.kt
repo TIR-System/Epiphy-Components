@@ -249,6 +249,11 @@ object Fx3DWorldClientEngine {
     }
 
     fun clearAll() {
+        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        if (mc != null && !mc.isSameThread) {
+            mc.execute { clearAll() }
+            return
+        }
         synchronized(pendingQueue) { pendingQueue.clear() }
         activeEffects.clear()
         activeBySlot.clear()
@@ -259,6 +264,11 @@ object Fx3DWorldClientEngine {
     fun clearByOwnerNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean.isEmpty()) return
+        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        if (mc != null && !mc.isSameThread) {
+            mc.execute { clearByOwnerNamespace(clean) }
+            return
+        }
         val iter = activeEffects.iterator()
         while (iter.hasNext()) {
             val inst = iter.next()

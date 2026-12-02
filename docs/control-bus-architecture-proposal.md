@@ -31,7 +31,7 @@
 | :--- | :--- | :--- |
 | **① 核心对外静默与握手故障隔离** | `ControlBusGovernanceAndValveTest` & `BytecodeSafetyGuardTest` | 校验标准受控模式（`core-bus` 且未传 `-Depiphy.devMode=true`）下 `EpiphyNative.get* / require*` 拒绝裸获取；校验 `CoreKernelBridge.claimKernelBridge` 仅允许单次认领；校验当 `epiphy-bus` 在场但握手抛异常时锁定 `FAULT_QUARANTINED`（严禁静默降级为 `core-lite`） |
 | **② 总线唯一咽喉与管辖边界** | `ControlBusGovernanceAndValveTest` | 校验外部 V7 清单尝试提交 `on = "bus.signal"` 时被 `INTERNAL_MODULE_ONLY` 规则直接拦截；校验权限阀与总线仅处理 `epiphy` 自身能力域，不注册针对原版或其他 Mod 指令/方块事件的全局拦截器 |
-| **③ 编译依赖倒置与薄契约隔离** | `:epiphy-bundle:verifyModularArchitectureAndBundle` | **前置非空基数自检**（强制断言各模块扫描类数大于最小预期基数，严防空目录/空 Jar 导致 0 行静默通过）后扫描字节码常量池与 Gradle 配置：强制 `epiphy-api` 不含 `EOM` 编译器实现类、`epiphy-core` 零引用 `bus/surface2d/fx3d`、同级功能模块零横向引用且不经 `api(...)` 传递暴露依赖 |
+| **③ 编译依赖倒置与薄契约隔离** | `:epiphy-bundle:verifyModularArchitectureAndBundle` | **前置非空基数自检**（强制断言各模块扫描类数大于最小预期基数，严防空目录/空 Jar 导致 0 行静默通过）后扫描字节码常量池与 Gradle 配置：强制 `epiphy-api` 不含 `EOM` 编译器实现类、`epiphy-object-model` 纯 Java 17 零子工程依赖、`epiphy-core` 零引用 `bus/surface2d/fx3d/audio`、同级功能模块零横向引用且不经 `api(...)` 传递暴露依赖 |
 | **④ 受控多维连接与无装箱约束** | `ControlBusAndEomKernelTest` & `BytecodeSafetyGuardTest` | 校验 `requestDirectWindow` 在 `featureId` 或 `reason` 为空时直接抛异常拒绝、签发时强制写入审计记录；校验顶层 `inline` `withDirectCore` 在字节码层无 `Function1` 分配与 `Long.valueOf` 装箱退化；校验 `bus.coord` 递推跳数超过 `MAX_HOP_DEPTH = 4` 时自动截断环路 |
 | **⑤ 世代号即时可吊销与 EOM 熔断** | `ControlBusGovernanceAndValveTest` & `EomPlanCompilerTest` | 模拟调用方将 `DirectCoreWindow` 存入字段跨帧复用并跳过帧首检查，断言一旦控制总线递增 `epoch`，下一次方法调用或 `withDirectCore` 立即拒绝访问；同时校验 `EOM` 受管单元撤销或运行期连续抛异常后即时从激活快照摘除 |
 
@@ -46,11 +46,11 @@ flowchart TB
     EXT["外部调用方（不可信输入边界）<br/>KubeJS 脚本 / DataPack 清单 / 网络同步帧 / 管理员指令"]
 
     subgraph T1_API["[1. 通用薄契约集] (epiphy-api · 纯契约 Thin Contract，不含编译器实现)"]
-        API_IR["V7 纯数据 IR & object_model@1 / 量纲系统 / ControlBusSpi / DirectCoreWindow / EOM 声明模型"]
+        API_IR["V7 纯数据 IR & object_model@1 / 量纲系统 / ControlBusSpi / DirectCoreWindow / EomGovernanceBridge"]
     end
 
-    subgraph T2_CORE["[2. 核心 + 对象模型编译核] (epiphy-core + epiphy-object-model · 对外仅暴露受限 log/debug)"]
-        CORE_INFRA["原子外置存储 / 存档分叉检测 / 异步限频日志 / 通用着色器池 / 遥测槽 / EOM 五级仲裁与 Kahn DAG 编译核"]
+    subgraph T2_CORE["[2. 核心 + 独立纯 Java EOM 库] (epiphy-core + 独立零前置 epiphy-object-model)"]
+        CORE_INFRA["原子外置存储 / 存档分叉检测 / 异步限频日志 / 通用着色器池 / 全服唯一 NativeBlockTrackerService / 遥测槽 / EOM 五级仲裁与 Kahn DAG 编译核"]
     end
 
     subgraph T3_BUS["[3. 控制总线] (epiphy-bus 独立子模块 · 唯一外部入口与对接枢纽)"]
@@ -58,15 +58,15 @@ flowchart TB
     end
 
     subgraph T4_FEAT["[4. 功能模块] (领域状态机与业务编排层)"]
-        F_S2D["Surface2D 编排层<br/>(面板队列 / 打字机与淡出状态机)"]
-        F_FX3D["FX3D 编排层<br/>(物品绑定表 / 空间特效实例池)"]
-        F_AUD["Audio 编排层 (暂驻 KubeJS 脚本)<br/>(声场球簇合并 / 距离衰减状态机)"]
+        F_S2D["Surface2D 编排层 (epiphy-surface2d)<br/>(面板队列 / 打字机与淡出状态机)"]
+        F_FX3D["FX3D 编排层 (epiphy-fx3d)<br/>(物品绑定表 / 空间特效实例池)"]
+        F_AUD["Audio 编排层 (epiphy-audio)<br/>(声场球簇合并 / 距离衰减状态机)"]
     end
 
     subgraph T5_IMPL["[5. 实现模块] (硬件管线与可选第三方兼容驱动层)"]
         I_S2D["原版 Font 图集分桶 / FBO 池<br/>可选: ModernUI SDF 适配"]
         I_FX3D["4 槽局部缓冲 / NEW_ENTITY 发射器<br/>可选: Oculus/Iris 光影降级适配"]
-        I_AUD["OpenAL 声道 Accessor 驱动 (暂驻 epiphy-core)<br/>原版 BGM 暂停避让驱动"]
+        I_AUD["OpenAL 声道 Accessor 驱动 (epiphy-audio)<br/>原版 BGM 暂停避让驱动"]
     end
 
     %% 标准正向控制流
@@ -88,7 +88,7 @@ flowchart TB
 
 | 层级 | 核心职责 | 允许暴露的内容 | 严格禁止的行为 |
 | :--- | :--- | :--- | :--- |
-| **1. 通用薄契约集**<br>(`epiphy-api`) | 纯声明数据结构、V7 模型与 `object_model@1`、量纲换算、跨层 SPI 薄接口（`ControlBusSpi` / `EomEngineSpi`） | 不可变数据类、纯函数工具、抽象接口 | 引入任何 Minecraft / Forge 类；塞入 `EOM` 编译器等重型实现；持有全局可变业务状态 |
+| **1. 通用薄契约集**<br>(`epiphy-api`) | 纯声明数据结构、V7 模型与 `object_model@1`、量纲换算、跨层 SPI 薄接口（`ControlBusSpi` / `EomGovernanceBridge`） | 不可变数据类、纯函数工具、抽象接口 | 引入任何 Minecraft / Forge 类；塞入 `EOM` 编译器等重型实现；持有全局可变业务状态 |
 | **2. 核心 + 对象模型编译核**<br>(`epiphy-core` + `epiphy-object-model`) | 外置原子存储、世界分叉隔离、异步日志、诊断中心、底层共享资源托管，以及纯 JVM 的 `Epiphy Object Model`（`EOM`）五级仲裁与 DAG 编译内核 | 面向外部的受限 `log / debug` 只读诊断接口；面向控制总线与持证特权窗口的内部受限视图 | 直接向脚本或外部暴露渲染、音频、方块操作等业务 API；握手故障时静默回退至 `core-lite` |
 | **3. 控制总线**<br>(`epiphy-bus`) | 作为独立子模块对接 `epiphy-core` 与全部功能模块；承担唯一外部网关、三态权限审批、抗回滚墓碑、V7 校验与配额管控、按功能签发特权窗口及横向协同路由 | 统一的请求提交入口、状态查询探针、管理员授权/封禁/熔断指令（以及仅在开发者模式下开启的调试直通开关） | 在每帧顶点/字符内层循环中加锁阻塞；在客户端落盘保存权限安全配置；伪装已退役旧脚本的兼容壳 |
 | **4. 功能模块**<br>(Feature) | 各领域的生命周期管理、队列优先级淘汰、动画时间轴与声明式编译（如 V7 3D 几何编译） | 向控制总线注册内部执行器与 `EOM` 受管单元；向实现模块定义驱动 SPI | 将内部状态机暴露为外部可直接调用的 `public` 单例；横向直接 `import` 其他功能模块类 |
@@ -263,38 +263,36 @@ sequenceDiagram
 ### 5.1 物理分包粒度（维持 `epiphy-api` 薄契约纯度 + 独立 `epiphy-object-model` 内核）
 避免为尚未拆出的脚本功能提前虚设空壳工程，同时防止编译器实现撑胖公共契约包，物理子模块按职责切分如下：
 
-- **`epiphy-api`**（`[1. 通用薄契约集]` · Thin Contract）：仅包含纯 JVM 声明式数据结构、V7 IR 与 `object_model@1` 能力契约、量纲契约、`ControlBusSpi`、`DirectCoreWindow<F : CoreWindowFacet>`、六态可用性决策枚举，以及 **`Epiphy Object Model`（`EOM`）纯声明模型与 `EomEngineSpi` 薄接口**（**不含任何编译器或调度器实现**，确保只想引入 V7/总线契约的第三方无需拖入整个仲裁与 DAG 编译器）；
+- **`epiphy-api`**（`[1. 通用薄契约集]` · Thin Contract）：仅包含纯 JVM 声明式数据结构、V7 IR 与 `object_model@1` 能力契约、量纲契约、`ControlBusSpi`、`DirectCoreWindow<F : CoreWindowFacet>`、六态可用性决策枚举与可选软联动桥接口 **`EomGovernanceBridge`**（**不含 `EOM` 契约模型或编译器实现**，确保只想引入 V7/总线契约的第三方无需拖入整个仲裁与 DAG 编译器）；
 - **`epiphy-object-model`**（**`Epiphyllum oxypetalum` [昙] · `Epiphy Object Model` / `EOM`** 独立纯 Java 17 零前置库）：零 Minecraft/Forge 依赖、零 Kotlin 标准库依赖、零 `epiphy-api/core/bus` 子工程依赖，独立承载 **`dev.epiphy.objectmodel.api.*` 契约模型、EOM 五级准入仲裁器、Kahn DAG 非线性拓扑排序与 `mergeGroup` 归约器、跨目标冷路径多继承展平器、预设重定向与类关系图编译器、`@V7Envelope` / `@EomNode` 注解处理器与 `postApply` 方法级快速门禁织入器**；对 `epiphy-core` 与 `epiphy-bus` 保持可选软联动，既可随底座嵌合，也可直接作为通用前置库独立发布而无需附带其他前置；
 - **`epiphy-core` + `epiphy-bus`（源码双模块编译，发行提供 `core-bus` 标准底座与 `core-lite` 极简底座）**：
-  - 开发期：`epiphy-core`（`[2. 核心]`）与 `epiphy-bus`（`[3. 控制总线]`，含原生化的权限阀与控制治理行为）作为两个独立 Gradle 子模块分开编译与单测，核心对外仅留 `log / debug` 与单次认领槽；原脚本侧已实现原生化的 `Epiphy的-权限阀.js`、`Epiphy的-日志.js`、`Epiphy的-调试组件.js` 均正式进入生命周期终止（EOL）退役并从 `main` 移除；
+  - 开发期：`epiphy-core`（`[2. 核心]`，含全服唯一 `NativeBlockTrackerService`）与 `epiphy-bus`（`[3. 控制总线]`，含原生化的权限阀与控制治理行为）作为两个独立 Gradle 子模块分开编译与单测，核心对外仅留 `log / debug` 与单次认领槽；原脚本侧已实现原生化的 `Epiphy的-权限阀.js`、`Epiphy的-日志.js`、`Epiphy的-调试组件.js`、`Epiphy的-服务端核心.js`、`Epiphy的-Spec与通用工具.js`、`Epiphy的-平面渲染*.js`、`Epiphy的-空间特效*.js`、`Epiphy的-音频*.js` 均已正式退役并从 `main` 移除；
   - 打包期：将 `epiphy-core + epiphy-object-model + epiphy-bus` 嵌合为统一的 `core-bus` 标准受控底座 JAR，在引导期内部闭环完成唯一握手认领（握手失败则锁定至 `FAULT_QUARANTINED`）；同时由 `epiphy-core + epiphy-object-model` 构建不包含、不外借控制总线的轻量 `core-lite` JAR（显式标注无权限治理、默认开放 `get*`，两者共用 `modId = "epiphy"` 互斥）；
-  - **音频现状说明**：空间音频的具体调度功能当前仍保留在 KubeJS 脚本中（暂不新建独立 `epiphy-audio` 子工程），仅客户端底层 OpenAL `@Accessor` 访问器 `NativeAudioClientAccess` 暂驻 `epiphy-core`，待控制总线稳定后再评估后续音频模块迁移；
-- **`epiphy-surface2d` / `epiphy-fx3d`**（已拆分的同级独立功能模块）：每个模块内部划清状态编排与底层驱动，原 `Epiphy的-物品三维渲染器.js` 已由 `epiphy-fx3d` 原生 V7 `fx3d.item` 执行器接替并从 `main` 移除；**凡功能模块引入的独立 Mixin（如容器槽位夹心、贴图重映射、物品渲染钩子）统一注册为内部 `EOM` 受管单元作准入与异常熔断安全兜底**；
-- **`epiphy-bundle`**：通过 Forge Jar-in-Jar 将 `core-bus + epiphy-surface2d + epiphy-fx3d` 组装为单文件全量发行包，并同步产出独立 `core-lite` 产物。
+- **`epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio`**（已拆分的同级独立功能模块，彼此零横向引用）：每个模块内部划清状态编排与底层驱动，完整承载双端 V7 执行器（`surface2d.*`、`fx3d.*`、`audio.field`）；**凡功能模块引入的独立 Mixin（如容器槽位夹心、贴图重映射、物品渲染钩子）统一通过 `EomMixinPluginBase` 与 `@V7Envelope` / `@EomNode` 受管兜底**（纯 `@Accessor` 接口如 `:epiphy-audio` 显式列于 `.mixins.json`）；
+- **`epiphy-bundle`**：通过 Forge Jar-in-Jar 将 `core-bus + epiphy-surface2d + epiphy-fx3d + epiphy-audio + mixinextras-forge` 组装为单文件全量发行包，并同步产出独立 `core-bus`、`core-lite` 与纯 Java `epiphy-<ver>-object-model.jar`。
 
-### 5.2 分阶段平滑演进路径（截至 2026-12-01，按仓库源码核对）
+### 5.2 分阶段平滑演进路径（按当前仓库源码核对）
 
 ```mermaid
 flowchart LR
-    P1["阶段一<br/>控制总线 + 三类连接原语 + EOM 内核"]:::done --> P2["阶段二<br/>功能模块执行器 + 渲染特权快道"]:::partial
-    P2 --> P3["阶段三<br/>收紧引擎可见性 + 音频迁移评估"]:::todo
+    P1["阶段一<br/>控制总线 + 三类连接原语 + EOM 内核"]:::done --> P2["阶段二<br/>全量功能模块执行器 + 音频独立拆包"]:::done
+    P2 --> P3["阶段三<br/>子指令权限阀收口 + 可见性收紧"]:::partial
 
     classDef done fill:#d9f2d9,stroke:#3c8d3c,color:#1b3d1b
     classDef partial fill:#fff1cc,stroke:#c99a1a,color:#4d3a00
     classDef todo fill:#eeeeee,stroke:#888888,color:#333333
 ```
 
-> 图例：绿色 = 已完成；黄色 = 部分完成；灰色 = 未开始。
+> 图例：绿色 = 已完成；黄色 = 进行中；灰色 = 未开始。
 
 1. **阶段一（已完成）：立住控制总线（原权限阀 + 控制行为）、三类连接原语与内部 EOM 内核**
-   - 将原脚本侧 `EpiphyPermissionValve`（三态授权 + 抗回滚墓碑 + 真实玩家核验 + `namegrant` 二次确认 + `/epiphy` 命令中心）原生化迁入 `epiphy-bus`，并与 `V7ProgramRuntime`、六态消费矩阵及内部 `Epiphy Object Model`（`EOM`）仲裁/DAG 编译器整合成受控总线；
+   - 将原脚本侧 `EpiphyPermissionValve`（三态授权 + 抗回滚墓碑 + 真实玩家核验 + `namegrant` 二次确认 + `/epiphy` 命令中心）原生化迁入 `epiphy-bus`，并与 `V7ProgramRuntime`、六态消费矩阵及独立纯 Java `epiphy-object-model`（`EOM`）仲裁/DAG 编译器整合成受控总线；
    - 实现每次访问强制校验 `epoch` 的 `DirectCoreWindow`、`INTERNAL_MODULE_ONLY` 的 `bus.signal` 上行通道、`MAX_HOP_DEPTH = 4` 的 `bus.coord` 横向协同中介，以及准备后非空断言的 `ForeignMixinAuditor`，补齐五条不变量的机检守卫；
-   - 功能模块 Mixin 统一改为 `@V7Envelope` + 方法级 `@EomNode` 受管写法。
-2. **阶段二（部分完成）：接入功能模块执行器并开通渲染特权快道**
-   - 已完成：`object_model@1`（`epiphy-core`）、`fx3d.item`（`epiphy-fx3d`）、`surface2d.hud` 与 `surface2d.block`（`epiphy-surface2d`，并已接通 `DirectCoreWindow` 帧时钟与遥测采样快道，原平面渲染过渡 `.js` 脚本已正式退役删除）均已注册生效；
-   - 未完成：`fx3d.world` 与 `audio.field` 尚无原生 V7 执行器，提交这些能力的清单会返回 `EXECUTOR_NOT_REGISTERED`。
-3. **阶段三（未开始）：逐步收紧底层引擎可见性与后续模块演进**
-   - 在控制总线稳定后，评估音频脚本原生化与底层引擎类的 `internal` 收敛。
+   - 功能模块 Mixin 统一接入 `EomMixinPluginBase` 与 `@V7Envelope` + 方法级 `@EomNode` 受管写法。
+2. **阶段二（已完成）：全量功能模块执行器与独立音频模块落地**
+   - `object_model@1`（`epiphy-core`）、`fx3d.item` 与 `fx3d.world`（`epiphy-fx3d`）、`surface2d.hud` 与 `surface2d.block`（`epiphy-surface2d`，已接通 `DirectCoreWindow` 快道）、`audio.field`（独立模块 `epiphy-audio`）均已注册生效；原 2D、3D、音频过渡脚本已全部退役删除，物理方块追踪统一收口至 `epiphy-core` 的 `NativeBlockTrackerService`。
+3. **阶段三（进行中）：收口功能模块受管子指令与底层引擎可见性**
+   - 补齐 `ControlBusSpi` 受管子指令注册通路，将 `/epiphy audio` 等功能模块子指令统一纳入 `NativePermissionValve`，并逐步收敛底层引擎类可见性。
 
 ---
 
@@ -310,9 +308,9 @@ flowchart LR
 7. **控制总线严格自限于 Epiphy 自身接口（不越界管辖外部 Mod）**：控制总线与三态权限阀仅约束通过 Epiphy 自身接口发起的能力调用（包括未来迁入的 Epiphy 自研高敏感能力模块）；对于 KubeJS 原生功能或其他 Mod 自带的方块修改、实体操作与命令执行，总线一律不触碰、不拦截。
 8. **可观测防篡改审计与逃生舱机制**：`epiphy-core`、`epiphy-bus` 与 `epiphy-api` 通过内部状态收敛与引导期单次认领闭环防绕过，并在 Mixin `prepare()` 完成后执行带自身非空自检的 `Mixins.getConfigs()` 反向审计——默认输出 `WARN` 并在 `/epiphy debug` 披露 `configName + targets`（支持 `allowForeignMixin` 豁免），避免无差别启动崩溃误伤良性兼容补丁。
 9. **准入仲裁结果与执行拓扑正交分离（独立纯 Java 零前置 `epiphy-object-model` 落地，保持双向可选松耦合）**：仲裁优先度仅用于裁决“互斥冲突时哪些节点有资格进入计划”，不直接决定幸存节点的运行先后顺序；获准入场节点的实际调用次序与分支汇合统一由显式 DAG 拓扑关系决定。`epiphy-object-model` 自包含全部纯 Java 契约与编译内核，不反向依赖 `epiphy-api/core/bus`，而 `epiphy-api` 仅保留可选软联动桥接口 `EomGovernanceBridge`，确保通用前置库不再拖带额外前置。
-10. **功能模块独立 Mixin 统一使用内部 EOM 受管包裹语法**：`epiphy-surface2d`、`epiphy-fx3d` 等功能模块凡引入独立 Mixin，均须使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 并下沉声明方法级 `@EomNode`（默认 `COMPOSABLE` 作用域，支持 `sealedSlots` 或显式 `ISOLATED` 保护），由 `EomMixinPluginBase` 在 `postApply` 阶段为各注入方法织入独立 `EomFastGate` 开关槽与节点故障策略（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`）。
+10. **功能模块独立 Mixin 统一使用内部 EOM 受管包裹语法**：`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 等功能模块凡引入独立 Mixin，均须接入 `EomMixinPluginBase` 与注解处理器；行为注入类使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 并下沉声明方法级 `@EomNode`（默认 `COMPOSABLE` 作用域，支持 `sealedSlots` 或显式 `ISOLATED` 保护），纯 `@Accessor` 接口显式列于 `.mixins.json`。
 11. **破坏性改动当断则断（上游不背无底线兼容债）**：当明确存在破坏性架构升级时，不再修改控制总线形态去伪装已退役旧脚本的兼容接口；已实现模组化的旧脚本直接从 `main` 删除，其余存量脚本主动对齐 V7 语法与现代总线接口。
-12. **音频脚本暂缓迁移**：空间音频具体业务当前继续保留在 KubeJS 脚本中（底层 OpenAL 访问器暂驻 `epiphy-core`），待后续阶段按需迁移。
+12. **空间音频独立模块化落地**：空间音频双端调度与客户端 OpenAL `@Accessor` 访问器已完整拆分至独立子模块 `:epiphy-audio`（`modId = epiphy_audio`），原 KubeJS 音频脚本已退役删除，物理方块声源订阅 `epiphy-core` 的全服唯一 `NativeBlockTrackerService`。
 
 ---
 

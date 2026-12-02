@@ -781,6 +781,19 @@ class NativePermissionValve(
             root = root.then(built)
         }
 
+        // 自动挂载来自独立功能模块（通过 EpiphySubcommandRegistry 零横向耦合登记）的受管子指令
+        for (ext in dev.epiphy.core.command.EpiphySubcommandRegistry.snapshotEntries()) {
+            if (ext.name == "debug" || ext.name == "auth" || ext.name == "help" || registeredSubcommands.containsKey(ext.name)) {
+                continue
+            }
+            val scopePolicy = PermissionPolicy.ADMIN.copy(allowSubScopes = true)
+            val built = ext.nodeBuilder { src, reqScope ->
+                checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
+            }
+            built.requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }
+            root = root.then(built)
+        }
+
         dispatcher.register(root)
     }
 

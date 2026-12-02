@@ -185,6 +185,58 @@ class AudioSubsystemAndBytecodeTest {
         assertThrows(IllegalArgumentException::class.java) {
             dev.epiphy.audio.common.AudioSpecParser.parseUpdatePatch(mapOf("volume" to Double.NaN))
         }
+        val highReq = dev.epiphy.audio.common.AudioSpecParser.parsePlayRequest(
+            soundId = "minecraft:music_disc.cat",
+            anchor = AudioAnchor.Global2D,
+            audience = AudioServerScheduler.AudienceMode.ALL,
+            rawOpts = mapOf("priority" to "critical")
+        )
+        assertEquals(dev.epiphy.api.spec.EpiphyProtocolSpec.resolvePriorityLevel("critical", 2), highReq.priority)
+    }
+
+    @Test
+    fun `AudioJsFacade supports registerPreset, playPreset, at coordinates, and AudioV7Executor handles bind and unbind`() {
+        AudioServerScheduler.clearAllRuntimeState()
+        try {
+            assertTrue(
+                dev.epiphy.audio.server.AudioJsFacade.registerPreset(
+                    "test_spatial_preset",
+                    mapOf("category" to "MASTER", "priority" to "high")
+                )
+            )
+            val id = dev.epiphy.audio.server.AudioJsFacade.playPreset(
+                "test_spatial_preset",
+                mapOf(
+                    "sound" to "minecraft:block.note_block.harp",
+                    "dim" to "minecraft:overworld",
+                    "at" to listOf(10.5, 64.0, -5.5),
+                    "range" to 32
+                )
+            )
+            assertTrue(id > 0, "playPreset with at:[x,y,z] must allocate a spatial handle")
+            assertTrue(dev.epiphy.audio.server.AudioJsFacade.removePreset("test_spatial_preset"))
+
+            val bindStep = dev.epiphy.api.v7.V7ResolvedStep(
+                programId = "test_audio_v7",
+                owner = "test_owner",
+                on = dev.epiphy.api.v7.V7CapabilityRef.of(dev.epiphy.api.v7.V7Capability.AUDIO_FIELD, 1),
+                resolvedMajor = 1,
+                op = "bind",
+                phase = dev.epiphy.api.v7.V7LifecyclePhase.STATIC_LOAD,
+                target = "minecraft:jukebox",
+                common = dev.epiphy.api.v7.V7CommonDefaults(namespace = "test_owner"),
+                runtimeMeta = emptyMap(),
+                params = mapOf("sound" to "minecraft:music_disc.cat", "range" to "24 block")
+            )
+            dev.epiphy.audio.v7.AudioV7Executor.applyStatic(bindStep)
+            assertEquals(1, AudioServerScheduler.activeBlockBindingCount(), "V7 audio.field op=bind must bind block")
+
+            val unbindStep = bindStep.copy(op = "unbind", params = emptyMap())
+            dev.epiphy.audio.v7.AudioV7Executor.applyStatic(unbindStep)
+            assertEquals(0, AudioServerScheduler.activeBlockBindingCount(), "V7 audio.field op=unbind must unbind block")
+        } finally {
+            AudioServerScheduler.clearAllRuntimeState()
+        }
     }
 
     @Test

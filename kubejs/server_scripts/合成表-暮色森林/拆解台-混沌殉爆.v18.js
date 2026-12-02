@@ -8,7 +8,7 @@
 //    - kubejs/startup_scripts/拆解台-混沌殉爆/Epiphy的小玩意-终极拆解台_不稳定.js
 //    - kubejs/server_scripts/通用组件/Epiphy的-方块与区块组件.js (EpiphyWorldOps, priority: 1050)
 //    - 原生模组 epiphy-surface2d (global.EpiphySurface2D 纯数据平面合成网关)
-//  可选增强：kubejs/server_scripts/通用组件/Epiphy的-音频组件.js (EpiphyAudio, priority: 500)
+//  可选增强：原生 :epiphy-audio 模组 (global.EpiphyAudio / V7 audio.field@1)
 //  第三方 Mod 联动依赖（玩法专属，不影响通用组件独立运行）：
 //    - Twilight Forest（终极拆解台本体）、Draconic Evolution / BrandonsCore（混沌湮灭波前与伤害）、Enigmatic Legacy（遗物豁免，缺失时安全回退）
 //  [语法规范] 遵循 README-LLM.md §1 强制语法基准（与 docs/kube-mods-rhino-es5-es6-compatibility.md）

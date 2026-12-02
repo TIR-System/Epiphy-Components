@@ -35,7 +35,7 @@
    - 数据迁移仅保障从 KubeJS 版向原生 Mod 版的单向升级；**官方不保证从新版原生 Mod 降级回旧版 KubeJS 脚本时存档与外置数据仍完整可读**。KubeJS 纯脚本版的生命周期即将结束，玩家与服主在升级或切换前应自行完整备份存档与数据。
 3. **破坏性改动当断则断原则（上游不背无底线兼容债）**：
    - 鉴于架构演进与控制总线收口存在明确的破坏性变更，**功能提供方不为旧式调用习惯无底线兜底**；已实现原生化的脚本组件直接从 `main` 删除，不再在控制总线中伪造已退役脚本的兼容壳；留存脚本应当主动升级改用 V7 统一声明语法与现代总线接口。
-   - **功能模块独立 Mixin 安全兜底规范**：内部 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`，对应子模块 `epiphy-object-model` 与 V7 能力 `object_model@1`）** 内核落地后，`epiphy-surface2d`、`epiphy-fx3d` 等功能模块凡引入独立 Mixin，均须注册为 `EOM` 受管单元（默认 `ISOLATED` 最小作用域）并绑定连续异常熔断摘除。
+   - **功能模块独立 Mixin 安全兜底规范**：内部 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`，对应独立纯 Java 17 零前置子模块 `epiphy-object-model` 与 V7 能力 `object_model@1`）** 内核落地后，`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 等功能模块凡引入独立 Mixin，均须接入 `EomMixinPluginBase`；行为注入类须注册为 `EOM` 受管单元（默认 `COMPOSABLE` 作用域，支持 `sealedSlots` 或显式 `ISOLATED`）并绑定连续异常熔断摘除，纯 `@Accessor` 接口显式列于 `.mixins.json`。
 4. **KubeJS 脚本调用原生 Mod 接口的定位、兼容性与许可证豁免**：
    - **官方推荐并广泛支持的脚本模式**：通过 KubeJS 脚本直接调用 Mod 形式的 Epiphy 组件所暴露的接口（见 §6.3 `EpiphyKubeJSPlugin`）完全可行。如果下游整合包或开发者仍需要以脚本形式编排功能，**官方依然推荐这种「KubeJS 调原生 Mod 接口」模式，并将对此提供广泛支持**。
    - **旧有 KubeJS 脚本的运行预期**：在 Mod 化之后，原有的 KubeJS 调用脚本仍能够通过同样的调用方式拿到**行为类似**的功能；但由于底层接口本身已整体升级且未来还会持续迭代，旧脚本在未适配情况下直接调用出现细微行为差异或 Bug 属于**预期行为**。
@@ -424,16 +424,16 @@ side = "BOTH"
 
 遵循 §1.4 确立的 **「`legacy-kubejs` 封存 & `main` 根目录铺开 ➔ 夯实 `Core` 鲁棒底座并攻克 KubeJS 阻塞原语（不急于吞并脚本）➔ 改动脚本将低效高危部分绑定至原生 `Core` ➔ 引擎全量深化与收口」** 路线推进：
 
-### 7.1 进度总览（截至 2026-12-01，按仓库源码核对）
+### 7.1 进度总览（按当前仓库源码核对）
 
 下图中的状态只依据当前 `main` 分支源码是否存在对应实现来标注；「部分完成」节点在下表「当前状态」列写明已落地与未落地的具体项。
 
 ```mermaid
 flowchart LR
     M0["M0 分支封存与工程脚手架"]:::done --> M1["M1 Core 底座与阻塞原语"]:::done
-    M1 --> M2["M2 批算子与脚本绑定"]:::partial
-    M2 --> M3["M3 区块引擎原生化"]:::partial
-    M3 --> M4["M4 双端调度与二进制协议"]:::todo
+    M1 --> M2["M2 批算子与脚本绑定"]:::done
+    M2 --> M3["M3 区块引擎原生化"]:::done
+    M3 --> M4["M4 双端调度与二进制协议"]:::partial
     M4 --> M5["M5 治理收编与封版"]:::partial
 
     M1 --> X1["插入阶段 · 控制总线与 EOM<br/>(epiphy-bus / epiphy-object-model)"]:::done
@@ -452,11 +452,11 @@ flowchart LR
 | 里程碑 | 核心交付物 | 关键验收门禁（Definition of Done） | 当前状态 |
 | :--- | :--- | :--- | :--- |
 | **M0：分支封存与根目录模组脚手架** | 纯脚本归档至 **`legacy-kubejs`**（`v6.3.0-kubejs-eol`）；在 `main` 根目录铺开 `kotlinforforge 4.12.0` + `MixinBooster` + `mixinextras-forge` 工程、双别名 Schema JUnit 与字节码隔离门禁 | `./gradlew check build` 全绿；无 `kotlin/` `kotlinx/` 字节码打入模组包；`EpiphyMod.class` 无直接客户端类引用 | 已完成 |
-| **M1：Core 鲁棒底座与 KubeJS 阻塞原语攻坚** | 不急于合并业务脚本，打磨 **`AtomicJsonStore`、`EpiphyDataManager`、`EpiphyLogEngine`、`EpiphyDebugHub`**，并实现原 KubeJS 阶段受限的 **`FboCachePool`、`AbstractContainerScreen`/`GuiGraphics` 夹心与贴图重映射 Mixin、`ui_masked_fill` 着色器、去 CCL 物品渲染钩子与 `SoundEngine` `@Accessor`** | 存储损坏隔离锁、`.bak` 自愈、复制存档分叉、异步日志限频折叠 JUnit 全部通过；客户端 Mixin 生成完整 SRG `epiphy.refmap.json` 且 `reobfJar` 构建通过 | 已完成（功能模块 Mixin 已改为 `@V7Envelope` + `@EomNode` 受管写法） |
-| **M2：热路径批算子补齐与脚本侧绑定改造** | 补齐 2D 图集分桶逐字批引擎与 3D 顶点批发射算子，并改造实机 KubeJS 脚本：通过顶层网关 `EpiphyNative` 将脚本中的逐字渲染、缓存池、GUI 贴图重映射、音频字段访问与物品 3D 渲染挂载至原生 `Core` 上 | 卸载 `CodeChickenLib` 后声明式 3D 物品仍正常绘制多层几何与着色器；同一深度阶段跨 $K$ 张字体图集页的逐字渲染 `getBuffer` 调用次数收敛至 $K$，且单件物品渲染不打断容器界面其他槽位的共享缓冲批次 | 部分完成：原生批算子与 `fx3d.item` V7 执行器已落地，物品三维渲染脚本已移除；平面渲染、空间特效与音频的 `通用组件` 脚本仍在 `kubejs/` 中 |
+| **M1：Core 鲁棒底座与 KubeJS 阻塞原语攻坚** | 不急于合并业务脚本，打磨 **`AtomicJsonStore`、`EpiphyDataManager`、`EpiphyLogEngine`、`EpiphyDebugHub`**，并实现原 KubeJS 阶段受限的 **`FboCachePool`、`AbstractContainerScreen`/`GuiGraphics` 夹心与贴图重映射 Mixin、`ui_masked_fill` 着色器、去 CCL 物品渲染钩子与 `SoundEngine` `@Accessor`** | 存储损坏隔离锁、`.bak` 自愈、复制存档分叉、异步日志限频折叠 JUnit 全部通过；客户端 Mixin 生成完整 SRG `epiphy.refmap.json` 且 `reobfJar` 构建通过 | 已完成（功能模块 Mixin 已接入 `EomMixinPluginBase` 与 `@V7Envelope` + `@EomNode`） |
+| **M2：热路径批算子补齐与脚本侧绑定改造** | 补齐 2D 图集分桶逐字批引擎与 3D 顶点批发射算子，并退役原 2D/3D/音频过渡通用组件脚本 | 卸载 `CodeChickenLib` 后声明式 3D 物品仍正常绘制多层几何与着色器；同一深度阶段跨 $K$ 张字体图集页的逐字渲染 `getBuffer` 调用次数收敛至 $K$，且单件物品渲染不打断容器界面其他槽位的共享缓冲批次 | 已完成（原生批算子与 `surface2d` / `fx3d` / `audio` 模块均已落地，原 2D/3D/音频通用组件 `.js` 脚本已全部退役移除） |
 | **M3：方块追踪与地形批处理引擎原生化** | 完成 `LevelChunk.setBlockState` 观察 Mixin、`LevelChunkSection` Palette 预筛扫描算子、`NativeBlockTrackerService` 全服唯一共享池与 `SavedData` 持久化，以及精简独立 `WorldOps` 方案 B | 未含目标方块的区块段在调色板预筛阶段直接跳过 4096 格状态遍历；全服方块变更由 `LevelChunkBlockChangeMixin` + `BlockChangeHook` 统一捕获，功能模块禁止自建重复扫描队列 | 已完成（`NativeBlockTrackerService` + `LevelChunkBlockChangeMixin` + `NativeBlockTrackerSavedData` 收口至 `epiphy-core`；`Surface2DBlockTracker` 已瘦身为薄订阅者；`WorldOps` 按方案 B 精简独立留存于脚本层） |
 | **M4：视听双端原生调度与紧凑二进制协议** | 落地原生 2D/3D/音频双端状态机、`epiphy:main` `FriendlyByteBuf` 紧凑二进制帧、`world_plane` 3D 射线交互、独立 `:epiphy-audio` 子模块及三级条件 UI 接管管线 | 协议编解码往返单测全过；按 §7.3 五元组协议导出压测场景实测遥测报告；界面切换或关闭时自动回收会话级重映射与过期离屏 FBO | 部分完成：`:epiphy-surface2d`、`:epiphy-fx3d`、`:epiphy-audio` 双端状态机与紧凑二进制帧已落地，旧音频双端 JS 脚本已退役；三级条件 UI 接管管线（L2/L3 Boss 血条/第三方 GUI 替换）与 §7.3 五元组实机压测遥测报告尚未完成 |
-| **M5：低频治理模块收编、单向迁移与封版** | 收编前期留在脚本层的 `PermissionValve`、`Bugfix`（`LivingEntityMixin`）、`CreativeTab` 并提供旧档 `kubejs_epiphy_*.json` 单向导入器（合成表等纯数据层保留在 KubeJS） | 客户端与 Dedicated Server 双环境集成验证通过，正式发布原生 Mod（纯 KubeJS 旧版进入 EOL） | 部分完成：权限阀已原生化至 `epiphy-bus`；基础 bug 修复与创造模式栏仍为 KubeJS 脚本，旧档导入器未实现 |
+| **M5：低频治理模块收编、单向迁移与封版** | 收编权限阀至 `epiphy-bus` 并提供旧档 `kubejs_epiphy_*.json` 单向导入器（`Epiphy的-基础bug修复.js`、`创造模式栏-epiphy.js` 与纯数据合成表按职责继续保留在 KubeJS 层） | 客户端与 Dedicated Server 双环境集成验证通过，正式发布原生 Mod（纯 KubeJS 旧版进入 EOL） | 部分完成：权限阀已原生化至 `epiphy-bus`；基础 bug 修复（由门禁锁定留存 KubeJS）与创造模式栏继续为 KubeJS 脚本，旧档导入器未实现 |
 
 ### 7.3 性能验收度量方法与五元组协议
 为杜绝脱离测量口径与环境前提的主观数字声明，所有渲染与服务端热路径的性能评估统一遵守以下规范：
@@ -491,44 +491,47 @@ flowchart LR
 
 ### 9.1 分层职责与 `epiphy-api` 扩张边界
 1. **五层受控总线与同级功能模块解耦（详见 [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md)）**：
-   - `epiphy-core` 收敛为纯基础设施底座（外置存储、配置框架、异步日志、诊断遥测、栈水位线与异常熔断、单次认领内核桥）；
-   - `epiphy-object-model` 承载纯 JVM 的 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`）** 五级准入仲裁、Kahn DAG 拓扑编译与冷路径多继承展平内核；
+   - `epiphy-core` 收敛为纯基础设施底座（外置存储、配置框架、异步日志、诊断遥测、全服唯一 `NativeBlockTrackerService`、栈水位线与异常熔断、单次认领内核桥）；
+   - `epiphy-object-model` 为 100% 纯 Java 17 零前置（零子工程依赖、零 Kotlin 依赖）独立库，自包含 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`）** 声明契约、五级准入仲裁、Kahn DAG 拓扑编译与冷路径多继承展平内核；
    - `epiphy-bus` 作为独立编译的控制总线子模块（原生化权限阀 + 控制治理 + `EOM` 编排），在打包期与 `epiphy-core` + `epiphy-object-model` 嵌合产出标准底座 `core-bus`（另提供不含控制总线的极简 `core-lite` JAR，两者共用 `modId = "epiphy"` 互斥）；
-   - 2D 平面渲染（`epiphy-surface2d`）、3D 物品与空间特效（`epiphy-fx3d`）作为单向面向 `epiphy-api` 契约与受控窗口的独立功能模块，彼此间保持零横向依赖（空间音频具体业务当前暂留 KubeJS 脚本，待控制总线稳定后再评估拆包）。
+   - 2D 平面渲染（`epiphy-surface2d`）、3D 物品与空间特效（`epiphy-fx3d`）、空间音频（`epiphy-audio`）作为单向面向 `epiphy-api` / `epiphy-object-model` / `epiphy-core` 契约与受控窗口的独立功能模块，彼此间及对 `epiphy-bus` 保持零横向依赖。
 2. **`epiphy-api` 的零游戏依赖薄契约策略**：
-   - `epiphy-api` 始终保持**零 Minecraft / Forge 类库依赖且不含重型编译器实现**（纯 JVM 薄契约层），承接跨模块共享的协议模型（V7 声明式基座、`object_model@1` 与 V6 过渡契约）、`ControlBusSpi` 与 `DirectCoreWindow`、六态可用性决策矩阵、通用缓存与几何算法，以及 **`Epiphy Object Model`（`EOM`）纯声明模型与 `EomEngineSpi` 薄接口**。
+   - `epiphy-api` 始终保持**零 Minecraft / Forge 类库依赖且不含重型编译器实现**（纯 JVM 薄契约层），承接跨模块共享的协议模型（V7 声明式基座与 `object_model@1`）、`ControlBusSpi`、`BusTextCatalog`、`DirectCoreWindow`、六态可用性决策矩阵、通用缓存与几何算法，以及可选软联动桥接口 **`EomGovernanceBridge`**。
 
 ### 9.2 目标模块拓扑与双形态分发机制
 ```mermaid
 flowchart BT
-    API["epiphy-api<br/>(纯 JVM 薄契约 / V7 & object_model@1 / ControlBusSpi / EOM 契约)"]
-    EOM["epiphy-object-model<br/>(Epiphyllum oxypetalum [昙] · Epiphy Object Model 纯 JVM 编译核)"]
-    CORE_BUS["core-bus (epiphy-core + epiphy-object-model + epiphy-bus 嵌合, modId: epiphy)<br/>(外置存储 / 日志 / 诊断 + 三态权限阀 / V7 治理 / EOM 编排)"]
+    API["epiphy-api<br/>(纯 JVM 薄契约 / V7 / ControlBusSpi / BusTextCatalog / EomGovernanceBridge)"]
+    EOM["epiphy-object-model<br/>(100% 纯 Java 17 零前置 EOM 独立库)"]
+    CORE_BUS["core-bus (epiphy-core + epiphy-object-model + epiphy-bus 嵌合, modId: epiphy)<br/>(外置存储 / 方块追踪 / 日志 / 诊断 + 三态权限阀 / V7 治理 / EOM 编排)"]
     CORE_LITE["core-lite (epiphy-core + epiphy-object-model + 直通桩, modId: epiphy)<br/>(无权限治理极简底座，与 core-bus 互斥二选一)"]
 
     S2D["epiphy-surface2d<br/>(2D 平面合成 / 文字合批 / FBO / GUI 拦截)"]
     FX3D["epiphy-fx3d<br/>(物品 3D 图层 / 空间三维图元 / Shader)"]
+    AUDIO["epiphy-audio<br/>(双端空间声场 / 3D OpenAL Accessor / 音乐避让)"]
 
-    BUNDLE["epiphy-bundle (可选聚合发行包)<br/>通过 Forge 原生 Jar-in-Jar 打包 core-bus + surface2d + fx3d"]
+    BUNDLE["epiphy-bundle (可选聚合发行包)<br/>通过 Forge 原生 Jar-in-Jar 打包 core-bus + surface2d + fx3d + audio + mixinextras"]
 
-    EOM --> API
     CORE_BUS --> API & EOM
     CORE_LITE --> API & EOM
     S2D --> API
     FX3D --> API
+    AUDIO --> API
     S2D -. "编译期注解处理<br/>(@V7Envelope / @EomNode)" .-> EOM
     FX3D -. "编译期注解处理" .-> EOM
+    AUDIO -. "编译期注解处理" .-> EOM
 
     BUNDLE -. jarJar 聚合 .-> CORE_BUS
     BUNDLE -. jarJar 聚合 .-> S2D
     BUNDLE -. jarJar 聚合 .-> FX3D
+    BUNDLE -. jarJar 聚合 .-> AUDIO
 ```
 
-- **分散独立分发**：底座（`core-bus` 或极简 `core-lite`）与各同级功能模块各自产出标准 Forge Mod JAR，拥有独立 `modId`、独立 `mods.toml`、独立 `*.mixins.json` / `*.refmap.json`；空间音频脚本当前继续通过 `epiphy-core` 内置的客户端 `@Accessor` 访问器运行。
+- **分散独立分发**：底座（`core-bus` 或极简 `core-lite`）、独立纯 Java 前置库 `epiphy-<ver>-object-model.jar` 与各同级功能模块（`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`）各自产出标准 JAR，拥有独立 `modId`、独立 `mods.toml`、独立 `*.mixins.json` / `*.refmap.json`。
 - **单 JAR 聚合分发（`epiphy-bundle`）**：采用 Forge 1.20.1 原生支持的 **`Jar-in-Jar`（`META-INF/jarjar/metadata.json`）** 将 `core-bus`、各独立功能模块 JAR 及 `mixinextras-forge` 打包为单个聚合发行包，避免类合并式 Fat-Jar 导致的 `mods.toml` / `refmap` / `lang` / SPI 覆盖问题；同时借助 Forge 原生 `SemVer` 版本仲裁去重机制，允许用户在保留聚合包的前提下单独放入更高版本的独立子模块进行覆盖升级。
 
 ### 9.3 模块隔离与演进约束
 1. **Mixin 与职责正交归属**：
-   - `PoseStackAccessor` 与客户端音频 `@Accessor` 暂归属 `core`；容器槽位与 `GuiGraphics` Mixin 归属 `surface2d`；`ItemRendererMixin` 归属 `fx3d`；外部对 `dev.epiphy.(core|bus|api).*` 的 Mixin 注入由 `epiphy-bus` 在准备完成后执行非空反向审计并披露于 `/epiphy debug`。
+   - `LevelChunkBlockChangeMixin` 与 `PoseStackAccessor` 归属 `core`；容器槽位与 `GuiGraphics` Mixin 归属 `surface2d`；`ItemRendererMixin` 归属 `fx3d`；4 个音频 `@Accessor` 归属 `audio`；外部对 `dev.epiphy.(core|bus|api).*` 的 Mixin 注入由 `epiphy-bus` 在准备完成后执行非空反向审计并披露于 `/epiphy debug`。
 2. **字节码与依赖方向门禁**：
-   - 在字节码与构建测试门禁中强制约束 `epiphy-core` 不反向引用 `bus` / `surface2d` / `fx3d`，且 `surface2d` 与 `fx3d` 之间禁止横向交叉引用。
+   - 在字节码与构建测试门禁中强制约束 `epiphy-object-model` 对仓库内其他子工程零依赖、`epiphy-core` 不反向引用 `bus` / `surface2d` / `fx3d` / `audio`，且 `surface2d` / `fx3d` / `audio` 之间禁止横向交叉引用。

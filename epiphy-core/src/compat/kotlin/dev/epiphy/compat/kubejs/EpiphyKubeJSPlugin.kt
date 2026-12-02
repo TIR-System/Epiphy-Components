@@ -408,8 +408,9 @@ object EpiphyNativeJsFacade {
         val label = rawSpec["label"]?.toString()?.takeIf { it.isNotBlank() } ?: id
         val order = (rawSpec["order"] as? Number)?.toInt() ?: 200
         val summaryFn = rawSpec["summary"] as? Callable
-        val detailFn = (rawSpec["details"] ?: rawSpec["detailLines"]) as? Callable
+        val detailFn = (rawSpec["details"] ?: rawSpec["detailLines"] ?: rawSpec["detail"]) as? Callable
         val metricsFn = (rawSpec["metrics"] ?: rawSpec["stats"]) as? Callable
+        val checkFn = (rawSpec["check"] ?: rawSpec["checks"]) as? Callable
         EpiphyRuntime.ensureInitialized()
         EpiphyRuntime.debugHub.register(object : EpiphyDebugProvider {
             override val id: String = id
@@ -438,7 +439,19 @@ object EpiphyNativeJsFacade {
                 return out
             }
 
-            override fun runHealthChecks(): List<HealthCheckItem> = emptyList()
+            override fun runHealthChecks(): List<HealthCheckItem> {
+                val r = checkFn?.let { invokeJs(it) } as? Iterable<*> ?: return emptyList()
+                val out = ArrayList<HealthCheckItem>()
+                for (item in r) {
+                    val m = item as? Map<*, *> ?: continue
+                    val name = (m["name"] ?: m["checkName"])?.toString()?.trim().orEmpty()
+                    if (name.isEmpty()) continue
+                    val ok = (m["ok"] as? Boolean) ?: true
+                    val detail = m["detail"]?.toString().orEmpty()
+                    out.add(HealthCheckItem(providerId = id, checkName = name, ok = ok, detail = detail))
+                }
+                return out
+            }
         })
         return true
     }

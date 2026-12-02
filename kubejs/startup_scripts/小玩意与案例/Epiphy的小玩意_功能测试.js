@@ -5,8 +5,7 @@
 //  依赖组件：
 //    - 原生模组 epiphy-fx3d      (通过 V7 声明式语法 on='fx3d.item@2' 绑定物品 3D 几何与核心着色器)
 //    - 原生模组 epiphy-surface2d (通过 V7 声明式语法 on='surface2d.block@1' 绑定方块周围平面富文本广播)
-//    - kubejs/client_scripts/通用组件/Epiphy的-音频播放器.js     (EpiphyAudioClient)
-//    - kubejs/server_scripts/通用组件/Epiphy的-音频组件.js       (global.EpiphyAudio)
+//    - 原生 :epiphy-audio 模组                                      (audio.field@1 / EpiphyAudio)
 //    - kubejs/startup_scripts/通用组件/创造模式栏-epiphy.js
 // ============================================================================
 
@@ -130,41 +129,7 @@
         ? EpiphyNative
         : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
 
-    if (NATIVE_BRIDGE && typeof NATIVE_BRIDGE.openPresetDomain === 'function') {
-        NATIVE_BRIDGE.openPresetDomain('audio').register(AUDIO_PRESET_ID, {
-            sound:            SOUND_ID,
-            category:         'records',
-            range:            EFFECT_RADIUS,
-            volume:           1.0,
-            loop:             true,
-            duckMusic:        true,
-            falloff:          'smooth',
-            fadeIn:           '1s',
-            fadeOut:          '1s',
-            outOfRangeMode:   'mute',
-            conflictMode:     'merge',
-            conflictScope:    'sound',
-            stopOnBlockBreak: true
-        })
-    }
-
-    var audioBindingSpec = {
-        sound:         SOUND_ID,
-        category:      'records',
-        range:         EFFECT_RADIUS,
-        volume:        1.0,
-        loop:          true,
-        duckMusic:     true,
-        falloff:       'smooth',
-        fadeIn:        '1s',
-        fadeOut:       '1s',
-        mergeClusters: true
-    }
-    if (global.EpiphyAudio && typeof global.EpiphyAudio.bindBlock === 'function') {
-        global.EpiphyAudio.bindBlock(BLOCK_ID, audioBindingSpec)
-    }
-
-    // ======================================================================== 3. 案例装配：统一通过 V7 声明式语法向原生控制总线绑定 2D 方块弹幕与 3D 物品特效
+    // ======================================================================== 3. 案例装配：统一通过 V7 声明式语法向原生控制总线绑定 2D 方块弹幕、空间音频与 3D 物品特效
     var IMPERIUS_SHADER_ID = 'epiphy:epiphy_cosmos'
 
     var showcaseV7Manifest = {
@@ -175,6 +140,23 @@
             common: { namespace: 'epiphy', group: DANMAKU_GROUP }
         },
         run: [
+            {
+                on: 'audio.field@1',
+                op: 'bind',
+                target: BLOCK_ID,
+                params: {
+                    sound:         SOUND_ID,
+                    category:      'records',
+                    range:         '30 block',
+                    volume:        1.0,
+                    loop:          true,
+                    duckMusic:     true,
+                    falloff:       'smooth',
+                    fadeIn:        '1000 ms',
+                    fadeOut:       '1000 ms',
+                    mergeClusters: true
+                }
+            },
             {
                 on: 'surface2d.block@1',
                 op: 'bind',

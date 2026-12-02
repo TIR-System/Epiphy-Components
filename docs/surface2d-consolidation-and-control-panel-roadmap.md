@@ -81,7 +81,7 @@ flowchart TB
 - **底层机制**：
   - **公共纯模型（`dev.epiphy.surface2d.common`）**：2D 图元树节点（`rect` 含 5 种 `fill` 策略与 `mask`、`sprite`、`nine_slice`、`item`、`text`、`group`）、插值轨道定义（`lerp`、`trail`、`impulse`）、归一化锚点与紧凑 `FriendlyByteBuf` 编解码器（输入入口单点完成主名 + 至多 2 个官方别名的归一化，内部管线与网络帧零别名）；
   - **服务端调度层（`dev.epiphy.surface2d.server`）**：管理空间范围广播（按维度与半径筛选在线 `ServerPlayer`）、同组冲突淘汰策略、玩家命名空间 `u:<uuid>` 配额限流、`world_plane` 区块视距同步及 `surface2d.block` 方块静态绑定生命周期；**字节码严禁引用任何 `net.minecraft.client.*` 或 `com.mojang.blaze3d.*` 类**；
-  - **客户端合成与执行层（`dev.epiphy.surface2d.client`）**：整合活跃面板队列、单调时钟轨道求值（单帧 `dt` 上限钳制 `100 ms`）、HUD 禁区避让与旋转包围盒内缩裁剪、打字机/逐字抖动/淡出状态机，复用已落地的 [`NativeTextBatchEngine`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/text/NativeTextBatchEngine.java)、[`FboCachePool`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/fbo/FboCachePool.kt) 与 [`GuiInterceptionHooks`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt)，并向运行时注册 `surface2d.hud` 与 `surface2d.block` 的 `V7CapabilityExecutor`。
+  - **客户端合成与执行层（`dev.epiphy.surface2d.client`）**：整合活跃面板队列、单调时钟轨道求值（单帧 `dt` 上限钳制 `100 ms`）、HUD 禁区避让与旋转包围盒内缩裁剪、打字机/逐字抖动/淡出状态机，复用已落地的 [`NativeTextBatchEngine`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/text/NativeTextBatchEngine.java)、[`FboCachePool`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/fbo/FboCachePool.java) 与 [`GuiInterceptionHooks`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java)，并向运行时注册 `surface2d.hud` 与 `surface2d.block` 的 `V7CapabilityExecutor`。
 - **通用能力与已知边界**：
   - 消除 Rhino 解释器逐帧桥接与字符串 JSON 组包开销，打通 `V7ProgramManifest` 到原生 2D 渲染的完整闭环；
   - **已知边界**：`glScissor` 硬件裁剪受限于屏幕轴对齐矩形，带旋转角（`tilt != 0`）节点的比例裁剪继续默认采用局部几何/UV 收缩（`clip.mode = "local"`）；开启第三方光影包时，`world_plane` 遵循既有光影兼容策略保护主帧缓冲绑定状态。
@@ -166,9 +166,9 @@ flowchart LR
 
 - **阶段目标**：打通控制总线 V7 闭环，接通热路径 `DirectCoreWindow`，并按断代原则清理已原生化的旧 JS 脚本与历史包袱。
 - **核心工作项**：
-  1. **原生 V7 执行器挂载**：在 `epiphy-surface2d` 注册 `Surface2DHudV7Executor`（处理 `surface2d.hud` 的 `open / push / patch / close`）与 `Surface2DBlockV7Executor`（处理 `surface2d.block` 的 `bind / unbind`，对接核心区块段扫描器），支持按 `programId` 与 `owner` 原子撤销；
-  2. **`DirectCoreWindow` 热路径实装**：`epiphy-surface2d` 向 `ControlBusSpi.requestDirectWindow` 提交带明确 `featureId` 与非空 `reason` 的窗口申请，通过顶层 `inline` `withDirectCore` 读取核心着色器句柄、帧同步时钟并写入五元组遥测采样器，并在触发 `RenderFaultCircuitBreaker` 时通过 `bus.signal (op="trip")` 上报控制总线；
-  3. **单向纯数据门面**：向桥接中心提供仅接受不可变纯数据 `Map` 与服务端目标实体的 `Surface2DFacade`（`EpiphySurface2D`），严格拒绝任何脚本闭包回调；
+  1. **原生 V7 执行器挂载（已完成）**：在 `epiphy-surface2d` 注册 `Surface2DHudV7Executor`（处理 `surface2d.hud` 的 `open / push / patch / close`）与 `Surface2DBlockV7Executor`（处理 `surface2d.block` 的 `bind / unbind`，订阅 `epiphy-core` 全服唯一 `NativeBlockTrackerService`），支持按 `programId` 与 `owner` 原子撤销；
+  2. **`DirectCoreWindow` 热路径实装（已完成）**：`epiphy-surface2d` 向 `ControlBusSpi.requestDirectWindow` 提交带明确 `featureId` 与非空 `reason` 的窗口申请，通过顶层 `inline` `withDirectCore` 读取核心着色器句柄、帧同步时钟并写入五元组遥测采样器，并在触发 `RenderFaultCircuitBreaker` 时通过 `bus.signal (op="trip")` 上报控制总线；
+  3. **单向纯数据门面（已完成）**：向桥接中心提供仅接受不可变纯数据 `Map` 与服务端目标实体的 `Surface2DFacade`（`EpiphySurface2D`），严格拒绝任何脚本闭包回调；
   4. **测试脱钩与旧脚本正式 EOL 删除（已完成）**：
      - 已移除 `epiphy-surface2d` 测试配置中的 Rhino 依赖，将 [`Surface2DModuleRegressionTest`](../epiphy-surface2d/src/test/kotlin/dev/epiphy/surface2d/Surface2DModuleRegressionTest.kt) 升级为纯原生回归测试；
      - 已将仓库内存量演示脚本直接改写对齐 V7 `surface2d.block` 与纯数据接口，并从 `main` 分支正式移除 `Epiphy的-平面渲染器.js` 与 `Epiphy的-平面渲染组件.js`。
@@ -226,13 +226,13 @@ flowchart LR
   2. **内部可见性收敛**：将 `epiphy-surface2d` 内部的批处理队列、FBO 合成状态机与面板内部渲染辅助类收敛为 Kotlin `internal` 或包级私有，仅保留 `epiphy-api` 契约注册、V7 执行器与受控入口；
   3. **文档与实机测量五元组同步**：按工程宪章 §3 记录面板常驻关闭态、日常面板打开态与高负载 2D 画布预览态在明确五元组环境（计时边界、分辨率与 `GUI Scale`、原版/ModernUI/Iris 管线栈、并发实例与字符负载、连续 $\ge 300$ 帧 `Avg / P95 / P99 / Max`）下的实测基线，同步更新主 `README.md` / `README_EN.md` 与架构状态表。
 - **准出验收门禁**：
-  - 全仓 7 子模块 `./gradlew check build`（含 `EngineeringCharterGuardTest`、`BytecodeSafetyGuardTest`、`ControlBusGovernanceAndValveTest`、`Surface2DModuleRegressionTest`、`Fx3DModuleRegressionTest` 及 `verifyModularArchitectureAndBundle`）全部通过。
+  - 全仓 8 子模块 `./gradlew check build`（含 `EngineeringCharterGuardTest`、`BytecodeSafetyGuardTest`、`ControlBusGovernanceAndValveTest`、`Surface2DModuleRegressionTest`、`Fx3DModuleRegressionTest`、`AudioSubsystemAndBytecodeTest` 及 `verifyModularArchitectureAndBundle`）全部通过。
 
 ---
 
 ## 5. 全流程硬性约束核查表（每阶段合并前必检）
 
-1. **零横向硬耦合检查**：`epiphy-surface2d` 是否误引用了 `dev.epiphy.bus.*` 或 `dev.epiphy.fx3d.*`？`epiphy-bus` 或 `epiphy-fx3d` 是否误引用了 `dev.epiphy.surface2d.*`？
+1. **零横向硬耦合检查**：`epiphy-surface2d` 是否误引用了 `dev.epiphy.bus.*`、`dev.epiphy.fx3d.*` 或 `dev.epiphy.audio.*`？`epiphy-bus`、`epiphy-fx3d` 或 `epiphy-audio` 是否误引用了 `dev.epiphy.surface2d.*`？
 2. **专用服务端（Dedicated Server）安全检查**：`epiphy-surface2d` 的模组入口、配置类、`common` 包与 `server` 包是否在方法签名、字段或内联闭包中混入了任何客户端专属类？
 3. **客户端不可信检查**：服务端 C2S 报文处理器是否对每一笔权限变更、能力挂起、`owner` 封禁与跨玩家广播都重新执行了服务端 `NativePermissionValve` 真实调用源鉴权与参数有限性钳制？
 4. **外置存储红线检查**：新增的客户端草稿或服务端配置是否全部位于 `<gameDir>/epiphy-data/` 或 `<gameDir>/config/` 下，且绝不触碰 `saves/<world>/`？

@@ -16,8 +16,8 @@ import kotlin.math.roundToInt
  * V7 `audio.field@1` 原生能力执行器（归属 `epiphy-audio`）。
  *
  * 工作机制：
- * - 静态步骤：支持 `bind_block`（经 [AudioSpecParser] 一次性转为强类型 `BlockAudioBinding` 后提交给 [AudioServerScheduler]）；
- * - 运行期触发步骤：支持 `play`、`patch`、`stop`，并在 `onProgramRevoked` 时按 `ownerProgramId` 原子撤销全部句柄与方块绑定。
+ * - 静态步骤：支持 `bind` 与 `unbind`（对齐 `V7OperationMatrix`，经 [AudioSpecParser] 一次性转为强类型 `BlockAudioBinding` 后提交给 [AudioServerScheduler]）；
+ * - 运行期触发步骤：支持 `play`、`stop`（运行期参数覆盖静态默认参数；无过滤键 `stop` 仅停止运行期播放句柄，不解除静态方块绑定），并在 `onProgramRevoked` 时按 `ownerProgramId` 原子撤销全部句柄与方块绑定。
  *
  * 已知边界：
  * - `play` 运行期步骤若未在 `params` 或 `runtimeContext` 提供有效坐标/维度，将自动降级为 2D 全局声场播放。
@@ -26,14 +26,22 @@ object AudioV7Executor : V7CapabilityExecutor {
     private val TICK_CTX = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
 
     override fun applyStatic(step: V7ResolvedStep) {
-        if (step.op.trim().lowercase(Locale.ROOT) == "bind_block") {
-            val blockId = step.target ?: step.params["blockId"]?.toString()?.trim().orEmpty()
-            val soundId = step.params["sound"]?.toString()?.trim()
-                ?: step.params["soundId"]?.toString()?.trim().orEmpty()
-            val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString().orEmpty()
-            if (normBlockId.isNotEmpty() && soundId.isNotEmpty()) {
-                val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
-                AudioServerScheduler.bindBlock(binding)
+        when (step.op.trim().lowercase(Locale.ROOT)) {
+            "bind", "bind_block" -> {
+                val blockId = step.target ?: step.params["blockId"]?.toString()?.trim().orEmpty()
+                val soundId = step.params["sound"]?.toString()?.trim()
+                    ?: step.params["soundId"]?.toString()?.trim().orEmpty()
+                val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString().orEmpty()
+                if (normBlockId.isNotEmpty() && soundId.isNotEmpty()) {
+                    val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
+                    AudioServerScheduler.bindBlock(binding)
+                }
+            }
+            "unbind" -> {
+                val blockId = step.target ?: step.params["blockId"]?.toString()?.trim().orEmpty()
+                if (blockId.isNotEmpty()) {
+                    AudioServerScheduler.unbindBlock(blockId)
+                }
             }
         }
     }
@@ -41,7 +49,9 @@ object AudioV7Executor : V7CapabilityExecutor {
     override fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?>) {
         val merged = LinkedHashMap<String, Any?>(step.params)
         for ((k, v) in runtimeContext) {
-            merged.putIfAbsent(k, v)
+            if (v != null) {
+                merged[k] = v
+            }
         }
         when (step.op.trim().lowercase(Locale.ROOT)) {
             "play", "push" -> {
@@ -80,21 +90,8 @@ object AudioV7Executor : V7CapabilityExecutor {
                     key.isNotEmpty() -> AudioServerScheduler.stopByKey(key, fadeOutMs)
                     group.isNotEmpty() -> AudioServerScheduler.stopByGroup(group, fadeOutMs)
                     tag.isNotEmpty() -> AudioServerScheduler.stopByTag(tag, fadeOutMs)
-                    else -> AudioServerScheduler.stopByOwnerProgram(step.programId, fadeOutMs)
+                    else -> AudioServerScheduler.stopHandlesByOwnerProgram(step.programId, fadeOutMs)
                 }
-            }
-            "patch", "update" -> {
-                val handleId = (merged["handleId"] as? Number)?.toInt() ?: return
-                val patch = AudioSpecParser.parseUpdatePatch(merged)
-                AudioServerScheduler.update(
-                    handleId = handleId,
-                    volume = patch.volume,
-                    pitch = patch.pitch,
-                    range = patch.range,
-                    x = patch.x,
-                    y = patch.y,
-                    z = patch.z
-                )
             }
         }
     }

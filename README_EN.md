@@ -22,10 +22,10 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 | :--- | :--- | :--- |
 | **2D surfaces & UI** | Screen danmaku and custom panels, per-character shake / typewriter / fade animation, optional ModernUI SDF outlines, offscreen FBO compositing, container slot overlays and per-screen texture remapping, ray hit-testing for in-world floating panels | `epiphy-surface2d` |
 | **3D items & world effects** | 3D item layers without `CodeChickenLib` (declarative materials, procedural meshes), batched world-space rings / spheres / helices with vertex formats aligned to vanilla and common shader-pack pipelines | `epiphy-fx3d` |
-| **Audio** | Client sound-channel accessors and vanilla background-music ducking during managed playback (spatial audio scheduling still lives in KubeJS scripts) | `epiphy-core` |
-| **Storage & diagnostics** | Atomic external JSON storage with corruption quarantine, automatic fork on copied saves, rate-limited async logging, diagnostics hub, performance reports with an environment five-tuple | `epiphy-core` |
-| **Governance & extension** | Control bus with a tri-state permission valve, V7 declarative protocol, EOM managed object model (managed Mixins, conflict arbitration, preset redirects, cold-path multiple inheritance) | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS integration** | `EpiphyNative` and `EpiphyControlBus` globals exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
+| **Audio** | Server spatial sound-field scheduling, block/entity anchors & cluster merging, client 3D OpenAL channel control & vanilla music ducking, `audio.field@1` V7 executor & `/epiphy audio` commands | `epiphy-audio` |
+| **Storage, block tracking & diagnostics** | Atomic external JSON storage with corruption quarantine, automatic fork on copied saves, server-wide `NativeBlockTrackerService` block tracker, rate-limited async logging, diagnostics hub, performance reports with an environment five-tuple | `epiphy-core` |
+| **Governance & extension** | Control bus with a tri-state permission valve, V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model (managed Mixins, conflict arbitration, preset redirects, cold-path multiple inheritance) | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
+| **KubeJS integration** | `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
 
 ---
 
@@ -36,8 +36,8 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 | Mode | Files in `mods/` | When to use |
 | :--- | :--- | :--- |
-| **Bundle** | `epiphy-<version>-bundle.jar` | Install everything at once (`core-bus` + Surface2D + 3DFX) |
-| **Per module** | One base: `epiphy-<version>-core-bus.jar` (with control bus and permission governance) or `epiphy-<version>-core-lite.jar` (minimal base without governance); then add `epiphy-surface2d` / `epiphy-fx3d` as needed | Dedicated servers, partial setups |
+| **Bundle** | `epiphy-<version>-bundle.jar` | Install everything at once (`core-bus` + Surface2D + 3DFX + Audio) |
+| **Per module** | One base: `epiphy-<version>-core-bus.jar` (with control bus and permission governance) or `epiphy-<version>-core-lite.jar` (minimal base without governance); then add `epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio` as needed (plus standalone pure-Java `epiphy-<version>-object-model.jar`) | Dedicated servers, partial setups |
 
 > [!NOTE]
 > `core-bus` and `core-lite` share `modId = "epiphy"`, so install only one. Feature modules run on either base without separate builds.
@@ -72,10 +72,10 @@ The V7 base (parsing, validation, two-phase load/rollback, gateways) is complete
 
 | Capability | Executor |
 | :--- | :--- |
-| `object_model@1` | Registered (`epiphy-core`) |
+| `object_model@1` | Registered (`epiphy-core`, active when `epiphy-object-model` is present) |
 | `fx3d.item` · `fx3d.world` · `fx3d.point_instance` | Registered (`epiphy-fx3d`) |
 | `surface2d.hud` · `surface2d.block` | Registered (`epiphy-surface2d`) |
-| `audio.field` | Not yet registered; use `validateV7Program(...)` for contract checks |
+| `audio.field` | Registered (`epiphy-audio`) |
 
 ### Example 1: Strongly-typed Kotlin / Java API
 
@@ -255,37 +255,41 @@ Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each in
 flowchart TB
     EXT["External callers<br/>KubeJS scripts · DataPacks · admin commands"]
     BUS["Control bus epiphy-bus<br/>permission valve · V7 validation & quotas · EOM orchestration · audit"]
-    FEAT["Feature modules<br/>epiphy-surface2d · epiphy-fx3d"]
-    CORE["Core epiphy-core + object-model compiler epiphy-object-model<br/>storage · logging · diagnostics · shader pool · EOM arbitration & topology"]
-    API["Thin contract epiphy-api<br/>V7 IR · ControlBusSpi · EOM declarations (no game dependency)"]
+    FEAT["Feature modules (no lateral coupling)<br/>epiphy-surface2d · epiphy-fx3d · epiphy-audio"]
+    CORE["Core epiphy-core<br/>storage · logging · diagnostics · shader pool · shared block tracker"]
+    EOM["Object-model library epiphy-object-model (pure Java 17, zero subproject deps)<br/>EOM declarations · arbitration & topology compiler · managed Mixin weaver"]
+    API["Thin contract epiphy-api (no game dependency)<br/>V7 IR · ControlBusSpi · BusTextCatalog · primitives"]
 
     EXT -- "submit manifests / commands" --> BUS
     BUS -- "dispatch after approval" --> FEAT
     BUS -. "controlled read/write" .-> CORE
-    FEAT -. "privileged window (per feature, revocable)" .-> CORE
+    FEAT -. "privileged window / shared block tracker" .-> CORE
     FEAT -. "status reports bus.signal" .-> BUS
-    BUS & FEAT & CORE -. "compile-time dependency only" .-> API
+    FEAT -. "compile-time dependency" .-> API
+    FEAT -. "compile-time AP & managed Mixins" .-> EOM
+    BUS & CORE -. "compile-time dependency" .-> API
 ```
 
-Runtime requests flow top-down through the control bus; compile-time dependencies point bottom-up to `epiphy-api` only, so feature modules install separately and run unchanged on `core-bus` or `core-lite`. See the [control-bus spec](docs/control-bus-architecture-proposal.md) for the five layers, three controlled connection types and fault isolation.
+Runtime requests flow top-down through the control bus; peer feature modules have no lateral dependencies on each other or on `epiphy-bus`, and `epiphy-object-model` has no dependency on any other subproject, so feature modules install separately and run unchanged on `core-bus` or `core-lite`. See the [control-bus spec](docs/control-bus-architecture-proposal.md) for the five layers, three controlled connection types and fault isolation.
 
 <details>
 <summary><b>Repository layout</b></summary>
 
 ```text
 .
-├── epiphy-api/            # Thin contract: V7 base & object_model@1, ControlBusSpi & BusTextCatalog, DirectCoreWindow, EOM declarations, shared tracks & primitives
-├── epiphy-object-model/   # EOM compiler: five-tier sovereignty arbitration, Kahn DAG topology, cold-path object model, @V7Envelope processor, weaver & Java Mixin plugin base
+├── epiphy-api/            # Thin contract: V7 base & units, ControlBusSpi & BusTextCatalog, DirectCoreWindow, EomGovernanceBridge, shared tracks & primitives
+├── epiphy-object-model/   # Standalone pure Java 17 EOM library (zero subproject/Kotlin deps): EOM declarations, five-tier sovereignty arbitration, Kahn DAG topology, cold-path object model, @V7Envelope processor, weaver & Java Mixin plugin base
 ├── epiphy-core/           # Core infrastructure (modId: epiphy); merged with the object-model compiler it forms the core-lite base
-│   ├── src/main/          #   atomic storage, data manager, async logging, config, telemetry, shader registry, audio accessors, level lookup, kernel claim & handshake isolation
+│   ├── src/main/          #   atomic storage, data manager, async logging, config, telemetry, shader registry, shared NativeBlockTrackerService, level lookup, kernel claim & handshake isolation
 │   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath
 ├── epiphy-bus/            # Control bus; merged with core + object-model at packaging time into the core-bus base
 │   ├── src/main/          #   GovernedControlBus, tri-state permission valve & revocation tombstones, foreign Mixin audit
 │   └── src/compat/        #   KubeJS gateway EpiphyControlBus
 ├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins & Java hooks, world-plane interaction
 ├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item / fx3d.world executors, procedural meshes, world batch primitives
-├── epiphy-bundle/         # Aggregate build: core-bus, core-lite and the Jar-in-Jar bundle
-├── kubejs/                # Transitional scripts not yet native (audio field & world ops), plus downstream examples
+├── epiphy-audio/          # Spatial audio module (modId: epiphy_audio): server sound-field scheduler & cluster merging, client 3D OpenAL accessors & music ducking, audio.field@1 executor & /epiphy audio
+├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio), core-bus, core-lite & standalone object-model JAR
+├── kubejs/                # Retained KubeJS scripts (EpiphyWorldOps terrain batching, bugfix, creative tab, pure-data recipes & examples)
 └── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec & historical archive/
 ```
 
@@ -294,9 +298,10 @@ Runtime requests flow top-down through the control bus; compile-time dependencie
 <details>
 <summary><b>Core subsystem mechanisms & known limits</b></summary>
 
-1. **Storage, config, logging & diagnostics (`epiphy-core`)**
+1. **Storage, config, block tracking, logging & diagnostics (`epiphy-core`)**
    - **`AtomicJsonStore<T>`**: writes to a sibling `.tmp`, calls `FileChannel.force(true)`, then replaces; distinguishes "missing" from "corrupt"; restores from `.bak` when the primary is damaged, and if both are damaged renames to `.corrupt.<ts>.bak` and sets a write lock so defaults never overwrite evidence. Single-process writes only; no cross-process file lock.
-   - **`EpiphyDataManager` & `EpiphyConfig`**: manage `<gameDir>/epiphy-data/` and `<gameDir>/config/epiphy-*.toml`, block security config paths inside `saves/<world>/`, and fork a separate directory when `epiphy_world_id.json` reveals a copied save.
+   - **`EpiphyDataManager` & `EpiphyConfig`**: manage `<gameDir>/epiphy-data/` and `<gameDir>/config/epiphy-*.toml` (feature modules write `epiphy_{surface2d,fx3d,audio}-client.toml`), block security config paths inside `saves/<world>/`, and fork a separate directory when `epiphy_world_id.json` reveals a copied save; `EpiphyConfigScreen` groups settings by installed module.
+   - **`NativeBlockTrackerService`**: single server-wide physical block tracker and progressive chunk-section scanner (`LevelChunkBlockChangeMixin` + `NativeBlockTrackerSavedData`), shared by `epiphy-surface2d`, `epiphy-audio` and scripts to avoid duplicate chunk scans.
    - **`EpiphyLogEngine`, `EpiphyDebugHub` & `EpiphyRenderPerfReporter`**: bounded queue + daemon writer thread with time-window folding of repeated lines; per-provider exception isolation in the diagnostics hub; performance reports include the environment five-tuple and 512-frame P50/P95/Max CPU submission statistics, exportable from the in-game config screen.
    - **V7 runtime**: `V7ProgramRuntime` performs shadow dry-run and commit under the lock, then phase-split dispatch and `reloadAll` replay recovery outside it; capability IDs are normalized with `Locale.ROOT` lowercase end to end.
 2. **2D compositing & rich text (`epiphy-surface2d`)**
@@ -306,8 +311,8 @@ Runtime requests flow top-down through the control bus; compile-time dependencie
 3. **3D items & world effects (`epiphy-fx3d`)**
    - **`NativeItem3DEngine` & `NativeItem3DBridge`**: item 3D layers via vanilla `ShaderInstance` and a 4-slot reentrant local buffer pool, supporting nested BEWLR without breaking shared batches of other container slots; `RenderType` cache bounded by LRU 256; declarative `registerMaterial(id, spec)` presets without exposing raw render-state callbacks to scripts.
    - **`NativeWorld3DBatchRenderer`**: pre-baked unit circle and sphere templates, 64-entry interpolated helix emitter; vertices aligned to `DefaultVertexFormat.NEW_ENTITY` for vanilla and Oculus / Monocle shader pipelines.
-4. **Client audio & config screen (`epiphy-core`)**
-   - Generated `@Accessor` interfaces read `SoundEngine` channel maps and pause `minecraft:` background music during managed playback; `EpiphyConfigScreen` groups settings by installed module and is reachable from the mod list.
+4. **Spatial audio & sound-field scheduling (`epiphy-audio`)**
+   - Server `AudioServerScheduler` manages spatial handles, player-tier unidirectional eviction quotas, entity/block anchors (subscribing to `NativeBlockTrackerService`) and cluster merging over binary wire frames; client `AudioClientPlayerEngine` & `NativeAudioClientAccess` use compile-time `@Accessor` Mixins for 3D OpenAL channel positioning, custom attenuation and vanilla background-music ducking.
 
 </details>
 
@@ -321,16 +326,16 @@ Requires **JDK 17** (Gradle detects it under `~/.jdks`):
 ./gradlew check build
 ```
 
-`check` runs tests and artifact gates across all 7 subprojects:
+`check` runs tests and artifact gates across all 8 subprojects:
 
 | Gate | Main checks |
 | :--- | :--- |
 | `epiphy-api:test` | V7 base contracts (units, two-phase load & rollback, missing-executor rejection, quotas), max-2 official aliases, `BusTextCatalog` merging, `BinaryWire` & `SphereClusterMerger` primitives, `object_model@1` capability matrix |
-| `epiphy-object-model:test` | Five-tier sovereignty and anti-squatting arbitration, Kahn DAG & `mergeGroup` reduction, cross-target inheritance and relation rewrites, `@V7Envelope` processor checks, per-method switch and fault-policy bytecode weaving |
-| `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, anti-script-ism, Java 17 Mixin ecosystem, per-component locale symmetry & zero hardcoded CJK literals), storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
+| `epiphy-object-model:test` | Pure Java 17 zero-dependency core: five-tier sovereignty and anti-squatting arbitration, Kahn DAG & `mergeGroup` reduction, cross-target inheritance and relation rewrites, `@V7Envelope` processor checks, per-method switch and fault-policy bytecode weaving |
+| `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, anti-script-ism, Java 17 Mixin ecosystem, anti-fragmentation, per-component locale symmetry & zero hardcoded CJK literals), shared block tracker regression, storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
 | `epiphy-bus:test` | Permission valve, revocation tombstones, single claim, foreign Mixin audit, single active engine binding |
-| `epiphy-surface2d:test` · `epiphy-fx3d:test` | Pure native module regressions, binary codec & Dedicated Server isolation, `surface2d.*` / `fx3d.item` executor bindings |
-| Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, UTF-8 encoding, valid bundle metadata |
+| `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` | Pure native module regressions, binary codec & Dedicated Server isolation, `surface2d.*` / `fx3d.*` / `audio.field` executor bindings |
+| Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, UTF-8 encoding, valid bundle & standalone `object-model` metadata |
 
 Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/rules/epiphy-engineering-charter.md) before contributing.
 

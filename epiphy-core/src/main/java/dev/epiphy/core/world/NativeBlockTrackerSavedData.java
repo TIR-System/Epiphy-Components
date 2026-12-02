@@ -58,7 +58,7 @@ public final class NativeBlockTrackerSavedData extends SavedData {
     }
 
     @Override
-    public CompoundTag save(CompoundTag root) {
+    public synchronized CompoundTag save(CompoundTag root) {
         CompoundTag blocksTag = new CompoundTag();
         for (Map.Entry<String, Set<Long>> entry : positionsByBlockId.entrySet()) {
             Set<Long> set = entry.getValue();
@@ -74,7 +74,7 @@ public final class NativeBlockTrackerSavedData extends SavedData {
         return root;
     }
 
-    public boolean addPosition(String blockId, long posLong) {
+    public synchronized boolean addPosition(String blockId, long posLong) {
         Set<Long> set = positionsByBlockId.computeIfAbsent(blockId, k -> new LinkedHashSet<>());
         if (set.size() >= MAX_POSITIONS_PER_BLOCK && !set.contains(posLong)) {
             return false;
@@ -86,7 +86,7 @@ public final class NativeBlockTrackerSavedData extends SavedData {
         return false;
     }
 
-    public boolean removePosition(String blockId, long posLong) {
+    public synchronized boolean removePosition(String blockId, long posLong) {
         Set<Long> set = positionsByBlockId.get(blockId);
         if (set == null) return false;
         if (set.remove(posLong)) {
@@ -99,7 +99,7 @@ public final class NativeBlockTrackerSavedData extends SavedData {
         return false;
     }
 
-    public Map<String, Set<Long>> snapshotAll() {
+    public synchronized Map<String, Set<Long>> snapshotAll() {
         Map<String, Set<Long>> out = new HashMap<>(positionsByBlockId.size());
         for (Map.Entry<String, Set<Long>> entry : positionsByBlockId.entrySet()) {
             out.put(entry.getKey(), Collections.unmodifiableSet(new LinkedHashSet<>(entry.getValue())));

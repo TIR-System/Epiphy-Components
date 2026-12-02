@@ -168,6 +168,10 @@ object NativeBlockTrackerService {
                 enqueueLoadedChunksAroundAllPlayers(srv, chunkRadius = 4)
             }
         } else {
+            // 若首次绑定发生在注册表冻结之前，按需补刷 watchedBlocks 映射
+            if (!resolvedBlockCache.containsKey(normBlockId)) {
+                rebuildWatchedBlocksMap()
+            }
             // 将池中已有记录立即通知新订阅者
             val existing = trackedByBlockId[normBlockId]
             if (existing != null && existing.isNotEmpty()) {
@@ -457,7 +461,15 @@ object NativeBlockTrackerService {
         val bKey = ChunkBucketKey(dimKey, event.chunk.pos.toLong())
         val bucket = trackedByChunk.remove(bKey) ?: return
         for (pos in bucket) {
-            trackedByBlockId[pos.blockId]?.remove(pos)
+            if (trackedByBlockId[pos.blockId]?.remove(pos) == true) {
+                val subIds = subscribersByBlockId[pos.blockId]
+                if (subIds != null) {
+                    for (sid in subIds) {
+                        val entry = subscribers[sid] ?: continue
+                        runCatching { entry.callbacks.onBlockRemoved(level, pos) }
+                    }
+                }
+            }
         }
     }
 
@@ -494,15 +506,24 @@ object NativeBlockTrackerService {
             val chunk: LevelChunk = level.chunkSource.getChunkNow(ref.chunkX, ref.chunkZ) ?: continue
             val sections = chunk.sections
             val minSectionY = chunk.minSection
+            val scannedInChunk = HashSet<TrackedBlockPos>()
             for (i in sections.indices) {
                 val sec = sections[i] ?: continue
                 val hits = NativeSectionScanner.scanSection(sec, ref.chunkX, minSectionY + i, ref.chunkZ, activeIds)
                 for (h in hits) {
-                    addTrackedInternal(
-                        level,
-                        TrackedBlockPos(ref.dimensionKey, BlockPos.asLong(h.x(), h.y(), h.z()), h.blockId()),
-                        persist = true
-                    )
+                    val tp = TrackedBlockPos(ref.dimensionKey, BlockPos.asLong(h.x(), h.y(), h.z()), h.blockId())
+                    scannedInChunk.add(tp)
+                    addTrackedInternal(level, tp, persist = true)
+                }
+            }
+            // 与本区块既有追踪/SavedData 记录对账，剔除已不存在的幽灵方块坐标
+            val bKey = ChunkBucketKey(ref.dimensionKey, ChunkPos.asLong(ref.chunkX, ref.chunkZ))
+            val existingBucket = trackedByChunk[bKey]
+            if (existingBucket != null) {
+                for (oldPos in existingBucket.toList()) {
+                    if (oldPos.blockId in activeIds && oldPos !in scannedInChunk) {
+                        removeTrackedInternal(level, oldPos, persist = true)
+                    }
                 }
             }
             totalChunksScanned.incrementAndGet()

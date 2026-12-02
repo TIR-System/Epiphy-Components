@@ -1154,14 +1154,7 @@ object Surface2DEnvelopeParser {
 
     private fun parsePriority(raw: Any?, fallback: Int): Int {
         if (raw is Number) return raw.toDouble().roundToInt().coerceIn(0, 10)
-        return when (raw?.toString()?.trim()?.lowercase(Locale.ROOT)) {
-            "low" -> 1
-            "normal", "once" -> 2
-            "active", "medium" -> 5
-            "high" -> 7
-            "critical", "system" -> 9
-            else -> EpiphyProtocolSpec.resolvePriorityLevel(raw, fallback.coerceIn(0, 10))
-        }
+        return EpiphyProtocolSpec.resolvePriorityLevel(raw, fallback.coerceIn(0, 10)).coerceIn(0, 10)
     }
 
     private fun parseDurationToMs(raw: Any?, defaultTicks: Int): Int =

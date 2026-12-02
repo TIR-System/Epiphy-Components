@@ -153,12 +153,16 @@ public final class AudioClientPlayerEngine {
     private void updateHandle(AudioWireFrame frame) {
         ActiveEntry entry = entries.get(frame.getHandleId());
         if (entry == null) return;
+        float prevPitch = entry.pitch;
         entry.x = frame.getX();
         entry.y = frame.getY();
         entry.z = frame.getZ();
         entry.volume = frame.getVolume();
         entry.pitch = frame.getPitch();
         entry.range = frame.getRange();
+        if (entry.instance != null && Math.abs(entry.pitch - prevPitch) > 1e-4f) {
+            NativeAudioClientAccess.INSTANCE.updateChannelPitch(entry.instance, entry.pitch);
+        }
     }
 
     private void stopHandle(int handleId, int fadeOutMs) {
@@ -271,7 +275,15 @@ public final class AudioClientPlayerEngine {
 
             if (e.instance == null) {
                 if (clientTicks >= e.nextResumeTick) {
-                    tryStartEntry(e);
+                    boolean missingAsset = !tryStartEntry(e);
+                    if (missingAsset) {
+                        if (!e.loop) {
+                            it.remove();
+                        } else {
+                            e.nextResumeTick = clientTicks + e.resumeDelayTicks;
+                            e.resumeDelayTicks = Math.min(RESUME_MAX_DELAY_TICKS, e.resumeDelayTicks * 2);
+                        }
+                    }
                 }
                 continue;
             }
@@ -340,12 +352,12 @@ public final class AudioClientPlayerEngine {
         }
     }
 
-    private void tryStartEntry(ActiveEntry entry) {
+    private boolean tryStartEntry(ActiveEntry entry) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.level == null || mc.player == null) return;
+        if (mc == null || mc.level == null || mc.player == null) return false;
         SoundManager sm = mc.getSoundManager();
         ResourceLocation rl = ResourceLocation.tryParse(entry.soundId);
-        if (rl == null || sm.getSoundEvent(rl) == null) return;
+        if (rl == null || sm.getSoundEvent(rl) == null) return false;
 
         boolean isSelfEntity = entry.anchorKind == AudioAnchorKind.ENTITY
             && entry.followEntityId == mc.player.getId();
@@ -378,6 +390,7 @@ public final class AudioClientPlayerEngine {
         entry.lastSubtitleTick = clientTicks;
         entry.resumeDelayTicks = RESUME_MIN_DELAY_TICKS;
         sm.play(inst);
+        return true;
     }
 
     private void stopInstanceQuietly(ActiveEntry entry) {

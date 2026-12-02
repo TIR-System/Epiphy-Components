@@ -65,7 +65,9 @@ object EpiphyAudioClientBootstrap {
         }
         EpiphyAudioConfig.addSyncListener {
             if (!EpiphyAudioConfig.spatialAudioEnabled || !EpiphyAudioConfig.vanillaMusicDuckingEnabled) {
-                NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(false)
+                net.minecraft.client.Minecraft.getInstance().execute {
+                    NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(false)
+                }
             }
         }
         forgeBus.addListener(::onClientTick)

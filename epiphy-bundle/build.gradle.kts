@@ -173,11 +173,11 @@ val assembleCoreBusJar by tasks.registering {
 /**
  * 3. 构建基于 Forge 1.20.1 原生 Jar-in-Jar 机制的单包全量聚合发行产物（`epiphy-<version>-bundle.jar`）：
  *    - 以嵌合受控底座 `core-bus` 作为外层宿主模组 JAR；
- *    - 将已重映射的独立模块 `epiphy-surface2d` 与 `epiphy-fx3d` 嵌入 `META-INF/jarjar/` 并注册进 `META-INF/jarjar/metadata.json`。
+ *    - 将已重映射的独立模块 `epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 与 `mixinextras-forge` 嵌入 `META-INF/jarjar/` 并注册进 `META-INF/jarjar/metadata.json`。
  */
 val assembleBundleJar by tasks.registering {
     group = "build"
-    description = "Assembles the single-file Jar-in-Jar bundle containing core-bus, epiphy-surface2d, epiphy-fx3d, and mixinextras-forge."
+    description = "Assembles the single-file Jar-in-Jar bundle containing core-bus, epiphy-surface2d, epiphy-fx3d, epiphy-audio, and mixinextras-forge."
     dependsOn(
         assembleCoreBusJar,
         assembleCoreLiteJar,

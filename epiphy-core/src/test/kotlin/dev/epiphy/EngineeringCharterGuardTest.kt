@@ -18,8 +18,8 @@ import java.nio.file.Paths
  * 2. 动态扫描下游案例脚本提取专属标识，反向拦截任何案例概念或具象器械部位词汇倒灌进核心层与通用模块；
  * 3. 扫描源码注释、文档与多模块语言包，拦截宣传修辞、绝对化断言与无测量协议支撑的裸耗时承诺；
  * 4. 校验全仓各模块的 Mixin 高危排他注解豁免、`@V7Envelope` 包裹，以及 Mixin 生态纯 Java 17 统一规范；
- * 5. 校验组件级语言包（`epiphy`、`epiphy_bus`、`epiphy_surface2d`、`epiphy_fx3d`）各自独立持有、双语键完全对称、经 `BusTextCatalog` 拼合零冲突，且生产源码零硬编码中文文本；
- * 6. 拦截脚本时代遗留反模式（如用 `runCatching` 包裹 `withDirectCore` 造成每帧装箱、旧版协议残留符号等）。
+ * 5. 校验组件级语言包（`epiphy`、`epiphy_bus`、`epiphy_surface2d`、`epiphy_fx3d`、`epiphy_audio`）各自独立持有、双语键完全对称、经 `BusTextCatalog` 拼合零冲突，且生产源码零硬编码中文文本；
+ * 6. 拦截脚本时代遗留反模式（如用 `runCatching` 包裹 `withDirectCore` 造成每帧装箱、旧版协议残留符号、功能模块绕过权限阀裸注册 `/epiphy` 子指令等）。
  */
 class EngineeringCharterGuardTest {
 
@@ -43,6 +43,18 @@ class EngineeringCharterGuardTest {
     private fun discoverFeatureModules(root: Path): List<String> {
         val infraModules = setOf("epiphy-api", "epiphy-object-model", "epiphy-core", "epiphy-bus", "epiphy-bundle")
         return discoverIncludedModules(root).filter { it !in infraModules }
+    }
+
+    private fun discoverProdSourceRoots(root: Path): List<Path> {
+        val out = ArrayList<Path>()
+        for (mod in discoverIncludedModules(root)) {
+            if (mod == "epiphy-bundle") continue
+            val mainDir = root.resolve("$mod/src/main")
+            if (Files.isDirectory(mainDir)) out.add(mainDir)
+            val compatDir = root.resolve("$mod/src/compat")
+            if (Files.isDirectory(compatDir)) out.add(compatDir)
+        }
+        return out
     }
 
     @Test
@@ -99,6 +111,7 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/kotlin/dev/epiphy/EpiphyMod.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/EpiphyRuntime.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/bridge/EpiphyBridgeRegistry.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/command/EpiphySubcommandRegistry.kt",
             "epiphy-core/src/main/java/dev/epiphy/core/i18n/BusMessages.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/LevelLookup.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/NativeSectionScanner.java",
@@ -265,18 +278,7 @@ class EngineeringCharterGuardTest {
         exactSubstringTokens.addAll(staticCaseAndWeaponParts)
         val compiledWordPatterns = wordBoundaryTokens.map { tok -> tok to Regex("""\b${Regex.escape(tok)}\b""", RegexOption.IGNORE_CASE) }
 
-        val genericRoots = mutableListOf(
-            root.resolve("epiphy-api/src/main"),
-            root.resolve("epiphy-object-model/src/main"),
-            root.resolve("epiphy-core/src/main"),
-            root.resolve("epiphy-core/src/compat"),
-            root.resolve("epiphy-bus/src/main"),
-            root.resolve("epiphy-bus/src/compat"),
-            root.resolve("epiphy-surface2d/src/main"),
-            root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main"),
-            root.resolve("epiphy-audio/src/main")
-        )
+        val genericRoots = discoverProdSourceRoots(root).toMutableList()
         if (Files.isDirectory(kubejsDir)) {
             Files.walk(kubejsDir, 3).use { stream ->
                 stream.filter { Files.isDirectory(it) && it.fileName.toString() == "通用组件" }
@@ -354,18 +356,7 @@ class EngineeringCharterGuardTest {
 
         val violations = ArrayList<String>()
 
-        val codeRoots = mutableListOf(
-            root.resolve("epiphy-api/src/main"),
-            root.resolve("epiphy-object-model/src/main"),
-            root.resolve("epiphy-core/src/main"),
-            root.resolve("epiphy-core/src/compat"),
-            root.resolve("epiphy-bus/src/main"),
-            root.resolve("epiphy-bus/src/compat"),
-            root.resolve("epiphy-surface2d/src/main"),
-            root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main"),
-            root.resolve("epiphy-audio/src/main")
-        )
+        val codeRoots = discoverProdSourceRoots(root).toMutableList()
         val kubejsDir = root.resolve("kubejs")
         if (Files.isDirectory(kubejsDir)) {
             Files.walk(kubejsDir, 3).use { stream ->
@@ -485,12 +476,10 @@ class EngineeringCharterGuardTest {
     @Test
     fun `mixin compatibility guard requires explicit justification for high-risk exclusive annotations`() {
         val root = locateRepoRoot()
-        val mixinDirs = listOf(
-            root.resolve("epiphy-core/src/main/java/dev/epiphy/mixin"),
-            root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/mixin"),
-            root.resolve("epiphy-fx3d/src/main/java/dev/epiphy/fx3d/mixin"),
-            root.resolve("epiphy-audio/src/main/java/dev/epiphy/audio/mixin")
-        )
+        val mixinDirs = discoverIncludedModules(root)
+            .filter { it != "epiphy-bundle" }
+            .map { root.resolve("$it/src/main/java") }
+            .filter { Files.isDirectory(it) }
 
         val destructiveAnnotRegex = Regex("""@(?:org\.spongepowered\.asm\.mixin\.(?:injection\.)?)?(Overwrite|Redirect)\b""")
         val violations = ArrayList<String>()
@@ -502,6 +491,7 @@ class EngineeringCharterGuardTest {
                     if (!Files.isRegularFile(file) || !file.fileName.toString().endsWith(".java")) continue
                     val relPath = root.relativize(file).toString().replace('\\', '/')
                     val content = Files.readString(file, StandardCharsets.UTF_8)
+                    if (!Regex("""@Mixin\s*\(""").containsMatchIn(content)) continue
                     val hasExplicitJustification = content.contains("charter-approved-exclusive-mixin:")
                     val lines = content.lines()
                     for ((idx, rawLine) in lines.withIndex()) {
@@ -661,18 +651,7 @@ class EngineeringCharterGuardTest {
     @Test
     fun `production mod sources contain zero hardcoded CJK string literals`() {
         val root = locateRepoRoot()
-        val prodRoots = listOf(
-            root.resolve("epiphy-api/src/main"),
-            root.resolve("epiphy-object-model/src/main"),
-            root.resolve("epiphy-core/src/main"),
-            root.resolve("epiphy-core/src/compat"),
-            root.resolve("epiphy-bus/src/main"),
-            root.resolve("epiphy-bus/src/compat"),
-            root.resolve("epiphy-surface2d/src/main"),
-            root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main"),
-            root.resolve("epiphy-audio/src/main")
-        )
+        val prodRoots = discoverProdSourceRoots(root)
 
         val stringLiteralRegex = Regex(""""(?:\\.|[^"\\])*"""")
         val cjkCharRegex = Regex("""[\u4E00-\u9FFF]""")
@@ -761,18 +740,7 @@ class EngineeringCharterGuardTest {
         }
 
         // 3. 扫描生产源码拦截脚本化写法与旧版残留符号
-        val prodRoots = listOf(
-            root.resolve("epiphy-api/src/main"),
-            root.resolve("epiphy-object-model/src/main"),
-            root.resolve("epiphy-core/src/main"),
-            root.resolve("epiphy-core/src/compat"),
-            root.resolve("epiphy-bus/src/main"),
-            root.resolve("epiphy-bus/src/compat"),
-            root.resolve("epiphy-surface2d/src/main"),
-            root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main"),
-            root.resolve("epiphy-audio/src/main")
-        )
+        val prodRoots = discoverProdSourceRoots(root)
         val forbiddenSymbols = listOf(
             "ProtoV6SchemaDocument",
             "ProtoV6EnvelopeHeader",
@@ -822,9 +790,11 @@ class EngineeringCharterGuardTest {
             "Object", "Array", "String", "Number", "Boolean", "Math", "Date", "JSON", "RegExp", "Error", "Map", "Set",
             "parseInt", "parseFloat", "isNaN", "isFinite",
             "console", "global", "Client", "Utils", "Java", "Platform", "Text", "Item", "Block", "Ingredient",
-            "EpiphyNative", "EpiphyMath", "EpiphyControlBus", "EpiphySurface2D", "EpiphyFx3D",
+            "EpiphyNative", "EpiphyMath", "EpiphyControlBus", "EpiphySurface2D", "EpiphyFX3D", "EpiphyAudio",
             "StartupEvents", "ServerEvents", "ClientEvents", "PlayerEvents", "BlockEvents", "ItemEvents",
-            "EntityEvents", "LevelEvents", "NetworkEvents", "ForgeEvents", "KubeJSEvents", "RenderJSEvents"
+            "EntityEvents", "LevelEvents", "NetworkEvents", "ForgeEvents", "KubeJSEvents", "RenderJSEvents",
+            "Component", "NBT", "JsonIO", "ClientEvents", "KubeJS", "RenderJS", "Vec3d", "AABB", "BlockPos",
+            "if", "for", "while", "switch", "catch", "return", "typeof", "new", "throw", "delete", "void", "function", "try", "else"
         )
         val fnDeclRegex = Regex("""\bfunction(?:\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*\(([^)]*)\)""")
         val arrowParenRegex = Regex("""\(([^()]*)\)\s*=>""")
@@ -833,6 +803,7 @@ class EngineeringCharterGuardTest {
         val varStmtRegex = Regex("""\b(?:var|let|const)\s+([^;\n]+)""")
         val identStartRegex = Regex("""^([A-Za-z_$][A-Za-z0-9_$]*)""")
         val propRefRegex = Regex("""(?:^|[,{]\s*)(?:['"][^'"]+['"]|[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?=[,}])""", RegexOption.MULTILINE)
+        val standaloneCallRegex = Regex("""(?<![.\w$])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(""")
 
         fun addParamList(rawParams: String, sink: MutableSet<String>) {
             for (part in rawParams.split(',')) {
@@ -936,6 +907,15 @@ class EngineeringCharterGuardTest {
                         violations.add("$relPath references undeclared identifier '$refIdent' in object property -> '${m.value.trim()}'")
                     }
                 }
+                for (m in standaloneCallRegex.findAll(cleanSrc)) {
+                    val fnIdent = m.groupValues[1]
+                    if (fnIdent !in declared) {
+                        val before = cleanSrc.substring(0, m.range.first).trimEnd()
+                        if (!before.endsWith("function") && !before.endsWith(":")) {
+                            violations.add("$relPath invokes undeclared standalone function '$fnIdent(...)'")
+                        }
+                    }
+                }
 
                 if (cleanSrc.contains(".getAudioClient(") && !cleanSrc.contains("isDirectEngineAccessAllowed")) {
                     violations.add("$relPath calls direct engine getter .getAudioClient() without checking isDirectEngineAccessAllowed()")
@@ -963,7 +943,7 @@ class EngineeringCharterGuardTest {
         // Kotlin 纯度门禁：禁止在生产 .kt 源码中直接写 java.lang.Boolean.parseBoolean 等 Java 包装类解析写法
         val javaInKtRegex = Regex("""\bjava\.lang\.(?:Boolean|Integer|Long|Double|Float)\.parse""")
         val ktPurityViolations = ArrayList<String>()
-        val modules = listOf("epiphy-api", "epiphy-object-model", "epiphy-core", "epiphy-bus", "epiphy-surface2d", "epiphy-fx3d", "epiphy-audio")
+        val modules = discoverIncludedModules(root).filter { it != "epiphy-bundle" }
         for (mod in modules) {
             val srcRoot = root.resolve("$mod/src")
             if (!Files.isDirectory(srcRoot)) continue
@@ -1023,11 +1003,7 @@ class EngineeringCharterGuardTest {
         )
 
         // 3. 功能模块严禁各自私建重复的区块段扫描循环（必须统一订阅 epiphy-core 的 NativeBlockTrackerService）
-        val featureMainDirs = listOf(
-            root.resolve("epiphy-surface2d/src/main"),
-            root.resolve("epiphy-fx3d/src/main"),
-            root.resolve("epiphy-audio/src/main")
-        )
+        val featureMainDirs = discoverFeatureModules(root).map { root.resolve("$it/src/main") }
         val duplicatedScannerViolations = ArrayList<String>()
         for (dir in featureMainDirs) {
             if (!Files.isDirectory(dir)) continue
@@ -1051,7 +1027,7 @@ class EngineeringCharterGuardTest {
 
         // 4. 防止 Java-in-Kotlin 静态工具类回潮：单个生产 .kt 文件内 @JvmStatic 数量不得超过 6 个（超出应改写为纯 Java 17 静态类）
         val jvmStaticBloat = ArrayList<String>()
-        val prodModules = listOf("epiphy-api", "epiphy-core", "epiphy-bus", "epiphy-surface2d", "epiphy-fx3d", "epiphy-audio")
+        val prodModules = discoverIncludedModules(root).filter { it != "epiphy-bundle" && it != "epiphy-object-model" }
         val jvmStaticRegex = Regex("""@JvmStatic\b""")
         for (mod in prodModules) {
             val mainDir = root.resolve("$mod/src/main")
@@ -1125,6 +1101,53 @@ class EngineeringCharterGuardTest {
             emptyList<String>(),
             deadAudioKeys,
             "Dead localization keys found in epiphy-audio en_us.json (declared without code reference): $deadAudioKeys"
+        )
+
+        // 8. 全仓 *.mixins.json 必须登记在 ForeignMixinAuditor.OWN_MIXIN_CONFIGS 中，防新增模块被反向审计误报
+        val auditorSrc = Files.readString(
+            root.resolve("epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/ForeignMixinAuditor.kt"),
+            StandardCharsets.UTF_8
+        )
+        val missingOwnMixinConfigs = ArrayList<String>()
+        for (mod in discoverIncludedModules(root)) {
+            val resDir = root.resolve("$mod/src/main/resources")
+            if (!Files.isDirectory(resDir)) continue
+            Files.list(resDir).use { s ->
+                s.filter { it.fileName.toString().endsWith(".mixins.json") }.forEach { cfg ->
+                    val name = cfg.fileName.toString()
+                    if (!auditorSrc.contains("\"$name\"")) {
+                        missingOwnMixinConfigs.add("$mod/$name")
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            missingOwnMixinConfigs,
+            "Every module .mixins.json must be registered in ForeignMixinAuditor.OWN_MIXIN_CONFIGS: $missingOwnMixinConfigs"
+        )
+
+        // 9. 功能模块严禁在 /epiphy 子指令中绕过权限阀直接使用 CommandSourceStack.hasPermission(...)
+        val rawPermCmdViolations = ArrayList<String>()
+        for (mod in discoverFeatureModules(root)) {
+            val mainDir = root.resolve("$mod/src/main")
+            if (!Files.isDirectory(mainDir)) continue
+            Files.walk(mainDir).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f)) continue
+                    val fn = f.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    if (text.contains("Commands.literal(\"epiphy\")") && text.contains(".hasPermission(")) {
+                        rawPermCmdViolations.add(root.relativize(f).toString().replace('\\', '/'))
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            rawPermCmdViolations,
+            "Governance violation: feature modules must route /epiphy subcommands through ControlBusSpi / NativePermissionValve instead of raw CommandSourceStack.hasPermission(...): $rawPermCmdViolations"
         )
     }
 }

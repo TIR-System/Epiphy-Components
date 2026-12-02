@@ -95,7 +95,8 @@ object AudioServerScheduler {
         var pitch: Float,
         var range: Float,
         var missingEntitySinceTick: Long = -1L,
-        val activeListeners: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
+        val activeListeners: MutableSet<UUID> = ConcurrentHashMap.newKeySet(),
+        val deliveredOneShotListeners: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
     )
 
     data class BlockAudioBinding(
@@ -276,13 +277,20 @@ object AudioServerScheduler {
         return count
     }
 
-    fun stopByOwnerProgram(programId: String, fadeOutMs: Int = 300): Int {
+    fun stopHandlesByOwnerProgram(programId: String, fadeOutMs: Int = 300): Int {
         val clean = programId.trim()
         if (clean.isEmpty()) return 0
         var count = 0
         for (h in handles.values.toList()) {
             if (h.request.ownerProgramId == clean && stopById(h.id, fadeOutMs)) count++
         }
+        return count
+    }
+
+    fun stopByOwnerProgram(programId: String, fadeOutMs: Int = 300): Int {
+        val clean = programId.trim()
+        if (clean.isEmpty()) return 0
+        var count = stopHandlesByOwnerProgram(clean, fadeOutMs)
         for ((bid, binding) in blockBindings.entries.toList()) {
             if (binding.ownerProgramId == clean) {
                 unbindBlock(bid)
@@ -319,12 +327,15 @@ object AudioServerScheduler {
 
     private fun rebuildBlockAudioClustersFor(blockId: String) {
         val binding = blockBindings[blockId] ?: return
-        activeBlockClusterHandles.remove(blockId)?.forEach { stopById(it, fadeOutMs = 200) }
-
+        val existingIds = activeBlockClusterHandles[blockId]?.toList().orEmpty()
         val positions = NativeBlockTrackerService.snapshotPositions(blockId)
-        if (positions.isEmpty()) return
+        if (positions.isEmpty()) {
+            activeBlockClusterHandles.remove(blockId)?.forEach { stopById(it, fadeOutMs = 200) }
+            return
+        }
 
-        val createdIds = ArrayList<Int>()
+        // 计算目标声场簇中心点列表 (dim, cx, cy, cz)
+        val desiredClusters = ArrayList<Quad>()
         val byDim = positions.groupBy { it.dimensionKey }
         for ((dim, list) in byDim) {
             if (binding.mergeClusters && list.size > 1) {
@@ -342,57 +353,69 @@ object AudioServerScheduler {
                         cy += m.y + 0.5
                         cz += m.z + 0.5
                     }
-                    cx /= members.size
-                    cy /= members.size
-                    cz /= members.size
-                    val id = play(
-                        AudioPlayRequest(
-                            soundId = binding.soundId,
-                            group = binding.group,
-                            ownerProgramId = binding.ownerProgramId,
-                            category = binding.category,
-                            falloff = binding.falloff,
-                            anchor = AudioAnchor.FixedPos(dim, cx, cy, cz),
-                            audience = AudienceMode.NEAR,
-                            volume = binding.volume,
-                            pitch = binding.pitch,
-                            range = binding.range,
-                            loop = binding.loop,
-                            fadeInMs = binding.fadeInMs,
-                            fadeOutMs = binding.fadeOutMs,
-                            duckVanillaMusic = binding.duckVanillaMusic,
-                            priority = binding.priority
-                        )
-                    )
-                    if (id > 0) createdIds.add(id)
+                    desiredClusters.add(Quad(dim, cx / members.size, cy / members.size, cz / members.size))
                 }
             } else {
                 for (tp in list) {
-                    val id = play(
-                        AudioPlayRequest(
-                            soundId = binding.soundId,
-                            group = binding.group,
-                            ownerProgramId = binding.ownerProgramId,
-                            category = binding.category,
-                            falloff = binding.falloff,
-                            anchor = AudioAnchor.FixedPos(dim, tp.x + 0.5, tp.y + 0.5, tp.z + 0.5),
-                            audience = AudienceMode.NEAR,
-                            volume = binding.volume,
-                            pitch = binding.pitch,
-                            range = binding.range,
-                            loop = binding.loop,
-                            fadeInMs = binding.fadeInMs,
-                            fadeOutMs = binding.fadeOutMs,
-                            duckVanillaMusic = binding.duckVanillaMusic,
-                            priority = binding.priority
-                        )
-                    )
-                    if (id > 0) createdIds.add(id)
+                    desiredClusters.add(Quad(dim, tp.x + 0.5, tp.y + 0.5, tp.z + 0.5))
                 }
             }
         }
-        if (createdIds.isNotEmpty()) {
-            activeBlockClusterHandles[blockId] = createdIds
+
+        // 局部差量更新：复用位置与参数未变的既有簇句柄，避免跨维度或远端加载方块打断正在播放的循环声场
+        val keptIds = ArrayList<Int>(desiredClusters.size)
+        val reusable = LinkedHashMap<Int, AudioHandle>()
+        for (eid in existingIds) {
+            val h = handles[eid]
+            if (h != null && h.request.soundId == binding.soundId && h.request.loop == binding.loop) {
+                reusable[eid] = h
+            }
+        }
+        val toCreate = ArrayList<Quad>()
+        for (target in desiredClusters) {
+            val matchEntry = reusable.entries.firstOrNull { (_, h) ->
+                h.dimension == target.a &&
+                    kotlin.math.abs(h.x - target.b) < 0.01 &&
+                    kotlin.math.abs(h.y - target.c) < 0.01 &&
+                    kotlin.math.abs(h.z - target.d) < 0.01
+            }
+            if (matchEntry != null) {
+                keptIds.add(matchEntry.key)
+                reusable.remove(matchEntry.key)
+            } else {
+                toCreate.add(target)
+            }
+        }
+        // 仅停掉已消失或发生质心偏移的旧簇
+        for (staleId in reusable.keys) {
+            stopById(staleId, fadeOutMs = 200)
+        }
+        for (q in toCreate) {
+            val id = play(
+                AudioPlayRequest(
+                    soundId = binding.soundId,
+                    group = binding.group,
+                    ownerProgramId = binding.ownerProgramId,
+                    category = binding.category,
+                    falloff = binding.falloff,
+                    anchor = AudioAnchor.FixedPos(q.a, q.b, q.c, q.d),
+                    audience = AudienceMode.NEAR,
+                    volume = binding.volume,
+                    pitch = binding.pitch,
+                    range = binding.range,
+                    loop = binding.loop,
+                    fadeInMs = binding.fadeInMs,
+                    fadeOutMs = binding.fadeOutMs,
+                    duckVanillaMusic = binding.duckVanillaMusic,
+                    priority = binding.priority
+                )
+            )
+            if (id > 0) keptIds.add(id)
+        }
+        if (keptIds.isNotEmpty()) {
+            activeBlockClusterHandles[blockId] = keptIds
+        } else {
+            activeBlockClusterHandles.remove(blockId)
         }
     }
 
@@ -546,7 +569,13 @@ object AudioServerScheduler {
             )
         }
         for (uid in desired) {
+            if (!h.request.loop && h.request.durationTicks <= 0L && uid in h.deliveredOneShotListeners) {
+                continue
+            }
             if (h.activeListeners.add(uid)) {
+                if (!h.request.loop && h.request.durationTicks <= 0L) {
+                    h.deliveredOneShotListeners.add(uid)
+                }
                 server.playerList.getPlayer(uid)?.let { sendBytesToPlayer(it, startBytes) }
             }
         }

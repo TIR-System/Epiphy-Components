@@ -88,6 +88,7 @@ object EpiphyMod {
         FORGE_BUS.addListener(::onServerStopped)
         FORGE_BUS.addListener(::onPlayerLoggedOut)
         NativeBlockTrackerService.registerEvents(FORGE_BUS)
+        dev.epiphy.core.command.EpiphySubcommandRegistry.registerCoreLiteFallback(FORGE_BUS)
 
         // runForDist 为 inline 函数，clientTarget 内仅调用无客户端专属参数类型的静态跳板入口，
         // 严禁在此闭包中直接引用任何 @OnlyIn(Dist.CLIENT) 事件类，防止 Dedicated Server 类验证崩溃。

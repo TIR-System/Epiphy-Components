@@ -172,10 +172,10 @@
 - 但 `NativeMath.findPrototypeId(String s)` 的 `lookupswitch` **只生成了前 36 个方法的分支，彻底遗漏了 ID `37..44` 这 8 个常量**！当 JS 读取 `Math.PI` 等属性时，`findPrototypeId("PI")` 直接返回 `0`，最终在运行期静默求值为 **`undefined`**；
 - 后果：`Math.PI * 2.0`、`Math.PI / 180.0` 全部变成 **`NaN`**，且不抛任何异常——所有三角坐标、3D 网格顶点、GLSL 视差角度 uniform 会被静默污染成 `NaN`（GPU 直接丢弃图元或刷出纯黑方块，Node/V8 单测中因原生存在 `Math.PI` 而无法发现）；
 - 实测另确认：KubeJS 分别为 `startup_scripts`、`server_scripts`、`client_scripts` 初始化各自独立的顶层 `Scriptable` 与 `Math` 实例（仅 `global` 跨阶段共享）。
-- **本仓库三层防御规范**：
-  1. `Epiphy的-Spec与通用工具.js`（`v2.7.0+`）统一导出 `global.EpiphyMath` / `EpiphySpec.MATH`（精确 IEEE-754 字面量）与幂等修补函数 `EpiphySpec.ensureMathConstants(Math)`；
-  2. `startup`（`Spec`）、`server`（`EpiphyLog` / `EpiphyServerCore`）、`client`（`Epiphy2DRenderer` / `Epiphy3DFX`）三端入口均在加载伊始执行 `ensureMathConstants(Math)`，预先把各自作用域内缺失的 8 个常量补齐为只读属性；
-  3. 仓库业务脚本仍统一优先使用 `global.EpiphyMath` / 字面量常量，且 `scripts/rhino-check.js` 永久 AST 门禁直接拦截一切 `Math.PI` / `Math.E` / `Math.LN2` / `Math.LN10` / `Math.LOG2E` / `Math.LOG10E` / `Math.SQRT1_2` / `Math.SQRT2` 写法。
+- **本仓库防御规范（原生 Mod 阶段）**：
+  1. `epiphy-core` 的 `EpiphyKubeJSPlugin` 在 KubeJS 各阶段初始化时直接将原生只读常量表 `EpiphyMathConstants` 注入 `BindingsEvent`（`EpiphyMath`）与 `global.EpiphyMath`；
+  2. 仓库存量 KubeJS 脚本统一优先使用 `EpiphyMath` / `global.EpiphyMath` 或精确数值字面量，避免读取 Rhino 缺失的 `Math.PI` / `Math.E` 等 8 个常量；
+  3. 自动化构建门禁由 `epiphy-core:test` 中的 `EngineeringCharterGuardTest` 负责守护脚本完整性与全局符号约束。
 
 ---
 
@@ -183,7 +183,7 @@
 
 1. **安全语法基准**：把业务脚本收敛在 **“严格模式兼容的 ES5 子集 + `var` + 箭头函数 + 模板字符串 + `Map`/`Set`”**。
 2. **明确禁用清单**：
-   - 不要直接读取 `Math.PI` / `Math.E` / `Math.LN2` / `Math.LN10` / `Math.LOG2E` / `Math.LOG10E` / `Math.SQRT1_2` / `Math.SQRT2`（统一改用 `global.EpiphyMath` 或精确数值字面量，由 `rhino-check.js` 静态强制拦截）；
+   - 不要直接读取 `Math.PI` / `Math.E` / `Math.LN2` / `Math.LN10` / `Math.LOG2E` / `Math.LOG10E` / `Math.SQRT1_2` / `Math.SQRT2`（统一改用 `EpiphyMath` / `global.EpiphyMath` 或精确数值字面量）；
    - 不要使用 `{ x, y }` 属性简写与 `{ [k]: v }` 计算属性名（对象字面量保持 `k: v` 完整写法）；
    - 不要在 `for (let ...)` 头部内直接创建依赖循环变量的闭包（需要捕获循环变量时继续用 IIFE / 显式传参，或明确用 ES5 风格循环结构）；
    - 不要使用 `??` 做数值默认值兜底（请显式写 `(v !== null && v !== undefined) ? v : fallback` 或在确定范围时处理 `== null`）；
@@ -198,7 +198,7 @@
 
 1. **对未包装 Java 对象执行 `typeof x` 直接抛 `InternalError`**：
    - `dev.latvian.mods.rhino.MemberType.get(Object, Context)` 对普通 Java POJO / 实体 / 集合 / 服务端对象（如 `ServerPlayer`、`ServerLevel`、`java.util.LinkedTreeMap` 等）求值 `typeof x` 时，若不在允许白名单内会直接抛出 `InternalError: Invalid JavaScript value of type <JavaClass>`，并被 Rhino 上层包装为阻塞当前回调的异常。
-   - **规避规范**：跨 Java/KubeJS 边界的变量**严禁裸用 `typeof x === 'object'` 或 `typeof x` 判别类型**；必须统一使用 `Spec` / `EpiphyServerBase` 提供的 `safeTypeOf(x)`、`isObjectLike(x)`（先判 `x == null` 再 `try { return typeof x } catch (e) { return 'object' }`）。
+   - **规避规范**：跨 Java/KubeJS 边界的变量**严禁裸用 `typeof x === 'object'` 或 `typeof x` 判别类型**；应使用带 `try/catch` 兜底的局部工具函数 `safeTypeOf(x)` / `isObjectLike(x)`（先判 `x == null` 再 `try { return typeof x } catch (e) { return 'object' }`）。
 
 2. **访问不存在的 Java 类静态成员或 Java 对象字段直接抛 `EvaluatorException`**：
    - 与标准 JS 返回 `undefined` 不同，Rhino 对 Java 类或 Java 实例读取未定义的静态字段或 getter（如 `KubeJSPaths.GAMEDIR`、`obj.missingProp`）不会返回 `undefined`，而是直接抛出 `EvaluatorException`。

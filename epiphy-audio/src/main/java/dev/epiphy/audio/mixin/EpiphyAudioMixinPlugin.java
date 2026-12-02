@@ -10,4 +10,8 @@ import dev.epiphy.objectmodel.weave.EomMixinPluginBase;
  * - 当前模块仅包含客户端字段 {@code @Accessor} 访问器接口；后续若引入任何方法级行为注入 Mixin，须包裹在 {@code @V7Envelope} + {@code @EomNode} 内由本插件自动织入。
  */
 public final class EpiphyAudioMixinPlugin extends EomMixinPluginBase {
+    @Override
+    protected boolean expectsManagedEnvelopes() {
+        return false;
+    }
 }

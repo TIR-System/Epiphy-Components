@@ -435,23 +435,12 @@ object Fx3DWorldEnvelopeParser {
         return out
     }
 
-    private fun parseDurationMs(raw: Any?, defaultTicks: Int): Int {
-        if (raw == null) return defaultTicks * 50
-        if (raw is V7TypedValue.Duration) return raw.millis.roundToInt()
-        if (raw is Number) {
-            val d = raw.toDouble()
-            return if (d.isFinite()) (d * 50.0).roundToInt() else (defaultTicks * 50)
-        }
-        val s = raw.toString().trim().lowercase(Locale.ROOT)
-        return when {
-            s.endsWith("ms") -> s.removeSuffix("ms").trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.roundToInt() ?: (defaultTicks * 50)
-            s.endsWith("tick") || s.endsWith("ticks") ->
-                s.removeSuffix("ticks").removeSuffix("tick").trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 50.0).roundToInt() } ?: (defaultTicks * 50)
-            s.endsWith("s") ->
-                s.removeSuffix("s").trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 1000.0).roundToInt() } ?: (defaultTicks * 50)
-            else -> s.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 50.0).roundToInt() } ?: (defaultTicks * 50)
-        }
-    }
+    private val TICK_DURATION_CONTEXT = dev.epiphy.api.v7.V7UnitContext(
+        durationUnit = dev.epiphy.api.v7.V7UnitContext.DurationUnit.TICK
+    )
+
+    private fun parseDurationMs(raw: Any?, defaultTicks: Int): Int =
+        PureDataGuard.readDurationMillis(raw, TICK_DURATION_CONTEXT, defaultTicks * 50.0).roundToInt()
 
     private fun clipId(raw: String?, def: String, maxLen: Int = 96): String {
         val t = raw?.trim().orEmpty()

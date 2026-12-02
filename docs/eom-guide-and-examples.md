@@ -51,7 +51,7 @@
    - **重要约束（Mixin 包边界与 nestmate 限制）**：由于 `@V7Envelope` 封装类位于 `.mixins.json` 声明的 `mixinPackage` 内且与目标类并非同一 JVM nest，合并进目标类的字节码一旦引用外层类非常量字段或静态辅助方法，Sponge `MixinProcessor` 会抛出 `IllegalClassLoadError`。因此外层信封除私有无参构造器、编译期常量（`static final` 基本类型/`String`）及内部 `static @Mixin` 类外，不得声明非常量字段或静态辅助方法（违规将在 `javac` 编译期被 `EomMixinAnnotationProcessor` 直接拦截）；跨内部 `@Mixin` 共享的运行时状态应置于 `mixinPackage` 之外的普通宿主状态类，或利用 MixinExtras `@Share` 传递。
 2. **第二层 — 目标宿主定位层（`static @Mixin` 内部类）**：
    - 一个 `@V7Envelope` 内可封装任意多个 `static @Mixin(Target.class)` 内部类；
-   - 内部类由 `EomMixinPluginBase.getMixins()` 根据包路径与当前运行端（Client / Dedicated Server）自动发现并注入加载，**外部 `.mixins.json` 只需保留空的 `"mixins": [], "client": []` 引导壳，无需重复手抄内部类名**。
+   - 内部类由 `EomMixinPluginBase.getMixins()` 根据包路径与当前运行端（Client / Dedicated Server）自动发现并注入加载，**仅含受管信封的模块可在外部 `.mixins.json` 保留空的 `"mixins": [], "client": []` 引导壳**；若功能模块同时携带未包裹在 `@V7Envelope` 内的纯顶层 `@Accessor` / `@Invoker` 接口（如 `:epiphy-audio` 的声道访问器），这些纯接口不会由 `getMixins()` 自动发现，须继续显式列于 `.mixins.json` 的 `"client"` / `"mixins"` 数组中。
 3. **第三层 — 方法级织入节点（`@EomNode`）**：
    - 下沉标注在每一个具体的注入方法（`@Inject`、`@WrapMethod`、`@WrapOperation`、`@WrapWithCondition`、`@ModifyVariable` 等）上，合成独立全局标识 `<owner>:<programId>/<nodeId>`；
    - 每个 `@EomNode` 独立声明**本次织入**的 `targetPoint`、`scope`、`sealedSlots` / `isolatedSlots`、`intrusiveness`、`exclusiveSlot`、`before / after / mergeGroup`、`onFault`（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`），以及冷路径多继承（`coldParents`、`coldFields`）、预设重定向（`presetRedirects`）、注入点重定义（`injectionRedirects`）和类间关系补丁（`relationPatches`）；

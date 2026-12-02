@@ -22,9 +22,22 @@
     }
     var E_MATH = (typeof EpiphyMath !== 'undefined' && EpiphyMath != null)
         ? EpiphyMath
-        : ((typeof global !== 'undefined' && global != null && global.EpiphyMath != null) ? global.EpiphyMath : NATIVE.MATH)
+        : ((typeof global !== 'undefined' && global != null && global.EpiphyMath != null) ? global.EpiphyMath : null)
     var TWO_PI = (E_MATH && typeof E_MATH.TWO_PI === 'number') ? E_MATH.TWO_PI : 6.283185307179586
     var LOGGER = NATIVE.createLogger('EpiphyWorldOps', 5000)
+
+    function isObjectLike(v) {
+        if (v == null) return false
+        try {
+            return typeof v === 'object'
+        } catch (e) {
+            return true
+        }
+    }
+
+    function nowNano() {
+        return typeof NATIVE.nowNano === 'function' ? Number(NATIVE.nowNano()) : (Date.now() * 1000000)
+    }
 
     function loadJavaClass(className, quiet) {
         try {

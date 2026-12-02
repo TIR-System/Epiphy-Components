@@ -9,7 +9,7 @@
 
 ## 1. 强制前置拆解流程：「底层机制 ➔ 通用能力 ➔ 下游案例」
 
-在修复任何缺陷、优化性能或新增功能前，**严禁直接针对具体报错表象、某张截图或某件测试道具去修补通用层**。本条所称「通用层」包括：`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`，以及 `kubejs/*/通用组件/`。
+在修复任何缺陷、优化性能或新增功能前，**严禁直接针对具体报错表象、某张截图或某件测试道具去修补通用层**。本条所称「通用层」包括：`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`，以及 `kubejs/*/通用组件/`。
 
 动笔修改代码前，必须按以下四步完成问题降维：
 
@@ -88,7 +88,7 @@ flowchart LR
    - 权限授权、撤销墓碑、认证模式与模组全局配置必须存放在 `<gameDir>/epiphy-data/` 或 `<gameDir>/config/` 下，严禁存放在 `saves/<world>/` 世界存档内部，亦不得从存档内部导入权限配置。
 3. **分组件独立持有文本与控制总线统一拼合红线（严禁硬编码提示与上游堆砌文案）**：
    - 错误报告、游戏内提示、指令反馈（如 `/epiphy` 权限阀与诊断输出）、配置中心与控制面板等涉及玩家可见显示或跨语种排障提示的内容，**严禁在源码中硬编码单语字符串**（须同时支持英文区 `en_us` 与中文区 `zh_cn` 用户）；
-   - **各组件独立持有、经控制总线拼合管理**：每个模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d` 等）必须在各自的 `assets/<modid>/lang/{en_us,zh_cn}.json` 中维护属于自身的文本，并在初始化时注册至控制总线的 `BusTextCatalog` 统一拼合管理；**严禁将下游子模块的本地化词条堆放在上游 `epiphy-core` 的语言文件中**（由 `EngineeringCharterGuardTest` 自动校验双语键对齐、无硬编码单语提示及无跨层词条越界）。
+   - **各组件独立持有、经控制总线拼合管理**：每个模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 等）必须在各自的 `assets/<modid>/lang/{en_us,zh_cn}.json` 中维护属于自身的文本，并在初始化时注册至控制总线的 `BusTextCatalog` 统一拼合管理；**严禁将下游子模块的本地化词条堆放在上游 `epiphy-core` 的语言文件中**（由 `EngineeringCharterGuardTest` 自动校验双语键对齐、无硬编码单语提示及无跨层词条越界）。
 4. **改动验证**：
    - 修改代码、注释或文档后，必须在仓库根目录运行 `./gradlew check build`，确认 V7 契约、字节码双端隔离、无 Kotlin 标准库捆绑、模块化装配、分模块本地化及工程宪章门禁全部通过；
    - Git 提交信息遵循双语格式：`<subject> [(<scope>)] <中文说明> | <English description>`。
@@ -131,8 +131,9 @@ flowchart TD
 3. **兼容性底线与高危语法克制**：
    尽可能保障与其他 Mod 的字节码共存兼容。只有在确认**【被修改的目标部位绝大多数 Mod 不会触碰】**且**【技术上必须如此、无其他温和钩子可替代】**的不情愿前提下，才允许使用具有排他性或高冲突风险的语法（如 `@Overwrite`、硬 `@Redirect` 等），并须在注释中以 `charter-approved-exclusive-mixin:` 写明原因与潜在冲突边界。
 4. **功能模块独立 Mixin 必须接入 EOM 受管兜底（`@V7Envelope` + 方法级 `@EomNode`）**：
-   内部受管对象模型 **Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM）**（子工程 `epiphy-object-model`，V7 能力 `object_model@1`，写法详见 [`docs/eom-guide-and-examples.md`](../../docs/eom-guide-and-examples.md)）对功能模块（如 `epiphy-surface2d`、`epiphy-fx3d` 及后续业务子模块）提出以下要求：
-   - **包裹结构**：使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 类，禁止在功能模块中编写未受管的裸 Mixin；
+   内部受管对象模型 **Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM）**（子工程 `epiphy-object-model`，V7 能力 `object_model@1`，写法详见 [`docs/eom-guide-and-examples.md`](../../docs/eom-guide-and-examples.md)）对功能模块（如 `epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 及后续业务子模块）提出以下要求：
+   - **插件与注解处理器**：凡携带 Mixin 的功能模块须配置 `annotationProcessor(project(":epiphy-object-model"))` 并令 Mixin 插件继承 `EomMixinPluginBase`；
+   - **包裹结构**：行为注入类使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 类，禁止在功能模块中编写未受管的裸行为 Mixin（纯 `@Accessor` / `@Invoker` 接口放行，显式列于 `.mixins.json`）；
    - **方法级声明**：槽位、侵入度、冷对象模型声明与故障策略（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`）下沉声明在每个具体注入方法的 `@EomNode` 上；
    - **作用域**：默认 `COMPOSABLE`；确需排他隔离时显式声明 `ISOLATED` 并给出非空 `isolatedSlots`；
    - **信封禁区**：外层 `@V7Envelope` 位于 `mixinPackage` 内且不是目标类的 nestmate，不得声明非常量字段或静态辅助方法；信封内部禁止使用 `@Overwrite` 与 `@Redirect`（需要替换调用时改用 `@WrapOperation`）。

@@ -122,8 +122,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
 
         fun applyVarPatch(incomingVars: Map<String, SceneVarValue>, nowMs: Double) {
-            if (!stateBag.applyVarPatch(incomingVars)) return
             lastRenewMs = nowMs
+            if (!stateBag.applyVarPatch(incomingVars)) return
             revision++
         }
     }
@@ -322,6 +322,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     }
 
     fun clearAll() {
+        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        if (mc != null && !mc.isSameThread) {
+            mc.execute { clearAll() }
+            return
+        }
         synchronized(pendingQueue) { pendingQueue.clear() }
         activeInstances.clear()
         activeBySlot.clear()
@@ -336,6 +341,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun clearByOwnerNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean.isEmpty()) return
+        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        if (mc != null && !mc.isSameThread) {
+            mc.execute { clearByOwnerNamespace(clean) }
+            return
+        }
         var removed = false
         val iter = activeInstances.iterator()
         while (iter.hasNext()) {

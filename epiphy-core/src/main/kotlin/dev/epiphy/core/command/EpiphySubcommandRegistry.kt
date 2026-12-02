@@ -1,0 +1,84 @@
+// 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+package dev.epiphy.core.command
+
+import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import dev.epiphy.api.bus.BusOperatingMode
+import dev.epiphy.api.bus.ControlBusHolder
+import net.minecraft.commands.CommandSourceStack
+import net.minecraft.commands.Commands
+import net.minecraft.server.level.ServerPlayer
+import net.minecraftforge.event.RegisterCommandsEvent
+import net.minecraftforge.eventbus.api.IEventBus
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * 面向独立功能模块的 `/epiphy <subcommand>` 零横向耦合子指令注册表（归属 `epiphy-core`）。
+ *
+ * 工作机制：
+ * 1. 同级功能模块（如 `epiphy-audio`、`epiphy-surface2d`）在初始化时通过 [register] 声明自身子指令节点工厂与权限作用域，
+ *    无需编译期依赖 `epiphy-bus`；
+ * 2. 在 `core-bus` 受控模式下，由 `epiphy-bus` 的 `NativePermissionValve` 统一消费本注册表，将子指令挂载至 `/epiphy` 根指令树，
+ *    并绑定真实调用源核验、三态权限树（`grant|revoke|inherit`）与 `/epiphy help` 聚合披露；
+ * 3. 在 `core-lite` 极简底座下，由本注册表的 [registerCoreLiteFallback] 兜底挂载，并直接核验真实玩家 OP 身份与服务端控制台，
+ *    不信任可被 `/execute as <op>` 伪造的 `CommandSourceStack.hasPermission`。
+ *
+ * 已知边界：
+ * - `core-lite` 兜底路径不提供三态细粒度权限树或撤销墓碑，仅区分服务端控制台与真实 OP 玩家。
+ */
+object EpiphySubcommandRegistry {
+
+    data class SubcommandEntry(
+        val name: String,
+        val scope: String,
+        val summary: String,
+        val nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
+    )
+
+    private val entries = CopyOnWriteArrayList<SubcommandEntry>()
+
+    @Volatile
+    private var fallbackRegistered: Boolean = false
+
+    fun register(
+        name: String,
+        scope: String,
+        summary: String,
+        nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
+    ) {
+        val cleanName = name.trim().lowercase()
+        val cleanScope = scope.trim().lowercase()
+        require(cleanName.isNotEmpty() && cleanScope.isNotEmpty()) { "Subcommand name and scope must not be blank" }
+        entries.removeIf { it.name == cleanName }
+        entries.add(SubcommandEntry(cleanName, cleanScope, summary, nodeBuilder))
+    }
+
+    fun snapshotEntries(): List<SubcommandEntry> = entries.toList()
+
+    fun registerCoreLiteFallback(forgeBus: IEventBus) {
+        if (fallbackRegistered) return
+        fallbackRegistered = true
+        forgeBus.addListener(::onRegisterCommands)
+    }
+
+    private fun onRegisterCommands(event: RegisterCommandsEvent) {
+        val mode = ControlBusHolder.currentOrNull()?.mode
+        if (mode == BusOperatingMode.GOVERNED_CORE_BUS || mode == BusOperatingMode.FAULT_QUARANTINED) {
+            return
+        }
+        if (entries.isEmpty()) return
+        var root = Commands.literal("epiphy")
+        for (entry in entries) {
+            val built = entry.nodeBuilder { src, _ -> isTrustedDirectAdmin(src) }
+            built.requires { src -> isTrustedDirectAdmin(src) }
+            root = root.then(built)
+        }
+        event.dispatcher.register(root)
+    }
+
+    private fun isTrustedDirectAdmin(source: CommandSourceStack): Boolean {
+        val ent = source.entity ?: return true
+        val sp = ent as? ServerPlayer ?: return false
+        val srv = source.server
+        return sp.hasPermissions(2) || srv.playerList.isOp(sp.gameProfile)
+    }
+}
