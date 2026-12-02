@@ -4,8 +4,8 @@
 //  许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 //  放置位置：kubejs/server_scripts/合成表-暮色森林/拆解台-混沌殉爆.v18.js
 //  硬前置  ：
+//    - 原生模组 epiphy (EpiphyNative 服务端工具与 Curios 软兼容桥接)
 //    - kubejs/startup_scripts/拆解台-混沌殉爆/Epiphy的小玩意-终极拆解台_不稳定.js
-//    - kubejs/server_scripts/通用组件/Epiphy的-服务端核心.js (EpiphyServerCore, priority: 1080)
 //    - kubejs/server_scripts/通用组件/Epiphy的-方块与区块组件.js (EpiphyWorldOps, priority: 1050)
 //    - 原生模组 epiphy-surface2d (global.EpiphySurface2D 纯数据平面合成网关)
 //  可选增强：kubejs/server_scripts/通用组件/Epiphy的-音频组件.js (EpiphyAudio, priority: 500)
@@ -105,7 +105,7 @@
 
     // ------------------------------------------------------------------------
     // 至高遗物：背包 / 饰品栏持有即可正常破坏终极拆解台
-    //   goety_revelation 的两个环由 Curios 提供，统一交由 EpiphyServerCore.findPlayerItem 校验
+    //   goety_revelation 的两个环由 Curios 提供，统一交由原生 EpiphyNative.findPlayerItem (CuriosCompatBridge) 校验
     // ------------------------------------------------------------------------
     var RELIC_CURSED_RING  = 'enigmaticlegacy:cursed_ring'        // 七咒之戒
     var RELIC_INFINITY_SWD = 'avaritia:infinity_sword'            // 寰宇支配之剑
@@ -288,19 +288,23 @@
     })
 
     // ------------------------------------------------------------------------
-    // 第二部分：硬前置校验与组件绑定（玩法层不重复实现底座工具）
+    // 第二部分：硬前置校验与组件绑定（直接对接原生 EpiphyNative）
     // ------------------------------------------------------------------------
-    var BASE      = (typeof global !== 'undefined') ? (global.EpiphyServerCore || global.EpiphyServerBase) : null
+    var NATIVE    = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
+        ? EpiphyNative
+        : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null)
     var WORLD_OPS = (typeof global !== 'undefined') ? (global.EpiphyWorldOps || global.EpiphyChunkEngine || global.EpiphyBlockTracker) : null
     var SURFACE2D = (typeof EpiphySurface2D !== 'undefined' && EpiphySurface2D != null)
         ? EpiphySurface2D
         : ((typeof global !== 'undefined' && global != null) ? global.EpiphySurface2D : null)
-    if (!BASE || !WORLD_OPS || !SURFACE2D) {
-        throw new Error('[拆解台-混沌殉爆] 缺少必需前置组件（EpiphyServerCore / EpiphyWorldOps / 原生模组 epiphy-surface2d）')
+    if (!NATIVE || !WORLD_OPS || !SURFACE2D) {
+        throw new Error('[拆解台-混沌殉爆] 缺少必需前置组件（EpiphyNative / EpiphyWorldOps / epiphy-surface2d）')
     }
     var AUDIO         = (typeof global !== 'undefined' && global.EpiphyAudio != null) ? global.EpiphyAudio : null
-    var LOGGER        = BASE.createLogger('UncraftingChaos', 5000)
-    var safeLoadClass = (cls) => BASE.loadJavaClass(cls, true)
+    var LOGGER        = NATIVE.createLogger('UncraftingChaos', 5000)
+    var safeLoadClass = function (cls) {
+        try { return Java.loadClass(cls) } catch (e) { return null }
+    }
 
     var ProcessChaosImplosion = safeLoadClass('com.brandon3055.draconicevolution.entity.ProcessChaosImplosion')
     var ProcessHandler        = safeLoadClass('com.brandon3055.brandonscore.handlers.ProcessHandler')
@@ -449,16 +453,38 @@
     var unstableJsonStore    = null
     var uncraftingTracker    = null
 
+    function openJsonStore(filePath) {
+        var rawStore = NATIVE.openRawJsonStore(filePath, true, 5)
+        return {
+            path:      filePath,
+            isCorrupt: function () { return Boolean(rawStore.isCorruptLocked) },
+            load:      function () {
+                var res = rawStore.loadRaw()
+                if (!res || !res.ok || !res.jsonText) {
+                    return { ok: false, status: res ? String(res.status) : 'missing', data: null }
+                }
+                try {
+                    return { ok: true, status: 'ok', data: JSON.parse(String(res.jsonText)) }
+                } catch (eParse) {
+                    return { ok: false, status: 'corrupt', data: null }
+                }
+            },
+            save:      function (obj) {
+                return Boolean(rawStore.saveRawJsonText(JSON.stringify(obj), false, false))
+            }
+        }
+    }
+
     function ensureUnstableJsonStore(filePath) {
         var normTarget = filePath ? String(filePath).replace(/\\/g, '/') : ''
         if (unstableJsonStore != null && unstableJsonStore.path === normTarget) {
             return unstableJsonStore
         }
-        unstableJsonStore = BASE.openJsonStore(normTarget, { logger: LOGGER, backup: true, lockOnCorrupt: true })
+        unstableJsonStore = openJsonStore(normTarget)
         return unstableJsonStore
     }
 
-    var resolveLevelByDim = (dim, fallbackLevel) => (fallbackLevel != null) ? fallbackLevel : BASE.resolveLevel(dim, SERVER)
+    var resolveLevelByDim = (dim, fallbackLevel) => (fallbackLevel != null) ? fallbackLevel : NATIVE.resolveLevel(dim, SERVER)
 
     function saveUnstableJobs(forceNow) {
         unstableStoreDirty = true
@@ -467,7 +493,7 @@
         lastUnstableSaveTick = tickCounter
         unstableStoreDirty   = false
         try {
-            var info = BASE.resolveWorldStorageInfo(SERVER, UNSTABLE_STORE_FILE, UNSTABLE_STORE_DIR)
+            var filePath = String(NATIVE.resolveWorldSaveFile(UNSTABLE_STORE_FILE, UNSTABLE_STORE_DIR, SERVER))
             var records = []
             for (var i = 0; i < unstableJobs.length; i++) {
                 var j = unstableJobs[i]
@@ -484,18 +510,17 @@
                 })
             }
             var payload = { version: 2, jobs: records }
-            var store   = ensureUnstableJsonStore(info.filePath)
+            var store   = ensureUnstableJsonStore(filePath)
             // 绝不绕过 corruptLocked：外部 JSON 损坏时保留现场不覆写，运行态继续由 persistentData 安全持久化
             var okDisk  = store.save(payload)
             if (!okDisk) {
                 if (store.isCorrupt()) {
-                    LOGGER.once(
-                        'warn',
+                    LOGGER.warnOnce(
                         'saveUnstableJobs:corruptLocked:' + store.path,
-                        '外部 JSON 处于损坏保护锁，已保留原损坏文件未覆写，当前失稳进度暂由 persistentData 持久化: ' + info.filePath
+                        '外部 JSON 处于损坏保护锁，已保留原损坏文件未覆写，当前失稳进度暂由 persistentData 持久化: ' + filePath
                     )
                 } else {
-                    LOGGER.warn('saveUnstableJobs', '外部 JSON 落盘失败，暂依赖 persistentData 持久化: ' + info.filePath)
+                    LOGGER.warn('saveUnstableJobs', '外部 JSON 落盘失败，暂依赖 persistentData 持久化: ' + filePath)
                 }
             }
             if (SERVER.persistentData != null && typeof SERVER.persistentData.putString === 'function') {
@@ -510,8 +535,8 @@
         if (unstableStoreLoaded || SERVER == null) return
         unstableStoreLoaded = true
         try {
-            var info  = BASE.resolveWorldStorageInfo(SERVER, UNSTABLE_STORE_FILE, UNSTABLE_STORE_DIR)
-            var store = ensureUnstableJsonStore(info.filePath)
+            var filePath = String(NATIVE.resolveWorldSaveFile(UNSTABLE_STORE_FILE, UNSTABLE_STORE_DIR, SERVER))
+            var store    = ensureUnstableJsonStore(filePath)
             // 优先读取随 level.dat 同步保存的 persistentData，确保崩溃/回档后与区块存档时间戳一致；外部 JSON 仅作跨存储兜底
             var data = null
             if (SERVER.persistentData != null && typeof SERVER.persistentData.getString === 'function') {
@@ -611,8 +636,8 @@
         }
     }
 
-    // 检查指定世界坐标所在的区块当前是否已在内存中加载（直接委托 EpiphyServerCore）
-    var isBlockChunkLoaded = BASE.isChunkLoaded
+    // 检查指定世界坐标所在的区块当前是否已在内存中加载（委托原生 EpiphyNative）
+    var isBlockChunkLoaded = (lv, bx, bz) => Boolean(NATIVE.isChunkLoaded(lv, Math.floor(bx), Math.floor(bz)))
 
     function setStageBlockSafely(level, dim, x, y, z, blockId) {
         var k = keyOf(dim, x, y, z)
@@ -622,15 +647,15 @@
         } catch (e) { }
     }
 
-    var isCreativePlayer = BASE.isCreativePlayer
+    var isCreativePlayer = (p) => Boolean(NATIVE.isCreativePlayer(p))
 
     // ------------------------------------------------------------------------
-    // 遗物持有检测与主手钻石镐校验（直接委托 EpiphyServerCore）
+    // 遗物持有检测与主手钻石镐校验（委托原生 EpiphyNative + Curios 软兼容桥接）
     // ------------------------------------------------------------------------
-    var findPlayerRelic = (player, ids) => BASE.findPlayerItem(player, ids, { skipCreative: true })
+    var findPlayerRelic = (player, ids) => NATIVE.findPlayerItem(player, ids, true)
 
     // 要求主手拿着钻石镐挖掘才算安全拆除
-    var playerHasDiamondPickaxe = (player) => BASE.isHoldingMainHand(player, SAFE_TOOL)
+    var playerHasDiamondPickaxe = (player) => Boolean(NATIVE.isHoldingMainHand(player, SAFE_TOOL))
 
     // 计算失稳核心的真实剩余倒计时秒数（兼容已登记任务与回退推算，绝不写死 0.0）
     function getRemainingSecondsText(job, fallbackStageIdx) {
@@ -661,17 +686,69 @@
         return inSafeRadius(x, z)
     }
 
-    // 范围玩家检索、音效、粒子与消息工具（直接委托 EpiphyServerCore）
-    var readEntityPos     = BASE.readPos
-    var forEachPlayerNear = BASE.forEachPlayerNear
-    var hasPlayerNear     = BASE.hasPlayerNear
-    var particleAt        = BASE.spawnParticlesSafe
-    var sendActionBarNear = BASE.actionBarNear
+    // 范围玩家检索、音效、粒子与消息工具（委托原生 EpiphyNative）
+    var readEntityPos = function (obj) {
+        if (obj == null) return null
+        var px = Number(obj.x), py = Number(obj.y), pz = Number(obj.z)
+        if (isFinite(px) && isFinite(py) && isFinite(pz)) return { x: px, y: py, z: pz }
+        if (typeof obj.position === 'function') {
+            var p = obj.position()
+            if (p != null && isFinite(Number(p.x))) return { x: Number(p.x), y: Number(p.y), z: Number(p.z) }
+        }
+        if (obj.pos != null && isFinite(Number(obj.pos.x))) {
+            return { x: Number(obj.pos.x), y: Number(obj.pos.y), z: Number(obj.pos.z) }
+        }
+        return null
+    }
+    var forEachPlayerNear = function (level, x, y, z, radius, callback) {
+        if (level == null || typeof callback !== 'function') return 0
+        var list = NATIVE.getPlayersNear(level, Number(x), Number(y), Number(z), Number(radius))
+        var n = (list != null && typeof list.size === 'function') ? Number(list.size()) : 0
+        for (var i = 0; i < n; i++) {
+            var p = list.get(i)
+            var pos = readEntityPos(p) || { x: Number(x), y: Number(y), z: Number(z) }
+            var dx = pos.x - Number(x), dy = pos.y - Number(y), dz = pos.z - Number(z)
+            callback(p, dx * dx + dy * dy + dz * dz, pos)
+        }
+        return n
+    }
+    var forEachEntityNear = function (level, x, y, z, radius, filterOrCb, maybeCb) {
+        var filterFn = (typeof maybeCb === 'function') ? filterOrCb : null
+        var cb = (typeof maybeCb === 'function') ? maybeCb : filterOrCb
+        if (level == null || typeof cb !== 'function') return 0
+        var list = NATIVE.getEntitiesNear(level, Number(x), Number(y), Number(z), Number(radius))
+        var n = (list != null && typeof list.size === 'function') ? Number(list.size()) : 0
+        var hits = 0
+        for (var i = 0; i < n; i++) {
+            var ent = list.get(i)
+            if (ent == null) continue
+            if (typeof filterFn === 'function' && !filterFn(ent)) continue
+            var pos = readEntityPos(ent) || { x: Number(x), y: Number(y), z: Number(z) }
+            var dx = pos.x - Number(x), dy = pos.y - Number(y), dz = pos.z - Number(z)
+            cb(ent, dx * dx + dy * dy + dz * dz, pos)
+            hits++
+        }
+        return hits
+    }
+    var hasPlayerNear     = (level, x, y, z, radius) => Boolean(NATIVE.hasPlayerNear(level, Number(x), Number(y), Number(z), Number(radius)))
+    var particleAt        = (level, pid, x, y, z, dx, dy, dz, count, speed) =>
+        NATIVE.spawnParticles(level, String(pid), Number(x), Number(y), Number(z), Math.max(1, Math.floor(Number(count) || 1)), Number(dx) || 0, Number(dy) || 0, Number(dz) || 0, Number(speed) || 0)
+    var sendActionBarNear = (level, x, y, z, radius, msg) => NATIVE.actionBarNear(level, Number(x), Number(y), Number(z), Number(radius), String(msg))
     var sendChatNear      = (level, dim, x, y, z, radius, rawJson) => {
-        if (level != null && isAllowedDim(dim) && rawJson != null) BASE.tellNear(level, x, y, z, radius, rawJson)
+        if (level != null && isAllowedDim(dim) && rawJson != null) {
+            var payload = (typeof rawJson === 'string') ? rawJson : JSON.stringify(rawJson)
+            NATIVE.tellNear(level, Number(x), Number(y), Number(z), Number(radius), payload)
+        }
     }
     var sendChatLinesNear = (level, dim, x, y, z, radius, lines) => {
-        if (level != null && isAllowedDim(dim) && Array.isArray(lines)) BASE.tellNear(level, x, y, z, radius, lines)
+        if (level != null && isAllowedDim(dim) && Array.isArray(lines)) {
+            for (var i = 0; i < lines.length; i++) {
+                if (lines[i] != null) {
+                    var payload = (typeof lines[i] === 'string') ? lines[i] : JSON.stringify(lines[i])
+                    NATIVE.tellNear(level, Number(x), Number(y), Number(z), Number(radius), payload)
+                }
+            }
+        }
     }
 
     var SOUND_ID_MAP = {
@@ -721,7 +798,7 @@
         if (sound == null || level == null) return
         var limit  = maxDist != null ? maxDist : SOUND_RANGE
         var sndId  = resolveSoundIdStr(sound)
-        var dimStr = BASE.dimOfLevel(level) || 'minecraft:overworld'
+        var dimStr = NATIVE.dimOfLevel(level) || 'minecraft:overworld'
 
         if (AUDIO != null && sndId) {
             try {
@@ -905,10 +982,8 @@
 
     function resolveServerLevel(lv) {
         if (lv == null) return null
-        if (BASE && typeof BASE.unwrapLevel === 'function') {
-            var u = BASE.unwrapLevel(lv)
-            if (u != null) return u
-        }
+        var u = NATIVE.unwrapLevel(lv)
+        if (u != null) return u
         return lv.minecraftLevel != null ? lv.minecraftLevel : lv
     }
 
@@ -1181,7 +1256,7 @@
             }
 
             if (LEGACY_KILL) {
-                BASE.forEachEntityNear(level, x + 0.5, y + 0.5, z + 0.5, MSG_RADIUS, (ne) => {
+                forEachEntityNear(level, x + 0.5, y + 0.5, z + 0.5, MSG_RADIUS, (ne) => {
                     return ne != null && String(ne.type) !== 'minecraft:item'
                 }, (ne) => {
                     inflictChaosCrystalDamage(level, ne, 'crystal_move', 3.4028235e38)
@@ -3135,7 +3210,7 @@
             inflictChaosCrystalDamage(job.level, p, 'chaos_implosion', wavePower)
         })
         if (job.t % 5 === 0) {
-            BASE.forEachEntityNear(job.level, job.x, job.y, job.z, waveRadius, (ent) => {
+            forEachEntityNear(job.level, job.x, job.y, job.z, waveRadius, (ent) => {
                 var tid = String(ent.type || '')
                 return tid !== 'minecraft:player'
                     && tid !== 'minecraft:item'
@@ -3221,7 +3296,7 @@
         })
     }
 
-    BASE.registerDebugProvider({
+    NATIVE.registerDebugProvider({
         name:    'uncrafting',
         label:   '拆解台混沌殉爆',
         order:   60,

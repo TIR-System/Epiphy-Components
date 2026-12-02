@@ -62,6 +62,12 @@ object EomV7Codec {
     }
 
     @JvmStatic
+    fun putInjectionRedirectEntry(raw: String, out: MutableMap<String, String>) {
+        val (fromTarget, toTarget) = parseInjectionRedirectEntry(raw)
+        out[fromTarget] = toTarget
+    }
+
+    @JvmStatic
     fun parseColdFieldEntry(raw: String): Pair<String, Any?> {
         val eqIdx = raw.indexOf('=')
         require(eqIdx > 0) {
@@ -81,6 +87,12 @@ object EomV7Codec {
             else -> rawVal
         }
         return key to parsed
+    }
+
+    @JvmStatic
+    fun putColdFieldEntry(raw: String, out: MutableMap<String, Any?>) {
+        val (key, parsed) = parseColdFieldEntry(raw)
+        out[key] = parsed
     }
 
     @JvmStatic

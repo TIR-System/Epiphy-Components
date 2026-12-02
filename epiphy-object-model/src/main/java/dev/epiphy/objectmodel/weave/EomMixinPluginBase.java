@@ -49,7 +49,7 @@ public class EomMixinPluginBase implements IMixinConfigPlugin {
             return true;
         }
         for (EomManagedNodeDescriptor node : nodes) {
-            if (EomFastGate.isSlotActive(node.getSlotId())) {
+            if (EomFastGate.isSlotActive(node.slotId)) {
                 return true;
             }
         }

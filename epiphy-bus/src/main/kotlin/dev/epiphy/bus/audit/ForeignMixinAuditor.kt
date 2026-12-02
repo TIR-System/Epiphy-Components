@@ -83,7 +83,7 @@ object ForeignMixinAuditor {
     }
 
     fun isStrictModeEnabled(): Boolean =
-        java.lang.Boolean.parseBoolean(System.getProperty(STRICT_FOREIGN_MIXIN_PROP, "false"))
+        System.getProperty(STRICT_FOREIGN_MIXIN_PROP, "false").toBoolean()
 
     /**
      * 对给定的 `configName -> targets` 快照执行纯逻辑审计（可直接注入单元测试验证非空守卫、命中识别与逃生舱）。

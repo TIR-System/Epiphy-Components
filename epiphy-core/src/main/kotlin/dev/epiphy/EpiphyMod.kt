@@ -14,7 +14,7 @@ import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.mixin.EpiphyMixinPlugin
-import dev.epiphy.server.EpiphyDedicatedServerBootstrap
+import net.minecraftforge.event.entity.player.PlayerEvent
 import net.minecraftforge.event.server.ServerAboutToStartEvent
 import net.minecraftforge.event.server.ServerStoppedEvent
 import net.minecraftforge.fml.ModList
@@ -82,6 +82,7 @@ object EpiphyMod {
         MOD_BUS.addListener(::onConfigReloading)
         FORGE_BUS.addListener(::onServerAboutToStart)
         FORGE_BUS.addListener(::onServerStopped)
+        FORGE_BUS.addListener(::onPlayerLoggedOut)
 
         // runForDist 为 inline 函数，clientTarget 内仅调用无客户端专属参数类型的静态跳板入口，
         // 严禁在此闭包中直接引用任何 @OnlyIn(Dist.CLIENT) 事件类，防止 Dedicated Server 类验证崩溃。
@@ -89,9 +90,7 @@ object EpiphyMod {
             clientTarget = {
                 EpiphyClientBootstrap.init(MOD_BUS, FORGE_BUS)
             },
-            serverTarget = {
-                EpiphyDedicatedServerBootstrap.init()
-            }
+            serverTarget = {}
         )
     }
 
@@ -99,6 +98,12 @@ object EpiphyMod {
         event.enqueueWork {
             EpiphyNetwork.register()
             val modList = ModList.get()
+            if (modList.isLoaded("curios")) {
+                runCatching {
+                    val cls = Class.forName("dev.epiphy.compat.curios.CuriosCompatBridge", true, EpiphyMod::class.java.classLoader)
+                    cls.getMethod("registerIfNeeded").invoke(null)
+                }
+            }
             val loadedModules = EpiphyModuleRegistry.snapshotAll().map { it.moduleId }
             EpiphyRuntime.logEngine.info(
                 "EpiphyCore",
@@ -125,6 +130,11 @@ object EpiphyMod {
     }
 
     private fun onServerStopped(event: ServerStoppedEvent) {
+        EpiphyNetwork.clearAllRateWindows()
         EpiphyRuntime.onServerStopped()
+    }
+
+    private fun onPlayerLoggedOut(event: PlayerEvent.PlayerLoggedOutEvent) {
+        EpiphyNetwork.clearPlayerRateWindow(event.entity.stringUUID)
     }
 }

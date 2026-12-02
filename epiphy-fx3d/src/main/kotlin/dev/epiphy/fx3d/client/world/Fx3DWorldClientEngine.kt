@@ -11,7 +11,7 @@ import dev.epiphy.api.bus.InternalModuleCredential
 import dev.epiphy.api.bus.WindowRequest
 import dev.epiphy.api.bus.withDirectCore
 import dev.epiphy.api.math.FloatPair
-import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarTrackState
 import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.track.TrackInterpolator
 import dev.epiphy.client.util.PoseStackWatermark
@@ -62,9 +62,9 @@ object Fx3DWorldClientEngine {
         val bornMs: Double,
         var lastRenewMs: Double
     ) {
-        val vars = LinkedHashMap<String, SceneVarValue>(env.vars)
-        val tracks = TrackInterpolator()
-        private var sourceVarIndex: Map<String, List<String>> = emptyMap()
+        private val stateBag = SceneVarTrackState(env.vars, env.tracks)
+        val vars: LinkedHashMap<String, SceneVarValue> get() = stateBag.vars
+        val tracks: TrackInterpolator get() = stateBag.tracks
         var hasLastPos: Boolean = env.hasWorldPos
         var lastX: Double = env.worldX
         var lastY: Double = env.worldY
@@ -72,33 +72,12 @@ object Fx3DWorldClientEngine {
         var forceDeactivatedAtMs: Double = Double.NaN
         var maxExtentRadius: Double = computeMaxExtent(env)
 
-        init {
-            rebuildTracks()
-        }
-
         fun rebuildTracks() {
-            sourceVarIndex = SceneTrackSpec.buildSourceVarIndex(env.tracks)
-            for (spec in env.tracks) {
-                val initVal = if (spec.mode == TrackInterpolator.Mode.IMPULSE) {
-                    0.0
-                } else {
-                    vars[spec.sourceVar]?.asDoubleOr(0.0) ?: 0.0
-                }
-                tracks.defineChannel(spec.toChannelState(initVal))
-            }
+            stateBag.rebuildTracks(env.tracks)
         }
 
         fun applyPatch(patch: Fx3DWorldEnvelope, nowMs: Double) {
-            for ((k, v) in patch.vars) {
-                vars[k] = v
-                val linkedChannels = sourceVarIndex[k]
-                if (linkedChannels != null) {
-                    val targetNum = v.asDoubleOr(0.0)
-                    for (chName in linkedChannels) {
-                        tracks.updateTarget(chName, targetNum)
-                    }
-                }
-            }
+            stateBag.applyVarPatch(patch.vars)
             if (patch.hasWorldPos) {
                 hasLastPos = true
                 lastX = patch.worldX
@@ -111,12 +90,8 @@ object Fx3DWorldClientEngine {
             lastRenewMs = nowMs
         }
 
-        fun readVarOrTrack(name: String, fallback: Float): Float {
-            if (name.isEmpty()) return fallback
-            val trVal = tracks.getValue(name, Double.NaN)
-            if (trVal.isFinite()) return trVal.toFloat()
-            return vars[name]?.asDoubleOr(fallback.toDouble())?.toFloat() ?: fallback
-        }
+        fun readVarOrTrack(name: String, fallback: Float): Float =
+            stateBag.readFloatOr(name, fallback)
     }
 
     private class QueuedShapeDraw(

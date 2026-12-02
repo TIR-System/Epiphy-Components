@@ -8,29 +8,25 @@ import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.epiphy.api.cache.BoundedCache;
 import dev.epiphy.api.cache.EvictionPolicy;
-import dev.epiphy.api.math.PlaneRayProjector;
 import dev.epiphy.client.shader.EpiphyCoreShaders;
 import dev.epiphy.surface2d.client.hook.GuiInterceptionHooks;
 import dev.epiphy.surface2d.client.text.NativeTextBatchEngine;
-import dev.epiphy.surface2d.client.world.WorldPlaneInteraction;
 import dev.epiphy.surface2d.config.Surface2DConfig;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
 
-import java.util.List;
 import java.util.Map;
 
 /**
- * 面向 2D 平面渲染管线的底层原生图形加速门面：
- * 1. 转发 `GuiInterceptionHooks` 界面隔离纹理重映射与基于资源管理器的纹理存在性缓存（在 F3+T 资源重载时清空）；
- * 2. 提供基于 `Tesselator` 的双色/三色渐变矩形，以及基于 `POSITION_COLOR_TEX` 与双 UV 变换 uniform 的抗锯齿双采样器蒙版填充（`epiphy:ui_masked_fill`）；
- * 3. 转发 `NativeTextBatchEngine` 的逐字富文本预编译与按图集分桶合批接口，以及 `WorldPlaneInteraction` 世界 2D 平面视线求交接口。
+ * 面向 2D 平面渲染管线的底层原生图形原语工具：
+ * <ol>
+ *   <li>维护基于资源管理器的纹理存在性缓存（在 F3+T 资源重载时清空）与界面重映射注册；</li>
+ *   <li>提供基于 {@link Tesselator} 的双色/三色渐变矩形，以及基于 {@link DefaultVertexFormat#POSITION_COLOR_TEX} 与双 UV 变换 uniform 的双采样器蒙版填充（{@code epiphy:ui_masked_fill}）。</li>
+ * </ol>
  *
- * 已知边界：所有直接操作 `RenderSystem` / `Tesselator` 的绘制方法必须在客户端主渲染线程调用，且调用前若存在未提交的 `GuiGraphics` 批次需由上层先行刷新。
+ * <p>已知边界：所有直接操作 {@link RenderSystem} / {@link Tesselator} 的绘制方法必须在客户端主渲染线程调用，且调用前若存在未提交的 {@code GuiGraphics} 批次需由上层先行刷新。
  */
 public final class NativeSurface2DAccelerator {
 
@@ -46,142 +42,6 @@ public final class NativeSurface2DAccelerator {
     public void clearResourceCache() {
         textureExistsCache.clear();
         NativeTextBatchEngine.INSTANCE.clearCache();
-    }
-
-    public boolean isSurface2DEnabled() {
-        return Surface2DConfig.surface2DEnabled;
-    }
-
-    public boolean isNativeTextBatcherEnabled() {
-        return Surface2DConfig.nativeTextBatcherEnabled;
-    }
-
-    public double getFrameBudgetMs() {
-        return Surface2DConfig.surface2DFrameBudgetMs;
-    }
-
-    public Object compilePerCharScene(
-            List<?> rawUnits,
-            boolean unifiedFreq,
-            double sharedPeriodMs,
-            int styleCode,
-            double shiftXScale,
-            double shiftYScale,
-            double swayXScale,
-            double swayYScale,
-            double rotDegAmp,
-            double swayWin,
-            boolean isSnap,
-            double transWin,
-            double jitterWin,
-            double maxDxPx,
-            double maxDyPx
-    ) {
-        return NativeTextBatchEngine.INSTANCE.compileScene(
-                rawUnits,
-                unifiedFreq,
-                sharedPeriodMs,
-                styleCode,
-                shiftXScale,
-                shiftYScale,
-                swayXScale,
-                swayYScale,
-                rotDegAmp,
-                swayWin,
-                isSnap,
-                transWin,
-                jitterWin,
-                maxDxPx,
-                maxDyPx
-        );
-    }
-
-    public boolean renderPerCharScene(
-            Object sceneHandle,
-            Matrix4f baseItemMat,
-            MultiBufferSource bufferSource,
-            Font font,
-            boolean seeThrough,
-            int startSkipVis,
-            int keepEndVis,
-            double ageMs,
-            double activeShakeAmp,
-            boolean isPerCharShake,
-            boolean shadow,
-            String defOutlineModeStr,
-            int defOutlineColor,
-            float defOutlineWidth,
-            boolean inFade,
-            String fadeStyleStr,
-            float fadeProgress,
-            float px,
-            float py,
-            float mxx,
-            float mxy,
-            float myx,
-            float myy,
-            float screenW,
-            float screenH,
-            float offPadPx
-    ) {
-        return NativeTextBatchEngine.INSTANCE.renderScene(
-                sceneHandle,
-                baseItemMat,
-                bufferSource,
-                font,
-                seeThrough,
-                startSkipVis,
-                keepEndVis,
-                ageMs,
-                activeShakeAmp,
-                isPerCharShake,
-                shadow,
-                defOutlineModeStr,
-                defOutlineColor,
-                defOutlineWidth,
-                inFade,
-                fadeStyleStr,
-                fadeProgress,
-                px,
-                py,
-                mxx,
-                mxy,
-                myx,
-                myy,
-                screenW,
-                screenH,
-                offPadPx
-        );
-    }
-
-    public Map<String, Object> getTextBatchStats() {
-        return NativeTextBatchEngine.INSTANCE.collectStats();
-    }
-
-    public PlaneRayProjector.RayHitResult raycastWorldPlane(
-            double planeX, double planeY, double planeZ,
-            String billboardMode,
-            double yawDeg, double pitchDeg, double rollDeg,
-            double minLocalX, double maxLocalX,
-            double minLocalY, double maxLocalY,
-            double blocksPerPixel,
-            double maxDistance,
-            boolean seeThrough,
-            boolean doubleSided,
-            float partialTick
-    ) {
-        return WorldPlaneInteraction.INSTANCE.raycastFromClientCamera(
-                planeX, planeY, planeZ,
-                billboardMode,
-                yawDeg, pitchDeg, rollDeg,
-                minLocalX, maxLocalX,
-                minLocalY, maxLocalY,
-                blocksPerPixel,
-                maxDistance,
-                seeThrough,
-                doubleSided,
-                partialTick
-        );
     }
 
     public boolean checkTextureExists(String rawPath) {
@@ -223,14 +83,6 @@ public final class NativeSurface2DAccelerator {
         }
     }
 
-    public void clearAllTextureRemaps() {
-        GuiInterceptionHooks.clearAllTextureRemaps();
-    }
-
-    public boolean hasActiveTextureRemaps() {
-        return GuiInterceptionHooks.hasTextureRemaps;
-    }
-
     public void drawGradientRect(
             Matrix4f mat,
             float x, float y, float z, float w, float h,
@@ -269,7 +121,7 @@ public final class NativeSurface2DAccelerator {
     }
 
     /**
-     * 兼容简化签名：单色染色 + 默认柔和羽化（feather = 0.025f）双采样器蒙版填充。
+     * 单色染色 + 默认羽化（feather = 0.025f）双采样器蒙版填充。
      */
     public boolean drawMaskedRect(
             Matrix4f mat,
@@ -293,10 +145,9 @@ public final class NativeSurface2DAccelerator {
     }
 
     /**
-     * 完整单 Pass 双采样器异形蒙版填充：
-     * - 采用标准 {@link DefaultVertexFormat#POSITION_COLOR_TEX}（顶点 `UV0` 固定为归一化局部 `[0..1]`），避免占用整数光照属性 `UV2`；
-     * - 支持基底纹理视差采样区间 `[baseU0..baseU1, baseV0..baseV1]`、遮罩子图区间 `[maskU0..maskU1, maskV0..maskV1]`、四角独立硬件渐变染色，
-     *   以及 `[threshold - feather, threshold + feather]` 的 `smoothstep` 边缘抗锯齿羽化。
+     * 单 Pass 双采样器异形蒙版填充：
+     * 采用标准 {@link DefaultVertexFormat#POSITION_COLOR_TEX}（顶点 UV0 固定为局部 {@code [0..1]}），
+     * 支持基底纹理视差采样区间、遮罩子图区间、四角渐变染色及 {@code smoothstep} 边缘羽化。
      */
     public boolean drawMaskedGradientRect(
             Matrix4f mat,

@@ -109,7 +109,7 @@ object CoreKernelBridge {
 
     fun isDevModeJvmFlagEnabled(): Boolean {
         devModeOverrideForTest?.let { return it }
-        return java.lang.Boolean.parseBoolean(System.getProperty(DEV_MODE_JVM_PROPERTY, "false"))
+        return System.getProperty(DEV_MODE_JVM_PROPERTY, "false").toBoolean()
     }
 
     fun isClaimed(): Boolean = claimed.get()

@@ -13,6 +13,7 @@ import dev.epiphy.api.math.FloatPair
 import dev.epiphy.api.math.PlaneRayProjector
 import dev.epiphy.api.spec.EpiphyProtocolSpec
 import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarTrackState
 import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.track.TrackInterpolator
 import dev.epiphy.client.util.PoseStackWatermark
@@ -99,9 +100,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         var angleDeg: Float,
         var scale: Float
     ) {
-        val vars = LinkedHashMap<String, SceneVarValue>(env.vars)
-        val tracks = TrackInterpolator()
-        private var tracksBySourceVar: Map<String, List<SceneTrackSpec>> = emptyMap()
+        private val stateBag = SceneVarTrackState(env.vars, env.tracks)
+        val vars: LinkedHashMap<String, SceneVarValue> get() = stateBag.vars
+        val tracks: TrackInterpolator get() = stateBag.tracks
         var revision: Long = 1L
         var textCompiled: RichTextLayoutCompiler.CompiledRichTextBlock? = null
         var compiledForScreenW: Int = -1
@@ -116,45 +117,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             cachedNodeBounds = Surface2DPrimitiveRenderer.estimateNodeTreeBounds(env.nodes)
         }
 
-        init {
-            rebuildTracks()
-        }
-
         fun rebuildTracks() {
-            if (env.tracks.isEmpty()) {
-                tracksBySourceVar = emptyMap()
-                return
-            }
-            val srcMap = LinkedHashMap<String, MutableList<SceneTrackSpec>>()
-            for (spec in env.tracks) {
-                srcMap.computeIfAbsent(spec.sourceVar) { ArrayList(2) }.add(spec)
-                val initVal = if (spec.mode == TrackInterpolator.Mode.IMPULSE) {
-                    0.0
-                } else {
-                    vars[spec.sourceVar]?.asDoubleOr(0.0) ?: 0.0
-                }
-                tracks.defineChannel(spec.toChannelState(initVal))
-            }
-            tracksBySourceVar = srcMap
+            stateBag.rebuildTracks(env.tracks)
         }
 
         fun applyVarPatch(incomingVars: Map<String, SceneVarValue>, nowMs: Double) {
-            if (incomingVars.isEmpty()) return
-            for ((k, v) in incomingVars) {
-                val prev = vars.put(k, v)
-                val linked = tracksBySourceVar[k]
-                if (linked != null) {
-                    for (spec in linked) {
-                        if (spec.mode == TrackInterpolator.Mode.IMPULSE && v is SceneVarValue.Text) {
-                            if (prev != v) {
-                                tracks.updateTarget(spec.channelName, tracks.getValue(spec.channelName, 0.0) + 1.0)
-                            }
-                        } else {
-                            tracks.updateTarget(spec.channelName, v.asDoubleOr(0.0))
-                        }
-                    }
-                }
-            }
+            if (!stateBag.applyVarPatch(incomingVars)) return
             lastRenewMs = nowMs
             revision++
         }
@@ -1328,10 +1296,10 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             }
 
             val basis = PlaneRayProjector.computeBasis(
-                mode = env.billboard,
-                planeX = env.worldX, planeY = env.worldY, planeZ = env.worldZ,
-                cameraX = camPos.x, cameraY = camPos.y, cameraZ = camPos.z,
-                yawDeg = env.yawDeg.toDouble(), pitchDeg = env.pitchDeg.toDouble(), rollDeg = env.rollDeg.toDouble()
+                env.billboard,
+                env.worldX, env.worldY, env.worldZ,
+                camPos.x, camPos.y, camPos.z,
+                env.yawDeg.toDouble(), env.pitchDeg.toDouble(), env.rollDeg.toDouble()
             )
             if (!env.doubleSided) {
                 val facingDot = (camPos.x - env.worldX) * basis.normalX +

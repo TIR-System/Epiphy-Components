@@ -136,9 +136,17 @@ class EpiphyLogEngine(
 
     fun warnOnce(module: String, onceKey: String, message: String): Boolean {
         val composite = "${module.trim().lowercase()}|$onceKey"
+        if (onceKeys.size >= MAX_ONCE_KEYS && !onceKeys.contains(composite)) {
+            onceKeys.clear()
+        }
         if (!onceKeys.add(composite)) return false
         emit(Level.WARN, module, onceKey, message, rateLimitMs = 0L)
         return true
+    }
+
+    fun createModuleLogger(module: String, moduleRateLimitMs: Long = defaultRateLimitMs): ModuleLogger {
+        val cleanModule = module.trim().ifEmpty { "EpiphyModule" }
+        return ModuleLogger(this, cleanModule, moduleRateLimitMs.coerceAtLeast(0L))
     }
 
     fun warnDeprecatedOnce(module: String, onceKey: String, message: String): Boolean {
@@ -175,6 +183,13 @@ class EpiphyLogEngine(
 
         if (rateLimitMs > 0L) {
             val bucketKey = "${level.name}|${module.trim()}|${tag.trim()}"
+            if (rateBuckets.size >= MAX_RATE_BUCKETS && !rateBuckets.containsKey(bucketKey)) {
+                val cutoff = now - 60_000L
+                rateBuckets.entries.removeIf { it.value.lastEmittedAtMs < cutoff }
+                if (rateBuckets.size >= MAX_RATE_BUCKETS) {
+                    rateBuckets.clear()
+                }
+            }
             var shouldEmit = false
             var suppressedBefore = 0L
             rateBuckets.compute(bucketKey) { _, existing ->
@@ -306,7 +321,43 @@ class EpiphyLogEngine(
         runCatching { writerThread.join(1_500L) }
     }
 
+    class ModuleLogger internal constructor(
+        private val engine: EpiphyLogEngine,
+        val module: String,
+        val defaultRateLimitMs: Long
+    ) {
+        fun isDebugEnabled(): Boolean = engine.isDebugEnabledFor(module)
+
+        fun debug(tag: String, message: String) {
+            engine.debug(module, tag, message)
+        }
+
+        fun info(tag: String, message: String) {
+            engine.info(module, tag, message)
+        }
+
+        @JvmOverloads
+        fun warn(tag: String, message: String, rateLimitMs: Long = defaultRateLimitMs) {
+            engine.warn(module, tag, message, rateLimitMs)
+        }
+
+        @JvmOverloads
+        fun error(tag: String, message: String, throwable: Throwable? = null, rateLimitMs: Long = defaultRateLimitMs) {
+            engine.error(module, tag, message, throwable, rateLimitMs)
+        }
+
+        @JvmOverloads
+        fun catchWarn(tag: String, throwable: Throwable, rateLimitMs: Long = defaultRateLimitMs) {
+            engine.catchWarn(module, tag, throwable, rateLimitMs)
+        }
+
+        fun warnOnce(onceKey: String, message: String): Boolean =
+            engine.warnOnce(module, onceKey, message)
+    }
+
     companion object {
+        const val MAX_RATE_BUCKETS: Int = 1024
+        const val MAX_ONCE_KEYS: Int = 2048
         private val DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd")
         private val TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     }

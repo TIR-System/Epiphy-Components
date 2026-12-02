@@ -274,7 +274,7 @@ object EpiphyFx3DClientBootstrap {
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH, World3DBridge)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_HOOKS, Item3DRenderHooks.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE, NativeItem3DBridge)
-        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_MESH_BUILDER, ProceduralItemMeshBuilder)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_MESH_BUILDER, ProceduralItemMeshBuilder.INSTANCE)
 
         dev.epiphy.core.EpiphyRuntime.v7Runtime.registerExecutor(
             dev.epiphy.api.v7.V7Capability.FX3D_ITEM,

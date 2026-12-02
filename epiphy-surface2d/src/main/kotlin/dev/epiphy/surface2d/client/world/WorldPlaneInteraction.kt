@@ -50,22 +50,22 @@ object WorldPlaneInteraction {
         val viewVec = player.getViewVector(partialTick)
 
         val basis = PlaneRayProjector.computeBasis(
-            mode = mode,
-            planeX = planeX, planeY = planeY, planeZ = planeZ,
-            cameraX = eyePos.x, cameraY = eyePos.y, cameraZ = eyePos.z,
-            yawDeg = yawDeg, pitchDeg = pitchDeg, rollDeg = rollDeg
+            mode,
+            planeX, planeY, planeZ,
+            eyePos.x, eyePos.y, eyePos.z,
+            yawDeg, pitchDeg, rollDeg
         )
 
         val hit = PlaneRayProjector.intersectRay(
-            rayOriginX = eyePos.x, rayOriginY = eyePos.y, rayOriginZ = eyePos.z,
-            rayDirX = viewVec.x, rayDirY = viewVec.y, rayDirZ = viewVec.z,
-            planeX = planeX, planeY = planeY, planeZ = planeZ,
-            basis = basis,
-            minLocalX = minLocalX, maxLocalX = maxLocalX,
-            minLocalY = minLocalY, maxLocalY = maxLocalY,
-            blocksPerPixel = blocksPerPixel,
-            maxDistance = maxDistance,
-            doubleSided = doubleSided
+            eyePos.x, eyePos.y, eyePos.z,
+            viewVec.x, viewVec.y, viewVec.z,
+            planeX, planeY, planeZ,
+            basis,
+            minLocalX, maxLocalX,
+            minLocalY, maxLocalY,
+            blocksPerPixel,
+            maxDistance,
+            doubleSided
         ) ?: return null
 
         if (!seeThrough) {

@@ -53,13 +53,13 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/java/dev/epiphy/api/math/DeterministicHash.java",
             "epiphy-api/src/main/java/dev/epiphy/api/math/SphereClusterMerger.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/math/FloatPair.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/math/PlaneRayProjector.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/math/PlaneRayProjector.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bridge/AcceleratorDomain.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/cache/BoundedCache.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/cache/BoundedCache.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/module/EpiphyModuleDescriptor.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/preset/PresetRegistry.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/spec/EpiphyProtocolSpec.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/track/TrackInterpolator.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/track/TrackInterpolator.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/track/SceneStateModels.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/PureDataGuard.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Capability.kt",
@@ -73,9 +73,9 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomModel.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomMixin.kt",
             "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/EomPlanCompiler.kt",
-            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/runtime/EomFastGate.kt",
-            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/ap/EomMixinAnnotationProcessor.kt",
-            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.kt",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/runtime/EomFastGate.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/ap/EomMixinAnnotationProcessor.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.java",
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinPluginBase.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/EpiphyMod.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/EpiphyRuntime.kt",
@@ -83,6 +83,9 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/java/dev/epiphy/core/i18n/BusMessages.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/LevelLookup.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/NativeSectionScanner.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/world/ServerWorldQueries.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/player/PlayerItemLookup.java",
+            "epiphy-core/src/compat/java/dev/epiphy/compat/curios/CuriosCompatBridge.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/kernel/CoreKernelBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/AtomicJsonStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/EpiphyDataManager.kt",
@@ -94,10 +97,10 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/kotlin/dev/epiphy/client/util/PoseStackWatermark.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/util/RenderFaultCircuitBreaker.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/shader/EpiphyCoreShaders.kt",
-            "epiphy-core/src/main/kotlin/dev/epiphy/client/audio/NativeAudioClientAccess.kt",
+            "epiphy-core/src/main/java/dev/epiphy/client/audio/NativeAudioClientAccess.java",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/config/Surface2DConfig.kt",
-            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/fbo/FboCachePool.kt",
+            "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/fbo/FboCachePool.java",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/fbo/SurfaceFboCompositor.kt",
             "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/world/WorldPlaneInteraction.kt",
@@ -118,7 +121,7 @@ class EngineeringCharterGuardTest {
             "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/item/Item3DRenderHooks.java",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/NativeItem3DBridge.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/NativeItem3DEngine.kt",
-            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/ProceduralItemMeshBuilder.kt",
+            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/item/ProceduralItemMeshBuilder.java",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Fx3DItemV7Executor.kt",
             "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/world/NativeWorld3DBatchRenderer.java",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/common/Fx3DWorldSceneModel.kt",
@@ -847,5 +850,38 @@ class EngineeringCharterGuardTest {
                 "KubeJS script integrity / bus-gate guard failed:\n  - " + violations.joinToString("\n  - ")
             )
         }
+
+        // 退役门禁与职责边界校验：已迁入原生底座的服务端核心脚本不得复活，而基础 bug 修复必须保留在 KubeJS 层
+        assertTrue(
+            !Files.exists(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-服务端核心.js")),
+            "Retired Epiphy的-服务端核心.js must not reappear in kubejs/server_scripts"
+        )
+        assertTrue(
+            Files.isRegularFile(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-基础bug修复.js")),
+            "Epiphy的-基础bug修复.js must remain a KubeJS script feature outside the native Mod"
+        )
+
+        // Kotlin 纯度门禁：禁止在生产 .kt 源码中直接写 java.lang.Boolean.parseBoolean 等 Java 包装类解析写法
+        val javaInKtRegex = Regex("""\bjava\.lang\.(?:Boolean|Integer|Long|Double|Float)\.parse""")
+        val ktPurityViolations = ArrayList<String>()
+        val modules = listOf("epiphy-api", "epiphy-object-model", "epiphy-core", "epiphy-bus", "epiphy-surface2d", "epiphy-fx3d")
+        for (mod in modules) {
+            val srcRoot = root.resolve("$mod/src")
+            if (!Files.isDirectory(srcRoot)) continue
+            Files.walk(srcRoot).use { s ->
+                for (f in s) {
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    if (!Files.isRegularFile(f) || !rel.endsWith(".kt") || "/test/" in rel) continue
+                    val txt = Files.readString(f, StandardCharsets.UTF_8)
+                    if (javaInKtRegex.containsMatchIn(txt)) {
+                        ktPurityViolations.add(rel)
+                    }
+                }
+            }
+        }
+        assertTrue(
+            ktPurityViolations.isEmpty(),
+            "Do not write Java-style boxed wrapper parsers inside .kt files: $ktPurityViolations"
+        )
     }
 }

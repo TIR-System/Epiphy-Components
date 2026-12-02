@@ -42,10 +42,10 @@ class SurfaceFboCompositor(val pool: FboCachePool) {
 
         var bakedThisFrame = false
         val surface = pool.acquireOrRender(
-            key = cacheKey,
-            width = logicalWidth,
-            height = logicalHeight,
-            revision = revision
+            cacheKey,
+            logicalWidth,
+            logicalHeight,
+            revision
         ) {
             bakedThisFrame = true
             subtreeRenderer()
@@ -58,13 +58,13 @@ class SurfaceFboCompositor(val pool: FboCachePool) {
         }
 
         pool.blitPremultiplied(
-            surface = surface,
-            poseStack = poseStack,
-            x = drawX,
-            y = drawY,
-            width = logicalWidth.toFloat(),
-            height = logicalHeight.toFloat(),
-            alpha = alpha
+            surface,
+            poseStack,
+            drawX,
+            drawY,
+            logicalWidth.toFloat(),
+            logicalHeight.toFloat(),
+            alpha
         )
     }
 

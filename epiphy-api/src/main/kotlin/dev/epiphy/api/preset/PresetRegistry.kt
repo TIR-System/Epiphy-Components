@@ -28,7 +28,7 @@ class PresetRegistry<T : Any>(val domain: String) {
         val visited = HashSet<String>(4)
         visited.add(initialKey)
         while (hops < 8) {
-            val next = resolver.invoke(domain, cur)?.trim()?.takeIf { it.isNotEmpty() } ?: return cur
+            val next = resolver.resolve(domain, cur)?.trim()?.takeIf { it.isNotEmpty() } ?: return cur
             if (!visited.add(next)) {
                 return initialKey
             }
@@ -75,12 +75,21 @@ class PresetRegistry<T : Any>(val domain: String) {
         entries.clear()
     }
 
+    fun interface RedirectResolver {
+        fun resolve(domain: String, presetId: String): String?
+    }
+
     companion object {
         private val domains = ConcurrentHashMap<String, PresetRegistry<Any>>()
 
         /** 可选的冷路径预设重定向解析器（由 EOM 编译内核在活跃引擎切换时挂载）。 */
         @Volatile
-        var globalRedirectResolver: ((domain: String, presetId: String) -> String?)? = null
+        var globalRedirectResolver: RedirectResolver? = null
+
+        @JvmStatic
+        fun setRedirectResolver(resolver: RedirectResolver?) {
+            globalRedirectResolver = resolver
+        }
 
         @Suppress("UNCHECKED_CAST")
         @JvmStatic

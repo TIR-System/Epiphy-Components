@@ -181,6 +181,7 @@ dependencies {
 
     // 3. 可选软兼容依赖（严格限定于 compat SourceSet 编译期可见，绝不作为强制运行前置）
     "compatCompileOnly"(fg.deobf("dev.latvian.mods:kubejs-forge:$kubejsVersion"))
+    "compatCompileOnly"("dev.latvian.mods:rhino-forge:2001.2.2-build.17")
     "compatCompileOnly"(fg.deobf("icyllis.modernui:ModernUI-Forge:$modernuiVersion"))
     "compatCompileOnly"(fg.deobf("top.theillusivec4.curios:curios-forge:$curiosVersion:api"))
 

@@ -92,5 +92,6 @@
   "epiphy_bus.auth.name_revoked": "§e[Epiphy Valve] Revoked [%s] on [%s] and recorded external tombstone.",
   "epiphy_bus.auth.noop_failed": "§c[Epiphy Valve] Operation did not take effect; verify arguments and auth mode.",
   "epiphy_bus.auth.players_granted": "§a[Epiphy Valve] Granted scope [%1$s] to %2$s player(s).",
-  "epiphy_bus.auth.players_revoked": "§a[Epiphy Valve] Revoked scope [%1$s] from %2$s player(s)."
+  "epiphy_bus.auth.players_revoked": "§a[Epiphy Valve] Revoked scope [%1$s] from %2$s player(s).",
+  "epiphy_bus.cmd.exec_failed": "§c[%1$s] Command execution error: %2$s"
 }

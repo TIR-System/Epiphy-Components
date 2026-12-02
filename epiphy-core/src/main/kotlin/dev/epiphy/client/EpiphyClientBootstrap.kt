@@ -117,7 +117,7 @@ object EpiphyClientBootstrap {
         applyCoreClientConfigNow()
         EpiphyRenderPerfReporter.registerToDebugHub()
 
-        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SHADER_REGISTRY, EpiphyCoreShaders)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.DEBUG_RENDER_PERF, EpiphyRenderPerfReporter)
 
@@ -130,7 +130,7 @@ object EpiphyClientBootstrap {
 
     private fun applyCoreClientConfigNow() {
         if (!EpiphyConfig.spatialAudioEnabled || !EpiphyConfig.vanillaMusicDuckingEnabled) {
-            NativeAudioClientAccess.setVanillaMusicDucked(false)
+            NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(false)
         }
     }
 
@@ -148,6 +148,6 @@ object EpiphyClientBootstrap {
     }
 
     private fun onClientLoggingOut(event: ClientPlayerNetworkEvent.LoggingOut) {
-        NativeAudioClientAccess.setVanillaMusicDucked(false)
+        NativeAudioClientAccess.INSTANCE.resetSessionState()
     }
 }

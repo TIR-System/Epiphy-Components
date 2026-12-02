@@ -163,7 +163,7 @@ object NativeItem3DEngine {
 
         fun resolveShaderHandle(): CompiledShaderHandle? {
             val sid = shaderId ?: return null
-            val curEpoch = Fx3DRenderTypePool.reloadEpoch()
+            val curEpoch = EpiphyCoreShaders.reloadEpoch()
             if (cachedShaderEpoch == curEpoch) {
                 val h = cachedShaderHandle
                 if (h != null) return h

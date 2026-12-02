@@ -172,12 +172,12 @@ class EomMixinApAndWeaverTest {
             val pairTail = renderNodes.first { it.nodeId == "slot_tail" }
             assertEquals(pairHead.slotId, pairTail.slotId)
 
-            val clientDiscovered = EomFastGate.discoverRelativeMixinClasses("demo.mixin", isClientEnvironment = true)
+            val clientDiscovered = EomFastGate.discoverRelativeMixinClasses("demo.mixin", true)
             assertEquals(
                 listOf("client.Item3DOverlayV7\$BakeryMixin", "client.Item3DOverlayV7\$RenderMixin"),
                 clientDiscovered
             )
-            val serverDiscovered = EomFastGate.discoverRelativeMixinClasses("demo.mixin", isClientEnvironment = false)
+            val serverDiscovered = EomFastGate.discoverRelativeMixinClasses("demo.mixin", false)
             assertTrue(serverDiscovered.isEmpty())
         }
 
@@ -343,21 +343,22 @@ class EomMixinApAndWeaverTest {
             val uid = "test_mod:prog/$nodeId"
             val spec = EomUnitSpec(unitId = uid, owner = "test_mod", targetPoint = "tp.$nodeId")
             val shareKey = if (faultGroup.isNotEmpty()) "test_mod:prog#group:$faultGroup" else uid
-            val slot = EomFastGate.allocateOrGetSlot(uid, slotShareKey = shareKey, faultTripThreshold = 2, initialActive = true)
+            val slot = EomFastGate.allocateOrGetSlot(uid, shareKey, 2, true)
             engine.registerUnit(spec)
             return EomManagedNodeDescriptor(
-                spec = spec,
-                programId = "prog",
-                nodeId = nodeId,
-                enclosingClassName = "demo.EnvV7",
-                mixinBinaryName = "demo.EnvV7\$SharedHostMixin",
-                sourceMethodName = srcMethod,
-                faultGroup = faultGroup,
-                faultTripThreshold = 2,
-                side = EomMixinSide.COMMON,
-                slotId = slot,
-                faultPolicy = faultPolicy,
-                injectorKind = injectorKind
+                spec,
+                "prog",
+                nodeId,
+                "demo.EnvV7",
+                "demo.EnvV7\$SharedHostMixin",
+                srcMethod,
+                faultGroup,
+                2,
+                EomMixinSide.COMMON,
+                slot,
+                faultPolicy,
+                injectorKind,
+                ""
             )
         }
 
@@ -470,5 +471,11 @@ class EomMixinApAndWeaverTest {
         // 共享槽仍须维持关闭，mPairTail 保持旁路不递增
         mPairTail.invoke(inst)
         assertEquals(0, wovenClass.getField("pairTailCount").getInt(inst))
+
+        // 5. VirtualMachineError / LinkageError 严禁被 SWALLOW_AND_FALLBACK 静默吞没，必须原样重抛
+        val vmSlot = EomFastGate.allocateOrGetSlot("test_mod:prog/vm_err", "test_mod:prog/vm_err", 3, true)
+        assertThrows(OutOfMemoryError::class.java) {
+            EomFastGate.onMethodFault(vmSlot, OutOfMemoryError("simulated fatal jvm error"))
+        }
     }
 }

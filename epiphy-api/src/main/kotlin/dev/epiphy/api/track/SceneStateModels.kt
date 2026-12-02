@@ -139,13 +139,13 @@ data class SceneTrackSpec(
 ) {
     fun toChannelState(initialValue: Double): TrackInterpolator.ChannelState =
         TrackInterpolator.ChannelState(
-            name = channelName,
-            mode = mode,
-            durationMs = durationMs,
-            delayMs = delayMs,
-            speedPerSec = speedPerSec,
-            easing = easing,
-            initialValue = if (initialValue.isFinite()) initialValue else 0.0
+            channelName,
+            mode,
+            durationMs,
+            delayMs,
+            speedPerSec,
+            easing,
+            if (initialValue.isFinite()) initialValue else 0.0
         )
 
     companion object {
@@ -273,5 +273,72 @@ data class SceneTrackSpec(
             }
             return out
         }
+    }
+}
+
+/**
+ * 面向客户端活跃场景实例（`Surface2DClientEngine` 与 `Fx3DWorldClientEngine`）共享的状态变量表与平滑轨道联动容器。
+ *
+ * 工作机制与已知边界：
+ * - 维护 `vars` 当前快照与 `sourceVar -> List<SceneTrackSpec>` 反向索引，使增量 `PATCH` 更新为 `O(1)` 键查找；
+ * - 同时支持数值通道平滑过渡（`LERP` / `TRAIL`）以及监听 `SceneVarValue.Text` 文本变迁触发的脉冲累加（`IMPULSE`）；
+ * - 已知边界：非线程安全，随宿主场景实例归属客户端主渲染线程读写。
+ */
+class SceneVarTrackState(
+    initialVars: Map<String, SceneVarValue> = emptyMap(),
+    initialSpecs: List<SceneTrackSpec> = emptyList()
+) {
+    val vars: LinkedHashMap<String, SceneVarValue> = LinkedHashMap(initialVars)
+    val tracks: TrackInterpolator = TrackInterpolator()
+    private var specsBySourceVar: Map<String, List<SceneTrackSpec>> = emptyMap()
+    private var textImpulseSeq: Double = 0.0
+
+    init {
+        rebuildTracks(initialSpecs)
+    }
+
+    fun rebuildTracks(specs: List<SceneTrackSpec>) {
+        if (specs.isEmpty()) {
+            specsBySourceVar = emptyMap()
+            return
+        }
+        val grouped = LinkedHashMap<String, MutableList<SceneTrackSpec>>()
+        for (spec in specs) {
+            grouped.getOrPut(spec.sourceVar) { ArrayList(2) }.add(spec)
+            val initVal = if (spec.mode == TrackInterpolator.Mode.IMPULSE) {
+                0.0
+            } else {
+                vars[spec.sourceVar]?.asDoubleOr(0.0) ?: 0.0
+            }
+            tracks.defineChannel(spec.toChannelState(initVal))
+        }
+        specsBySourceVar = grouped
+    }
+
+    fun applyVarPatch(incomingVars: Map<String, SceneVarValue>): Boolean {
+        if (incomingVars.isEmpty()) return false
+        var mutated = false
+        for ((k, v) in incomingVars) {
+            val prev = vars.put(k, v)
+            if (prev == v) continue
+            mutated = true
+            val linked = specsBySourceVar[k] ?: continue
+            for (spec in linked) {
+                if (spec.mode == TrackInterpolator.Mode.IMPULSE && v is SceneVarValue.Text) {
+                    textImpulseSeq += 1.0
+                    tracks.updateTarget(spec.channelName, textImpulseSeq)
+                } else {
+                    tracks.updateTarget(spec.channelName, v.asDoubleOr(0.0))
+                }
+            }
+        }
+        return mutated
+    }
+
+    fun readFloatOr(name: String, fallback: Float): Float {
+        if (name.isEmpty()) return fallback
+        val trVal = tracks.getValue(name, Double.NaN)
+        if (trVal.isFinite()) return trVal.toFloat()
+        return vars[name]?.asDoubleOr(fallback.toDouble())?.toFloat() ?: fallback
     }
 }

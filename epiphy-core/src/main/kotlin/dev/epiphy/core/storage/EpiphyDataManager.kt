@@ -353,6 +353,38 @@ class EpiphyDataManager(rawGameDir: Path) {
         )
     }
 
+    /**
+     * 解析随当前世界回档同步演进的世界数据文件路径（如已追踪方块位置状态表 `<saveRoot>/<fileName>`）。
+     * 注意：权限与安全配置文件严禁使用本方法，必须走 [requireExternalSecurityPath]。
+     */
+    @JvmOverloads
+    fun resolveWorldSaveDataFile(fileName: String, fallbackSaveRoot: Path? = null): Path? {
+        val safeName = sanitizeRelativeDataFileName(fileName) ?: return null
+        val saveRoot = activeWorldContext?.saveRootPath ?: fallbackSaveRoot?.let(::normalizeCleanPath) ?: return null
+        val resolved = saveRoot.resolve(safeName).normalize()
+        return if (resolved.startsWith(saveRoot)) resolved else null
+    }
+
+    /**
+     * 解析当前世界在存档外部 `epiphy-data/worlds/<folderName>/<fileName>` 下的扩展状态文件路径。
+     */
+    fun resolveExternalWorldDataFile(fileName: String): Path? {
+        ensureSkeletonDirectories()
+        val safeName = sanitizeRelativeDataFileName(fileName) ?: return null
+        val extDir = activeWorldContext?.externalWorldDir ?: return null
+        if (!Files.isDirectory(extDir)) {
+            Files.createDirectories(extDir)
+        }
+        val resolved = extDir.resolve(safeName).normalize()
+        return if (resolved.startsWith(extDir)) requireExternalSecurityPath(resolved) else null
+    }
+
+    private fun sanitizeRelativeDataFileName(raw: String): String? {
+        val clean = raw.trim().replace('\\', '/').trimStart('/')
+        if (clean.isEmpty() || clean.contains("..") || clean.contains(':')) return null
+        return clean
+    }
+
     private fun saveIndexMap(map: Map<String, String>) {
         val encoded = map.mapValues { (wid, folder) ->
             JsonObject(

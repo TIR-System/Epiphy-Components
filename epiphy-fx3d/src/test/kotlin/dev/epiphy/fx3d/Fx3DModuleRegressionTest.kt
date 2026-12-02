@@ -646,27 +646,24 @@ class Fx3DModuleRegressionTest {
     @Test
     fun `ProceduralItemMeshBuilder and Fx3DItemV7Executor bake Frenet multi-strand helix, co-rotating ring markers, helix nodes, and multi-group sprite clusters`() {
         // 1. 默认 startOffset = 0 时螺旋沿 +X 正半轴延伸，不向负半轴倒退穿透握柄区域
+        val c1 = (215 shl 24) or 0xA8F0FF
+        val c1Core = (160 shl 24) or 0xFFFFFF
+        val c2 = (195 shl 24) or 0xFF9CD6
+        val c2Core = (145 shl 24) or 0xFFF0FA
         val helixMesh = dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.buildRibbonHelix(
-            cx = 0f, cy = 0f, cz = 0f,
-            radius = 0.14f, minRadius = 0.10f, length = 0.70f, startOffset = 0.0f,
-            width = 0.012f, segments = 24, strands = 2, turns = 2.5f, freqPerUnit = 0.185f * 64f,
-            argbColor = (210 shl 24) or 0xA8F0FF,
-            strandSpecs = listOf(
+            0f, 0f, 0f,
+            0.14f, 0.70f, 0.012f,
+            2.5f, 2, 24,
+            (210 shl 24) or 0xA8F0FF,
+            (210 shl 24) or 0xA8F0FF,
+            0.10f, 1.0f, 0.78f, 0.0f,
+            0.185f * 64f, 0.0f, 2.0f, true,
+            listOf(
                 dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.HelixStrandSpec(
-                    phaseRad = 0.0f,
-                    argbColor = (215 shl 24) or 0xA8F0FF,
-                    argbCoreColor = (160 shl 24) or 0xFFFFFF,
-                    nodes = 3,
-                    nodeRadius = 0.03f,
-                    nodeAlpha = 225
+                    0.0f, c1, c1, c1Core, c1Core, -1, 3, 0.03f, 225
                 ),
                 dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.HelixStrandSpec(
-                    phaseRad = Math.PI.toFloat(),
-                    argbColor = (195 shl 24) or 0xFF9CD6,
-                    argbCoreColor = (145 shl 24) or 0xFFF0FA,
-                    nodes = 3,
-                    nodeRadius = 0.03f,
-                    nodeAlpha = 225
+                    Math.PI.toFloat(), c2, c2, c2Core, c2Core, -1, 3, 0.03f, 225
                 )
             )
         )
@@ -686,8 +683,12 @@ class Fx3DModuleRegressionTest {
 
         // 2. 圆环共轨标记与螺旋共轨节点均按每节点 3 正交面片（12 顶点）生成
         val ringMarkers = dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.buildRibbonRingMarkers(
-            radius = 0.25f, ellipticZ = 0.92f, arcSpanRad = 2.25f,
-            markers = 3, markerRadius = 0.035f, argbMarkerColor = (230 shl 24) or 0xFFF2C8
+            0f, 0f, 0f,
+            0.25f, 0.92f,
+            3, 0.035f,
+            0f, 2.25f,
+            0.35f, 0f, 3.0f,
+            (230 shl 24) or 0xFFF2C8
         )
         assertEquals(3 * 3 * 4, ringMarkers.vertexCount)
 

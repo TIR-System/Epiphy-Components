@@ -327,15 +327,15 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                         numF(geom["thicknessOffset"], 0.0318f)
                     }
                     val mesh = ProceduralItemMeshBuilder.buildSurfaceOverlay(
-                        minX = numF(geom["minX"] ?: geom["x0"], 0.0f),
-                        minY = numF(geom["minY"] ?: geom["y0"], 0.0f),
-                        maxX = numF(geom["maxX"] ?: geom["x1"], 1.0f),
-                        maxY = numF(geom["maxY"] ?: geom["y1"], 1.0f),
-                        centerZ = effCz,
-                        thicknessOffset = thickness,
-                        argbColor = colorArgb,
-                        front = (geom["front"] as? Boolean) ?: true,
-                        back = (geom["back"] as? Boolean) ?: true
+                        numF(geom["minX"] ?: geom["x0"], 0.0f),
+                        numF(geom["minY"] ?: geom["y0"], 0.0f),
+                        numF(geom["maxX"] ?: geom["x1"], 1.0f),
+                        numF(geom["maxY"] ?: geom["y1"], 1.0f),
+                        effCz,
+                        thickness,
+                        colorArgb,
+                        (geom["front"] as? Boolean) ?: true,
+                        (geom["back"] as? Boolean) ?: true
                     )
                     appendPass(passId, true, visibleScope, mainMat, uniforms, baseTrSpec.copy(cz = effCz), mesh)
                 }
@@ -363,32 +363,32 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                         ?: (0.25 / canvas).toFloat()
 
                     val ringMesh = ProceduralItemMeshBuilder.buildRibbonRing(
-                        cx = meshCx,
-                        cy = meshCy,
-                        cz = meshCz,
-                        radius = radiusNorm,
-                        width = widthNorm,
-                        segments = (geom["segments"] as? Number)?.toInt() ?: 36,
-                        argbColor = colorArgb,
-                        argbColorEnd = colorEndArgb,
-                        ellipticZ = ellZ,
-                        arcStartRad = arcStart,
-                        arcSpanRad = arcSpan,
-                        waveAmp = waveAmpNorm,
-                        waveFreq = waveFreq,
-                        crossPlane = (geom["crossPlane"] as? Boolean) ?: true,
-                        ticks = ticks,
-                        argbCoreColor = coreColorArgb,
-                        argbCoreColorEnd = coreColorEndArgb,
-                        crossAlpha = crossAlpha,
-                        gradientCycles = gradCycles,
-                        pulseAmp = pulseAmp,
-                        pulseFreq = pulseFreq,
-                        tickWidthRatio = tickRatio,
-                        tickMajorOut = tickMajOut,
-                        tickMinorOut = tickMinOut,
-                        tickMajorIn = tickMajIn,
-                        tickMinorIn = tickMinIn
+                        meshCx,
+                        meshCy,
+                        meshCz,
+                        radiusNorm,
+                        widthNorm,
+                        (geom["segments"] as? Number)?.toInt() ?: 36,
+                        colorArgb,
+                        colorEndArgb,
+                        ellZ,
+                        arcStart,
+                        arcSpan,
+                        waveAmpNorm,
+                        waveFreq,
+                        (geom["crossPlane"] as? Boolean) ?: true,
+                        ticks,
+                        coreColorArgb,
+                        coreColorEndArgb,
+                        crossAlpha,
+                        gradCycles,
+                        pulseAmp,
+                        pulseFreq,
+                        tickRatio,
+                        tickMajOut,
+                        tickMinOut,
+                        tickMajIn,
+                        tickMinIn
                     )
                     appendPass(passId, false, visibleScope, mainMat, uniforms, baseTrSpec, ringMesh)
 
@@ -397,19 +397,19 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                         val markerAlpha = (geom["markerAlpha"] as? Number)?.toInt() ?: 162
                         val markerCol = parseArgbInt(geom["markerColor"] ?: geom["coreColor"] ?: geom["color"], markerAlpha)
                         val markerMesh = ProceduralItemMeshBuilder.buildRibbonRingMarkers(
-                            cx = meshCx,
-                            cy = meshCy,
-                            cz = meshCz,
-                            radius = radiusNorm,
-                            ellipticZ = ellZ,
-                            markers = markerCount,
-                            markerRadius = readLen(geom["markerRadius"], (2.20 / canvas).toFloat(), "$passId.markerRadius"),
-                            arcStartRad = arcStart,
-                            arcSpanRad = arcSpan,
-                            markerPhase = numF(geom["markerPhase"], 0.35f),
-                            waveAmp = waveAmpNorm,
-                            waveFreq = waveFreq,
-                            argbMarkerColor = markerCol
+                            meshCx,
+                            meshCy,
+                            meshCz,
+                            radiusNorm,
+                            ellZ,
+                            markerCount,
+                            readLen(geom["markerRadius"], (2.20 / canvas).toFloat(), "$passId.markerRadius"),
+                            arcStart,
+                            arcSpan,
+                            numF(geom["markerPhase"], 0.35f),
+                            waveAmpNorm,
+                            waveFreq,
+                            markerCol
                         )
                         val markerMat = resolveLayerMaterial(
                             cleanItemId = cleanItemId,
@@ -453,86 +453,86 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                             val stCoreEnd = sm["coreColorEnd"]?.let { parseArgbInt(it, stAlpha) }
                                 ?: if (sm["colorEnd"] != null || geom["colorEnd"] != null) stColEnd else stCore
                             ProceduralItemMeshBuilder.HelixStrandSpec(
-                                phaseRad = numF(sm["phase"], ((idx * PI * 2.0) / strandsRaw.size.coerceAtLeast(1)).toFloat()),
-                                argbColor = stCol,
-                                argbColorEnd = stColEnd,
-                                argbCoreColor = stCore,
-                                argbCoreColorEnd = stCoreEnd,
-                                crossAlpha = (sm["crossAlpha"] as? Number)?.toInt() ?: crossAlpha,
-                                nodes = (sm["nodes"] as? Number)?.toInt() ?: defaultNodes,
-                                nodeRadius = sm["nodeRadius"]?.let { readLen(it, defaultNodeRad, "$passId.strandNodeRadius") } ?: defaultNodeRad,
-                                nodeAlpha = (sm["nodeAlpha"] as? Number)?.toInt() ?: defaultNodeAlpha
+                                numF(sm["phase"], ((idx * PI * 2.0) / strandsRaw.size.coerceAtLeast(1)).toFloat()),
+                                stCol,
+                                stColEnd,
+                                stCore,
+                                stCoreEnd,
+                                (sm["crossAlpha"] as? Number)?.toInt() ?: crossAlpha,
+                                (sm["nodes"] as? Number)?.toInt() ?: defaultNodes,
+                                sm["nodeRadius"]?.let { readLen(it, defaultNodeRad, "$passId.strandNodeRadius") } ?: defaultNodeRad,
+                                (sm["nodeAlpha"] as? Number)?.toInt() ?: defaultNodeAlpha
                             )
                         }
                         is Number -> {
                             val n = strandsRaw.toInt().coerceIn(1, 6)
                             List(n) { idx ->
                                 ProceduralItemMeshBuilder.HelixStrandSpec(
-                                    phaseRad = ((idx * PI * 2.0) / n).toFloat(),
-                                    argbColor = colorArgb,
-                                    argbColorEnd = colorEndArgb,
-                                    argbCoreColor = coreColorArgb,
-                                    argbCoreColorEnd = coreColorEndArgb,
-                                    crossAlpha = crossAlpha,
-                                    nodes = defaultNodes,
-                                    nodeRadius = defaultNodeRad,
-                                    nodeAlpha = defaultNodeAlpha
+                                    ((idx * PI * 2.0) / n).toFloat(),
+                                    colorArgb,
+                                    colorEndArgb,
+                                    coreColorArgb,
+                                    coreColorEndArgb,
+                                    crossAlpha,
+                                    defaultNodes,
+                                    defaultNodeRad,
+                                    defaultNodeAlpha
                                 )
                             }
                         }
                         else -> List(2) { idx ->
                             ProceduralItemMeshBuilder.HelixStrandSpec(
-                                phaseRad = (idx * PI).toFloat(),
-                                argbColor = colorArgb,
-                                argbColorEnd = colorEndArgb,
-                                argbCoreColor = coreColorArgb,
-                                argbCoreColorEnd = coreColorEndArgb,
-                                crossAlpha = crossAlpha,
-                                nodes = defaultNodes,
-                                nodeRadius = defaultNodeRad,
-                                nodeAlpha = defaultNodeAlpha
+                                (idx * PI).toFloat(),
+                                colorArgb,
+                                colorEndArgb,
+                                coreColorArgb,
+                                coreColorEndArgb,
+                                crossAlpha,
+                                defaultNodes,
+                                defaultNodeRad,
+                                defaultNodeAlpha
                             )
                         }
                     }
 
                     val helixMesh = ProceduralItemMeshBuilder.buildRibbonHelix(
-                        cx = meshCx,
-                        cy = meshCy,
-                        cz = meshCz,
-                        radius = radiusNorm,
-                        length = lengthNorm,
-                        width = widthNorm,
-                        turns = turns,
-                        strands = strandSpecs.size,
-                        segments = ((geom["segments"] ?: geom["steps"]) as? Number)?.toInt() ?: 36,
-                        argbColor = colorArgb,
-                        argbColorEnd = colorEndArgb,
-                        minRadius = minR,
-                        ellipticZ = ellZ,
-                        taperPower = taper,
-                        startOffset = startNorm,
-                        freqPerUnit = freqPerUnit,
-                        pulseAmp = pulseAmp,
-                        pulseFreq = pulseFreq,
-                        crossPlane = (geom["crossPlane"] as? Boolean) ?: true,
-                        strandSpecs = strandSpecs
+                        meshCx,
+                        meshCy,
+                        meshCz,
+                        radiusNorm,
+                        lengthNorm,
+                        widthNorm,
+                        turns,
+                        strandSpecs.size,
+                        ((geom["segments"] ?: geom["steps"]) as? Number)?.toInt() ?: 36,
+                        colorArgb,
+                        colorEndArgb,
+                        minR,
+                        ellZ,
+                        taper,
+                        startNorm,
+                        freqPerUnit,
+                        pulseAmp,
+                        pulseFreq,
+                        (geom["crossPlane"] as? Boolean) ?: true,
+                        strandSpecs
                     )
                     appendPass(passId, false, visibleScope, mainMat, uniforms, baseTrSpec, helixMesh)
 
                     if (strandSpecs.any { it.nodes > 0 }) {
                         val nodeMesh = ProceduralItemMeshBuilder.buildRibbonHelixNodes(
-                            cx = meshCx,
-                            cy = meshCy,
-                            cz = meshCz,
-                            radius = radiusNorm,
-                            length = lengthNorm,
-                            turns = turns,
-                            minRadius = minR,
-                            ellipticZ = ellZ,
-                            taperPower = taper,
-                            startOffset = startNorm,
-                            freqPerUnit = freqPerUnit,
-                            strandSpecs = strandSpecs
+                            meshCx,
+                            meshCy,
+                            meshCz,
+                            radiusNorm,
+                            lengthNorm,
+                            turns,
+                            minR,
+                            ellZ,
+                            taper,
+                            startNorm,
+                            freqPerUnit,
+                            strandSpecs
                         )
                         val nodeMat = resolveLayerMaterial(
                             cleanItemId = cleanItemId,
@@ -578,22 +578,22 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
 
                     for (gi in 0 until groups) {
                         val clusterMesh = ProceduralItemMeshBuilder.buildSpriteCluster(
-                            cx = meshCx,
-                            cy = meshCy,
-                            cz = meshCz,
-                            spreadRadius = orbMax,
-                            spriteSize = sprMax,
-                            count = count,
-                            seed = seed,
-                            argbColor = colorArgb,
-                            orbitMin = orbMin,
-                            spriteMin = sprMin,
-                            spanStart = spanStart,
-                            spanLength = spanLen,
-                            ellipticZ = ellZ,
-                            palette = palArray,
-                            groupIndex = gi,
-                            groupCount = groups
+                            meshCx,
+                            meshCy,
+                            meshCz,
+                            orbMax,
+                            sprMax,
+                            count,
+                            seed,
+                            colorArgb,
+                            orbMin,
+                            sprMin,
+                            spanStart,
+                            spanLen,
+                            ellZ,
+                            palArray,
+                            gi,
+                            groups
                         )
                         val groupPassId = if (groups > 1) "$passId:g$gi" else passId
                         val groupTr = baseTrSpec.copy(

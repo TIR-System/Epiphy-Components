@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.ShaderInstance
 import net.minecraft.resources.ResourceLocation
 import net.minecraftforge.client.event.RegisterShadersEvent
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 客户端通用 `ShaderInstance` 注册与 `Uniform` 引用预缓存中心（通过 Forge `RegisterShadersEvent` 统一加载并缓存）。
@@ -18,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  * - 各同级渲染模块（如 `epiphy-surface2d` 的 `epiphy:ui_masked_fill`、`epiphy-fx3d` 的自定义材质着色器）在各自初始化阶段调用 [registerShaderSpec] 注册。
  *
  * 已知边界：
- * - `RegisterShadersEvent` 在客户端启动及资源包重载时触发；若脚本或模块晚于首次着色器编译阶段调用动态注册，需等待下一次资源重载后方会实例化生效。
+ * - `RegisterShadersEvent` 在客户端启动及资源包重载时触发；每次着色器完成重新实例化或卸载失效句柄时会递增 [reloadEpoch]，供下游渲染通道按世代号刷新句柄缓存；
+ * - 若模块晚于首次着色器编译阶段调用动态注册，需等待下一次资源重载后方会实例化生效。
  */
 object EpiphyCoreShaders {
     private val LOGGER = LogUtils.getLogger()
@@ -39,6 +41,10 @@ object EpiphyCoreShaders {
 
     private val specs = ConcurrentHashMap<ResourceLocation, ShaderSpec>()
     private val loadedShaders = ConcurrentHashMap<ResourceLocation, CompiledShaderHandle>()
+    private val shaderEpoch = AtomicInteger(1)
+
+    @JvmStatic
+    fun reloadEpoch(): Int = shaderEpoch.get()
 
     @JvmStatic
     fun registerShaderSpec(id: ResourceLocation, format: VertexFormat, uniformNames: List<String> = emptyList()) {
@@ -98,10 +104,12 @@ object EpiphyCoreShaders {
                     }
                     val handle = CompiledShaderHandle(id, loaded, uMap)
                     loadedShaders[id] = handle
+                    shaderEpoch.incrementAndGet()
                     LOGGER.debug("[EpiphyShaders] Loaded core shader '{}' (cachedUniforms={})", id, uMap.keys)
                 }
             }.onFailure { err ->
                 loadedShaders.remove(id)
+                shaderEpoch.incrementAndGet()
                 LOGGER.warn("[EpiphyShaders] Failed to register core shader '{}', stale handle cleared and fallback will apply: {}", id, err.toString())
             }
         }

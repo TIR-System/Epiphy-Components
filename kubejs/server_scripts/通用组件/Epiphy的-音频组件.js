@@ -9,14 +9,9 @@
 //
 //  依赖与缺失降级行为：
 //    - 必需配套：kubejs/client_scripts/通用组件/Epiphy的-音频播放器.js（缺失时服务端可正常调度句柄，但客户端无声音输出）
-//    - 原生底座：EpiphyNative（提供协议常量、预设注册表与球域连通聚类算子）
-//               与 kubejs/server_scripts/通用组件/Epiphy的-服务端核心.js (EpiphyServerCore / EpiphyServerBase, priority: 1080)
-//    - 可选依赖：kubejs/server_scripts/通用组件/Epiphy的-日志.js (EpiphyLog, priority: 1100)
-//      缺失时由 EpiphyServerBase 自动回退至 console 限频降级输出（核心功能不受影响）
+//    - 原生底座：EpiphyNative 与 EpiphyControlBus（提供协议常量、日志引擎、世界/区块查询与受控子命令网关）
 //    - 可选依赖：kubejs/server_scripts/通用组件/Epiphy的-方块与区块组件.js (EpiphyBlockTracker, priority: 1050)
-//      缺失时 bindBlock 降级为基础事件兜底模式（仅支持新放置/破坏方块，无区块扫描与持久化），不影响 play / toPlayer / at / onEntity 等常规 API
-//    - 可选依赖：kubejs/server_scripts/通用组件/Epiphy的-权限阀.js (EpiphyPermissionValve, priority: 1000)
-//      缺失时 /epiphy audio 指令不生效（OP 登录时提示），JS 调用接口正常；后续 /reload 补全权限阀后会自动从队列补注册并复位提示标志
+//      缺失时 bindBlock 降级为空操作，不影响 play / toPlayer / at / onEntity 等常规 API
 //
 //  适用环境：Minecraft 1.20.1 / Forge 47.x / KubeJS 2001.6.x
 //
@@ -55,14 +50,10 @@
     var NATIVE = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
         ? EpiphyNative
         : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
-    var BASE   = (typeof global !== 'undefined') ? global.EpiphyServerBase : null
-    if (!NATIVE || !BASE) {
-        throw new Error('[EpiphyAudio] 缺少硬依赖 (EpiphyNative / EpiphyServerBase)，请确认基础模组与服务端核心脚本已加载')
+    if (!NATIVE) {
+        throw new Error('[EpiphyAudio] 缺少原生底座 EpiphyNative，请确认 epiphy 模组已加载')
     }
-    if (typeof NATIVE.isVersionInRange === 'function' && BASE.VERSION && !NATIVE.isVersionInRange(BASE.VERSION, '2.5.0', '2.99.99')) {
-        throw new Error('[EpiphyAudio] EpiphyServerCore 版本不兼容: ' + BASE.VERSION)
-    }
-    var LOGGER        = BASE.createLogger('EpiphyAudio', 5000)
+    var LOGGER        = NATIVE.createLogger('EpiphyAudio', 5000)
     var CHANNEL       = NATIVE.AUDIO_CHANNEL || 'epiphy:audio'
     var PROTO_VERSION = NATIVE.AUDIO_PROTO_VERSION || 5
     var VERSION       = '5.8.0'
@@ -103,10 +94,15 @@
     var FALLOFFS         = new Set(['linear', 'smooth', 'cutoff', 'flat'])
     var AUDIENCES        = new Set(['near', 'self', 'players', 'dim', 'all'])
 
-    var loadJavaClass = BASE.loadJavaClass
-    var UUIDClass     = loadJavaClass('java.util.UUID')
-    var BlockPosClass = loadJavaClass('net.minecraft.core.BlockPos')
-    var nowNano       = BASE.nowNano
+    var loadJavaClass = function (cls, quiet) {
+        try { return Java.loadClass(cls) } catch (err) {
+            if (!quiet) LOGGER.catchWarn('loadJavaClass:' + cls, err)
+            return null
+        }
+    }
+    var UUIDClass     = loadJavaClass('java.util.UUID', true)
+    var BlockPosClass = loadJavaClass('net.minecraft.core.BlockPos', true)
+    var nowNano       = function () { return Number(NATIVE.nowNano()) }
 
     var lastSyncAllMs       = 0
     var lastActiveSyncAllMs = 0
@@ -126,7 +122,7 @@
     var pendingReset       = true
     var nextHandleId       = 1
     var listenerTriggerSeq = 0
-    // ======================================================================== 基础工具与限频告警（对接 EpiphyNative / EpiphyServerCore）
+    // ======================================================================== 基础工具与限频告警（对接原生 EpiphyNative）
 
     var min2          = (a, b) => (a < b ? a : b)
     var max2          = (a, b) => (a > b ? a : b)
@@ -135,13 +131,19 @@
         if (isNaN(n) || !isFinite(n)) return lo
         return n < lo ? lo : (n > hi ? hi : n)
     }
-    var safeTypeOf    = BASE.safeTypeOf
-    var isObjectLike  = BASE.isObjectLike
-    var safeReadProp  = BASE.safeReadProp
-    var safeHasMethod = BASE.safeHasMethod
+    var safeTypeOf    = (v) => { try { return typeof v } catch (e) { return 'object' } }
+    var isObjectLike  = (v) => v !== null && safeTypeOf(v) === 'object'
+    var safeReadProp  = (o, k) => {
+        if (o == null) return undefined
+        try { return o[k] } catch (e) { return undefined }
+    }
+    var safeHasMethod = (o, k) => {
+        if (o == null) return false
+        try { return typeof o[k] === 'function' } catch (e) { return false }
+    }
 
-    var reportWarning = (where, msg, notifyPlayer) => LOGGER.warn(where, msg, notifyPlayer, CONFIG.errorLogIntervalMs)
-    var reportCatch   = (tag, err) => LOGGER.catchWarn(tag, err, null, CONFIG.errorLogIntervalMs)
+    var reportWarning = (where, msg) => LOGGER.warn(String(where), String(msg), CONFIG.errorLogIntervalMs)
+    var reportCatch   = (tag, err) => LOGGER.catchWarn(String(tag), err, CONFIG.errorLogIntervalMs)
 
     var parseStrictNumOrNull = (val) => {
         if (val === null || val === undefined || val === '' || typeof val === 'boolean' || Array.isArray(val)) return null
@@ -237,7 +239,21 @@
         return out
     }
 
-    var toJsArray = BASE.toJsArray
+    var toJsArray = function (seq) {
+        if (seq == null) return []
+        if (Array.isArray(seq)) return seq
+        if (safeHasMethod(seq, 'size') && safeHasMethod(seq, 'get')) {
+            var n = Number(seq.size()), arr = []
+            for (var i = 0; i < n; i++) arr.push(seq.get(i))
+            return arr
+        }
+        if (safeHasMethod(seq, 'iterator')) {
+            var it = seq.iterator(), out = []
+            while (it.hasNext()) out.push(it.next())
+            return out
+        }
+        return []
+    }
 
     // ======================================================================== Minecraft / KubeJS 6 对象访问
 
@@ -246,9 +262,26 @@
     var isBlockContainer = (o) => isObjectLike(o) && !isEntity(o) &&
         (safeHasMethod(o, 'getBlockState') || safeReadProp(o, 'blockState') != null || (safeReadProp(o, 'id') != null && safeReadProp(o, 'level') != null && safeReadProp(o, 'pos') != null))
 
-    var uuidOf     = BASE.uuidOf
-    var entityIdOf = BASE.entityIdOf
-    var nameOf     = (p) => BASE.nameOf(p) || '?'
+    var uuidOf = function (o) {
+        if (o == null) return null
+        if (safeHasMethod(o, 'getStringUUID')) return String(o.getStringUUID())
+        if (safeHasMethod(o, 'getUUID')) return String(o.getUUID())
+        var u = safeReadProp(o, 'uuid')
+        return u != null ? String(u) : null
+    }
+    var entityIdOf = function (o) {
+        if (o == null) return null
+        if (safeHasMethod(o, 'getId')) return Number(o.getId())
+        var id = safeReadProp(o, 'id')
+        return typeof id === 'number' ? id : null
+    }
+    var nameOf = function (p) {
+        if (p == null) return '?'
+        var un = safeReadProp(p, 'username')
+        if (un != null) return String(un)
+        if (safeHasMethod(p, 'getScoreboardName')) return String(p.getScoreboardName())
+        return '?'
+    }
 
     var levelOf = (o) => {
         if (o == null) return null
@@ -259,7 +292,7 @@
         return lv != null ? lv : null
     }
 
-    var dimOfLevel = BASE.dimOfLevel
+    var dimOfLevel = (lv) => NATIVE.dimOfLevel(lv)
 
     var resolveDimId = (levelOrDim) => {
         if (levelOrDim == null) return null
@@ -275,13 +308,24 @@
     }
 
     var resolveServerLevel = (dimId) => {
-        if (serverRef == null || !dimId) return null
-        return BASE.resolveLevel(dimId, serverRef)
+        if (!dimId) return null
+        return NATIVE.resolveLevel(dimId, serverRef)
     }
 
-    var readPos            = BASE.readPos
-    var extractBlockId     = BASE.extractBlockId
-    var isBlockChunkLoaded = BASE.isChunkLoaded
+    var readPos = function (obj) {
+        if (obj == null) return null
+        var px = Number(safeReadProp(obj, 'x')), py = Number(safeReadProp(obj, 'y')), pz = Number(safeReadProp(obj, 'z'))
+        if (isFinite(px) && isFinite(py) && isFinite(pz)) return { x: px, y: py, z: pz }
+        if (safeHasMethod(obj, 'position')) {
+            var p = obj.position()
+            if (p != null && isFinite(Number(p.x))) return { x: Number(p.x), y: Number(p.y), z: Number(p.z) }
+        }
+        var bp = safeReadProp(obj, 'pos')
+        if (bp != null && isFinite(Number(bp.x))) return { x: Number(bp.x), y: Number(bp.y), z: Number(bp.z) }
+        return null
+    }
+    var extractBlockId     = (blk) => NATIVE.extractBlockId(blk)
+    var isBlockChunkLoaded = (lv, bx, bz) => Boolean(NATIVE.isChunkLoaded(lv, Math.floor(bx), Math.floor(bz)))
 
     var queryBlockAt = (dimId, bx, by, bz) => {
         var lv = resolveServerLevel(dimId)
@@ -2571,31 +2615,44 @@
 
     var audioBlockTracker     = null
     var audioBoundMetaByBlockId = new Map()
-    var createAudioBlockTrackerInstance = () => BASE.acquireBlockTracker({
-        name:             'audio',
-        maintainInterval: 20,
-        maintainOffset:   2,
-        makeRecordExtra: function (blockId, dim, ix, iy, iz) {
-            return { audioKey: makeBoundAudioKey(blockId, dim, ix, iy, iz) }
-        },
-        onFound: function (rec, binding, foundSource) {
-            ensureBoundAudioSeq(rec)
-            if (findActiveClusterHandleForKey(rec.audioKey) == null) {
-                startBoundBlockAudio(rec, binding, null, null, foundSource)
+    var createAudioBlockTrackerInstance = () => {
+        var spec = {
+            name:             'audio',
+            maintainInterval: 20,
+            maintainOffset:   2,
+            makeRecordExtra: function (blockId, dim, ix, iy, iz) {
+                return { audioKey: makeBoundAudioKey(blockId, dim, ix, iy, iz) }
+            },
+            onFound: function (rec, binding, foundSource) {
+                ensureBoundAudioSeq(rec)
+                if (findActiveClusterHandleForKey(rec.audioKey) == null) {
+                    startBoundBlockAudio(rec, binding, null, null, foundSource)
+                }
+            },
+            onTick: function (rec, binding, tickNum, lv, curBlock) {
+                if (findActiveClusterHandleForKey(rec.audioKey) == null) {
+                    startBoundBlockAudio(rec, binding, lv, curBlock, 'tick')
+                }
+            },
+            onRemoved: function (rec, binding, reason, fadeOut) {
+                handleBoundBlockRemoved(rec.audioKey, rec.key, fadeOut)
+            },
+            onBrokenUnregistered: function (dim, x, y, z, bid) {
+                handleBoundBlockRemoved(makeBoundAudioKey(bid, dim, x, y, z), `${dim}|${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`, null)
             }
-        },
-        onTick: function (rec, binding, tickNum, lv, curBlock) {
-            if (findActiveClusterHandleForKey(rec.audioKey) == null) {
-                startBoundBlockAudio(rec, binding, lv, curBlock, 'tick')
-            }
-        },
-        onRemoved: function (rec, binding, reason, fadeOut) {
-            handleBoundBlockRemoved(rec.audioKey, rec.key, fadeOut)
-        },
-        onBrokenUnregistered: function (dim, x, y, z, bid) {
-            handleBoundBlockRemoved(makeBoundAudioKey(bid, dim, x, y, z), `${dim}|${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`, null)
         }
-    })
+        if (typeof global !== 'undefined' && global.EpiphyBlockTracker != null && typeof global.EpiphyBlockTracker.createTracker === 'function') {
+            return global.EpiphyBlockTracker.createTracker(spec)
+        }
+        return {
+            isFallback: true,
+            bind: function () { return false },
+            unbind: function () { return false },
+            scanNow: function () { return 0 },
+            getTrackedRecords: function () { return [] },
+            dispose: function () {}
+        }
+    }
     var ensureAudioBlockTracker = () => {
         var hasReal = (typeof global !== 'undefined' && global.EpiphyBlockTracker != null && typeof global.EpiphyBlockTracker.createTracker === 'function')
         if (audioBlockTracker != null) {
@@ -3065,7 +3122,9 @@
         Boolean(h != null && h.sourceTier === 'player' && actor != null && actor.uuid && h.ownerUuid === actor.uuid)
 
     var buildAudioCommandNode = (ctxReg) => {
-        var cb = BASE.createCommandBuilder(ctxReg, { tag: 'EpiphyAudio' })
+        var busRef = (ctxReg && ctxReg.bus) ? ctxReg.bus : resolveControlBus()
+        if (!busRef || typeof busRef.createCommandBuilder !== 'function') return null
+        var cb = busRef.createCommandBuilder(ctxReg, { tag: 'EpiphyAudio' })
 
         var cmdErr = (sourceOrCtx, msg) => cb.replyErr(sourceOrCtx, `${msg} §7(输入 §f/epiphy audio help §7查看语法)`)
 
@@ -3455,7 +3514,10 @@
     }
 
     try {
-        BASE.registerSubcommandSafe(audioSubcommandSpec)
+        var initBus = resolveControlBus()
+        if (initBus != null && typeof initBus.registerSubcommand === 'function') {
+            initBus.registerSubcommand(audioSubcommandSpec)
+        }
     } catch (eReg) {
         LOGGER.warn('commandReg', `注册 /epiphy audio 指令时出现异常，已终止指令注册: ${eReg}`)
     }
@@ -3488,7 +3550,7 @@
             trackedRecordsCalls: getAudioTrackerCalls(),
             fallbackBindings:    fbBindings,
             fallbackTracked:     fbTracked,
-            valveMissing:        !BASE.isValveReady(),
+            valveMissing:        resolveControlBus() == null,
             debug:               Boolean(CONFIG.debug)
         }
     }
@@ -3518,7 +3580,7 @@
         metrics: getStats,
         check: () => {
             var hasRealTracker = (audioBlockTracker != null && !audioBlockTracker.isFallback)
-            var vMissing = !BASE.isValveReady()
+            var vMissing = resolveControlBus() == null
             return [
                 {
                     name:   'handles_headroom',
@@ -3574,5 +3636,5 @@
             }
         }
     }
-    BASE.registerDebugProvider(audioDebugProvider)
+    NATIVE.registerDebugProvider(audioDebugProvider)
 })()

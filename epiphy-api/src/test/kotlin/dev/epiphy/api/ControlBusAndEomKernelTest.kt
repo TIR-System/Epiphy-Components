@@ -91,14 +91,14 @@ class ControlBusAndEomKernelTest {
         reg.register("vanilla_preset", "base_value")
         reg.register("addon_preset", "override_value")
         try {
-            PresetRegistry.globalRedirectResolver = { dom, pid ->
+            PresetRegistry.setRedirectResolver { dom, pid ->
                 if (dom == "test_redirect_domain" && pid == "vanilla_preset") "addon_preset" else null
             }
             assertEquals("override_value", reg.resolve("vanilla_preset"))
             assertTrue(reg.has("vanilla_preset"))
 
             // 成环重定向时安全检测环路并回退原始预设
-            PresetRegistry.globalRedirectResolver = { _, pid ->
+            PresetRegistry.setRedirectResolver { _, pid ->
                 when (pid) {
                     "vanilla_preset" -> "cyc_a"
                     "cyc_a" -> "cyc_b"
@@ -107,7 +107,7 @@ class ControlBusAndEomKernelTest {
             }
             assertEquals("base_value", reg.resolve("vanilla_preset"))
         } finally {
-            PresetRegistry.globalRedirectResolver = null
+            PresetRegistry.setRedirectResolver(null)
             reg.clear()
         }
 

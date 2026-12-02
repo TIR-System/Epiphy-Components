@@ -1,6 +1,8 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.server
 
+import dev.epiphy.api.track.SceneVarValue
+import dev.epiphy.api.v7.PureDataGuard
 import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.fx3d.common.Fx3DWorldAction
 import dev.epiphy.fx3d.common.Fx3DWorldBinaryCodec
@@ -15,13 +17,14 @@ import net.minecraftforge.event.server.ServerStoppedEvent
 import net.minecraftforge.eventbus.api.IEventBus
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
 
 /**
- * `epiphy-fx3d` 服务端空间特效分发器与常驻世界特效同步中心（接替已退役脚本 `Epiphy的-空间特效组件.js`）。
+ * `epiphy-fx3d` 服务端空间特效分发器与公开常驻世界特效同步中心。
  *
  * 工作机制：
  * 1. 将纯数据 [Fx3DWorldEnvelope] 编码为紧凑二进制帧，经 `epiphy:main` 子通道 `fx3d/s2c_world` 投递给指定玩家、空间球形半径内玩家或同维度玩家；
- * 2. 对 `lifeMode = PERSISTENT / ACTIVE` 且声明了槽位标识与世界坐标的特效维护服务端运行期镜像，在玩家登录或跨维度进入视距范围时自动同步补发；
+ * 2. 仅对公开空间/维度广播（[sendNear] / [sendInDimension]）且声明了槽位标识的 `PERSISTENT / ACTIVE` 特效维护服务端镜像（单人私密下发 [sendToPlayer] 不写入公共镜像），并在同步时惰性剔除已超过维持窗口的 `ACTIVE` 条目；
  * 3. 在 `CLEAR / DEACTIVATE / revokeOwner` 时同步摘除对应镜像条目。
  *
  * 已知边界：
@@ -31,7 +34,18 @@ import java.util.concurrent.atomic.AtomicLong
 object Fx3DWorldServerDispatcher {
     private const val MAX_TRACKED_PERSISTENT_EFFECTS: Int = 256
 
-    private val activePersistentEffects = ConcurrentHashMap<String, Fx3DWorldEnvelope>()
+    private data class TrackedWorldFx(
+        val env: Fx3DWorldEnvelope,
+        val updatedAtMs: Long
+    ) {
+        fun isExpiredAt(nowMs: Long): Boolean {
+            if (env.lifeMode != Fx3DWorldLifeMode.ACTIVE) return false
+            val ttlMs = max(env.activeHoldMs.toLong() * 3L, 5_000L)
+            return (nowMs - updatedAtMs) > ttlMs
+        }
+    }
+
+    private val activePersistentEffects = ConcurrentHashMap<String, TrackedWorldFx>()
 
     val framesDispatched = AtomicLong(0L)
     val bytesDispatched = AtomicLong(0L)
@@ -43,7 +57,7 @@ object Fx3DWorldServerDispatcher {
     }
 
     fun sendToPlayer(player: ServerPlayer, envelope: Fx3DWorldEnvelope): Boolean {
-        trackPersistentMutation(envelope, player.serverLevel())
+        trackPersistentMutation(envelope, player.serverLevel(), allowPublicPush = false)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return false
         val ok = EpiphyNetwork.sendToPlayer(player, Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD, bytes)
@@ -57,7 +71,7 @@ object Fx3DWorldServerDispatcher {
     fun sendToPlayers(players: Iterable<ServerPlayer>, envelope: Fx3DWorldEnvelope): Int {
         val list = players.toList()
         if (list.isEmpty()) return 0
-        trackPersistentMutation(envelope, list.first().serverLevel())
+        trackPersistentMutation(envelope, list.first().serverLevel(), allowPublicPush = false)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         var count = 0
@@ -86,7 +100,7 @@ object Fx3DWorldServerDispatcher {
         } else {
             envelope
         }
-        trackPersistentMutation(withPos, level)
+        trackPersistentMutation(withPos, level, allowPublicPush = true)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(withPos)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         val count = EpiphyNetwork.sendNear(level, x, y, z, radius, Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD, bytes)
@@ -98,7 +112,7 @@ object Fx3DWorldServerDispatcher {
     }
 
     fun sendInDimension(level: ServerLevel, envelope: Fx3DWorldEnvelope): Int {
-        trackPersistentMutation(envelope, level)
+        trackPersistentMutation(envelope, level, allowPublicPush = true)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         val count = EpiphyNetwork.sendToDimension(level, Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD, bytes)
@@ -130,14 +144,15 @@ object Fx3DWorldServerDispatcher {
         vars: Map<*, *>,
         activeHoldTicks: Int = 40
     ): Int {
-        val merged = linkedMapOf<String, Any?>(
-            "action" to "patch",
-            "namespace" to namespace,
-            "slotId" to slotId,
-            "activeHold" to activeHoldTicks,
-            "vars" to vars
+        PureDataGuard.assertPureDataTree(vars, "patch.vars")
+        val env = Fx3DWorldEnvelope(
+            action = Fx3DWorldAction.PATCH,
+            namespace = namespace.trim().ifEmpty { "default" },
+            slotId = slotId.trim(),
+            key = slotId.trim(),
+            activeHoldMs = (activeHoldTicks.coerceIn(2, 12_000) * 50),
+            vars = SceneVarValue.parseVarsMap(vars, Fx3DWorldConstants.MAX_VARS_PER_ENVELOPE)
         )
-        val env = Fx3DWorldEnvelopeParser.parsePureEnvelope(merged, Fx3DWorldAction.PATCH)
         return sendNear(level, x, y, z, radius, env)
     }
 
@@ -157,7 +172,8 @@ object Fx3DWorldServerDispatcher {
         "activePersistentEffects" to activePersistentEffects.size
     )
 
-    private fun trackPersistentMutation(env: Fx3DWorldEnvelope, level: ServerLevel?) {
+    private fun trackPersistentMutation(env: Fx3DWorldEnvelope, level: ServerLevel?, allowPublicPush: Boolean) {
+        val nowMs = System.currentTimeMillis()
         val slotKey = env.slotId.ifEmpty { env.key }
         when (env.action) {
             Fx3DWorldAction.CLEAR, Fx3DWorldAction.DEACTIVATE -> {
@@ -165,35 +181,43 @@ object Fx3DWorldServerDispatcher {
                     activePersistentEffects.remove("${env.namespace}::$slotKey")
                 } else if (env.group.isNotEmpty() && env.group != "*") {
                     activePersistentEffects.entries.removeIf {
-                        it.value.namespace == env.namespace &&
-                            it.value.group == env.group &&
-                            it.value.priority <= env.priority
+                        it.value.env.namespace == env.namespace &&
+                            it.value.env.group == env.group &&
+                            it.value.env.priority <= env.priority
                     }
                 } else {
                     activePersistentEffects.entries.removeIf {
-                        it.value.namespace == env.namespace && it.value.priority <= env.priority
+                        it.value.env.namespace == env.namespace && it.value.env.priority <= env.priority
                     }
                 }
             }
             Fx3DWorldAction.PATCH -> {
                 if (slotKey.isNotEmpty()) {
                     activePersistentEffects.computeIfPresent("${env.namespace}::$slotKey") { _, prev ->
-                        prev.copy(
-                            vars = prev.vars + env.vars,
-                            worldX = if (env.hasWorldPos) env.worldX else prev.worldX,
-                            worldY = if (env.hasWorldPos) env.worldY else prev.worldY,
-                            worldZ = if (env.hasWorldPos) env.worldZ else prev.worldZ
+                        val nextHold = if (env.activeHoldMs > 0) env.activeHoldMs else prev.env.activeHoldMs
+                        TrackedWorldFx(
+                            env = prev.env.copy(
+                                vars = prev.env.vars + env.vars,
+                                hasWorldPos = env.hasWorldPos || prev.env.hasWorldPos,
+                                worldX = if (env.hasWorldPos) env.worldX else prev.env.worldX,
+                                worldY = if (env.hasWorldPos) env.worldY else prev.env.worldY,
+                                worldZ = if (env.hasWorldPos) env.worldZ else prev.env.worldZ,
+                                activeHoldMs = nextHold
+                            ),
+                            updatedAtMs = nowMs
                         )
                     }
                 }
             }
             Fx3DWorldAction.PUSH -> {
+                if (!allowPublicPush) return
+                val mapKey = "${env.namespace}::$slotKey"
                 if (slotKey.isNotEmpty() &&
                     (env.lifeMode == Fx3DWorldLifeMode.PERSISTENT || env.lifeMode == Fx3DWorldLifeMode.ACTIVE) &&
-                    activePersistentEffects.size < MAX_TRACKED_PERSISTENT_EFFECTS
+                    (activePersistentEffects.containsKey(mapKey) || activePersistentEffects.size < MAX_TRACKED_PERSISTENT_EFFECTS)
                 ) {
                     val dimId = env.dimension.ifEmpty { level?.dimension()?.location().toString().orEmpty() }
-                    activePersistentEffects["${env.namespace}::$slotKey"] = env.copy(dimension = dimId)
+                    activePersistentEffects[mapKey] = TrackedWorldFx(env.copy(dimension = dimId), nowMs)
                 }
             }
         }
@@ -201,8 +225,14 @@ object Fx3DWorldServerDispatcher {
 
     private fun syncVisibleEffectsToPlayer(player: ServerPlayer) {
         if (activePersistentEffects.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
         val dimStr = player.serverLevel().dimension().location().toString()
-        for (fx in activePersistentEffects.values) {
+        for ((key, entry) in activePersistentEffects) {
+            if (entry.isExpiredAt(nowMs)) {
+                activePersistentEffects.remove(key, entry)
+                continue
+            }
+            val fx = entry.env
             if (fx.dimension.isNotEmpty() && fx.dimension != dimStr) continue
             if (fx.hasWorldPos) {
                 val maxR = fx.maxDistance.toDouble() + 24.0

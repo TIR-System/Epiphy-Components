@@ -92,5 +92,6 @@
   "epiphy_bus.auth.name_revoked": "§e[Epiphy 权限阀] 已撤销 [%s] 的 [%s] 授权并写入外部撤销墓碑。",
   "epiphy_bus.auth.noop_failed": "§c[Epiphy 权限阀] 操作未生效，请检查参数或权限模式。",
   "epiphy_bus.auth.players_granted": "§a[Epiphy 权限阀] 已授予 %2$s 名玩家 [%1$s] 权限。",
-  "epiphy_bus.auth.players_revoked": "§a[Epiphy 权限阀] 已撤销 %2$s 名玩家的 [%1$s] 权限。"
+  "epiphy_bus.auth.players_revoked": "§a[Epiphy 权限阀] 已撤销 %2$s 名玩家的 [%1$s] 权限。",
+  "epiphy_bus.cmd.exec_failed": "§c[%1$s] 指令执行异常: %2$s"
 }

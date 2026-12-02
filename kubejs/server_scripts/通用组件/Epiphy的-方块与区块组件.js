@@ -29,18 +29,49 @@
     var NATIVE = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
         ? EpiphyNative
         : ((typeof global !== 'undefined' && global != null && global.EpiphyNative != null) ? global.EpiphyNative : null)
+    if (!NATIVE) {
+        throw new Error('[EpiphyBlockTracker] 缺少原生底座 EpiphyNative，请确认 epiphy 模组已加载')
+    }
     var E_MATH = (typeof EpiphyMath !== 'undefined' && EpiphyMath != null)
         ? EpiphyMath
-        : ((typeof global !== 'undefined' && global.EpiphyMath != null) ? global.EpiphyMath : (NATIVE ? NATIVE.MATH : null))
+        : ((typeof global !== 'undefined' && global.EpiphyMath != null) ? global.EpiphyMath : NATIVE.MATH)
     var TWO_PI = (E_MATH && typeof E_MATH.TWO_PI === 'number') ? E_MATH.TWO_PI : 6.283185307179586
-    var BASE = (typeof global !== 'undefined') ? (global.EpiphyServerCore || global.EpiphyServerBase) : null
-    if (!BASE) {
-        throw new Error('[EpiphyBlockTracker] 缺少硬依赖 global.EpiphyServerBase，请确认 server_scripts/通用组件/Epiphy的-服务端核心.js 已加载')
+    var LOGGER = NATIVE.createLogger('EpiphyBlockTracker', 5000)
+
+    function loadJavaClass(className, quiet) {
+        try {
+            return Java.loadClass(className)
+        } catch (err) {
+            if (!quiet) LOGGER.catchWarn('loadJavaClass:' + className, err)
+            return null
+        }
     }
-    if (NATIVE && typeof NATIVE.isVersionInRange === 'function' && BASE.VERSION && !NATIVE.isVersionInRange(BASE.VERSION, '2.5.0', '2.99.99')) {
-        throw new Error('[EpiphyBlockTracker] EpiphyServerCore 版本不兼容: ' + BASE.VERSION)
+
+    function isObjectLike(v) {
+        return v !== null && typeof v === 'object'
     }
-    var LOGGER = BASE.createLogger('EpiphyBlockTracker', 5000)
+
+    function openJsonStore(filePath) {
+        var rawStore = NATIVE.openRawJsonStore(filePath, true, 5)
+        return {
+            path:      filePath,
+            isCorrupt: function () { return Boolean(rawStore.isCorruptLocked) },
+            load:      function () {
+                var res = rawStore.loadRaw()
+                if (!res || !res.ok || !res.jsonText) {
+                    return { ok: false, status: res ? String(res.status) : 'missing', data: null }
+                }
+                try {
+                    return { ok: true, status: 'ok', data: JSON.parse(String(res.jsonText)) }
+                } catch (eParse) {
+                    return { ok: false, status: 'corrupt', data: null }
+                }
+            },
+            save:      function (obj) {
+                return Boolean(rawStore.saveRawJsonText(JSON.stringify(obj), false, false))
+            }
+        }
+    }
 
     var CONFIG = {
         saveDebounceTicks:       40,
@@ -64,7 +95,7 @@
     var migratedLegacyFlag = false
     var nextVerifySlot     = 0
 
-    var nowNano = BASE.nowNano
+    var nowNano = function () { return Number(NATIVE.nowNano()) }
 
     var lastTickAllMs       = 0
     var lastActiveTickAllMs = 0
@@ -101,13 +132,26 @@
     }
 
     var logCatch       = (tag, err) => LOGGER.catchWarn(tag, err)
-    var normalizeDim   = BASE.normalizeDim
-    var dimOfLevel     = BASE.dimOfLevel
-    var resolveLevel   = (levelOrDim, server) => BASE.resolveLevel(levelOrDim, server || SERVER_REF)
-    var makePosKey     = BASE.makePosKey
-    var extractBlockId = BASE.extractBlockId
-    var isChunkLoaded  = BASE.isChunkLoaded
-    var readPlayerPos  = BASE.readPos
+    var normalizeDim   = (raw) => NATIVE.normalizeDim(raw)
+    var dimOfLevel     = (lv) => NATIVE.dimOfLevel(lv)
+    var resolveLevel   = (levelOrDim, server) => NATIVE.resolveLevel(levelOrDim, server || SERVER_REF)
+    var makePosKey     = (dim, x, y, z) => String(dim) + '|' + Math.floor(x) + ',' + Math.floor(y) + ',' + Math.floor(z)
+    var extractBlockId = (blk) => NATIVE.extractBlockId(blk)
+    var isChunkLoaded  = (lv, bx, bz) => Boolean(NATIVE.isChunkLoaded(lv, Math.floor(bx), Math.floor(bz)))
+    var readPlayerPos  = function (obj) {
+        if (obj == null) return null
+        var px = Number(obj.x), py = Number(obj.y), pz = Number(obj.z)
+        if (isFinite(px) && isFinite(py) && isFinite(pz)) return { x: px, y: py, z: pz }
+        if (typeof obj.position === 'function') {
+            var p = obj.position()
+            if (p != null && isFinite(Number(p.x))) return { x: Number(p.x), y: Number(p.y), z: Number(p.z) }
+        }
+        if (obj.pos != null) {
+            var bp = obj.pos
+            if (isFinite(Number(bp.x))) return { x: Number(bp.x), y: Number(bp.y), z: Number(bp.z) }
+        }
+        return null
+    }
 
     // 为订阅者按需生成该方块的私有扩展字段并缓存视图到 rec.views[subId]，消除每 tick 重复分配对象与 for-in 拷贝
     function ensureSubscriberView(rec, sub) {
@@ -152,9 +196,26 @@
         }
     }
 
-    var readJsonField           = BASE.readMapField
-    var toSeqArray              = BASE.toSeqArray
-    var resolveWorldStorageInfo = (server) => BASE.resolveWorldStorageInfo(server || SERVER_REF, WORLD_FILE_NAME, FALLBACK_DIR)
+    var readJsonField = function (obj, key) {
+        if (obj == null) return undefined
+        if (typeof obj.get === 'function') return obj.get(key)
+        return obj[key]
+    }
+    var toSeqArray = function (seq) {
+        if (seq == null) return null
+        if (Array.isArray(seq)) return seq
+        if (typeof seq.size === 'function' && typeof seq.get === 'function') {
+            var n = Number(seq.size())
+            var out = []
+            for (var i = 0; i < n; i++) out.push(seq.get(i))
+            return out
+        }
+        return null
+    }
+    var resolveWorldStorageInfo = function (server) {
+        var fp = String(NATIVE.resolveWorldSaveFile(WORLD_FILE_NAME, FALLBACK_DIR, server || SERVER_REF))
+        return { filePath: fp }
+    }
 
     var loadedStorageStore = null
 
@@ -163,7 +224,7 @@
         if (loadedStorageStore != null && loadedStorageStore.path === normTarget) {
             return loadedStorageStore
         }
-        loadedStorageStore = BASE.openJsonStore(normTarget, { logger: LOGGER, backup: true, lockOnCorrupt: true })
+        loadedStorageStore = openJsonStore(normTarget)
         return loadedStorageStore
     }
 
@@ -344,7 +405,7 @@
 
         var storageInfo    = resolveWorldStorageInfo(SERVER_REF)
         loadedStoragePath  = storageInfo.filePath
-        loadedStorageStore = BASE.openJsonStore(loadedStoragePath, { logger: LOGGER, backup: true, lockOnCorrupt: true })
+        loadedStorageStore = openJsonStore(loadedStoragePath)
 
         var detailRes  = loadedStorageStore.load()
         var diskStatus = detailRes.status
@@ -1064,18 +1125,18 @@
     function ensureWorldOpsInit() {
         if (worldOpsInitialized) return
         worldOpsInitialized = true
-        BLOCK_POS_CLASS   = BASE.loadJavaClass('net.minecraft.core.BlockPos', true)
-        MUTABLE_POS_CLASS = BASE.loadJavaClass('net.minecraft.core.BlockPos$MutableBlockPos', true)
+        BLOCK_POS_CLASS   = loadJavaClass('net.minecraft.core.BlockPos', true)
+        MUTABLE_POS_CLASS = loadJavaClass('net.minecraft.core.BlockPos$MutableBlockPos', true)
         if (MUTABLE_POS_CLASS != null) {
             try { SHARED_MUTABLE_POS = new MUTABLE_POS_CLASS() } catch (eM) { SHARED_MUTABLE_POS = null }
         }
-        var blocksCls = BASE.loadJavaClass('net.minecraft.world.level.block.Blocks', true)
+        var blocksCls = loadJavaClass('net.minecraft.world.level.block.Blocks', true)
         if (blocksCls != null && blocksCls.AIR != null && typeof blocksCls.AIR.defaultBlockState === 'function') {
             try { AIR_STATE = blocksCls.AIR.defaultBlockState() } catch (eAir) { AIR_STATE = null }
         }
         if (AIR_STATE == null) {
-            var regCls = BASE.loadJavaClass('net.minecraftforge.registries.ForgeRegistries', true)
-            var rlCls  = BASE.loadJavaClass('net.minecraft.resources.ResourceLocation', true)
+            var regCls = loadJavaClass('net.minecraftforge.registries.ForgeRegistries', true)
+            var rlCls  = loadJavaClass('net.minecraft.resources.ResourceLocation', true)
             if (regCls != null && rlCls != null && regCls.BLOCKS != null) {
                 try {
                     var airBlk = regCls.BLOCKS.getValue(new rlCls('minecraft:air'))
@@ -1083,11 +1144,11 @@
                 } catch (eAir2) { }
             }
         }
-        var propsCls = BASE.loadJavaClass('net.minecraft.world.level.block.state.properties.BlockStateProperties', true)
+        var propsCls = loadJavaClass('net.minecraft.world.level.block.state.properties.BlockStateProperties', true)
         if (propsCls != null && propsCls.WATERLOGGED != null) {
             WATERLOGGED_PROP = propsCls.WATERLOGGED
         }
-        var jBoolCls = BASE.loadJavaClass('java.lang.Boolean', true)
+        var jBoolCls = loadJavaClass('java.lang.Boolean', true)
         if (jBoolCls != null && jBoolCls.FALSE != null) {
             JAVA_BOOL_FALSE = jBoolCls.FALSE
         }
@@ -1235,10 +1296,10 @@
         : { register: function () { return false }, has: function () { return false }, get: function () { return null }, remove: function () { return false }, list: function () { return [] }, resolve: function () { return null } }
 
     function resolveWorldOpsOpts(rawOpts) {
-        if (!BASE.isObjectLike(rawOpts)) return {}
+        if (!isObjectLike(rawOpts)) return {}
         if (typeof rawOpts.preset === 'string' && rawOpts.preset.trim() !== '') {
             var resolved = WORLD_OPS_PRESETS.resolve(rawOpts.preset, rawOpts)
-            if (BASE.isObjectLike(resolved)) return resolved
+            if (isObjectLike(resolved)) return resolved
         }
         return rawOpts
     }
@@ -2003,5 +2064,5 @@
             }
         }
     }
-    BASE.registerDebugProvider(trackerDebugProvider)
+    NATIVE.registerDebugProvider(trackerDebugProvider)
 })()

@@ -115,15 +115,15 @@ class ClientSubsystemsRegressionTest {
             val handleToken = Any()
             val latch = CountDownLatch(1)
 
-            val firstPoll = NativeAudioClientAccess.coordinateChannelState(
-                handleIdentity = handleToken,
-                syncStoppedFlag = false,
-                clampedAlGain = 0.8f,
-                shouldPauseMute = false,
-                forceUnpause = false
+            val firstPoll = NativeAudioClientAccess.INSTANCE.coordinateChannelState(
+                handleToken,
+                false,
+                0.8f,
+                false,
+                false
             ) { onAudioThread ->
                 audioExecutor.execute {
-                    onAudioThread(true, {}, {}, {})
+                    onAudioThread.onState(true, {}, {}, {})
                     latch.countDown()
                 }
             }
@@ -131,12 +131,12 @@ class ClientSubsystemsRegressionTest {
             assertTrue(latch.await(2, TimeUnit.SECONDS))
 
             for (pollRound in 2..4) {
-                val pollRes = NativeAudioClientAccess.coordinateChannelState(
-                    handleIdentity = handleToken,
-                    syncStoppedFlag = false,
-                    clampedAlGain = 0.8f,
-                    shouldPauseMute = false,
-                    forceUnpause = false
+                val pollRes = NativeAudioClientAccess.INSTANCE.coordinateChannelState(
+                    handleToken,
+                    false,
+                    0.8f,
+                    false,
+                    false
                 ) { _ -> }
                 assertEquals(-1, pollRes, "Poll round #$pollRound must stay in monotonic stopped state -1")
             }

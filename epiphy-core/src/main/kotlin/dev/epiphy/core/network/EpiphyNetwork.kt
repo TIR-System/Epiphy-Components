@@ -102,6 +102,16 @@ object EpiphyNetwork {
         c2sHandlers.remove(subChannel.trim().lowercase(Locale.ROOT))
     }
 
+    fun clearPlayerRateWindow(uuidKey: String) {
+        if (uuidKey.isNotEmpty()) {
+            c2sRateWindows.remove(uuidKey)
+        }
+    }
+
+    fun clearAllRateWindows() {
+        c2sRateWindows.clear()
+    }
+
     @Synchronized
     fun register() {
         if (initialized) return

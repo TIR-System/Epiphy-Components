@@ -8,17 +8,39 @@ import dev.epiphy.api.cache.EvictionPolicy
 import dev.epiphy.api.math.SphereClusterMerger
 import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.spec.EpiphyProtocolSpec
+import dev.epiphy.compat.curios.CuriosCompatBridge
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
+import dev.epiphy.core.debug.EpiphyDebugProvider
+import dev.epiphy.core.debug.HealthCheckItem
 import dev.epiphy.core.debug.RollingNanoSampler
+import dev.epiphy.core.log.EpiphyLogEngine
+import dev.epiphy.core.player.PlayerItemLookup
+import dev.epiphy.core.storage.EpiphyDataManager
 import dev.epiphy.core.storage.RawJsonFileStore
 import dev.epiphy.core.world.LevelLookup
 import dev.epiphy.core.world.NativeSectionScanner
+import dev.epiphy.core.world.ServerWorldQueries
 import dev.latvian.mods.kubejs.BuiltinKubeJSPlugin
 import dev.latvian.mods.kubejs.KubeJSPlugin
+import dev.latvian.mods.kubejs.level.BlockContainerJS
 import dev.latvian.mods.kubejs.script.BindingsEvent
+import dev.latvian.mods.rhino.Callable
+import dev.latvian.mods.rhino.Context
+import dev.latvian.mods.rhino.Scriptable
+import net.minecraft.core.BlockPos
+import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.LevelChunkSection
+import net.minecraft.world.level.storage.LevelResource
+import net.minecraftforge.fml.ModList
 import java.nio.file.Path
 import kotlin.math.E
 import kotlin.math.PI
@@ -38,6 +60,9 @@ class EpiphyKubeJSPlugin : KubeJSPlugin() {
 
     override fun init() {
         EpiphyRuntime.ensureInitialized()
+        if (ModList.get().isLoaded("curios")) {
+            runCatching { CuriosCompatBridge.registerIfNeeded() }
+        }
         BuiltinKubeJSPlugin.GLOBAL["EpiphyMath"] = EpiphyMathConstants
         EpiphyBridgeRegistry.onGlobalExportRegistered = { name, facade ->
             BuiltinKubeJSPlugin.GLOBAL[name] = facade
@@ -230,6 +255,197 @@ object EpiphyNativeJsFacade {
     fun openRawJsonStore(rawPath: String, lockOnCorrupt: Boolean = true, maxQuarantineBackups: Int = 5): RawJsonFileStore {
         EpiphyRuntime.ensureInitialized()
         return RawJsonFileStore(Path.of(rawPath.trim()), lockOnCorrupt, maxQuarantineBackups)
+    }
+
+    @JvmOverloads
+    fun createLogger(moduleName: String, rateLimitMs: Long = 5_000L): EpiphyLogEngine.ModuleLogger {
+        EpiphyRuntime.ensureInitialized()
+        return EpiphyRuntime.logEngine.createModuleLogger(moduleName, rateLimitMs)
+    }
+
+    fun currentServer(): MinecraftServer? = ServerWorldQueries.currentServer()
+
+    fun unwrapLevel(raw: Any?): Level? = when (raw) {
+        null -> null
+        is Level -> raw
+        is BlockContainerJS -> raw.minecraftLevel
+        else -> ServerWorldQueries.resolveServerLevel(null, raw)
+    }
+
+    @JvmOverloads
+    fun resolveLevel(rawDimensionOrLevel: Any?, rawServer: Any? = null): ServerLevel? {
+        if (rawDimensionOrLevel is ServerLevel) return rawDimensionOrLevel
+        if (rawDimensionOrLevel is BlockContainerJS) return rawDimensionOrLevel.minecraftLevel as? ServerLevel
+        val srv = (rawServer as? MinecraftServer) ?: ServerWorldQueries.currentServer()
+        return ServerWorldQueries.resolveServerLevel(srv, rawDimensionOrLevel)
+    }
+
+    fun dimOfLevel(raw: Any?): String? = when (raw) {
+        null -> null
+        is Level -> ServerWorldQueries.dimensionIdOf(raw)
+        is BlockContainerJS -> ServerWorldQueries.dimensionIdOf(raw.minecraftLevel)
+        else -> LevelLookup.normalizeDimensionId(raw)
+    }
+
+    fun isChunkLoaded(rawLevel: Any?, blockX: Int, blockZ: Int): Boolean {
+        val sl = resolveLevel(rawLevel) ?: return false
+        return LevelLookup.isChunkLoadedNow(sl, blockX shr 4, blockZ shr 4)
+    }
+
+    fun extractBlockId(raw: Any?): String? = when (raw) {
+        null -> null
+        is Block -> ServerWorldQueries.extractBlockId(raw)
+        is BlockState -> ServerWorldQueries.extractBlockId(raw)
+        is BlockContainerJS -> raw.id
+        is String -> LevelLookup.parseResourceLocationCached(
+            if (':' in raw) raw.trim() else "minecraft:${raw.trim()}"
+        )?.toString()
+        else -> null
+    }
+
+    fun isCreativePlayer(rawPlayer: Any?): Boolean =
+        PlayerItemLookup.isCreative(rawPlayer as? Player)
+
+    fun isHoldingMainHand(rawPlayer: Any?, expectedItemId: String?): Boolean =
+        PlayerItemLookup.isHoldingMainHand(rawPlayer as? Player, expectedItemId)
+
+    @JvmOverloads
+    fun findPlayerItem(
+        rawPlayer: Any?,
+        candidateIds: Iterable<*>?,
+        skipCreative: Boolean = false,
+        scopeMask: Int = PlayerItemLookup.SCOPE_ALL
+    ): String? {
+        val player = rawPlayer as? Player ?: return null
+        if (candidateIds == null) return null
+        val ids = candidateIds.mapNotNull { it?.toString() }
+        return PlayerItemLookup.findFirstMatchingItemId(player, ids, scopeMask, skipCreative)
+    }
+
+    @JvmOverloads
+    fun getPlayersNear(
+        rawLevel: Any?,
+        x: Double,
+        y: Double,
+        z: Double,
+        radius: Double,
+        aliveOnly: Boolean = false,
+        excludeSpectators: Boolean = false
+    ): List<ServerPlayer> {
+        val sl = resolveLevel(rawLevel) ?: return emptyList()
+        return ServerWorldQueries.getPlayersNear(sl, x, y, z, radius, aliveOnly, excludeSpectators)
+    }
+
+    @JvmOverloads
+    fun hasPlayerNear(
+        rawLevel: Any?,
+        x: Double,
+        y: Double,
+        z: Double,
+        radius: Double,
+        aliveOnly: Boolean = false,
+        excludeSpectators: Boolean = false
+    ): Boolean {
+        val sl = resolveLevel(rawLevel) ?: return false
+        return ServerWorldQueries.hasPlayerNear(sl, x, y, z, radius, aliveOnly, excludeSpectators)
+    }
+
+    fun getEntitiesNear(rawLevel: Any?, x: Double, y: Double, z: Double, radius: Double): List<Entity> {
+        val sl = resolveLevel(rawLevel) ?: return emptyList()
+        return ServerWorldQueries.getEntitiesNear(sl, x, y, z, radius, null)
+    }
+
+    fun spawnParticles(
+        rawLevel: Any?,
+        particleId: String?,
+        x: Double,
+        y: Double,
+        z: Double,
+        count: Int,
+        dx: Double,
+        dy: Double,
+        dz: Double,
+        speed: Double
+    ): Int {
+        val sl = resolveLevel(rawLevel) ?: return 0
+        return ServerWorldQueries.sendParticlesSafe(sl, particleId, x, y, z, count, dx, dy, dz, speed)
+    }
+
+    fun tellNear(rawLevel: Any?, x: Double, y: Double, z: Double, radius: Double, message: String?): Int {
+        val sl = resolveLevel(rawLevel) ?: return 0
+        return ServerWorldQueries.tellNear(sl, x, y, z, radius, message)
+    }
+
+    fun actionBarNear(rawLevel: Any?, x: Double, y: Double, z: Double, radius: Double, message: String?): Int {
+        val sl = resolveLevel(rawLevel) ?: return 0
+        return ServerWorldQueries.actionBarNear(sl, x, y, z, radius, message)
+    }
+
+    @JvmOverloads
+    fun resolveWorldSaveFile(
+        fileName: String,
+        fallbackDir: String = "epiphy-data/config",
+        rawServer: Any? = null
+    ): String {
+        EpiphyRuntime.ensureInitialized()
+        val dm = EpiphyRuntime.dataManager
+        val srv = (rawServer as? MinecraftServer) ?: ServerWorldQueries.currentServer()
+        val fallbackRoot = runCatching { srv?.getWorldPath(LevelResource.ROOT) }.getOrNull()
+        val resolved = dm.resolveWorldSaveDataFile(fileName, fallbackRoot)
+        if (resolved != null) {
+            return resolved.toString().replace('\\', '/')
+        }
+        val cleanFallback = fallbackDir.trim().replace('\\', '/').trimEnd('/')
+        val slug = srv?.worldData?.levelName?.let { EpiphyDataManager.sanitizeSlug(it) } ?: "world"
+        return "$cleanFallback/$slug.json"
+    }
+
+    fun registerDebugProvider(rawSpec: Map<*, *>?): Boolean {
+        if (rawSpec == null) return false
+        val id = (rawSpec["id"] ?: rawSpec["name"])?.toString()?.trim().orEmpty()
+        if (id.isEmpty()) return false
+        val label = rawSpec["label"]?.toString()?.takeIf { it.isNotBlank() } ?: id
+        val order = (rawSpec["order"] as? Number)?.toInt() ?: 200
+        val summaryFn = rawSpec["summary"] as? Callable
+        val detailFn = (rawSpec["details"] ?: rawSpec["detailLines"]) as? Callable
+        val metricsFn = (rawSpec["metrics"] ?: rawSpec["stats"]) as? Callable
+        EpiphyRuntime.ensureInitialized()
+        EpiphyRuntime.debugHub.register(object : EpiphyDebugProvider {
+            override val id: String = id
+            override val label: String = label
+            override val order: Int = order
+
+            override fun summary(): String {
+                if (summaryFn != null) {
+                    return invokeJs(summaryFn)?.toString() ?: id
+                }
+                val m = metrics()
+                return if (m.isEmpty()) id else m.entries.take(4).joinToString(", ") { "${it.key}=${it.value}" }
+            }
+
+            override fun detailLines(): List<String> {
+                val r = detailFn?.let { invokeJs(it) }
+                return (r as? Iterable<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+            }
+
+            override fun metrics(): Map<String, Any?> {
+                val r = metricsFn?.let { invokeJs(it) } as? Map<*, *> ?: return emptyMap()
+                val out = LinkedHashMap<String, Any?>(r.size)
+                for ((k, v) in r) {
+                    if (k != null) out[k.toString()] = v
+                }
+                return out
+            }
+
+            override fun runHealthChecks(): List<HealthCheckItem> = emptyList()
+        })
+        return true
+    }
+
+    private fun invokeJs(fn: Callable, args: Array<Any?> = emptyArray()): Any? {
+        val cx = Context.enter()
+        val scope = (fn as? Scriptable)?.parentScope ?: cx.initStandardObjects()
+        return fn.call(cx, scope, scope, args)
     }
 
     fun scanChunkSection(

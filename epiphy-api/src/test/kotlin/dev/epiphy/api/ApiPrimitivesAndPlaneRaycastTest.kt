@@ -5,6 +5,9 @@ import dev.epiphy.api.math.PlaneRayProjector
 import dev.epiphy.api.math.PlaneRayProjector.BillboardMode
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.track.SceneTrackSpec
+import dev.epiphy.api.track.SceneVarTrackState
+import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.track.TrackInterpolator
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -19,30 +22,13 @@ class ApiPrimitivesAndPlaneRaycastTest {
     fun `TrackInterpolator clamps long frame stalls to 100ms and drives lerp, trail, and impulse accurately`() {
         val interp = TrackInterpolator()
         interp.defineChannel(
-            TrackInterpolator.ChannelState(
-                name = "hp_lerp",
-                mode = TrackInterpolator.Mode.LERP,
-                durationMs = 200.0,
-                easing = TrackInterpolator.Easing.LINEAR,
-                initialValue = 1.0
-            )
+            TrackInterpolator.ChannelState.lerp("hp_lerp", 200.0, TrackInterpolator.Easing.LINEAR, 1.0)
         )
         interp.defineChannel(
-            TrackInterpolator.ChannelState(
-                name = "hp_trail",
-                mode = TrackInterpolator.Mode.TRAIL,
-                delayMs = 150.0,
-                speedPerSec = 1.0,
-                initialValue = 1.0
-            )
+            TrackInterpolator.ChannelState.trail("hp_trail", 150.0, 1.0, 1.0)
         )
         interp.defineChannel(
-            TrackInterpolator.ChannelState(
-                name = "hit_impulse",
-                mode = TrackInterpolator.Mode.IMPULSE,
-                durationMs = 300.0,
-                initialValue = 0.0
-            )
+            TrackInterpolator.ChannelState.impulse("hit_impulse", 300.0, 0.0)
         )
 
         interp.step(1000.0)
@@ -66,18 +52,18 @@ class ApiPrimitivesAndPlaneRaycastTest {
     fun `PlaneRayProjector resolves exact pixel coordinates on vertical, ground-flat, and rolled planes`() {
         // 1. 垂直告示牌：位于 (0, 2, 0)，观察者位于 (0, 2, 4) 朝 -Z 平视中心 -> 命中局部 (0, 0)
         val basisVert = PlaneRayProjector.computeBasis(
-            mode = BillboardMode.VERTICAL,
-            planeX = 0.0, planeY = 2.0, planeZ = 0.0,
-            cameraX = 0.0, cameraY = 2.0, cameraZ = 4.0
+            BillboardMode.VERTICAL,
+            0.0, 2.0, 0.0,
+            0.0, 2.0, 4.0
         )
         val centerHit = PlaneRayProjector.intersectRay(
-            rayOriginX = 0.0, rayOriginY = 2.0, rayOriginZ = 4.0,
-            rayDirX = 0.0, rayDirY = 0.0, rayDirZ = -1.0,
-            planeX = 0.0, planeY = 2.0, planeZ = 0.0,
-            basis = basisVert,
-            minLocalX = -64.0, maxLocalX = 64.0,
-            minLocalY = -32.0, maxLocalY = 32.0,
-            blocksPerPixel = 1.0 / 64.0
+            0.0, 2.0, 4.0,
+            0.0, 0.0, -1.0,
+            0.0, 2.0, 0.0,
+            basisVert,
+            -64.0, 64.0,
+            -32.0, 32.0,
+            1.0 / 64.0
         )
         assertNotNull(centerHit)
         assertEquals(4.0, centerHit!!.distance, 1e-6)
@@ -89,13 +75,13 @@ class ApiPrimitivesAndPlaneRaycastTest {
 
         // 向观察者屏幕右下方偏移 (+0.5m 即 -X 方向 32px，-0.25m 即 -Y 方向 +16px)
         val offsetHit = PlaneRayProjector.intersectRay(
-            rayOriginX = -0.5, rayOriginY = 1.75, rayOriginZ = 4.0,
-            rayDirX = 0.0, rayDirY = 0.0, rayDirZ = -1.0,
-            planeX = 0.0, planeY = 2.0, planeZ = 0.0,
-            basis = basisVert,
-            minLocalX = -64.0, maxLocalX = 64.0,
-            minLocalY = -32.0, maxLocalY = 32.0,
-            blocksPerPixel = 1.0 / 64.0
+            -0.5, 1.75, 4.0,
+            0.0, 0.0, -1.0,
+            0.0, 2.0, 0.0,
+            basisVert,
+            -64.0, 64.0,
+            -32.0, 32.0,
+            1.0 / 64.0
         )
         assertNotNull(offsetHit)
         assertEquals(32.0, offsetHit!!.localX, 1e-4)
@@ -103,18 +89,18 @@ class ApiPrimitivesAndPlaneRaycastTest {
 
         // 2. 地面平铺法阵（FIXED, pitch = -90° 法线朝 +Y）：从上方 (0, 5, 0) 垂直向下照射 (0, 1, 0)
         val groundBasis = PlaneRayProjector.computeBasis(
-            mode = BillboardMode.FIXED,
-            planeX = 0.0, planeY = 1.0, planeZ = 0.0,
-            cameraX = 0.0, cameraY = 5.0, cameraZ = 0.0,
-            yawDeg = 0.0, pitchDeg = -90.0, rollDeg = 0.0
+            BillboardMode.FIXED,
+            0.0, 1.0, 0.0,
+            0.0, 5.0, 0.0,
+            0.0, -90.0, 0.0
         )
         val groundHit = PlaneRayProjector.intersectRay(
-            rayOriginX = 0.0, rayOriginY = 5.0, rayOriginZ = 0.0,
-            rayDirX = 0.0, rayDirY = -1.0, rayDirZ = 0.0,
-            planeX = 0.0, planeY = 1.0, planeZ = 0.0,
-            basis = groundBasis,
-            minLocalX = -32.0, maxLocalX = 32.0,
-            minLocalY = -32.0, maxLocalY = 32.0
+            0.0, 5.0, 0.0,
+            0.0, -1.0, 0.0,
+            0.0, 1.0, 0.0,
+            groundBasis,
+            -32.0, 32.0,
+            -32.0, 32.0
         )
         assertNotNull(groundHit)
         assertEquals(4.0, groundHit!!.distance, 1e-6)
@@ -122,13 +108,15 @@ class ApiPrimitivesAndPlaneRaycastTest {
 
         // 单面模式下从地底向上照射背面应被拒绝
         val backHit = PlaneRayProjector.intersectRay(
-            rayOriginX = 0.0, rayOriginY = -2.0, rayOriginZ = 0.0,
-            rayDirX = 0.0, rayDirY = 1.0, rayDirZ = 0.0,
-            planeX = 0.0, planeY = 1.0, planeZ = 0.0,
-            basis = groundBasis,
-            minLocalX = -32.0, maxLocalX = 32.0,
-            minLocalY = -32.0, maxLocalY = 32.0,
-            doubleSided = false
+            0.0, -2.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, 1.0, 0.0,
+            groundBasis,
+            -32.0, 32.0,
+            -32.0, 32.0,
+            PlaneRayProjector.DEFAULT_BLOCKS_PER_PIXEL,
+            64.0,
+            false
         )
         assertNull(backHit)
     }
@@ -146,5 +134,24 @@ class ApiPrimitivesAndPlaneRaycastTest {
         assertTrue(EpiphyModuleRegistry.isLoaded("EPIPHY_SURFACE2D"))
         assertTrue(EpiphyModuleRegistry.hasCapability("surface2d.raycast"))
         assertFalse(EpiphyModuleRegistry.hasCapability("nonexistent.cap"))
+    }
+
+    @Test
+    fun `SceneVarTrackState fires IMPULSE track when text variable mutates`() {
+        val state = SceneVarTrackState(
+            initialVars = mapOf("bannerText" to SceneVarValue.Text("Phase 1")),
+            initialSpecs = listOf(
+                SceneTrackSpec(
+                    channelName = "bannerFlash",
+                    sourceVar = "bannerText",
+                    mode = TrackInterpolator.Mode.IMPULSE,
+                    durationMs = 240.0
+                )
+            )
+        )
+        assertEquals(0.0, state.tracks.getValue("bannerFlash"), 1e-6)
+        assertFalse(state.applyVarPatch(mapOf("bannerText" to SceneVarValue.Text("Phase 1"))))
+        assertTrue(state.applyVarPatch(mapOf("bannerText" to SceneVarValue.Text("Phase 2"))))
+        assertTrue(state.tracks.getValue("bannerFlash") > 0.4)
     }
 }
