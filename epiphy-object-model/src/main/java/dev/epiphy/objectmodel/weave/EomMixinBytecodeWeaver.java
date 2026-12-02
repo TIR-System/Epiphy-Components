@@ -1,7 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.weave;
 
-import dev.epiphy.api.objectmodel.EomFaultPolicy;
+import dev.epiphy.objectmodel.api.EomFaultPolicy;
 import dev.epiphy.objectmodel.runtime.EomManagedNodeDescriptor;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -40,7 +40,7 @@ public final class EomMixinBytecodeWeaver {
 
     public static final String MIXIN_MERGED_DESC = "Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;";
     public static final String MIXIN_RENAMED_DESC = "Lorg/spongepowered/asm/mixin/transformer/meta/MixinRenamed;";
-    public static final String EOM_NODE_DESC = "Ldev/epiphy/api/objectmodel/EomNode;";
+    public static final String EOM_NODE_DESC = "Ldev/epiphy/objectmodel/api/EomNode;";
     public static final String WRAP_WITH_CONDITION_DESC = "Lcom/llamalad7/mixinextras/injector/v2/WrapWithCondition;";
     public static final String OPERATION_DESC = "Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;";
     public static final String OPERATION_INTERNAL_NAME = "com/llamalad7/mixinextras/injector/wrapoperation/Operation";

@@ -1,7 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 plugins {
-    java
-    kotlin("jvm")
+    `java-library`
 }
 
 val fabricMixinVersion: String = providers.gradleProperty("fabric_mixin_version").get()
@@ -9,6 +8,12 @@ val mixinExtrasVersion: String = providers.gradleProperty("mixinextras_version")
 
 base {
     archivesName.set("epiphy-object-model")
+}
+
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
 }
 
 repositories {
@@ -23,22 +28,18 @@ repositories {
 }
 
 dependencies {
-    compileOnly(project(":epiphy-api"))
+    // 唯一编译期外部依赖仅为 Sponge Mixin（含 ASM），零子工程依赖、零语言运行时依赖
     compileOnly("net.fabricmc:sponge-mixin:$fabricMixinVersion")
 
-    testImplementation(project(":epiphy-api"))
     testImplementation("net.fabricmc:sponge-mixin:$fabricMixinVersion")
     testImplementation("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-kotlin {
-    jvmToolchain(17)
-}
-
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
+    options.release.set(17)
 }
 
 tasks.test {

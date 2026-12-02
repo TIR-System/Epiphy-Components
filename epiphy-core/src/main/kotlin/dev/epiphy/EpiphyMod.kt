@@ -12,6 +12,7 @@ import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.CoreKernelBridge
+import dev.epiphy.core.kernel.EomOptionalIntegration
 import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.mixin.EpiphyMixinPlugin
 import net.minecraftforge.event.entity.player.PlayerEvent
@@ -46,20 +47,23 @@ object EpiphyMod {
         val ownClassLoader = EpiphyMod::class.java.classLoader
         BusMessages.registerModuleBundle(ID, ID, ownClassLoader)
         EpiphyBridgeRegistry.markCoreBootstrapped(VERSION, EpiphyMixinPlugin.isMixinBoosterActive())
+        val coreContracts = LinkedHashMap<String, Set<Int>>().apply {
+            put(AcceleratorDomain.AUDIO_CLIENT_ACCESS.domainId, setOf(AcceleratorDomain.AUDIO_CLIENT_ACCESS.contractMajor))
+            put(AcceleratorDomain.SHADER_REGISTRY.domainId, setOf(AcceleratorDomain.SHADER_REGISTRY.contractMajor))
+            put(AcceleratorDomain.DEBUG_RENDER_PERF.domainId, setOf(AcceleratorDomain.DEBUG_RENDER_PERF.contractMajor))
+            put(V7Capability.BUS_SIGNAL.id, setOf(1))
+            put(V7Capability.BUS_COORD.id, setOf(1))
+            if (EomOptionalIntegration.isEomPresent(ownClassLoader)) {
+                put(V7Capability.OBJECT_MODEL.id, setOf(1))
+            }
+        }
         EpiphyModuleRegistry.register(
             EpiphyModuleDescriptor(
                 moduleId = ID,
                 displayName = "Epiphy Core",
                 version = VERSION,
                 capabilities = setOf("core.storage", "core.log", "core.debug"),
-                capabilityContracts = mapOf(
-                    AcceleratorDomain.AUDIO_CLIENT_ACCESS.domainId to setOf(AcceleratorDomain.AUDIO_CLIENT_ACCESS.contractMajor),
-                    AcceleratorDomain.SHADER_REGISTRY.domainId to setOf(AcceleratorDomain.SHADER_REGISTRY.contractMajor),
-                    AcceleratorDomain.DEBUG_RENDER_PERF.domainId to setOf(AcceleratorDomain.DEBUG_RENDER_PERF.contractMajor),
-                    V7Capability.BUS_SIGNAL.id to setOf(1),
-                    V7Capability.BUS_COORD.id to setOf(1),
-                    V7Capability.OBJECT_MODEL.id to setOf(1)
-                )
+                capabilityContracts = coreContracts
             )
         )
 

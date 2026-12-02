@@ -264,7 +264,7 @@ sequenceDiagram
 避免为尚未拆出的脚本功能提前虚设空壳工程，同时防止编译器实现撑胖公共契约包，物理子模块按职责切分如下：
 
 - **`epiphy-api`**（`[1. 通用薄契约集]` · Thin Contract）：仅包含纯 JVM 声明式数据结构、V7 IR 与 `object_model@1` 能力契约、量纲契约、`ControlBusSpi`、`DirectCoreWindow<F : CoreWindowFacet>`、六态可用性决策枚举，以及 **`Epiphy Object Model`（`EOM`）纯声明模型与 `EomEngineSpi` 薄接口**（**不含任何编译器或调度器实现**，确保只想引入 V7/总线契约的第三方无需拖入整个仲裁与 DAG 编译器）；
-- **`epiphy-object-model`**（**`Epiphyllum oxypetalum` [昙] · `Epiphy Object Model` / `EOM`** 纯 JVM 编译内核）：零 Minecraft/Forge 依赖，仅依赖 `epiphy-api` 薄契约，独立承载 **EOM 五级准入仲裁器、Kahn DAG 非线性拓扑排序与 `mergeGroup` 归约器、跨目标冷路径多继承展平器、预设重定向与类关系图编译器、`@V7Envelope` / `@EomNode` 注解处理器与 `postApply` 方法级快速门禁织入器**；打包期并入底座，未来可直接作为 MixinExtras 之上的独立纯 JVM 扩展库发布；
+- **`epiphy-object-model`**（**`Epiphyllum oxypetalum` [昙] · `Epiphy Object Model` / `EOM`** 独立纯 Java 17 零前置库）：零 Minecraft/Forge 依赖、零 Kotlin 标准库依赖、零 `epiphy-api/core/bus` 子工程依赖，独立承载 **`dev.epiphy.objectmodel.api.*` 契约模型、EOM 五级准入仲裁器、Kahn DAG 非线性拓扑排序与 `mergeGroup` 归约器、跨目标冷路径多继承展平器、预设重定向与类关系图编译器、`@V7Envelope` / `@EomNode` 注解处理器与 `postApply` 方法级快速门禁织入器**；对 `epiphy-core` 与 `epiphy-bus` 保持可选软联动，既可随底座嵌合，也可直接作为通用前置库独立发布而无需附带其他前置；
 - **`epiphy-core` + `epiphy-bus`（源码双模块编译，发行提供 `core-bus` 标准底座与 `core-lite` 极简底座）**：
   - 开发期：`epiphy-core`（`[2. 核心]`）与 `epiphy-bus`（`[3. 控制总线]`，含原生化的权限阀与控制治理行为）作为两个独立 Gradle 子模块分开编译与单测，核心对外仅留 `log / debug` 与单次认领槽；原脚本侧已实现原生化的 `Epiphy的-权限阀.js`、`Epiphy的-日志.js`、`Epiphy的-调试组件.js` 均正式进入生命周期终止（EOL）退役并从 `main` 移除；
   - 打包期：将 `epiphy-core + epiphy-object-model + epiphy-bus` 嵌合为统一的 `core-bus` 标准受控底座 JAR，在引导期内部闭环完成唯一握手认领（握手失败则锁定至 `FAULT_QUARANTINED`）；同时由 `epiphy-core + epiphy-object-model` 构建不包含、不外借控制总线的轻量 `core-lite` JAR（显式标注无权限治理、默认开放 `get*`，两者共用 `modId = "epiphy"` 互斥）；
@@ -309,7 +309,7 @@ flowchart LR
 6. **本地脚本与数据包「不裸调即适用」**：由于本地脚本与数据包源码可见、风险可控，只要走控制总线受控接口而不裸调用内部类，安装后即自动生效适用。
 7. **控制总线严格自限于 Epiphy 自身接口（不越界管辖外部 Mod）**：控制总线与三态权限阀仅约束通过 Epiphy 自身接口发起的能力调用（包括未来迁入的 Epiphy 自研高敏感能力模块）；对于 KubeJS 原生功能或其他 Mod 自带的方块修改、实体操作与命令执行，总线一律不触碰、不拦截。
 8. **可观测防篡改审计与逃生舱机制**：`epiphy-core`、`epiphy-bus` 与 `epiphy-api` 通过内部状态收敛与引导期单次认领闭环防绕过，并在 Mixin `prepare()` 完成后执行带自身非空自检的 `Mixins.getConfigs()` 反向审计——默认输出 `WARN` 并在 `/epiphy debug` 披露 `configName + targets`（支持 `allowForeignMixin` 豁免），避免无差别启动崩溃误伤良性兼容补丁。
-9. **准入仲裁结果与执行拓扑正交分离（独立 `epiphy-object-model` 内核落地，保持 `epiphy-api` 薄契约）**：仲裁优先度仅用于裁决“互斥冲突时哪些节点有资格进入计划”，不直接决定幸存节点的运行先后顺序；获准入场节点的实际调用次序与分支汇合统一由显式 DAG 拓扑关系决定。`epiphy-api` 仅保留纯声明模型、`object_model@1` 能力标识与 `EomEngineSpi` 薄接口，编译器与状态槽内核放在独立纯 JVM 模块 `epiphy-object-model` 中随底座嵌合，避免第三方拉取契约包时被迫拖入重型编译器。
+9. **准入仲裁结果与执行拓扑正交分离（独立纯 Java 零前置 `epiphy-object-model` 落地，保持双向可选松耦合）**：仲裁优先度仅用于裁决“互斥冲突时哪些节点有资格进入计划”，不直接决定幸存节点的运行先后顺序；获准入场节点的实际调用次序与分支汇合统一由显式 DAG 拓扑关系决定。`epiphy-object-model` 自包含全部纯 Java 契约与编译内核，不反向依赖 `epiphy-api/core/bus`，而 `epiphy-api` 仅保留可选软联动桥接口 `EomGovernanceBridge`，确保通用前置库不再拖带额外前置。
 10. **功能模块独立 Mixin 统一使用内部 EOM 受管包裹语法**：`epiphy-surface2d`、`epiphy-fx3d` 等功能模块凡引入独立 Mixin，均须使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 并下沉声明方法级 `@EomNode`（默认 `COMPOSABLE` 作用域，支持 `sealedSlots` 或显式 `ISOLATED` 保护），由 `EomMixinPluginBase` 在 `postApply` 阶段为各注入方法织入独立 `EomFastGate` 开关槽与节点故障策略（`SWALLOW_AND_FALLBACK` 或 `RECORD_AND_RETHROW`）。
 11. **破坏性改动当断则断（上游不背无底线兼容债）**：当明确存在破坏性架构升级时，不再修改控制总线形态去伪装已退役旧脚本的兼容接口；已实现模组化的旧脚本直接从 `main` 删除，其余存量脚本主动对齐 V7 语法与现代总线接口。
 12. **音频脚本暂缓迁移**：空间音频具体业务当前继续保留在 KubeJS 脚本中（底层 OpenAL 访问器暂驻 `epiphy-core`），待后续阶段按需迁移。

@@ -78,7 +78,7 @@ public class EomMixinPluginBase implements IMixinConfigPlugin {
                 "[Epiphy/EOM][WARN] EomMixinPluginBase(" + pkg + ", side=" + (isClient ? "CLIENT" : "SERVER") + ") "
                     + "discovered 0 managed Mixin classes (total indexed @EomNode=" + totalIndexed + "). "
                     + "If this module declares @V7Envelope/@EomNode classes, verify build.gradle.kts configures "
-                    + "annotationProcessor(project(\":epiphy-api\")) and annotationProcessor(project(\":epiphy-object-model\")) "
+                    + "annotationProcessor(project(\":epiphy-object-model\")) "
                     + "and that META-INF/epiphy/eom-nodes.index is present in the JAR."
             );
             return null;

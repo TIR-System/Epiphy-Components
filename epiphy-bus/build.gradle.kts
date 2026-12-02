@@ -88,12 +88,10 @@ minecraft {
 dependencies {
     minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
 
-    // 编译期单向依赖 epiphy-api、epiphy-object-model 与 epiphy-core（epiphy-core 绝不反向依赖 epiphy-bus）
+    // 编译期单向依赖 epiphy-api 与 epiphy-core（与 epiphy-object-model 保持零编译期硬耦合，经可选软联动桥通信）
     compileOnly(apiProject)
-    compileOnly(objectModelProject)
     compileOnly(coreMainOutput)
     "compatCompileOnly"(apiProject)
-    "compatCompileOnly"(objectModelProject)
     "compatCompileOnly"(coreMainOutput)
     "compatCompileOnly"(fg.deobf("dev.latvian.mods:kubejs-forge:$kubejsVersion"))
     "compatCompileOnly"("dev.latvian.mods:rhino-forge:2001.2.2-build.17")

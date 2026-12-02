@@ -2,7 +2,6 @@
 package dev.epiphy.api.bus
 
 import dev.epiphy.api.i18n.BusTextCatalog
-import dev.epiphy.api.objectmodel.EomEngineSpi
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7OperationMatrix
 import dev.epiphy.api.v7.V7ProgramManifest
@@ -143,6 +142,22 @@ class CoordinationBroker(val maxHopDepth: Int = DEFAULT_MAX_HOP_DEPTH) {
 }
 
 /**
+ * 控制总线与可选受管对象模型（EOM）之间的松耦合软联动桥接契约。
+ *
+ * 已知边界：
+ * - `epiphy-object-model` 作为独立的纯 Java 17 通用前置组件存在，不依赖 `epiphy-api`、`epiphy-core` 或 `epiphy-bus`；
+ * - 当运行环境同时存在 `epiphy-object-model` 时，底座引导期通过本接口可选挂载协同治理；未安装时 [ControlBusSpi.eomBridge] 返回 `null`。
+ */
+interface EomGovernanceBridge {
+    fun registerUnitFromMap(defaultOwner: String, rawId: String, raw: Map<*, *>): Map<String, Any>
+    fun revokeUnit(unitId: String): Boolean
+    fun revokeOwner(owner: String): Int
+    fun exportAllDecisionTrees(): Map<String, Map<String, Any>>
+    fun activateAsPrimary(classLoader: ClassLoader)
+    fun unbind()
+}
+
+/**
  * 下沉至 `epiphy-api` 的最小控制总线薄契约（`ControlBusSpi`）。
  *
  * 设计契约与管辖边界：
@@ -166,7 +181,9 @@ interface ControlBusSpi {
 
     val coordinationBroker: CoordinationBroker
 
-    val eomRegistry: EomEngineSpi
+    /** 可选受管对象模型（EOM）联动桥；当环境未安装 `epiphy-object-model` 时为 `null`。 */
+    val eomBridge: EomGovernanceBridge?
+        get() = null
 
     /** 跨模块独立语言包统一拼合与查询中心。 */
     val textCatalog: BusTextCatalog

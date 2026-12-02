@@ -14,8 +14,7 @@ import dev.epiphy.core.debug.HealthCheckItem
 import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.BusBootstrapHook
 import dev.epiphy.core.kernel.CoreKernelBridge
-import dev.epiphy.objectmodel.EomPlanCompiler
-import dev.epiphy.objectmodel.runtime.EomFastGate
+import dev.epiphy.core.kernel.EomOptionalIntegration
 import net.minecraft.server.level.ServerPlayer
 import net.minecraftforge.event.CommandEvent
 import net.minecraftforge.event.RegisterCommandsEvent
@@ -86,15 +85,12 @@ class EpiphyBusBootstrap : BusBootstrapHook {
 
     private fun onCommonSetup(event: FMLCommonSetupEvent) {
         event.enqueueWork {
-            val report = ForeignMixinAuditor.runLiveMixinAudit(
-                guardedClasses = listOf(
-                    GovernedControlBus::class.java,
-                    NativePermissionValve::class.java,
-                    PermissionValveStore::class.java,
-                    EomPlanCompiler::class.java,
-                    EomFastGate::class.java
-                )
-            )
+            val guarded = ArrayList<Class<*>>()
+            guarded.add(GovernedControlBus::class.java)
+            guarded.add(NativePermissionValve::class.java)
+            guarded.add(PermissionValveStore::class.java)
+            guarded.addAll(EomOptionalIntegration.collectGuardedEomClasses(EpiphyBusBootstrap::class.java.classLoader))
+            val report = ForeignMixinAuditor.runLiveMixinAudit(guardedClasses = guarded)
             if (!report.probeReady) {
                 EpiphyRuntime.logEngine.warn(
                     "EpiphyBus",
@@ -154,7 +150,7 @@ class EpiphyBusBootstrap : BusBootstrapHook {
 
             override fun summary(): String {
                 val audit = ForeignMixinAuditor.latestReport
-                val eomCount = bus.eomRegistry.exportAllDecisionTrees().size
+                val eomCount = bus.eomBridge?.exportAllDecisionTrees()?.size ?: 0
                 val valveStats = valve.getStats()
                 return "mode=${bus.mode} | devMode=${CoreKernelBridge.isDevModeJvmFlagEnabled()} | " +
                     "foreignMixins=${audit.unapprovedHits.size} (probeReady=${audit.probeReady}) | " +

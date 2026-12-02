@@ -33,7 +33,7 @@ flowchart LR
     AP["javac 编译期<br/>EomMixinAnnotationProcessor<br/>校验 @EomNode、禁 @Overwrite/@Redirect 与外层非常量成员<br/>产出 META-INF/epiphy/eom-nodes/*"]
     DISC["类转换准备期 (EomMixinPluginBase)<br/>getMixins() 按 Side 自动发现内部 @Mixin<br/>阶段 A 按归属五档仲裁 + 阶段 B Kahn DAG 预编译"]
     WEAVE["织入后期 (postApply · EomMixinBytecodeWeaver)<br/>按 @EomNode / @MixinRenamed 精确匹配各合并方法<br/>织入独立 slotId 门禁与逐节点 faultPolicy 处理"]
-    BUS["运行期控制总线 (ControlBusSpi.eomRegistry)<br/>支持按单节点/owner 热撤销、faultGroup 逻辑与同步<br/>PresetRegistry 冷重定向、冷对象关系图与决策树导出"]
+    BUS["可选控制总线与预设中心联动 (ControlBusSpi.eomBridge)<br/>无 core/bus 时独立运行；在场时支持按 owner 热撤销、<br/>PresetRegistry 冷重定向与决策树导出"]
 
     SRC --> AP --> DISC --> WEAVE --> BUS
 ```
@@ -81,12 +81,12 @@ import com.example.mymod.client.ItemOverlayHooks;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.mojang.blaze3d.vertex.PoseStack;
-import dev.epiphy.api.objectmodel.EomFaultPolicy;
-import dev.epiphy.api.objectmodel.EomIntrusiveness;
-import dev.epiphy.api.objectmodel.EomMixinSide;
-import dev.epiphy.api.objectmodel.EomNode;
-import dev.epiphy.api.objectmodel.EomScope;
-import dev.epiphy.api.objectmodel.V7Envelope;
+import dev.epiphy.objectmodel.api.EomFaultPolicy;
+import dev.epiphy.objectmodel.api.EomIntrusiveness;
+import dev.epiphy.objectmodel.api.EomMixinSide;
+import dev.epiphy.objectmodel.api.EomNode;
+import dev.epiphy.objectmodel.api.EomScope;
+import dev.epiphy.objectmodel.api.V7Envelope;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.entity.ItemRenderer;
 import net.minecraft.client.resources.model.BakedModel;
@@ -421,13 +421,13 @@ EpiphyControlBus.submitV7({
 
 ## 6. 运行期诊断与已知边界说明
 
-- **白盒决策树查询**：游戏内可执行 `/epiphy debug module bus`，或在代码/脚本中调用 `ControlBusHolder.requireCurrent().eomRegistry.exportAllDecisionTrees()` / `getObjectGraph()` 查看每个节点的准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
+- **白盒决策树查询**：游戏内可执行 `/epiphy debug module bus`，或在代码/脚本中通过 `DefaultEomEngine.exportAllDecisionTrees()` / `ControlBusHolder.currentOrNull()?.eomBridge?.exportAllDecisionTrees()` 查看每个节点的准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
 - **已知边界（Limitations）**：
   1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数。
   2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复）。
   3. **两条路径的 DAG 拓扑作用范围边界**：`@EomNode` 上的 `before / after / around / mergeGroup` 会参与冷路径阶段 B 拓扑编译与依赖缺失检查（`SKIP / DEGRADE / FAIL`），并在决策树中完整导出；针对原版目标类同一注入点的 Java Mixin 物理织入相对次序仍由 Mixin 自身目标位置与优先级决定，非线性多分支 `mergeGroup` 归约通过 `CompiledDispatchPlan.executeTopology(...)` 执行。
   4. **字节码栈帧处理边界**：Sponge Mixin 0.8.5 `TreeTransformer` 读取目标类时展开帧（`EXPAND_FRAMES`）并在写出时重算栈帧（`COMPUTE_MAXS | COMPUTE_FRAMES`），离线单测与运行期织入行为均以此为准。
-  5. **构建配置前置与缺失症状**：使用 `@V7Envelope` + `@EomNode` 的子模块须在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-api"))` 与 `annotationProcessor(project(":epiphy-object-model"))`；`epiphy-core` 运行期 Jar 不打包处理器 SPI，防止污染未显式启用的下游工程。若漏配上述两行，编译期不会生成 `META-INF/epiphy/eom-nodes.index`，启动时 `EomMixinPluginBase.getMixins()` 会因未发现任何受管节点而返回 `null`（零 Mixin 加载）并输出 `[Epiphy/EOM][WARN]` 告警，请优先核对 Jar 内是否包含 `META-INF/epiphy/eom-nodes.index`。
+  5. **纯 Java 零前置边界与构建配置缺失症状**：`epiphy-object-model` 全模块采用纯 Java 17 编写，不依赖 Kotlin 标准库，也不依赖 `epiphy-api`、`epiphy-core` 或 `epiphy-bus`（与 `core` / `bus` 保持可选软联动，不会产生“前置依赖前置”）。使用 `@V7Envelope` + `@EomNode` 的子模块只需在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-object-model"))`；`epiphy-core` 运行期 Jar 不打包处理器 SPI，防止污染未显式启用的下游工程。若漏配该注解处理器，编译期不会生成 `META-INF/epiphy/eom-nodes.index`，启动时 `EomMixinPluginBase.getMixins()` 会因未发现任何受管节点而返回 `null`（零 Mixin 加载）并输出 `[Epiphy/EOM][WARN]` 告警，请优先核对 Jar 内是否包含 `META-INF/epiphy/eom-nodes.index`。
   6. **语义分层（物理织入与槽位激活独立）**：通过 `EomMixinPluginBase` 自动发现的内部 Mixin 即使在阶段 A 仲裁落选，仍会完成物理字节码织入，但方法入口由 `EomFastGate` 整数槽（初始 `false`）即时旁路；判断节点是否真正生效以决策树或 `EomFastGate.isSlotActive(slotId)` 为准，Mixin 类出现在加载列表仅代表物理织入已完成。
 
 ---

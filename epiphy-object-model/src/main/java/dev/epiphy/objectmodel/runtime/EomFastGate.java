@@ -1,20 +1,19 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.runtime;
 
-import dev.epiphy.api.objectmodel.CompiledDispatchPlan;
-import dev.epiphy.api.objectmodel.EomEngineSpi;
-import dev.epiphy.api.objectmodel.EomFaultPolicy;
-import dev.epiphy.api.objectmodel.EomIntrusiveness;
-import dev.epiphy.api.objectmodel.EomMissingDepPolicy;
-import dev.epiphy.api.objectmodel.EomMixinSide;
-import dev.epiphy.api.objectmodel.EomPresetRedirect;
-import dev.epiphy.api.objectmodel.EomRelationPatch;
-import dev.epiphy.api.objectmodel.EomScope;
-import dev.epiphy.api.objectmodel.EomTieBreakPolicy;
-import dev.epiphy.api.objectmodel.EomUnitSpec;
-import dev.epiphy.api.preset.PresetRegistry;
 import dev.epiphy.objectmodel.EomPlanCompiler;
 import dev.epiphy.objectmodel.EomV7Codec;
+import dev.epiphy.objectmodel.api.CompiledDispatchPlan;
+import dev.epiphy.objectmodel.api.EomEngineSpi;
+import dev.epiphy.objectmodel.api.EomFaultPolicy;
+import dev.epiphy.objectmodel.api.EomIntrusiveness;
+import dev.epiphy.objectmodel.api.EomMissingDepPolicy;
+import dev.epiphy.objectmodel.api.EomMixinSide;
+import dev.epiphy.objectmodel.api.EomPresetRedirect;
+import dev.epiphy.objectmodel.api.EomRelationPatch;
+import dev.epiphy.objectmodel.api.EomScope;
+import dev.epiphy.objectmodel.api.EomTieBreakPolicy;
+import dev.epiphy.objectmodel.api.EomUnitSpec;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -35,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -48,7 +48,7 @@ import java.util.logging.Logger;
  *   <li>当同一 {@code @V7Envelope} 下的成对方法（如 {@code HEAD} 压栈与 {@code RETURN} 弹栈）显式声明相同的非空 {@code faultGroup} 时，它们共享同一 {@code slotId}；槽位有效激活态由组内全部成员激活状态的逻辑与决定；</li>
  *   <li>对于 {@link VirtualMachineError} 与 {@link LinkageError} 等致命 JVM 错误，{@link #onMethodFault(int, Throwable)} 直接原样重抛而不吞没，其余运行时异常记录首条诊断与熔断摘要日志；</li>
  *   <li>热路径 {@link #isSlotActive(int)} 仅对 {@code volatile boolean[]} 执行一次边界检查与下标读取；</li>
- *   <li>已知边界：类加载早期通过 {@code META-INF/epiphy/eom-nodes.index} 完成静态预加载，待控制总线引擎通过 {@link #setPrimaryEngine(EomEngineSpi)} 或 {@link #bindEngine(EomEngineSpi)} 绑定后完成双向状态同步与冷路径预设重定向挂载。</li>
+ *   <li>已知边界：本类作为纯 Java 17 通用前置组件运行，不直接引用上层 {@code epiphy-core} 或 {@code epiphy-bus}；类加载早期通过 {@code META-INF/epiphy/eom-nodes.index} 独立完成静态预加载与仲裁，外部宿主或控制总线在场时可通过 {@link #setPrimaryEngine(EomEngineSpi)} 与 {@link #setPresetRedirectBridge(Consumer)} 可选接入协同治理。</li>
  * </ul>
  */
 public final class EomFastGate {
@@ -62,6 +62,8 @@ public final class EomFastGate {
 
     private static volatile boolean[] activeFlags = createTrueFilledArray(INITIAL_CAPACITY);
     private static volatile Consumer<String> diagnosticSink = msg -> FALLBACK_LOGGER.log(Level.WARNING, msg);
+    private static volatile Consumer<BiFunction<String, String, String>> presetRedirectBridge;
+    private static volatile BiFunction<String, String, String> activePresetRedirectResolver;
 
     private static final ConcurrentHashMap<Integer, Integer> faultThresholds = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, AtomicInteger> faultCounters = new ConcurrentHashMap<>();
@@ -79,6 +81,31 @@ public final class EomFastGate {
 
     public static void setDiagnosticSink(Consumer<String> sink) {
         diagnosticSink = sink != null ? sink : (msg -> FALLBACK_LOGGER.log(Level.WARNING, msg));
+    }
+
+    /**
+     * 注册可选的外部预设重定向同步钩子（例如当 {@code epiphy-core} 在场时桥接至 {@code PresetRegistry}；未安装时保持 {@code null} 独立运行）。
+     */
+    public static void setPresetRedirectBridge(Consumer<BiFunction<String, String, String>> bridge) {
+        presetRedirectBridge = bridge;
+        if (bridge != null) {
+            try {
+                bridge.accept(activePresetRedirectResolver);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * 供无外部预设中心的纯 Java 调用方直接查询当前活跃 EOM 引擎的预设重定向结果。
+     */
+    public static String resolveActivePresetRedirect(String domain, String presetId) {
+        BiFunction<String, String, String> resolver = activePresetRedirectResolver;
+        if (resolver == null) {
+            return presetId;
+        }
+        String redirected = resolver.apply(domain, presetId);
+        return redirected != null ? redirected : presetId;
     }
 
     /**
@@ -258,7 +285,7 @@ public final class EomFastGate {
 
     public static void registerNodeDescriptor(EomManagedNodeDescriptor descriptor) {
         synchronized (REGISTRY_LOCK) {
-            String normUid = descriptor.spec.getUnitId().toLowerCase(Locale.ROOT);
+            String normUid = descriptor.spec.unitId().toLowerCase(Locale.ROOT);
             if (!containsUnitId(allNodes, normUid)) {
                 allNodes.add(descriptor);
             }
@@ -298,7 +325,7 @@ public final class EomFastGate {
         if (sz > 0) {
             installPresetRedirectResolver(boundEngines.get(sz - 1));
         } else {
-            PresetRegistry.setRedirectResolver(null);
+            publishPresetRedirectResolver(null);
         }
     }
 
@@ -317,10 +344,21 @@ public final class EomFastGate {
     }
 
     private static void installPresetRedirectResolver(EomEngineSpi engine) {
-        PresetRegistry.setRedirectResolver((domain, presetId) -> {
+        publishPresetRedirectResolver((domain, presetId) -> {
             String resolved = engine.resolvePresetRedirect(domain, presetId);
             return presetId.equals(resolved) ? null : resolved;
         });
+    }
+
+    private static void publishPresetRedirectResolver(BiFunction<String, String, String> resolver) {
+        activePresetRedirectResolver = resolver;
+        Consumer<BiFunction<String, String, String>> bridge = presetRedirectBridge;
+        if (bridge != null) {
+            try {
+                bridge.accept(resolver);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static int activeEngineCount() {
@@ -380,8 +418,8 @@ public final class EomFastGate {
         Map<String, EomUnitSpec> globalCatalog = new LinkedHashMap<>(loadedBatch.size());
         Map<String, List<EomManagedNodeDescriptor>> byTarget = new LinkedHashMap<>();
         for (EomManagedNodeDescriptor desc : loadedBatch) {
-            globalCatalog.put(desc.spec.getUnitId().toLowerCase(Locale.ROOT), desc.spec);
-            byTarget.computeIfAbsent(desc.spec.getTargetPoint(), k -> new ArrayList<>()).add(desc);
+            globalCatalog.put(desc.spec.unitId().toLowerCase(Locale.ROOT), desc.spec);
+            byTarget.computeIfAbsent(desc.spec.targetPoint(), k -> new ArrayList<>()).add(desc);
         }
 
         for (Map.Entry<String, List<EomManagedNodeDescriptor>> entry : byTarget.entrySet()) {
@@ -406,8 +444,8 @@ public final class EomFastGate {
                 emitDiagnostic("[EOM] Initial Stage A/B plan compile warning on '" + tp + "': " + ex.getMessage());
             }
             for (EomManagedNodeDescriptor desc : group) {
-                boolean admitted = plan == null || plan.containsAdmittedUnit(desc.spec.getUnitId());
-                syncUnitActiveState(desc.spec.getUnitId(), admitted);
+                boolean admitted = plan == null || plan.containsAdmittedUnit(desc.spec.unitId());
+                syncUnitActiveState(desc.spec.unitId(), admitted);
                 registerNodeDescriptor(desc);
             }
         }
@@ -420,8 +458,8 @@ public final class EomFastGate {
         String unitId = props.getProperty("unitId", owner + ":" + programId + "/" + nodeId).trim().toLowerCase(Locale.ROOT);
         String rawTp = props.getProperty("targetPoint", "").trim();
         String targetPoint = rawTp.isEmpty() ? unitId : rawTp;
-        EomScope scope = EomScope.Companion.parse(props.getProperty("scope"));
-        EomIntrusiveness intrusiveness = EomIntrusiveness.Companion.parse(props.getProperty("intrusiveness"));
+        EomScope scope = EomScope.parse(props.getProperty("scope"));
+        EomIntrusiveness intrusiveness = EomIntrusiveness.parse(props.getProperty("intrusiveness"));
         int prio = parseIntOrDefault(props.getProperty("arbitrationPriority"), 10);
         int tripThreshold = parseIntOrDefault(props.getProperty("faultTripThreshold"), 3);
         String faultGroup = props.getProperty("faultGroup", "").trim().toLowerCase(Locale.ROOT);
@@ -482,7 +520,7 @@ public final class EomFastGate {
                 toOrderedSet(splitDelimited(props.getProperty("after"), ','), true),
                 toOrderedSet(splitDelimited(props.getProperty("around"), ','), true),
                 emptyToNull(props.getProperty("mergeGroup")),
-                EomMissingDepPolicy.Companion.parse(props.getProperty("onMissingDep")),
+                EomMissingDepPolicy.parse(props.getProperty("onMissingDep")),
                 toOrderedSet(splitDelimited(props.getProperty("sharedStateKeys"), ','), false),
                 coldParents,
                 coldFields,
@@ -526,7 +564,7 @@ public final class EomFastGate {
             allNodes.clear();
             boundEngines.clear();
             scannedLoaders.clear();
-            PresetRegistry.setRedirectResolver(null);
+            publishPresetRedirectResolver(null);
         }
     }
 
@@ -541,7 +579,7 @@ public final class EomFastGate {
 
     private static boolean containsUnitId(List<EomManagedNodeDescriptor> list, String lowerUnitId) {
         for (EomManagedNodeDescriptor d : list) {
-            if (d.spec.getUnitId().toLowerCase(Locale.ROOT).equals(lowerUnitId)) {
+            if (d.spec.unitId().toLowerCase(Locale.ROOT).equals(lowerUnitId)) {
                 return true;
             }
         }

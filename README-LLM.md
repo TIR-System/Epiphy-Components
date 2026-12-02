@@ -32,8 +32,8 @@
 ## 2. 原生模组工程结构与字节码边界 (`Minecraft 1.20.1 · Forge 47.2.20+`)
 
 1. **模块划分**：
-   - `epiphy-api`：通用薄契约层（Thin Contract，零 Minecraft/Forge 依赖，不含重型编译器实现），包含 **V7 通用声明式基座与量纲系统（`dev.epiphy.api.v7.*`）**、**控制总线契约与窄视图特权窗口（`dev.epiphy.api.bus.*`）**、**跨组件文本拼合目录（`dev.epiphy.api.i18n.BusTextCatalog`）**、**`EOM` 纯声明模型与 `EomEngineSpi`（`dev.epiphy.api.objectmodel.*`）**、`AcceleratorDomain`、`EpiphyModuleRegistry`、`BoundedCache`、`TrackInterpolator` / `SceneVarValue` / `SceneTrackSpec`、`PlaneRayProjector`、`DeterministicHash`、`SphereClusterMerger`、`BinaryWire`、`SemVer` 与遥测 SPI。
-   - `epiphy-object-model`：独立纯 JVM 受管对象模型与冲突仲裁拓扑编译内核（代号 **Epiphyllum oxypetalum [昙]**，全称 **`Epiphy Object Model` / `EOM`**，零游戏依赖，仅依赖 `epiphy-api`），含 Java `EomMixinPluginBase`、编译期注解处理器与 `postApply` 方法级快速门禁织入，在打包期随底座嵌合。
+   - `epiphy-api`：通用薄契约层（Thin Contract，零子工程依赖、零 Minecraft/Forge 依赖，不含重型编译器实现），包含 **V7 通用声明式基座与量纲系统（`dev.epiphy.api.v7.*`）**、**控制总线契约与窄视图特权窗口（`dev.epiphy.api.bus.*`）**、**跨组件文本拼合目录（`dev.epiphy.api.i18n.BusTextCatalog`）**、`AcceleratorDomain`、`EpiphyModuleRegistry`、`BoundedCache`、`TrackInterpolator` / `SceneVarValue` / `SceneTrackSpec`、`PlaneRayProjector`、`DeterministicHash`、`SphereClusterMerger`、`BinaryWire`、`SemVer` 与遥测 SPI。
+   - `epiphy-object-model`：独立纯 Java 17 零前置受管对象模型与冲突仲裁拓扑库（代号 **Epiphyllum oxypetalum [昙]**，全称 **`Epiphy Object Model` / `EOM`**，零 Kotlin 标准库依赖、零子工程依赖、零游戏类依赖，编译期仅面向 Sponge Mixin），自包含 `dev.epiphy.objectmodel.api.*` 契约与 `@V7Envelope` / `@EomNode` 注解、双阶段编译器、`EomMixinPluginBase`、编译期注解处理器与 `postApply` 方法级快速门禁织入；既可作为独立前置库分发，也可通过可选软联动桥（`EomOptionalIntegration` / `ControlBusSpi.eomBridge`）与 `epiphy-core` 和 `epiphy-bus` 协同。
    - `epiphy-core` + `epiphy-bus`（`modId: epiphy`）：
      - 开发期分离编译（`core` 零依赖 `bus`），发行期提供嵌合受控底座 **`core-bus`**（内含原生三态权限阀、双语本地化 `/epiphy` 指令中心、外置撤销墓碑、每次校验世代号的 `DirectCoreWindow`、反向 Mixin 审计及握手故障 `FAULT_QUARANTINED` Fail-Closed 隔离）与极简底座 **`core-lite`**（共用 `modId = "epiphy"` 互斥）；
      - `src/compat`：可选 KubeJS 软兼容插件，暴露受控网关 `EpiphyNative` 与 `EpiphyControlBus`（遵循断代原则，不为已退役旧脚本保留历史伪装壳）。

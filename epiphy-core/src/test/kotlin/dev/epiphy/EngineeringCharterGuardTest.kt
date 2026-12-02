@@ -70,9 +70,14 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/CapabilityGovernance.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/DirectCoreWindow.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/ControlBusSpi.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomModel.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/objectmodel/EomMixin.kt",
-            "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/EomPlanCompiler.kt",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/api/V7Envelope.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/api/EomNode.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/api/EomUnitSpec.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/api/CompiledDispatchPlan.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/api/EomEngineSpi.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/EomV7Codec.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/EomPlanCompiler.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/DefaultEomEngine.java",
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/runtime/EomFastGate.java",
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/ap/EomMixinAnnotationProcessor.java",
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.java",
@@ -86,6 +91,7 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/java/dev/epiphy/core/world/ServerWorldQueries.java",
             "epiphy-core/src/main/java/dev/epiphy/core/player/PlayerItemLookup.java",
             "epiphy-core/src/compat/java/dev/epiphy/compat/curios/CuriosCompatBridge.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/kernel/EomOptionalIntegration.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/kernel/CoreKernelBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/AtomicJsonStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/EpiphyDataManager.kt",
@@ -660,6 +666,21 @@ class EngineeringCharterGuardTest {
         for ((javaRel, ktRel) in requiredJavaMixinCompanions) {
             assertTrue(Files.isRegularFile(root.resolve(javaRel)), "Expected Java 17 Mixin ecosystem class missing: $javaRel")
             assertFalse(Files.exists(root.resolve(ktRel)), "Legacy Kotlin Mixin companion must be removed: $ktRel")
+        }
+
+        // 2.5 epiphy-object-model 全模块（含测试）必须保持纯 Java 17，严禁混入任何 .kt 文件
+        val eomSrcRoot = root.resolve("epiphy-object-model/src")
+        assertTrue(Files.isDirectory(eomSrcRoot), "Missing epiphy-object-model/src directory")
+        Files.walk(eomSrcRoot).use { stream ->
+            val leakedKt = stream
+                .filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".kt") }
+                .map { root.relativize(it).toString().replace('\\', '/') }
+                .toList()
+            assertEquals(
+                emptyList<String>(),
+                leakedKt,
+                "epiphy-object-model is a standalone pure-Java prerequisite library and must not contain Kotlin files: $leakedKt"
+            )
         }
 
         // 3. 扫描生产源码拦截脚本化写法与旧版残留符号

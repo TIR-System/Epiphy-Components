@@ -10,6 +10,8 @@ import dev.epiphy.api.bus.RevokedCoreWindowException
 import dev.epiphy.api.bus.WindowRequest
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.preset.PresetRegistry
+import dev.epiphy.api.v7.V7Program
 import dev.epiphy.bus.audit.ForeignMixinAuditor
 import dev.epiphy.bus.valve.NativePermissionValve
 import dev.epiphy.bus.valve.PermissionValveStore
@@ -94,7 +96,52 @@ class ControlBusGovernanceAndValveTest {
         assertTrue(governedBus.listWindowAuditHistory().any { it.featureId == "surface2d.frame_sync" })
         assertTrue(window.access { it.nowNano() } > 0L)
 
-        governedBus.denyOwner("epiphy_surface2d")
+        // M4: object_model 能力在 EOM 在场时归属 epiphy，不与 epiphy_bus 双重提供
+        EpiphyModuleRegistry.register(
+            EpiphyModuleDescriptor(
+                moduleId = "epiphy",
+                displayName = "Epiphy Core",
+                version = "0.1.0",
+                capabilities = setOf("core.storage"),
+                capabilityContracts = mapOf("object_model" to setOf(1))
+            )
+        )
+        EpiphyModuleRegistry.register(
+            EpiphyModuleDescriptor(
+                moduleId = EpiphyBusBootstrap.MODULE_ID,
+                displayName = "Epiphy Control Bus",
+                version = "0.1.0",
+                capabilities = setOf("bus.governance", "bus.permission_valve")
+            )
+        )
+        assertEquals("epiphy", EpiphyModuleRegistry.findProviderModule("object_model")?.moduleId)
+
+        // 验证 EomOptionalIntegration 可选软联动：object_model@1 注册预设重定向可联动 PresetRegistry，denyOwner 自动撤销恢复
+        val presetDom = PresetRegistry.domain<String>("bus_eom_bridge_test")
+        presetDom.register("base_style", "DEFAULT_STYLE")
+        presetDom.register("addon_style", "REDIRECTED_STYLE")
+        try {
+            val eomProg = V7Program.create(owner = "epiphy_surface2d", programId = "theme_redirect") {
+                step(
+                    on = "object_model@1",
+                    op = "register",
+                    target = "epiphy_surface2d:style_patch",
+                    params = mapOf(
+                        "targetPoint" to "surface2d.style.test",
+                        "presetRedirects" to listOf("bus_eom_bridge_test:base_style->addon_style")
+                    )
+                )
+            }
+            val subRep = governedBus.submitV7Batch(listOf(eomProg))
+            assertTrue(subRep.valid, "Expected object_model@1 program to pass governed submission: ${subRep.errors}")
+            assertEquals("REDIRECTED_STYLE", presetDom.resolve("base_style"))
+
+            governedBus.denyOwner("epiphy_surface2d")
+            assertEquals("DEFAULT_STYLE", presetDom.resolve("base_style"))
+        } finally {
+            presetDom.clear()
+        }
+
         assertThrows(RevokedCoreWindowException::class.java) {
             window.access { it.nowNano() }
         }
@@ -124,26 +171,6 @@ class ControlBusGovernanceAndValveTest {
         assertEquals("test_handshake", qDiag["failedStage"])
         // M6: setPrimaryEngine 确保切入 FAULT_QUARANTINED 后 EomFastGate 仅绑定当前隔离引擎
         assertEquals(1, EomFastGate.activeEngineCount())
-
-        // M4: object_model 能力唯一归属 epiphy，不与 epiphy_bus 双重提供
-        EpiphyModuleRegistry.register(
-            EpiphyModuleDescriptor(
-                moduleId = "epiphy",
-                displayName = "Epiphy Core",
-                version = "0.1.0",
-                capabilities = setOf("core.storage"),
-                capabilityContracts = mapOf("object_model" to setOf(1))
-            )
-        )
-        EpiphyModuleRegistry.register(
-            EpiphyModuleDescriptor(
-                moduleId = EpiphyBusBootstrap.MODULE_ID,
-                displayName = "Epiphy Control Bus",
-                version = "0.1.0",
-                capabilities = setOf("bus.governance", "bus.permission_valve")
-            )
-        )
-        assertEquals("epiphy", EpiphyModuleRegistry.findProviderModule("object_model")?.moduleId)
 
         // 验证纯净 core-lite 直通模式（类路径不含 epiphy-bus 资源时）：默认开放直通引擎获取且明确标记 mode = PASSTHROUGH_CORE_LITE
         CoreKernelBridge.resetForTestOnly()

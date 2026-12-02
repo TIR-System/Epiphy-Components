@@ -117,7 +117,6 @@ dependencies {
     annotationProcessor("net.fabricmc:sponge-mixin:$fabricMixinVersion")
     compileOnly("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
     annotationProcessor("io.github.llamalad7:mixinextras-common:$mixinExtrasVersion")
-    annotationProcessor(apiProject)
     annotationProcessor(objectModelProject)
 
     testImplementation(apiProject)

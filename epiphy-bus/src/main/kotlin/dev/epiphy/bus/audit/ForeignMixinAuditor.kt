@@ -27,15 +27,11 @@ object ForeignMixinAuditor {
         "epiphy_fx3d.mixins.json"
     )
 
-    private val PROTECTED_PREFIXES: List<String> = listOf(
+    private val PROTECTED_DOT_PREFIXES: List<String> = listOf(
         "dev.epiphy.core.",
         "dev.epiphy.bus.",
         "dev.epiphy.api.",
-        "dev.epiphy.objectmodel.",
-        "dev/epiphy/core/",
-        "dev/epiphy/bus/",
-        "dev/epiphy/api/",
-        "dev/epiphy/objectmodel/"
+        "dev.epiphy.objectmodel."
     )
 
     private val SYNTHETIC_MIXIN_METHOD_PREFIXES: List<String> = listOf(
@@ -113,8 +109,8 @@ object ForeignMixinAuditor {
         for ((cfgName, rawTargets) in configTargets) {
             if (cfgName in OWN_MIXIN_CONFIGS) continue
             val matched = rawTargets
-                .filter { t -> PROTECTED_PREFIXES.any { p -> t.startsWith(p) } }
                 .map { it.replace('/', '.') }
+                .filter { dotTarget -> PROTECTED_DOT_PREFIXES.any { p -> dotTarget.startsWith(p) } }
                 .distinct()
                 .sorted()
             if (matched.isNotEmpty()) {

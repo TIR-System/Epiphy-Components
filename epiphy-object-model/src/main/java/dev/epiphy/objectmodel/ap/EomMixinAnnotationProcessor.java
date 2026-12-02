@@ -1,13 +1,13 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.ap;
 
-import dev.epiphy.api.objectmodel.EomFaultPolicy;
-import dev.epiphy.api.objectmodel.EomIntrusiveness;
-import dev.epiphy.api.objectmodel.EomMissingDepPolicy;
-import dev.epiphy.api.objectmodel.EomNode;
-import dev.epiphy.api.objectmodel.EomScope;
-import dev.epiphy.api.objectmodel.V7Envelope;
 import dev.epiphy.objectmodel.EomV7Codec;
+import dev.epiphy.objectmodel.api.EomFaultPolicy;
+import dev.epiphy.objectmodel.api.EomIntrusiveness;
+import dev.epiphy.objectmodel.api.EomMissingDepPolicy;
+import dev.epiphy.objectmodel.api.EomNode;
+import dev.epiphy.objectmodel.api.EomScope;
+import dev.epiphy.objectmodel.api.V7Envelope;
 import dev.epiphy.objectmodel.runtime.EomFastGate;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -58,8 +58,8 @@ import javax.tools.StandardLocation;
  * </ol>
  */
 @SupportedAnnotationTypes({
-    "dev.epiphy.api.objectmodel.V7Envelope",
-    "dev.epiphy.api.objectmodel.EomNode"
+    "dev.epiphy.objectmodel.api.V7Envelope",
+    "dev.epiphy.objectmodel.api.EomNode"
 })
 public final class EomMixinAnnotationProcessor extends AbstractProcessor {
 

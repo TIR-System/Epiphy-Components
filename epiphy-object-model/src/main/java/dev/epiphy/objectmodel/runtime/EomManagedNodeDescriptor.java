@@ -1,9 +1,9 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.runtime;
 
-import dev.epiphy.api.objectmodel.EomFaultPolicy;
-import dev.epiphy.api.objectmodel.EomMixinSide;
-import dev.epiphy.api.objectmodel.EomUnitSpec;
+import dev.epiphy.objectmodel.api.EomFaultPolicy;
+import dev.epiphy.objectmodel.api.EomMixinSide;
+import dev.epiphy.objectmodel.api.EomUnitSpec;
 import java.util.Objects;
 
 /**

@@ -515,16 +515,17 @@ object EpiphyNativeJsFacade {
         dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.coordinationBroker?.publish(owner, channelKey, payload) ?: false
 
     fun registerEomUnit(owner: String, id: String, rawSpec: Map<*, *>): Map<String, Any> {
-        val registry = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomRegistry
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
             ?: throw IllegalStateException("ControlBus is not initialized")
-        return registry.registerUnitFromMap(owner, id, rawSpec).toDecisionTreeMap()
+        val bridge = bus.eomBridge ?: return linkedMapOf("available" to false)
+        return bridge.registerUnitFromMap(owner, id, rawSpec)
     }
 
     fun revokeEomUnit(unitId: String): Boolean =
-        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomRegistry?.revokeUnit(unitId) ?: false
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomBridge?.revokeUnit(unitId) ?: false
 
     fun getEomDecisionTrees(): Map<String, Map<String, Any>> =
-        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomRegistry?.exportAllDecisionTrees() ?: emptyMap()
+        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomBridge?.exportAllDecisionTrees() ?: emptyMap()
 
     fun submitV7Program(raw: Map<*, *>): Map<String, Any> = loadV7Programs(listOf(raw))
 

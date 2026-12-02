@@ -10,8 +10,6 @@ import dev.epiphy.api.bus.CorePrimitiveTarget
 import dev.epiphy.api.bus.DirectCoreWindow
 import dev.epiphy.api.bus.RevokedCoreWindowException
 import dev.epiphy.api.bus.WindowRequest
-import dev.epiphy.api.objectmodel.EomScope
-import dev.epiphy.api.objectmodel.EomUnitSpec
 import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7CapabilityCatalog
@@ -64,28 +62,7 @@ class ControlBusAndEomKernelTest {
     }
 
     @Test
-    fun `EOM thin contract and object_model@1 V7 capability enforce ISOLATED minimal slots and static matrix`() {
-        assertEquals(EomScope.COMPOSABLE, EomScope.parse(null))
-        assertEquals(EomScope.COMPOSABLE, EomUnitSpec("demo:default_scope", "demo", "tp.default").scope)
-
-        assertThrows(IllegalArgumentException::class.java) {
-            EomUnitSpec(
-                unitId = "epiphy_fx3d:empty_isolated",
-                owner = "epiphy_fx3d",
-                targetPoint = "fx3d.item.render",
-                scope = EomScope.ISOLATED,
-                isolatedSlots = emptySet()
-            )
-        }
-        val valid = EomUnitSpec(
-            unitId = "epiphy_fx3d:item_hook",
-            owner = "epiphy_fx3d",
-            targetPoint = "fx3d.item.render",
-            scope = EomScope.ISOLATED,
-            isolatedSlots = setOf("item_renderer.render")
-        )
-        assertEquals(EomScope.ISOLATED, valid.scope)
-
+    fun `PresetRegistry redirect cycle guard and object_model@1 V7 capability static matrix validate cleanly`() {
         // PresetRegistry 冷路径重定向与环保护验证
         val reg = PresetRegistry.domain<String>("test_redirect_domain")
         reg.register("vanilla_preset", "base_value")

@@ -98,6 +98,7 @@ flowchart LR
    - 适合用密封代数数据类型（`sealed interface`）、不可变配置模型或类型安全构建器表达复杂声明结构时。
 2. **何时选用原生 Java 17**：
    - 当不需要顶层函数特性，且用原生 Java 编写更直观清晰、对象与原始类型数组（`float[] / int[] / byte[]`）内存布局更直接可控、无隐式装箱或合成桥接负担时（如顶点批发射器、二进制流编解码、位混合哈希、紧凑几何聚类、底层状态池），应主动选用 Java 17；
+   - **`epiphy-object-model`（EOM）全模块必须保持纯 Java 17 与零前置依赖**：EOM 作为未来可独立分发的通用前置库，全模块（含契约模型、编译器、注解处理器、快速门禁、织入器与单元测试）统一采用纯 Java 17 编写，不引入 Kotlin 标准库，不反向依赖 `epiphy-api`、`epiphy-core` 或 `epiphy-bus`，与 `core` / `bus` 的联动保持可选松耦合；
    - **Mixin 功能及紧邻配套层整体优先使用 Java**：所有 `@Mixin` 类、`IMixinConfigPlugin` 插件基类及与 Mixin 直接高频交互的紧邻钩子分发类（如 `Item3DRenderHooks`、`GuiInterceptionHooks`），推荐整体采用 Java 编写，既消除 `@JvmStatic / @JvmField / INSTANCE` 跨语言胶水噪音，获得统一的源码阅读体验，也保证 ModLauncher 极早期类转换阶段不触发语言运行时初始化耦合。
 
 ### 5.2 Mixin 与 Forge 钩子选型决策树

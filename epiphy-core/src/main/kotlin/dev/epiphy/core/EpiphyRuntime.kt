@@ -17,6 +17,7 @@ import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.EpiphyDebugHub
 import dev.epiphy.core.debug.EpiphyDebugProvider
 import dev.epiphy.core.debug.HealthCheckItem
+import dev.epiphy.core.kernel.EomOptionalIntegration
 import dev.epiphy.core.log.EpiphyLogEngine
 import dev.epiphy.core.storage.EpiphyDataManager
 import net.minecraft.server.MinecraftServer
@@ -96,35 +97,40 @@ object EpiphyRuntime {
             runCatching { logEngine.close() }
         }, "Epiphy-LogShutdownHook"))
 
-        v7Runtime.registerExecutor(
-            V7Capability.OBJECT_MODEL,
-            object : V7CapabilityExecutor {
-                private val unitsByProgram = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+        if (EomOptionalIntegration.isEomPresent(EpiphyRuntime::class.java.classLoader)) {
+            v7Runtime.registerExecutor(
+                V7Capability.OBJECT_MODEL,
+                object : V7CapabilityExecutor {
+                    private val unitsByProgram = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
 
-                override fun applyStatic(step: V7ResolvedStep) {
-                    val registry = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
-                    val rawTarget = step.target?.trim().orEmpty()
-                    val unitId = (if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget").lowercase(Locale.ROOT)
-                    when (step.op) {
-                        "register" -> {
-                            val plan = registry.registerUnitFromMap(step.owner, rawTarget, step.params)
-                            unitsByProgram.computeIfAbsent(step.programId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(unitId)
-                            for (w in plan.warnings) {
-                                logEngine.warn("EpiphyEOM", "PlanWarning", w)
+                    override fun applyStatic(step: V7ResolvedStep) {
+                        val bridge = ControlBusHolder.currentOrNull()?.eomBridge ?: return
+                        val rawTarget = step.target?.trim().orEmpty()
+                        val unitId = (if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget").lowercase(Locale.ROOT)
+                        when (step.op) {
+                            "register" -> {
+                                val decisionTree = bridge.registerUnitFromMap(step.owner, rawTarget, step.params)
+                                unitsByProgram.computeIfAbsent(step.programId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(unitId)
+                                val warnings = decisionTree["warnings"] as? Iterable<*>
+                                if (warnings != null) {
+                                    for (w in warnings) {
+                                        if (w != null) logEngine.warn("EpiphyEOM", "PlanWarning", w.toString())
+                                    }
+                                }
+                            }
+                            "revoke" -> {
+                                bridge.revokeUnit(unitId)
                             }
                         }
-                        "revoke" -> {
-                            registry.revokeUnit(unitId)
-                        }
+                    }
+
+                    override fun onProgramRevoked(programId: String) {
+                        val bridge = ControlBusHolder.currentOrNull()?.eomBridge ?: return
+                        unitsByProgram.remove(programId)?.forEach { bridge.revokeUnit(it) }
                     }
                 }
-
-                override fun onProgramRevoked(programId: String) {
-                    val registry = ControlBusHolder.currentOrNull()?.eomRegistry ?: return
-                    unitsByProgram.remove(programId)?.forEach { registry.revokeUnit(it) }
-                }
-            }
-        )
+            )
+        }
 
         initialized = true
         logEngine.info("EpiphyCore", "Bootstrap", "Initialized epiphy-data root at ${dataManager.dataRoot}")

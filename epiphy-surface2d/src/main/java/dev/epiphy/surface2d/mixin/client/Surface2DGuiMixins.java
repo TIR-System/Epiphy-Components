@@ -1,11 +1,11 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.mixin.client;
 
-import dev.epiphy.api.objectmodel.EomIntrusiveness;
-import dev.epiphy.api.objectmodel.EomMixinSide;
-import dev.epiphy.api.objectmodel.EomNode;
-import dev.epiphy.api.objectmodel.EomScope;
-import dev.epiphy.api.objectmodel.V7Envelope;
+import dev.epiphy.objectmodel.api.EomIntrusiveness;
+import dev.epiphy.objectmodel.api.EomMixinSide;
+import dev.epiphy.objectmodel.api.EomNode;
+import dev.epiphy.objectmodel.api.EomScope;
+import dev.epiphy.objectmodel.api.V7Envelope;
 import dev.epiphy.surface2d.client.hook.GuiInterceptionHooks;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;

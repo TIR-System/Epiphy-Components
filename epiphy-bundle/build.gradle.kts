@@ -30,6 +30,31 @@ val surface2dProject = project(":epiphy-surface2d")
 val fx3dProject = project(":epiphy-fx3d")
 
 /**
+ * 0. 导出独立纯 Java 17 零前置库产物 `epiphy-<version>-object-model.jar`：
+ *    - 零 Kotlin 标准库依赖、零 `epiphy-api/core/bus` 子工程依赖，可作为通用受管对象模型前置库独立分发。
+ */
+val assembleStandaloneEomJar by tasks.registering {
+    group = "build"
+    description = "Produces the standalone pure-Java 17 epiphy-object-model prerequisite JAR."
+    dependsOn(objectModelProject.tasks.named("jar"))
+
+    val eomJarProvider = objectModelProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
+    inputs.file(eomJarProvider)
+    inputs.property("modVersion", modVersion)
+
+    val outJarFile = layout.buildDirectory.file("libs/epiphy-$modVersion-object-model.jar")
+    outputs.file(outJarFile)
+
+    doLast {
+        val src = eomJarProvider.get().asFile
+        if (!src.isFile) throw GradleException("Missing epiphy-object-model jar: ${src.absolutePath}")
+        val dst = outJarFile.get().asFile
+        dst.parentFile.mkdirs()
+        src.copyTo(dst, overwrite = true)
+    }
+}
+
+/**
  * 1. 构建极简底座 `epiphy-<version>-core-lite.jar`：
  *    - 不包含且不外借 `epiphy-bus` 控制总线（与 `core-bus` 共用 `modId = "epiphy"` 互斥）；
  *    - 引导期自动落入 `LitePassthroughControlBus` 直通桩（无权限阀治理、默认开放 `EpiphyNative.get*`）。
@@ -270,12 +295,14 @@ val assembleBundleJar by tasks.registering {
 val verifyModularArchitectureAndBundle by tasks.registering {
     group = "verification"
     dependsOn(
+        assembleStandaloneEomJar,
         assembleBundleJar,
         assembleCoreBusJar,
         assembleCoreLiteJar,
         apiProject.tasks.named("check"),
         apiProject.tasks.named("jar"),
         objectModelProject.tasks.named("check"),
+        objectModelProject.tasks.named("jar"),
         coreProject.tasks.named("check"),
         busProject.tasks.named("check"),
         surface2dProject.tasks.named("check"),
@@ -283,7 +310,22 @@ val verifyModularArchitectureAndBundle by tasks.registering {
     )
 
     doLast {
-        // 0. Gradle 配置级依赖倒置门禁（对应不变量 ③）
+        // 0. Gradle 配置级依赖倒置与 EOM 零前置门禁
+        val eomProjDeps = objectModelProject.configurations
+            .flatMap { cfg -> cfg.dependencies.withType(ProjectDependency::class.java).map { "${cfg.name}->${it.dependencyProject.path}" } }
+        if (eomProjDeps.isNotEmpty()) {
+            throw GradleException("Zero-prerequisite violation: :epiphy-object-model must have zero subproject dependencies (even in tests), found: $eomProjDeps")
+        }
+        if (objectModelProject.plugins.hasPlugin("org.jetbrains.kotlin.jvm")) {
+            throw GradleException("Pure-Java violation: :epiphy-object-model must remain pure Java 17 without kotlin(\"jvm\") plugin!")
+        }
+        val busMainProjDeps = busProject.configurations
+            .filter { !it.name.contains("test", ignoreCase = true) }
+            .flatMap { cfg -> cfg.dependencies.withType(ProjectDependency::class.java).map { "${cfg.name}->${it.dependencyProject.path}" } }
+        if (busMainProjDeps.any { it.endsWith("->:epiphy-object-model") }) {
+            throw GradleException("Optional-integration violation: :epiphy-bus main/compat must bridge to EOM optionally without hard compile dependency, found: $busMainProjDeps")
+        }
+
         val coreDeps = coreProject.configurations
             .filter { !it.name.contains("test", ignoreCase = true) }
             .flatMap { cfg -> cfg.dependencies.withType(ProjectDependency::class.java).map { "${cfg.name}->${it.dependencyProject.path}" } }
@@ -310,10 +352,12 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         }
 
         val apiJar = apiProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        val eomJar = objectModelProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val coreJar = coreProject.tasks.named<Jar>("jarJar").get().archiveFile.get().asFile
         val busJar = busProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val s2dJar = surface2dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val fx3dJar = fx3dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        val standaloneEomJar = layout.buildDirectory.file("libs/epiphy-$modVersion-object-model.jar").get().asFile
         val coreLiteJar = layout.buildDirectory.file("libs/epiphy-$modVersion-core-lite.jar").get().asFile
         val coreBusJar = layout.buildDirectory.file("libs/epiphy-$modVersion-core-bus.jar").get().asFile
         val bundleJar = layout.buildDirectory.file("libs/epiphy-$modVersion-bundle.jar").get().asFile
@@ -337,6 +381,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         }
 
         val (apiPkgs, apiClasses) = collectPackagesAndClassBytes(apiJar)
+        val (_, eomClasses) = collectPackagesAndClassBytes(eomJar)
         val (corePkgs, coreClasses) = collectPackagesAndClassBytes(coreJar)
         val (busPkgs, busClasses) = collectPackagesAndClassBytes(busJar)
         val (s2dPkgs, s2dClasses) = collectPackagesAndClassBytes(s2dJar)
@@ -344,7 +389,8 @@ val verifyModularArchitectureAndBundle by tasks.registering {
 
         // 0.5 非空基数自检（严防路径漂移或空构建产物导致模块边界守卫发生「0 行静默通过」）+ epiphy-api 薄契约纯度检查
         val minExpectedCounts = listOf(
-             Triple("epiphy-api", apiClasses.size, 15),
+            Triple("epiphy-api", apiClasses.size, 15),
+            Triple("epiphy-object-model", eomClasses.size, 20),
             Triple("epiphy-core", coreClasses.size, 20),
             Triple("epiphy-bus", busClasses.size, 5),
             Triple("epiphy-surface2d", s2dClasses.size, 10),
@@ -390,8 +436,23 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             }
         }
 
+        if (!standaloneEomJar.isFile) throw GradleException("Standalone EOM JAR missing: ${standaloneEomJar.absolutePath}")
+        assertNoForbiddenClassRef(
+            "epiphy-object-model",
+            eomClasses,
+            listOf(
+                "kotlin/",
+                "kotlinx/",
+                "dev/epiphy/api/",
+                "dev/epiphy/core/",
+                "dev/epiphy/bus/",
+                "dev/epiphy/surface2d/",
+                "dev/epiphy/fx3d/"
+            )
+        )
+        assertNoForbiddenClassRef("epiphy-api", apiClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/core/", "dev/epiphy/bus/"))
         assertNoForbiddenClassRef("epiphy-core", coreClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
-        assertNoForbiddenClassRef("epiphy-bus", busClasses, listOf("dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
+        assertNoForbiddenClassRef("epiphy-bus", busClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
         assertNoForbiddenClassRef("epiphy-surface2d", s2dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/fx3d/"))
         assertNoForbiddenClassRef("epiphy-fx3d", fx3dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/"))
 
@@ -445,7 +506,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
 }
 
 tasks.named("assemble") {
-    dependsOn(assembleBundleJar, assembleCoreBusJar, assembleCoreLiteJar)
+    dependsOn(assembleStandaloneEomJar, assembleBundleJar, assembleCoreBusJar, assembleCoreLiteJar)
 }
 
 tasks.named("check") {

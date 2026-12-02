@@ -10,11 +10,11 @@ import dev.epiphy.api.bus.ControlBusSpi
 import dev.epiphy.api.bus.CoordinationBroker
 import dev.epiphy.api.bus.CoreWindowFacet
 import dev.epiphy.api.bus.DirectCoreWindow
+import dev.epiphy.api.bus.EomGovernanceBridge
 import dev.epiphy.api.bus.InternalModuleCredential
 import dev.epiphy.api.bus.ModuleCredentialIssuer
 import dev.epiphy.api.bus.UpwardSignalEnvelope
 import dev.epiphy.api.bus.WindowRequest
-import dev.epiphy.api.objectmodel.EomEngineSpi
 import dev.epiphy.api.v7.V7Capability
 import dev.epiphy.api.v7.V7ProgramManifest
 import dev.epiphy.api.v7.V7ValidationReport
@@ -23,8 +23,8 @@ import dev.epiphy.bus.valve.NativePermissionValve
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.kernel.CoreKernelBridge
+import dev.epiphy.core.kernel.EomOptionalIntegration
 import dev.epiphy.core.kernel.KernelPrivilegedHandle
-import dev.epiphy.objectmodel.DefaultEomEngine
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -62,7 +62,7 @@ class GovernedControlBus(
 
     override val coordinationBroker: CoordinationBroker = CoordinationBroker()
 
-    override val eomRegistry: EomEngineSpi = DefaultEomEngine(bindFastGateOnInit = false)
+    override val eomBridge: EomGovernanceBridge? = EomOptionalIntegration.createBridgeIfPresent()
 
     private val credentialIssuer = ModuleCredentialIssuer()
     private val deniedOwners = ConcurrentHashMap.newKeySet<String>()
@@ -168,7 +168,7 @@ class GovernedControlBus(
         val normOwner = V7Capability.normalizeId(owner)
         if (normOwner.isEmpty()) return 0
         val revokedProgs = EpiphyRuntime.v7Runtime.revokeProgramsByOwner(normOwner).size
-        val revokedEom = eomRegistry.revokeOwner(normOwner)
+        val revokedEom = eomBridge?.revokeOwner(normOwner) ?: 0
         textCatalog.revokeOwner(normOwner)
         var revokedWindows = 0
         windowEpochs.forEach { (key, slot) ->
@@ -344,7 +344,7 @@ class GovernedControlBus(
             "permissionValve" to permissionValve.getStats(),
             "textCatalog" to textCatalog.diagnosticsSnapshot(),
             "v7" to EpiphyRuntime.v7Runtime.diagnosticsSnapshot(),
-            "eomDecisionTrees" to eomRegistry.exportAllDecisionTrees()
+            "eomDecisionTrees" to (eomBridge?.exportAllDecisionTrees() ?: emptyMap<String, Map<String, Any>>())
         )
     }
 }
