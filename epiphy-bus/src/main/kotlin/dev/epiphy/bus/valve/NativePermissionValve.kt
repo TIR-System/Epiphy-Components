@@ -758,6 +758,29 @@ class NativePermissionValve(
     ) {
         val authNode = buildFullAuthNode()
         val debugNode = buildNativeDebugNode()
+        // 将内置 debug 子指令同步登记至元数据表，使 /epiphy help、/epiphy auth scopes 与未授权拦截保持一致
+        registerSubcommandMeta(
+            RegisteredSubcommandMeta(
+                name = "debug",
+                summary = "Diagnostics, health checks & EOM decision trees",
+                policy = PermissionPolicy.ADMIN,
+                scopes = listOf(
+                    "debug" to "Full diagnostics & debug actions",
+                    "debug.status" to "View module summaries and audit report",
+                    "debug.checks" to "Run subsystem health checks",
+                    "debug.action" to "Invoke registered debug actions"
+                ),
+                helpLinesProvider = {
+                    listOf(
+                        "  /epiphy debug [status]",
+                        "  /epiphy debug checks",
+                        "  /epiphy debug module <id>",
+                        "  /epiphy debug action <provider> <action>"
+                    )
+                }
+            )
+        )
+
         val helpNode = Commands.literal("help")
             .executes { ctx -> sendAggregatedHelp(ctx.source, null) }
             .then(
@@ -771,26 +794,35 @@ class NativePermissionValve(
             .then(authNode)
             .then(debugNode)
 
+        // 先将独立功能模块通过 EpiphySubcommandRegistry 登记的子指令同步写入元数据表（不覆盖已有注册）
+        val externalMounted = HashSet<String>()
+        for (ext in dev.epiphy.core.command.EpiphySubcommandRegistry.snapshotEntries()) {
+            if (ext.name == "debug" || ext.name == "auth" || ext.name == "help") continue
+            val scopePolicy = PermissionPolicy.ADMIN.copy(allowSubScopes = true)
+            registerSubcommandMeta(
+                RegisteredSubcommandMeta(
+                    name = ext.name,
+                    summary = ext.summary,
+                    policy = scopePolicy,
+                    scopes = ext.scopes.ifEmpty { listOf(ext.scope to ext.summary) },
+                    helpLinesProvider = { ext.helpLines }
+                )
+            )
+            val built = ext.nodeBuilder { src, reqScope ->
+                checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
+            }
+            built.requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }
+            root = root.then(built)
+            externalMounted.add(ext.name)
+        }
+
         for (subName in subcmdOrder) {
-            if (subName == "debug") continue
+            if (subName == "debug" || subName in externalMounted) continue
             val meta = registeredSubcommands[subName] ?: continue
             val factory = meta.nodeFactory ?: continue
             val built = runCatching { factory.build(dispatcher, buildContext, selection) }.getOrNull() ?: continue
             val rootVisPolicy = meta.policy.copy(allowSubScopes = true)
             built.requires { src -> canSeeSubcommand(src, subName, rootVisPolicy) }
-            root = root.then(built)
-        }
-
-        // 自动挂载来自独立功能模块（通过 EpiphySubcommandRegistry 零横向耦合登记）的受管子指令
-        for (ext in dev.epiphy.core.command.EpiphySubcommandRegistry.snapshotEntries()) {
-            if (ext.name == "debug" || ext.name == "auth" || ext.name == "help" || registeredSubcommands.containsKey(ext.name)) {
-                continue
-            }
-            val scopePolicy = PermissionPolicy.ADMIN.copy(allowSubScopes = true)
-            val built = ext.nodeBuilder { src, reqScope ->
-                checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
-            }
-            built.requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }
             root = root.then(built)
         }
 

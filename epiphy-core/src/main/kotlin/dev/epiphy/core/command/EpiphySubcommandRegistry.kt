@@ -31,6 +31,8 @@ object EpiphySubcommandRegistry {
         val name: String,
         val scope: String,
         val summary: String,
+        val scopes: List<Pair<String, String>> = emptyList(),
+        val helpLines: List<String> = emptyList(),
         val nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
     )
 
@@ -43,13 +45,15 @@ object EpiphySubcommandRegistry {
         name: String,
         scope: String,
         summary: String,
+        scopes: List<Pair<String, String>> = emptyList(),
+        helpLines: List<String> = emptyList(),
         nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
     ) {
         val cleanName = name.trim().lowercase()
         val cleanScope = scope.trim().lowercase()
         require(cleanName.isNotEmpty() && cleanScope.isNotEmpty()) { "Subcommand name and scope must not be blank" }
         entries.removeIf { it.name == cleanName }
-        entries.add(SubcommandEntry(cleanName, cleanScope, summary, nodeBuilder))
+        entries.add(SubcommandEntry(cleanName, cleanScope, summary, scopes, helpLines, nodeBuilder))
     }
 
     fun snapshotEntries(): List<SubcommandEntry> = entries.toList()

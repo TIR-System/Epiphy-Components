@@ -31,7 +31,19 @@ object AudioCommands {
         EpiphySubcommandRegistry.register(
             name = "audio",
             scope = "audio",
-            summary = "Spatial audio playback & diagnostics"
+            summary = "Spatial audio playback & diagnostics",
+            scopes = listOf(
+                "audio" to "Full spatial audio command access",
+                "audio.play" to "Play spatial audio handles",
+                "audio.stop" to "Stop active spatial audio handles",
+                "audio.status" to "Inspect active audio handles and stats"
+            ),
+            helpLines = listOf(
+                "  /epiphy audio play <soundId> [range]",
+                "  /epiphy audio stop [handleId]",
+                "  /epiphy audio list",
+                "  /epiphy audio status"
+            )
         ) { authorize ->
             buildAudioNode(authorize)
         }
