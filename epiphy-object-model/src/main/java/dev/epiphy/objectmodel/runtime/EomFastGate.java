@@ -209,7 +209,13 @@ public final class EomFastGate {
             unitActiveByUnitId.putIfAbsent(normUid, initialActive);
             if (faultTripThreshold >= 0) {
                 Integer cur = faultThresholds.get(resolved);
-                faultThresholds.put(resolved, cur == null ? faultTripThreshold : Math.min(cur, faultTripThreshold));
+                if (cur == null) {
+                    faultThresholds.put(resolved, faultTripThreshold);
+                } else if (cur <= 0 && faultTripThreshold > 0) {
+                    faultThresholds.put(resolved, faultTripThreshold);
+                } else if (cur > 0 && faultTripThreshold > 0) {
+                    faultThresholds.put(resolved, Math.min(cur, faultTripThreshold));
+                }
             }
             boolean groupActive = areAllUnitsActive(list);
             setSlotActiveInternalLocked(resolved, groupActive);
@@ -222,7 +228,11 @@ public final class EomFastGate {
         synchronized (REGISTRY_LOCK) {
             unitActiveByUnitId.put(normUid, active);
             Integer slotObj = slotByUnitId.get(normUid);
-            int slot = (slotObj != null) ? slotObj : allocateOrGetSlot(normUid, normUid, 3, active);
+            if (slotObj == null) {
+                // 尚未由描述符或显式 allocateOrGetSlot 建槽时仅缓存激活态，避免误用默认键与默认阈值抢先建槽
+                return;
+            }
+            int slot = slotObj;
             CopyOnWriteArrayList<String> members = unitIdsBySlot.get(slot);
             boolean groupActive = (members == null || members.isEmpty()) ? active : areAllUnitsActive(members);
             setSlotActiveInternalLocked(slot, groupActive);
@@ -591,7 +601,7 @@ public final class EomFastGate {
         return list != null ? new ArrayList<>(list) : Collections.emptyList();
     }
 
-    private static void emitDiagnostic(String message) {
+    public static void emitDiagnostic(String message) {
         Consumer<String> sink = diagnosticSink;
         if (sink != null) {
             try {

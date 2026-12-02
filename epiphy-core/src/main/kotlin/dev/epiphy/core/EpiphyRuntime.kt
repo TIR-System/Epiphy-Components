@@ -182,6 +182,16 @@ object EpiphyRuntime {
         }
     }
 
+    @JvmStatic
+    @JvmOverloads
+    fun warnRateLimited(category: String, tag: String, message: String, rateLimitMs: Long = 5_000L) {
+        if (initialized) {
+            logEngine.warn(category, tag, message, rateLimitMs = rateLimitMs)
+        } else {
+            LOGGER.warn("[{}/{}] {}", category, tag, message)
+        }
+    }
+
     /**
      * 统一按优先级查找 V7 静态暂存预设（`defines`）或跨阶段 [PresetRegistry] 命名预设，消除下游模块重复双表查询。
      */

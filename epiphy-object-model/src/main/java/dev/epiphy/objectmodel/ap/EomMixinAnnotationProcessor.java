@@ -397,6 +397,23 @@ public final class EomMixinAnnotationProcessor extends AbstractProcessor {
                 }
 
                 String injectorKind = resolveInjectorKind(member);
+                String erasedDesc = buildErasedJvmDescriptor(member);
+                if ("MODIFY".equals(injectorKind) && member.getReturnType().getKind() != TypeKind.VOID) {
+                    List<? extends VariableElement> params = member.getParameters();
+                    String retDesc = buildTypeDescriptor(processingEnv.getTypeUtils().erasure(member.getReturnType()));
+                    String firstArgDesc = params.isEmpty()
+                            ? ""
+                            : buildTypeDescriptor(processingEnv.getTypeUtils().erasure(params.get(0).asType()));
+                    if (params.isEmpty() || !retDesc.equals(firstArgDesc)) {
+                        messager.printMessage(
+                                Diagnostic.Kind.WARNING,
+                                "@EomNode '" + owner + ":" + programId + "/" + nodeId + "' on '" + innerMixin.getSimpleName() + "." + member.getSimpleName()
+                                        + "' has non-void MODIFY signature where arg[0] ('" + firstArgDesc + "') != return type ('" + retDesc
+                                        + "'); automatic bypass/fallback gate weaving will be skipped unless arg[0] matches the return type.",
+                                member
+                        );
+                    }
+                }
                 String unitId = owner + ":" + programId + "/" + nodeId;
                 String safeStem = NON_SAFE_STEM_PATTERN.matcher(owner + "__" + programId + "__" + nodeId).replaceAll("_");
                 String relPath = "META-INF/epiphy/eom-nodes/" + safeStem + ".properties";
@@ -444,7 +461,7 @@ public final class EomMixinAnnotationProcessor extends AbstractProcessor {
                 props.setProperty("enclosingClass", enclosingBinaryName);
                 props.setProperty("mixinClass", mixinBinaryName);
                 props.setProperty("sourceMethodName", srcMethodName);
-                props.setProperty("sourceMethodDesc", buildErasedJvmDescriptor(member));
+                props.setProperty("sourceMethodDesc", erasedDesc);
 
                 pendingNodeProps.add(new PendingNodeResource(relPath, props));
             }
@@ -576,6 +593,12 @@ public final class EomMixinAnnotationProcessor extends AbstractProcessor {
         }
         sb.append(')');
         appendTypeDescriptor(sb, processingEnv.getTypeUtils().erasure(method.getReturnType()));
+        return sb.toString();
+    }
+
+    private String buildTypeDescriptor(TypeMirror type) {
+        StringBuilder sb = new StringBuilder();
+        appendTypeDescriptor(sb, type);
         return sb.toString();
     }
 

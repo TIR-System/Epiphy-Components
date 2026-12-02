@@ -388,4 +388,57 @@ class EomPlanCompilerTest {
         assertTrue(engine.revokeUnit("app:branch_b"));
         assertEquals("upstream_preset", EomFastGate.resolveActivePresetRedirect("fx3d.material_test", "upstream_preset"));
     }
+
+    @Test
+    void conflictArbitrationIsIndependentOfRegistrationOrderAndNormalizesBuilderCase() {
+        EomUnitSpec unitA = EomUnitSpec.builder("mod_a:node_a", "mod_a", "tp.order")
+                .arbitrationPriority(10)
+                .conflictsWith(Set.of("MOD_B:NODE_B"))
+                .build();
+        EomUnitSpec unitB = EomUnitSpec.builder("mod_b:node_b", "mod_b", "tp.order")
+                .arbitrationPriority(20)
+                .conflictsWith(Set.of("MOD_C:NODE_C"))
+                .build();
+        EomUnitSpec unitC = EomUnitSpec.builder("mod_c:node_c", "mod_c", "tp.order")
+                .arbitrationPriority(30)
+                .before(Set.of("MOD_A:NODE_A"))
+                .build();
+
+        CompiledDispatchPlan planAsc = EomPlanCompiler.compile("tp.order", List.of(unitA, unitB, unitC));
+        CompiledDispatchPlan planDesc = EomPlanCompiler.compile("tp.order", List.of(unitC, unitB, unitA));
+
+        assertEquals(
+                List.of("mod_c:node_c", "mod_a:node_a"),
+                planAsc.orderedUnits().stream().map(EomUnitSpec::unitId).toList()
+        );
+        assertEquals(
+                List.of("mod_c:node_c", "mod_a:node_a"),
+                planDesc.orderedUnits().stream().map(EomUnitSpec::unitId).toList()
+        );
+        assertTrue(planAsc.rejectedUnits().stream()
+                .anyMatch(r -> "mod_b:node_b".equals(r.unitId()) && "LOST_CONFLICT_ARBITRATION".equals(r.reasonCode())));
+    }
+
+    @Test
+    void fastGatePreservesPositiveThresholdOverZeroAndAvoidsPrematureSlotAllocation() {
+        // 先同步非活跃态，再按真实 faultGroup 与自定义阈值 5 建槽，不应抢先分配孤儿槽
+        EomFastGate.syncUnitActiveState("mod_x:prog/head", false);
+        assertEquals(null, EomFastGate.slotIdForUnit("mod_x:prog/head"));
+
+        int headSlot = EomFastGate.allocateOrGetSlot("mod_x:prog/head", "mod_x:prog#group:pair", 5, true);
+        int tailSlot = EomFastGate.allocateOrGetSlot("mod_x:prog/tail", "mod_x:prog#group:pair", 0, true);
+        assertEquals(headSlot, tailSlot);
+        // 保留此前同步的 false 状态，不因 initialActive=true 被覆盖
+        assertFalse(EomFastGate.isSlotActive(headSlot));
+
+        // 恢复激活后，同组节点传入 0 阈值不得将正阈值 5 覆盖为 0（前 4 次保持开启，第 5 次熔断）
+        EomFastGate.syncUnitActiveState("mod_x:prog/head", true);
+        assertTrue(EomFastGate.isSlotActive(headSlot));
+        for (int i = 0; i < 4; i++) {
+            EomFastGate.onMethodFault(headSlot, new RuntimeException("fault " + i));
+            assertTrue(EomFastGate.isSlotActive(headSlot));
+        }
+        EomFastGate.onMethodFault(headSlot, new RuntimeException("fault 5"));
+        assertFalse(EomFastGate.isSlotActive(headSlot));
+    }
 }

@@ -2,6 +2,7 @@
 package dev.epiphy.objectmodel.weave;
 
 import dev.epiphy.objectmodel.api.EomFaultPolicy;
+import dev.epiphy.objectmodel.runtime.EomFastGate;
 import dev.epiphy.objectmodel.runtime.EomManagedNodeDescriptor;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -257,6 +258,11 @@ public final class EomMixinBytecodeWeaver {
             return true;
         }
 
+        EomFastGate.emitDiagnostic(
+                "[EOM][WARN] Skipped bytecode gate weaving for '" + ownerInternalName + "." + method.name + method.desc
+                        + "' (unitId=" + descriptor.spec.unitId() + ", injectorKind=" + descriptor.injectorKind
+                        + "): unsupported non-void fallback signature (expected arg[0] type == return type, Operation<R>, or @WrapWithCondition boolean)."
+        );
         return false;
     }
 

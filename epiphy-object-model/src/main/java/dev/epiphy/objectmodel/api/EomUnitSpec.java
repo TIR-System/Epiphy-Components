@@ -119,21 +119,19 @@ public final class EomUnitSpec {
         this.touchedSlots = freezeSet(touchedSlots);
         this.exportTag = normalizeNullable(exportTag);
         this.optInTags = freezeSet(optInTags);
-        this.targetModules = freezeSet(targetModules);
-        this.deniedUnits = freezeSet(deniedUnits);
-        this.deniedOwners = freezeSet(deniedOwners);
+        this.targetModules = freezeLowerSet(targetModules);
+        this.deniedUnits = freezeLowerSet(deniedUnits);
+        this.deniedOwners = freezeLowerSet(deniedOwners);
         this.exclusiveSlot = normalizeNullable(exclusiveSlot);
-        this.replacesUnits = freezeSet(replacesUnits);
-        this.conflictsWith = freezeSet(conflictsWith);
-        this.before = freezeSet(before);
-        this.after = freezeSet(after);
-        this.around = freezeSet(around);
+        this.replacesUnits = freezeLowerSet(replacesUnits);
+        this.conflictsWith = freezeLowerSet(conflictsWith);
+        this.before = freezeLowerSet(before);
+        this.after = freezeLowerSet(after);
+        this.around = freezeLowerSet(around);
         this.mergeGroup = normalizeNullable(mergeGroup);
         this.onMissingDep = onMissingDep != null ? onMissingDep : EomMissingDepPolicy.DEGRADE;
         this.sharedStateKeys = freezeSet(sharedStateKeys);
-        this.coldParents = coldParents == null || coldParents.isEmpty()
-                ? List.of()
-                : Collections.unmodifiableList(new ArrayList<>(coldParents));
+        this.coldParents = freezeLowerList(coldParents);
         this.coldFields = coldFields == null || coldFields.isEmpty()
                 ? Collections.emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(coldFields));
@@ -268,6 +266,38 @@ public final class EomUnitSpec {
             return Collections.emptySet();
         }
         return Collections.unmodifiableSet(new LinkedHashSet<>(src));
+    }
+
+    private static Set<String> freezeLowerSet(Set<String> src) {
+        if (src == null || src.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> out = new LinkedHashSet<>(src.size());
+        for (String item : src) {
+            if (item != null) {
+                String trimmed = item.trim().toLowerCase(Locale.ROOT);
+                if (!trimmed.isEmpty()) {
+                    out.add(trimmed);
+                }
+            }
+        }
+        return out.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(out);
+    }
+
+    private static List<String> freezeLowerList(List<String> src) {
+        if (src == null || src.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>(src.size());
+        for (String item : src) {
+            if (item != null) {
+                String trimmed = item.trim().toLowerCase(Locale.ROOT);
+                if (!trimmed.isEmpty()) {
+                    out.add(trimmed);
+                }
+            }
+        }
+        return out.isEmpty() ? List.of() : Collections.unmodifiableList(out);
     }
 
     private static String normalizeNullable(String raw) {

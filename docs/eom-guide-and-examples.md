@@ -6,6 +6,40 @@
 
 ---
 
+## 0. 首屏速查：`EomIntrusiveness` 仲裁顺序与回退返回值契约
+
+### 0.1 侵入度分级与互斥仲裁胜负规则（谁能覆盖谁？）
+
+阶段 A 仅对存在互斥关系的节点（同 `exclusiveSlot`、`conflictsWith` 或 `replacesUnits`）裁决去留，结果与注册顺序无关，依次按以下四级决胜：
+
+1. **主权等级（高者胜）**：`HOST_BASELINE (5)` > `OPT_IN (4)` > `TARGETED (3)` > `PEER (2)` > `GLOBAL (1)`；
+2. **侵入度温和度（`rank` 小者胜）**：同主权下，温和观察/追加优先于覆盖改写（**例外**：若一方显式声明 `replacesUnits` 包含对方，则跳过本级，直接进入第 3 级）；
+3. **仲裁权重（`arbitrationPriority` 高者胜）**；
+4. **决胜兜底**：默认按 `unitId` 字典序确定性决胜并记录 `[EOM][TIE-BREAK]`（或按 `FAIL_ON_TIE` 显式抛错）。
+
+| `EomIntrusiveness` | `rank` | 典型适用场景 | 同主权普通冲突胜负 | 常见配套提醒 |
+| :--- | :---: | :--- | :--- | :--- |
+| **`OBSERVE`** | `1` | 只读监听、埋点、缓存失效（`@Inject` 无副作用） | 最温和，普通互斥中优先保留 | 无额外限制 |
+| **`APPEND`** *(默认)* | `2` | 尾部图层追加、扩展逻辑拼入（`@Inject`） | 仅次于 `OBSERVE` | 无额外限制 |
+| **`WRAP`** | `3` | 包裹原调用、局部缓冲借还、条件放行（`@WrapMethod` / `@WrapOperation` / `@WrapWithCondition`） | 优先于 `REPLACE` / `REWIRE` | 建议明确 `sealedSlots` |
+| **`REPLACE`** | `4` | 替代原版分支或模型渲染（`@Inject(cancellable = true)`） | 低于 `OBSERVE / APPEND / WRAP`（显式 `replacesUnits` 除外） | `COMPOSABLE` 下未配 `sealedSlots` 时编译期输出 `WARNING` |
+| **`REWIRE`** | `5` | 重定向/改写上游管线流向 | 侵入性最高，同主权普通冲突中默认最先让步 | 同上；建议显式声明 `replacesUnits` 与 `sealedSlots` |
+
+### 0.2 各类 Mixin 注解的旁路与熔断回退契约（精确返回值）
+
+| 注解类型 | 槽位关闭（落选 / 撤销 / 已熔断）时的首部旁路行为 | 抛未捕获异常：`SWALLOW_AND_FALLBACK` *(默认)* | 抛未捕获异常：`RECORD_AND_RETHROW` | 签名与织入前提 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`@Inject(..., CallbackInfo)`** | 直接 `return;`（跳过注入体） | 计数并 `return;` | 计数并原样 `throw` | `void` 返回值；`cancellable = true` 时编译期提示评估 `RECORD_AND_RETHROW` |
+| **`@Inject(..., CallbackInfoReturnable<R>)`** | 直接 `return;`（不修改原版返回值） | 计数并 `return;` | 计数并原样 `throw` | `void` 返回值 |
+| **`@WrapWithCondition`** | 直接返回 **`true`**（放行原方法调用） | 计数并返回 **`true`** | 计数并原样 `throw` | 返回类型必须为 `boolean` |
+| **`@ModifyVariable` / `@ModifyArg` / `@ModifyReturnValue` / `@ModifyExpressionValue`** | 原样返回 **首个输入参数 `arg[0]`** | 计数并原样返回 **`arg[0]`** | 计数并原样 `throw` | **首参擦除类型必须等于返回类型**；否则编译期 `WARNING` 且织入期跳过并输出 `[EOM][WARN]` |
+| **`@WrapMethod` / `@WrapOperation`** | 封装前 `opParamIdx` 个入参并直通调用 **`original.call(...)`** | 仅首部旁路，**不包裹全方法 `try/catch`**（避免误杀原版自身异常） | 同左 | 方法参数含 `Operation<R>` |
+| **`@Accessor` / `@Invoker`** | 不织入，保持原样 | 无 | 无 | 无需标注 `@EomNode` |
+
+> **致命错误不吞没**：无论采用何种 `faultPolicy`，`VirtualMachineError` 与 `LinkageError` 在 `EomFastGate.onMethodFault` 中一律原样重抛。
+
+---
+
 ## 1. 核心分层思想：为什么采用「信封 ➔ 宿主 ➔ 方法节点」三层结构？
 
 一个完整的模组功能（例如 3D 物品叠加渲染）通常不会只修改单个方法——它往往需要同时介入 `ModelManager` 的烘焙阶段、`ItemRenderer` 的局部缓冲借还，以及渲染尾部的自定义图层追加。如果把槽位、侵入度与故障阈值粗粒度地挂在外层类上，会导致不同宿主和不同方法的槽位无法分别声明、前后置关系互相锁死，且单个边缘方法报错会连坐关停整套功能。
@@ -345,6 +379,48 @@ public final class GlowAddonV7 {
     }
 }
 ```
+
+---
+
+### 示范 3.5：面向 Kotlin 开发者的 `@V7Envelope` 薄转发伴生约定（可选）
+
+`epiphy-object-model` 本身保持纯 Java 17 零前置（不依赖 Kotlin 运行时），而业务模块若使用 Kotlin 编写，推荐采用 **「Java `@V7Envelope` 薄转发壳 + `mixinPackage` 外 Kotlin 顶层函数文件」** 的伴生约定：
+
+1. **Java `@V7Envelope` 仅作极薄声明与转发层**：只保留 `@Mixin`、`@EomNode`、方法签名及单行委托调用，不写业务分支与可变状态；
+2. **业务逻辑抽离至 `mixinPackage` 之外的 Kotlin 顶层函数或服务类**：利用 `@file:JvmName("...")` 提供干净的静态方法名，供 Java Mixin 壳直接调用。
+
+```java
+// src/main/java/com/example/mymod/mixin/client/HudOverlayMixins.java（仅作薄转发壳）
+@V7Envelope(format = 7, owner = "example_mod", programId = "hud_overlay", side = EomMixinSide.CLIENT)
+public final class HudOverlayMixins {
+    private HudOverlayMixins() {}
+
+    @Mixin(Gui.class)
+    public static abstract class GuiMixin {
+        @EomNode(id = "render_tail", targetPoint = "minecraft.gui.render_tail", intrusiveness = EomIntrusiveness.APPEND)
+        @Inject(method = "render", at = @At("TAIL"))
+        private void exampleMod$onGuiRenderTail(GuiGraphics graphics, float partialTick, CallbackInfo ci) {
+            HudOverlayHooks.onGuiRenderTail(graphics, partialTick);
+        }
+    }
+}
+```
+
+```kotlin
+// src/main/kotlin/com/example/mymod/client/HudOverlayHooks.kt（位于 mixinPackage 之外）
+@file:JvmName("HudOverlayHooks")
+package com.example.mymod.client
+
+import net.minecraft.client.gui.GuiGraphics
+
+fun onGuiRenderTail(graphics: GuiGraphics, partialTick: Float) {
+    // 在此编写完整的 Kotlin 业务逻辑，可自由使用顶层函数、inline 扩展与不可变数据模型
+}
+```
+
+该约定的实际工程收益：
+- **规避 Mixin 合成方法敏感问题**：避免 Kotlin 编译器在 `@Mixin` 类内生成默认参数 `$default`、伴生对象 `INSTANCE` 字段或合成桥接方法引发 Mixin 校验异常；
+- **便于开发期热重载（HotSwap）**：`@Mixin` 类结构在修改业务实现时无需变动，仅需重载普通 Kotlin 顶层类的方法体即可生效。
 
 ---
 

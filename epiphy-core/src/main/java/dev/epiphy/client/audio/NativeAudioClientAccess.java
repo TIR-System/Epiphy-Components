@@ -179,7 +179,7 @@ public final class NativeAudioClientAccess {
             return false;
         }
         ChannelAccess.ChannelHandle handle = map.get(instance);
-        if (handle == null || handle.isStopped()) {
+        if (handle == null || handle.isStopped() || observedStoppedHandles.contains(handle)) {
             return false;
         }
         Vec3 pos = new Vec3(x, y, z);
@@ -202,7 +202,7 @@ public final class NativeAudioClientAccess {
             return false;
         }
         ChannelAccess.ChannelHandle handle = map.get(instance);
-        if (handle == null || handle.isStopped()) {
+        if (handle == null || handle.isStopped() || observedStoppedHandles.contains(handle)) {
             return false;
         }
         handle.execute(channel -> {

@@ -69,7 +69,7 @@ public final class EomOptionalIntegration {
             });
             EomFastGate.setDiagnosticSink(msg -> {
                 try {
-                    EpiphyRuntime.INSTANCE.warnOnce("EomFastGateDiag:" + msg.hashCode(), msg);
+                    EpiphyRuntime.warnRateLimited("EpiphyEOM", "FastGate", msg, 5_000L);
                 } catch (Throwable ignored) {
                 }
             });

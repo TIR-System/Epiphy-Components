@@ -282,6 +282,31 @@ class EomMixinApAndWeaverTest {
         );
         assertFalse(redirectRes.ok());
         assertTrue(redirectRes.errors().stream().anyMatch(e -> e.contains("@Redirect is forbidden")));
+
+        CompileResult mismatchModifyRes = compileWithEomAp(
+                tempDir.resolve("mismatch_modify"),
+                "demo/MismatchModifyV7.java",
+                """
+                package demo;
+                import dev.epiphy.objectmodel.api.EomNode;
+                import dev.epiphy.objectmodel.api.V7Envelope;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+                @V7Envelope(owner = "epiphy_test", programId = "mismatch_sig")
+                public final class MismatchModifyV7 {
+                    @Mixin(String.class)
+                    public static abstract class InnerMixin {
+                        @EomNode(id = "bad_sig")
+                        @ModifyVariable(method = "concat", at = @At("HEAD"), argsOnly = true)
+                        private CharSequence widen(String input) { return input; }
+                    }
+                }
+                """
+        );
+        assertTrue(mismatchModifyRes.ok());
+        assertTrue(mismatchModifyRes.warnings().stream().anyMatch(w -> w.contains("automatic bypass/fallback gate weaving will be skipped")));
     }
 
     public static class MultiMethodSingleMixinTemplate {

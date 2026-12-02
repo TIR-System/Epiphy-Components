@@ -255,49 +255,78 @@ public final class EomPlanCompiler {
             }
         }
 
-        List<QualifiedNode> remaining = new ArrayList<>();
+        List<QualifiedNode> undecided = new ArrayList<>();
         for (QualifiedNode node : stageAPassedGates) {
             if (!evictedInContest.contains(node.spec().unitId().toLowerCase(Locale.ROOT))) {
-                remaining.add(node);
+                undecided.add(node);
             }
         }
+        // 按确定性基线排序，避免注册顺序影响互斥冲突子图的准入结果
+        undecided.sort(
+                Comparator.comparingInt((QualifiedNode q) -> q.sovereignty().weight()).reversed()
+                        .thenComparingInt(q -> q.spec().intrusiveness().rank())
+                        .thenComparing(Comparator.comparingInt((QualifiedNode q) -> q.spec().arbitrationPriority()).reversed())
+                        .thenComparing(q -> q.spec().unitId().toLowerCase(Locale.ROOT))
+        );
 
-        for (int i = 0; i < remaining.size(); i++) {
-            QualifiedNode left = remaining.get(i);
-            String lid = left.spec().unitId().toLowerCase(Locale.ROOT);
-            if (evictedInContest.contains(lid)) {
-                continue;
+        while (!undecided.isEmpty()) {
+            List<QualifiedNode> undefeated = new ArrayList<>();
+            for (QualifiedNode cand : undecided) {
+                String cid = cand.spec().unitId().toLowerCase(Locale.ROOT);
+                boolean beaten = false;
+                for (QualifiedNode rival : undecided) {
+                    if (rival == cand) {
+                        continue;
+                    }
+                    String rid = rival.spec().unitId().toLowerCase(Locale.ROOT);
+                    if (!areMutuallyExclusive(cand.spec(), cid, rival.spec(), rid)) {
+                        continue;
+                    }
+                    if (compareContenders(cand, rival, targetPoint, effectiveTieBreak, warnings) < 0) {
+                        beaten = true;
+                        break;
+                    }
+                }
+                if (!beaten) {
+                    undefeated.add(cand);
+                }
             }
-            for (int j = i + 1; j < remaining.size(); j++) {
-                QualifiedNode right = remaining.get(j);
-                String rid = right.spec().unitId().toLowerCase(Locale.ROOT);
-                if (evictedInContest.contains(rid)) {
-                    continue;
-                }
-                boolean mutuallyExclusive = left.spec().conflictsWith().contains(rid)
-                        || right.spec().conflictsWith().contains(lid)
-                        || left.spec().replacesUnits().contains(rid)
-                        || right.spec().replacesUnits().contains(lid);
-                if (!mutuallyExclusive) {
-                    continue;
-                }
 
-                int cmp = compareContenders(left, right, targetPoint, effectiveTieBreak, warnings);
-                if (cmp >= 0) {
-                    evictedInContest.add(rid);
+            // 若因非常规环形 replacesUnits 导致全员互克，取确定性排序首位打破循环
+            if (undefeated.isEmpty()) {
+                undefeated.add(undecided.get(0));
+            }
+
+            Set<String> roundWinners = new HashSet<>(undefeated.size());
+            for (QualifiedNode w : undefeated) {
+                roundWinners.add(w.spec().unitId().toLowerCase(Locale.ROOT));
+            }
+
+            List<QualifiedNode> nextUndecided = new ArrayList<>();
+            for (QualifiedNode node : undecided) {
+                String nid = node.spec().unitId().toLowerCase(Locale.ROOT);
+                if (roundWinners.contains(nid)) {
+                    continue;
+                }
+                QualifiedNode blockingWinner = null;
+                for (QualifiedNode w : undefeated) {
+                    String wid = w.spec().unitId().toLowerCase(Locale.ROOT);
+                    if (areMutuallyExclusive(node.spec(), nid, w.spec(), wid)) {
+                        blockingWinner = w;
+                        break;
+                    }
+                }
+                if (blockingWinner != null) {
+                    evictedInContest.add(nid);
                     rejections.add(new EomRejectionRecord(
-                            right.spec().unitId(), right.spec().owner(), "STAGE_A_ARBITRATION", "LOST_CONFLICT_ARBITRATION",
-                            "Evicted in conflict/replacement arbitration against '" + left.spec().unitId() + "'"
+                            node.spec().unitId(), node.spec().owner(), "STAGE_A_ARBITRATION", "LOST_CONFLICT_ARBITRATION",
+                            "Evicted in conflict/replacement arbitration against '" + blockingWinner.spec().unitId() + "'"
                     ));
                 } else {
-                    evictedInContest.add(lid);
-                    rejections.add(new EomRejectionRecord(
-                            left.spec().unitId(), left.spec().owner(), "STAGE_A_ARBITRATION", "LOST_CONFLICT_ARBITRATION",
-                            "Evicted in conflict/replacement arbitration against '" + right.spec().unitId() + "'"
-                    ));
-                    break;
+                    nextUndecided.add(node);
                 }
             }
+            undecided = nextUndecided;
         }
 
         // ==================== Stage B: Orthogonal DAG Execution Topology ====================
@@ -539,6 +568,13 @@ public final class EomPlanCompiler {
                 yield EomSovereigntyTier.PEER;
             }
         };
+    }
+
+    private static boolean areMutuallyExclusive(EomUnitSpec a, String aLowerId, EomUnitSpec b, String bLowerId) {
+        return a.conflictsWith().contains(bLowerId)
+                || b.conflictsWith().contains(aLowerId)
+                || a.replacesUnits().contains(bLowerId)
+                || b.replacesUnits().contains(aLowerId);
     }
 
     private static int compareContenders(
