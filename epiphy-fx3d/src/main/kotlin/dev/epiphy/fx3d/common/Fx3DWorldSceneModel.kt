@@ -428,8 +428,8 @@ object Fx3DWorldEnvelopeParser {
             ?: return null
         val out = LinkedHashMap<String, Any?>(rawMap.size)
         for ((k, v) in rawMap) {
-            if (k != null && k.toString() != "capability") {
-                out[k.toString()] = v
+            if (k != "capability") {
+                out[k] = v
             }
         }
         return out

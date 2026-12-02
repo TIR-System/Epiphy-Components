@@ -870,4 +870,143 @@ class Surface2DModuleRegressionTest {
             dev.epiphy.surface2d.server.Surface2DBlockTracker.revokeProgram("late_blk_prog")
         }
     }
+
+    @Test
+    fun `NativeTextBatchEngine inherits caller RGB when compat backend emits white vertices, preserves color emoji, and batches typewriter cursor at exact glyph edge`() {
+        val atlas = DummyRenderType("mui_white_override_atlas")
+        // 模拟 ModernUI lookupVanillaLayout(String) 对无 § 码文本忽略外部哨兵色并固定输出纯白 (255, 255, 255) 的真实行为
+        NativeTextBatchEngine.INSTANCE.optionalBackend = object : GlyphCaptureBackend {
+            override fun currentEpoch(): Int = 1
+            override fun hasColorEmoji(rawText: String): Boolean = rawText == "🌟"
+            override fun measureAdvance(font: Font?, rawText: String): Float = if (rawText == "🌟") 9.0f else 7.5f
+            override fun captureGlyphs(
+                font: Font?, rawText: String, seeThrough: Boolean, preferSdf: Boolean,
+                capturer: MultiBufferSource, sentinelR: Int, sentinelG: Int, sentinelB: Int
+            ): Boolean {
+                val vc = capturer.getBuffer(atlas)
+                vc.vertex(0.0, 0.0, 0.0).color(255, 255, 255, 255).uv(0f, 0f).endVertex()
+                vc.vertex(0.0, 8.0, 0.0).color(255, 255, 255, 255).uv(0f, 1f).endVertex()
+                vc.vertex(7.0, 8.0, 0.0).color(255, 255, 255, 255).uv(1f, 1f).endVertex()
+                vc.vertex(7.0, 0.0, 0.0).color(255, 255, 255, 255).uv(1f, 0f).endVertex()
+                return true
+            }
+        }
+
+        val units = listOf(
+            mapOf(
+                "rawText" to "致", "isMerged" to false, "isBlank" to false,
+                "visIndex" to 0, "visStart" to 0, "visEnd" to 1,
+                "baseX" to 10.0f, "baseY" to 20.0f, "w" to 8.0f, "charScale" to 1.0f,
+                "color" to 0x8CE6FF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            ),
+            mapOf(
+                "rawText" to "🌟", "isMerged" to false, "isBlank" to false,
+                "visIndex" to 1, "visStart" to 1, "visEnd" to 2,
+                "baseX" to 18.0f, "baseY" to 20.0f, "w" to 9.0f, "charScale" to 1.0f,
+                "color" to 0x8CE6FF, "shakeFlag" to 0, "outlineMode" to "inherit", "outlineColor" to -1
+            )
+        )
+        val scene = NativeTextBatchEngine.INSTANCE.compileScene(
+            units, false, 800.0, 0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.25, false, 0.12, 0.35, 0.0, 0.0
+        )
+
+        // 1. keepEndVis = 0 且带闪烁光标：仅渲染光标，且光标位于首字起点 baseX[0] = 10.0f，前景着色为 0x8CE6FF
+        val startCursorQuads = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(startCursorQuads), null, false,
+                0, 0, 20.0, 0.0, false, false, "glow", 0xD82038, 1.15f,
+                false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f, "▊"
+            )
+        )
+        // 4 glow quads (Pass 0) + 1 foreground cursor quad (Pass 2) = 5
+        assertEquals(5, startCursorQuads.size)
+        val cursorStartFg = startCursorQuads.last()
+        assertEquals(10.0f, cursorStartFg.x0, 1e-3f)
+        assertEquals(0x8C, cursorStartFg.r)
+        assertEquals(0xE6, cursorStartFg.g)
+        assertEquals(0xFF, cursorStartFg.b)
+
+        // 2. keepEndVis = 2 且带闪烁光标：渲染 "致" (继承 0x8CE6FF)、"🌟" (保留彩色 Emoji 255,255,255) 以及位于 18.0 + 9.0 + 0.5 = 27.5f 的光标
+        val fullQuads = ArrayList<EmittedQuadRecord>()
+        NativeTextBatchEngine.INSTANCE.beginRenderFrame()
+        assertTrue(
+            NativeTextBatchEngine.INSTANCE.renderScene(
+                scene, Matrix4f(), createQuadRecorder(fullQuads), null, false,
+                0, 2, 120.0, 0.0, false, false, "glow", 0xD82038, 1.15f,
+                false, "shrink", 0.0f, 0f, 0f, 1f, 0f, 0f, 1f, 1920f, 1080f, 32f, "▊"
+            )
+        )
+        // Pass 0: 3 * 4 = 12 glow quads; Pass 2: 3 foreground quads ("致", "🌟", "▊") -> total 15
+        assertEquals(15, fullQuads.size)
+        assertEquals(0xD8, fullQuads[0].r)
+        assertEquals(0x20, fullQuads[0].g)
+        assertEquals(0x38, fullQuads[0].b)
+
+        val fgZhi = fullQuads[12]
+        val fgEmoji = fullQuads[13]
+        val fgCursor = fullQuads[14]
+        assertEquals(0x8C, fgZhi.r)
+        assertEquals(0xE6, fgZhi.g)
+        assertEquals(0xFF, fgZhi.b)
+
+        assertEquals(255, fgEmoji.r)
+        assertEquals(255, fgEmoji.g)
+        assertEquals(255, fgEmoji.b)
+
+        assertEquals(27.5f, fgCursor.x0, 1e-3f)
+        assertEquals(0x8C, fgCursor.r)
+    }
+
+    @Test
+    fun `Surface2DClientEngine spread layout pre-clamps rotated bounds and separates tilted danmaku via 2D OBB clearance`() {
+        val angles = listOf(-36f, 34f, -28f, 38f, -18f, 26f)
+        for ((idx, ang) in angles.withIndex()) {
+            val env = Surface2DEnvelopeParser.parsePureEnvelope(
+                mapOf(
+                    "namespace" to "test_spread",
+                    "group" to "danmaku_grp",
+                    "pos" to "spread",
+                    "avoidOverlap" to true,
+                    "avoidHud" to true,
+                    "clampToScreen" to true,
+                    "minSepX" to 0.22,
+                    "minSepY" to 0.16,
+                    "scale" to 1.35,
+                    "angleDeg" to ang,
+                    "title" to "致 测试对象_$idx：在清晨穿过漫长而安静的几何街道前往远方车站。"
+                )
+            )
+            Surface2DClientEngine.enqueueEnvelope(env)
+        }
+
+        val screenW = 1024
+        val screenH = 576
+        Surface2DClientEngine.pumpQueueAndLifecycle(nowMs = 500.0, screenW = screenW, font = null, screenH = screenH)
+        val snaps = Surface2DClientEngine.activeSnapshotsForTest()
+        assertEquals(6, snaps.size)
+
+        // 校验每条弹幕采样期已经完成旋转边界预夹紧（渲染期不会再被推挤到同一左边缘 X 线），且两两之间保持有效分离而不塌缩到固定点
+        for (i in snaps.indices) {
+            val a = snaps[i]
+            val ct = a.textCompiled
+            assertNotNull(ct)
+            val rad = Math.toRadians(a.angleDeg.toDouble())
+            val aabbHalfW = (ct!!.blockWidthPx * 0.5f * a.scale + 6f) * abs(cos(rad)).toFloat() +
+                (ct.blockHeightPx * 0.5f * a.scale + 6f) * abs(sin(rad)).toFloat()
+            val pxA = a.rx * screenW
+            val pyA = a.ry * screenH
+            if (aabbHalfW * 2f < screenW) {
+                assertTrue(pxA >= aabbHalfW - 1.5f && pxA <= screenW - aabbHalfW + 1.5f, "Instance $i X=$pxA violated pre-clamped halfW=$aabbHalfW")
+            }
+            for (j in i + 1 until snaps.size) {
+                val b = snaps[j]
+                val dx = (a.rx - b.rx) * screenW
+                val dy = (a.ry - b.ry) * screenH
+                val distPx = kotlin.math.hypot(dx.toDouble(), dy.toDouble())
+                assertTrue(distPx > 35.0, "Concurrent tilted danmaku $i and $j stacked too closely (${distPx}px): (${a.rx},${a.ry}) vs (${b.rx},${b.ry})")
+            }
+        }
+    }
 }

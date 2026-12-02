@@ -137,6 +137,31 @@ object ModernUiGlyphCaptureBackend : GlyphCaptureBackend {
         }.getOrDefault(-1)
     }
 
+    override fun measureAdvance(font: Font?, formattedText: String): Float {
+        if (degraded || formattedText.isEmpty()) return -1.0f
+        return try {
+            val engine = TextLayoutEngine.getInstance() ?: return -1.0f
+            val layout = engine.lookupVanillaLayout(formattedText) ?: return -1.0f
+            val adv = layout.totalAdvance
+            if (adv.isFinite() && adv > 0.0f) adv else -1.0f
+        } catch (err: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(err)
+            -1.0f
+        }
+    }
+
+    override fun hasColorEmoji(rawText: String): Boolean {
+        if (degraded || rawText.isEmpty()) return false
+        return try {
+            val engine = TextLayoutEngine.getInstance() ?: return false
+            val layout = engine.lookupVanillaLayout(rawText) ?: return false
+            layout.hasColorEmoji()
+        } catch (err: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(err)
+            false
+        }
+    }
+
     override fun captureGlyphs(
         font: Font?,
         rawText: String,

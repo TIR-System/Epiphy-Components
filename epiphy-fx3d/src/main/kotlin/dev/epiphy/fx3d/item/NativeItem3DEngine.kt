@@ -343,6 +343,11 @@ object NativeItem3DEngine {
     fun registerCompiledItem(model: CompiledItemModel): Boolean =
         registerCompiledItemWithStatus(model) == BindStatus.BOUND
 
+    internal fun peekCompiledModelForTest(itemId: String): CompiledItemModel? {
+        val key = itemId.trim()
+        return activeModels[key] ?: pendingSpecs[key]
+    }
+
     private fun resolveRegisteredItem(rl: ResourceLocation): Item? {
         val fromForge = runCatching {
             if (ForgeRegistries.ITEMS.containsKey(rl)) ForgeRegistries.ITEMS.getValue(rl) else null

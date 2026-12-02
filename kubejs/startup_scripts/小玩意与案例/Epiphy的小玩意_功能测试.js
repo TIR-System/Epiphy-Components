@@ -258,40 +258,105 @@
                             type: 'ribbon_ring',
                             visibleIn: 'all',
                             material: 'epiphy:ribbon_glow',
+                            markerMaterial: 'epiphy:star_flare',
                             transform: { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: 0.58, scaleWithAttack: 'uniform' },
-                            geometry: { radius: 10.6, width: 0.58, segments: 40, color: 0xE89B24, alpha: 158 }
+                            geometry: {
+                                radius: 10.6, width: 0.58, segments: 40,
+                                color: 0xE89B24, colorEnd: 0xF5749E,
+                                coreColor: 0xFFCE6A, coreColorEnd: 0xFFA2C4,
+                                alpha: 158, crossAlpha: 88, gradientCycles: 2, pulseAmp: 0.18, pulseFreq: 2,
+                                ticks: 16, markers: 3, markerRadius: 2.10, markerColor: 0xFFE39E
+                            }
                         },
                         {
                             id: 'inner_astral_arc_a',
                             type: 'ribbon_ring',
                             visibleIn: 'all',
                             material: 'epiphy:ribbon_glow',
+                            markerMaterial: 'epiphy:star_flare',
                             transform: { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: -0.95, scaleWithAttack: 'uniform' },
-                            geometry: { radius: 8.1, width: 0.46, segments: 24, color: 0x7A3CFF, alpha: 156 }
+                            geometry: {
+                                radius: 8.1, width: 0.46, segments: 24,
+                                arcStart: 0.0, arcSpan: 2.25,
+                                color: 0x7A3CFF, colorEnd: 0x1CC8FF,
+                                coreColor: 0xA878FF, coreColorEnd: 0x7CE6FF,
+                                alpha: 156, crossAlpha: 84,
+                                ticks: 0, markers: 1, markerRadius: 1.75, markerColor: 0x9EE8FF
+                            }
+                        },
+                        {
+                            id: 'inner_astral_arc_b',
+                            type: 'ribbon_ring',
+                            visibleIn: 'all',
+                            material: 'epiphy:ribbon_glow',
+                            markerMaterial: 'epiphy:star_flare',
+                            transform: { axisOffset: 12.2, tiltU: 0.34, tiltV: 0.14, spinSpeed: -0.95, scaleWithAttack: 'uniform' },
+                            geometry: {
+                                radius: 8.1, width: 0.46, segments: 24,
+                                arcStart: 3.141592653589793, arcSpan: 2.25,
+                                color: 0xF24496, colorEnd: 0xFFBC4A,
+                                coreColor: 0xFF8CC4, coreColorEnd: 0xFFE08C,
+                                alpha: 156, crossAlpha: 84,
+                                ticks: 0, markers: 1, markerRadius: 1.75, markerColor: 0xFFD8E8
+                            }
                         },
                         {
                             id: 'outer_celestial_ring',
                             type: 'ribbon_ring',
                             visibleIn: 'hand',
                             material: 'epiphy:ribbon_glow',
+                            markerMaterial: 'epiphy:star_flare',
                             transform: { axisOffset: 15.2, tiltU: -0.54, tiltV: -0.20, spinSpeed: -0.44, scaleWithAttack: 'uniform' },
-                            geometry: { radius: 13.0, width: 0.52, segments: 44, color: 0x1FD2FF, alpha: 152 }
+                            geometry: {
+                                radius: 13.0, width: 0.52, segments: 44,
+                                waveAmp: 0.55, waveFreq: 3,
+                                color: 0x7B42FF, colorEnd: 0x1FD2FF,
+                                coreColor: 0xB88BFF, coreColorEnd: 0x7CEBFF,
+                                alpha: 152, crossAlpha: 82, gradientCycles: 2, pulseAmp: 0.22, pulseFreq: 3,
+                                ticks: 0, markers: 2, markerRadius: 2.25, markerColor: 0xB8D8FF
+                            }
                         },
                         {
                             id: 'dual_spiral_threads',
                             type: 'ribbon_helix',
                             visibleIn: 'hand',
                             material: 'epiphy:ribbon_glow',
+                            nodeMaterial: 'epiphy:star_flare',
                             transform: { axisOffset: 0.0, spinSpeed: 1.05, scaleWithAttack: 'radial' },
-                            geometry: { steps: 40, span: 45.5, radius: 8.8, width: 0.48, turns: 1.85, strands: 2, color: 0xF24496, alpha: 154 }
+                            geometry: {
+                                steps: 40, start: 8.5, span: 45.5,
+                                minRadius: 6.4, radius: 8.8, ellipticZ: 1.0,
+                                freq: 0.185, width: 0.48, pulseAmp: 0.18, pulseFreq: 2,
+                                nodes: 3, nodeRadius: 1.55, nodeAlpha: 162,
+                                strands: [
+                                    {
+                                        phase: 0.0,
+                                        color: 0xF24496, colorEnd: 0xF5AD3C,
+                                        coreColor: 0xFF8CC4, coreColorEnd: 0xFFD978,
+                                        alpha: 154, crossAlpha: 86
+                                    },
+                                    {
+                                        phase: 3.141592653589793,
+                                        color: 0x1CC8FF, colorEnd: 0x8A4FFF,
+                                        coreColor: 0x7CE6FF, coreColorEnd: 0xC49BFF,
+                                        alpha: 154, crossAlpha: 86
+                                    }
+                                ]
+                            }
                         },
                         {
                             id: 'floating_star_flares',
                             type: 'sprite_cluster',
                             visibleIn: 'hand',
                             material: 'epiphy:star_flare',
-                            transform: { spinSpeed: 0.36, bobAmp: 0.85, bobFreq: 1.05, scaleWithAttack: 'radial' },
-                            geometry: { count: 6, orbitMax: 12.2, spriteMax: 2.45, color: 0xFFCE63, alpha: 150 }
+                            transform: { orbitSpeeds: [0.40, -0.32], bobAmp: 0.85, bobFreq: 1.05, scaleWithAttack: 'radial' },
+                            geometry: {
+                                count: 6, groups: 2, spanStart: 12.0, spanLength: 38.0,
+                                orbitMin: 8.0, orbitMax: 12.2, ellipticZ: 1.0,
+                                spriteMin: 1.70, spriteMax: 2.45,
+                                palette: [0xFF72B8, 0x38D4FF, 0xFFCE63, 0xA86EFF],
+                                alpha: 150
+                            }
                         }
                     ]
                 }

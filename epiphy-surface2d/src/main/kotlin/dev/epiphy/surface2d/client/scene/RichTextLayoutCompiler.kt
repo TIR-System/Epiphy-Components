@@ -425,7 +425,7 @@ object RichTextLayoutCompiler {
             val disp = if (isBlank) rawGlyph else (buildLegacyStylePrefix(cur) + rawGlyph)
             val baseW = measureGlyphWidth(font, disp, cp, cur.bold) * cur.scale
             val extra = if (letterSpacing != 0f) {
-                if (relativeSpacing) letterSpacing * (baseW / 9.0f) else letterSpacing
+                if (relativeSpacing) letterSpacing * (baseW / 9.0f).coerceIn(0.22f, 2.0f) else letterSpacing
             } else {
                 0f
             }
@@ -493,6 +493,10 @@ object RichTextLayoutCompiler {
     }
 
     private fun measureGlyphWidth(font: Font?, formattedGlyph: String, codePoint: Int, bold: Boolean): Float {
+        val backendAdv = NativeTextBatchEngine.INSTANCE.optionalBackend?.measureAdvance(font, formattedGlyph) ?: -1f
+        if (backendAdv > 0f && backendAdv.isFinite()) {
+            return backendAdv
+        }
         if (font != null) {
             val w = runCatching { font.width(formattedGlyph) }.getOrDefault(0)
             if (w > 0) return w.toFloat()

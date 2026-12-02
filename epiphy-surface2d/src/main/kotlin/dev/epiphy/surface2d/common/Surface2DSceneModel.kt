@@ -511,7 +511,7 @@ data class Surface2DFrameEnvelope(
     val outlineWidth: Float = 0.75f,
     val shadow: Boolean = true,
     val letterSpacing: Float = 0.0f,
-    val relativeLetterSpacing: Boolean = false,
+    val relativeLetterSpacing: Boolean = true,
     val maxWidth: Int = 0,
     val wrap: Boolean = true,
     val clampToScreen: Boolean = true,
@@ -714,7 +714,8 @@ object Surface2DEnvelopeParser {
         val outlineWidth = numFloat(mergedRaw["outlineWidth"], 0.75f).coerceIn(0f, 6f)
         val shadow = (mergedRaw["shadow"] as? Boolean) ?: (outlineMode == TextOutlineMode.NONE)
         val letterSpacing = numFloat(mergedRaw["letterSpacing"], 0.0f).coerceIn(-2f, 24f)
-        val relativeLetterSpacing = mergedRaw["letterSpacingMode"]?.toString()?.equals("relative", ignoreCase = true) == true
+        val rawSpacingMode = mergedRaw["letterSpacingMode"]?.toString()?.trim()?.lowercase(Locale.ROOT)
+        val relativeLetterSpacing = rawSpacingMode != "fixed" && rawSpacingMode != "px" && rawSpacingMode != "absolute"
 
         val maxWidth = numInt(mergedRaw["maxWidth"], 0).coerceIn(0, 4096)
         val wrap = (mergedRaw["wrap"] as? Boolean) ?: true

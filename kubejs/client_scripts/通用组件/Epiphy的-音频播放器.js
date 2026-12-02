@@ -677,7 +677,10 @@
         var nat = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
             ? EpiphyNative
             : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null)
-        if (nat != null && typeof nat.getAudioClient === 'function') {
+        if (nat != null &&
+            typeof nat.isDirectEngineAccessAllowed === 'function' &&
+            nat.isDirectEngineAccessAllowed() &&
+            typeof nat.getAudioClient === 'function') {
             try { return nat.getAudioClient() } catch (eNatAud) {}
         }
         return null

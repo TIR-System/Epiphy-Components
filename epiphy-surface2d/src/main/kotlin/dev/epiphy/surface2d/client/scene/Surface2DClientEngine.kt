@@ -58,6 +58,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * `epiphy-surface2d` 客户端全载体合成引擎（覆盖 `screen`、`gui`、`slot` 与 `world_plane` 四大载体）。
@@ -337,11 +338,16 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
     }
 
-    fun pumpQueueAndLifecycle(nowMs: Double = readMonotonicNowMs(), screenW: Int = 960, font: Font? = null) {
+    fun pumpQueueAndLifecycle(
+        nowMs: Double = readMonotonicNowMs(),
+        screenW: Int = 960,
+        font: Font? = null,
+        screenH: Int = 540
+    ) {
         var processed = 0
         while (processed < MAX_CONSUME_PER_FRAME) {
             val next = synchronized(pendingQueue) { pendingQueue.pollFirst() } ?: break
-            applyEnvelopeNow(next, nowMs, screenW, font)
+            applyEnvelopeNow(next, nowMs, screenW, screenH, font)
             processed++
         }
         pruneExpiredInstances(nowMs)
@@ -381,7 +387,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     fun activeSnapshotsForTest(): List<ActiveSurfaceInstance> = activeInstances.toList()
 
-    private fun applyEnvelopeNow(env: Surface2DFrameEnvelope, nowMs: Double, screenW: Int, font: Font?) {
+    private fun applyEnvelopeNow(env: Surface2DFrameEnvelope, nowMs: Double, screenW: Int, screenH: Int, font: Font?) {
         when (env.action) {
             SurfaceAction.CLEAR -> {
                 val targetSlot = env.slotId.ifEmpty { env.key }
@@ -428,21 +434,30 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     hit.env = hit.env.copy(activeHoldMs = env.activeHoldMs)
                 }
             }
-            SurfaceAction.PUSH -> applyPushEnvelope(env, nowMs, screenW, font)
+            SurfaceAction.PUSH -> applyPushEnvelope(env, nowMs, screenW, screenH, font)
         }
     }
 
-    private fun applyPushEnvelope(env: Surface2DFrameEnvelope, nowMs: Double, screenW: Int, font: Font?) {
+    private fun applyPushEnvelope(env: Surface2DFrameEnvelope, nowMs: Double, screenW: Int, screenH: Int, font: Font?) {
         val resolvedKey = computeDedupeKey(env)
         val existing = if (resolvedKey.isNotEmpty()) {
             activeBySlot[SlotIndexKey(env.namespace, resolvedKey)]
         } else {
             null
         }
+        val compiledText = if (env.title.isNotEmpty() || env.sub.isNotEmpty()) {
+            RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
+        } else {
+            null
+        }
 
         if (existing != null) {
             val prevBorn = if (env.restart) nowMs else existing.bornMs
-            val nextPos = if (env.movable) resolveScreenPosition(env) else FloatPair.of(existing.rx, existing.ry)
+            val nextPos = if (env.movable) {
+                resolveScreenPosition(env, compiledText, screenW, screenH, ignoreInstance = existing)
+            } else {
+                FloatPair.of(existing.rx, existing.ry)
+            }
             val nextAngle = if (env.movable) env.angleDeg else existing.angleDeg
             unindexInstance(existing)
             existing.env = env
@@ -455,16 +470,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             existing.refreshNodeBounds()
             existing.rebuildTracks()
             existing.applyVarPatch(env.vars, nowMs)
-            existing.textCompiled = if (env.title.isNotEmpty() || env.sub.isNotEmpty()) {
-                RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
-            } else {
-                null
-            }
+            existing.textCompiled = compiledText
             existing.compiledForScreenW = screenW
             if (env.restart) {
                 activeInstances.remove(existing)
                 val restarted = ActiveSurfaceInstance(env, resolvedKey, prevBorn, nowMs, nextPos.first, nextPos.second, nextAngle, env.scale).also {
-                    it.textCompiled = existing.textCompiled
+                    it.textCompiled = compiledText
                     it.compiledForScreenW = screenW
                 }
                 activeInstances.add(restarted)
@@ -507,7 +518,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             }
         }
 
-        val pos = resolveScreenPosition(env)
+        val pos = resolveScreenPosition(env, compiledText, screenW, screenH, ignoreInstance = null)
         val created = ActiveSurfaceInstance(
             env = env,
             resolvedKey = resolvedKey,
@@ -518,8 +529,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             angleDeg = env.angleDeg,
             scale = env.scale
         )
-        if (env.title.isNotEmpty() || env.sub.isNotEmpty()) {
-            created.textCompiled = RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
+        if (compiledText != null) {
+            created.textCompiled = compiledText
             created.compiledForScreenW = screenW
         }
         activeInstances.add(created)
@@ -541,7 +552,13 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         return ""
     }
 
-    private fun resolveScreenPosition(env: Surface2DFrameEnvelope): FloatPair {
+    private fun resolveScreenPosition(
+        env: Surface2DFrameEnvelope,
+        compiledText: RichTextLayoutCompiler.CompiledRichTextBlock?,
+        screenW: Int,
+        screenH: Int,
+        ignoreInstance: ActiveSurfaceInstance?
+    ): FloatPair {
         if (env.hasExplicitPos) return FloatPair.of(env.rx, env.ry)
         return when (env.posPreset) {
             "top" -> FloatPair.of(0.50f, 0.14f)
@@ -556,49 +573,201 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             "above_hotbar" -> FloatPair.of(0.50f, 0.77f)
             "left_hud" -> FloatPair.of(0.16f, 0.32f)
             "right_hud" -> FloatPair.of(0.84f, 0.54f)
-            "edge" -> sampleSafePosition(env, edgeOnly = true)
-            "spread", "random" -> sampleSafePosition(env, edgeOnly = false)
+            "edge" -> sampleSafePosition(env, compiledText, screenW, screenH, edgeOnly = true, ignoreInstance = ignoreInstance)
+            "spread", "random" -> sampleSafePosition(env, compiledText, screenW, screenH, edgeOnly = false, ignoreInstance = ignoreInstance)
             else -> FloatPair.of(0.50f, 0.32f)
         }
     }
 
-    private fun sampleSafePosition(env: Surface2DFrameEnvelope, edgeOnly: Boolean): FloatPair {
+    private fun estimateLocalHalfExtentsPx(
+        env: Surface2DFrameEnvelope,
+        compiledText: RichTextLayoutCompiler.CompiledRichTextBlock?,
+        scale: Float,
+        nodeBounds: Surface2DPrimitiveRenderer.Bounds2D? = null
+    ): FloatPair {
+        val sc = scale.coerceAtLeast(0.1f)
+        if (env.nodes.isNotEmpty()) {
+            val b = nodeBounds ?: Surface2DPrimitiveRenderer.estimateNodeTreeBounds(env.nodes)
+            return FloatPair.of(b.width * 0.5f * sc + 6f, b.height * 0.5f * sc + 6f)
+        }
+        if (compiledText != null) {
+            return FloatPair.of(compiledText.blockWidthPx * 0.5f * sc + 6f, compiledText.blockHeightPx * 0.5f * sc + 6f)
+        }
+        val estChars = max(4, env.title.length)
+        return FloatPair.of(estChars * 4.5f * sc + 8f, 7f * sc + 5f)
+    }
+
+    /**
+     * 计算两个旋转矩形（2D OBB）在 4 条分离轴上的最大有向间隙（像素）。
+     * 返回值 `< 0` 表示两个 OBB 实际相交重叠；返回值 `>= 0` 表示最小分离净空像素。
+     */
+    private fun computeObbClearancePx(
+        cx1: Float, cy1: Float, hw1: Float, hh1: Float, cos1: Float, sin1: Float,
+        cx2: Float, cy2: Float, hw2: Float, hh2: Float, cos2: Float, sin2: Float,
+        padPx: Float
+    ): Float {
+        val dx = cx2 - cx1
+        val dy = cy2 - cy1
+
+        // 局部轴 u1 = (cos1, sin1), v1 = (-sin1, cos1); u2 = (cos2, sin2), v2 = (-sin2, cos2)
+        val u1u2 = abs(cos1 * cos2 + sin1 * sin2)
+        val u1v2 = abs(-cos1 * sin2 + sin1 * cos2)
+        val v1u2 = abs(-sin1 * cos2 + cos1 * sin2)
+        val v1v2 = abs(sin1 * sin2 + cos1 * cos2)
+
+        val ehw1 = hw1 + padPx
+        val ehh1 = hh1 + padPx
+
+        val gapU1 = abs(dx * cos1 + dy * sin1) - (ehw1 + hw2 * u1u2 + hh2 * u1v2)
+        val gapV1 = abs(-dx * sin1 + dy * cos1) - (ehh1 + hw2 * v1u2 + hh2 * v1v2)
+        val gapU2 = abs(dx * cos2 + dy * sin2) - (hw2 + ehw1 * u1u2 + ehh1 * v1u2)
+        val gapV2 = abs(-dx * sin2 + dy * cos2) - (hh2 + ehw1 * u1v2 + ehh1 * v1v2)
+
+        return max(max(gapU1, gapV1), max(gapU2, gapV2))
+    }
+
+    private fun sampleSafePosition(
+        env: Surface2DFrameEnvelope,
+        compiledText: RichTextLayoutCompiler.CompiledRichTextBlock?,
+        screenW: Int,
+        screenH: Int,
+        edgeOnly: Boolean,
+        ignoreInstance: ActiveSurfaceInstance?
+    ): FloatPair {
+        val sw = screenW.coerceAtLeast(320).toFloat()
+        val sh = screenH.coerceAtLeast(200).toFloat()
         val rng = ThreadLocalRandom.current()
-        for (attempt in 0 until 14) {
-            val rx: Float
-            val ry: Float
+
+        val selfExt = estimateLocalHalfExtentsPx(env, compiledText, env.scale)
+        val selfHw = selfExt.first
+        val selfHh = selfExt.second
+        val selfRad = Math.toRadians(env.angleDeg.toDouble())
+        val selfCos = cos(selfRad).toFloat()
+        val selfSin = sin(selfRad).toFloat()
+        val absCos = abs(selfCos)
+        val absSin = abs(selfSin)
+
+        val aabbHalfW = selfHw * absCos + selfHh * absSin
+        val aabbHalfH = selfHw * absSin + selfHh * absCos
+
+        val minRx = if (env.clampToScreen && env.nodes.isEmpty()) (aabbHalfW / sw).coerceIn(0.05f, 0.48f) else 0.06f
+        val maxRx = (1.0f - minRx).coerceAtLeast(minRx)
+        val minRy = if (env.clampToScreen && env.nodes.isEmpty()) (aabbHalfH / sh).coerceIn(0.06f, 0.45f) else 0.08f
+        val maxRy = (1.0f - minRy).coerceAtLeast(minRy)
+
+        val safeMinX = max(0.08f, minRx)
+        val safeMaxX = max(safeMinX, min(0.92f, maxRx))
+        val safeMinY = max(0.10f, minRy)
+        val safeMaxY = max(safeMinY, min(0.76f, maxRy))
+
+        val sepX = env.minSepX.coerceAtLeast(0.06f)
+        val sepY = env.minSepY.coerceAtLeast(0.06f)
+
+        var bestRx = (safeMinX + safeMaxX) * 0.5f
+        var bestRy = (safeMinY + safeMaxY) * 0.5f
+        var bestScore = Float.NEGATIVE_INFINITY
+
+        for (attempt in 0 until 24) {
+            var candRx: Float
+            var candRy: Float
             if (edgeOnly) {
                 when (rng.nextInt(4)) {
-                    0 -> { rx = 0.14f + rng.nextFloat() * 0.50f; ry = 0.09f + rng.nextFloat() * 0.14f }
-                    1 -> { rx = 0.14f + rng.nextFloat() * 0.72f; ry = 0.68f + rng.nextFloat() * 0.10f }
-                    2 -> { rx = 0.08f + rng.nextFloat() * 0.16f; ry = 0.16f + rng.nextFloat() * 0.58f }
-                    else -> { rx = 0.76f + rng.nextFloat() * 0.16f; ry = 0.38f + rng.nextFloat() * 0.38f }
+                    0 -> {
+                        candRx = safeMinX + rng.nextFloat() * (safeMaxX - safeMinX)
+                        candRy = safeMinY + rng.nextFloat() * min(0.14f, safeMaxY - safeMinY)
+                    }
+                    1 -> {
+                        candRx = safeMinX + rng.nextFloat() * (safeMaxX - safeMinX)
+                        val band = min(0.12f, safeMaxY - safeMinY)
+                        candRy = safeMaxY - band + rng.nextFloat() * band
+                    }
+                    2 -> {
+                        val band = min(0.16f, safeMaxX - safeMinX)
+                        candRx = safeMinX + rng.nextFloat() * band
+                        candRy = safeMinY + rng.nextFloat() * (safeMaxY - safeMinY)
+                    }
+                    else -> {
+                        val band = min(0.16f, safeMaxX - safeMinX)
+                        candRx = safeMaxX - band + rng.nextFloat() * band
+                        candRy = safeMinY + rng.nextFloat() * (safeMaxY - safeMinY)
+                    }
                 }
             } else {
-                spreadCursor = (spreadCursor + 1 + rng.nextInt(3)) % 11
-                val cell = if (spreadCursor >= 3) spreadCursor + 1 else spreadCursor
-                val col = cell % 4
-                val row = cell / 4
-                rx = 0.09f + col * 0.21f + rng.nextFloat() * 0.18f
-                ry = 0.10f + row * 0.24f + rng.nextFloat() * 0.20f
+                spreadCursor = (spreadCursor + 1 + rng.nextInt(2)) % 9
+                var cell = spreadCursor
+                if (cell == 4 && rng.nextFloat() < 0.70f) {
+                    cell = (cell + 1 + rng.nextInt(4)) % 9
+                }
+                val col = cell % 3
+                val row = cell / 3
+                val cellW = (safeMaxX - safeMinX) / 3.0f
+                val cellH = (safeMaxY - safeMinY) / 3.0f
+                candRx = safeMinX + (col + 0.08f + rng.nextFloat() * 0.84f) * cellW
+                candRy = safeMinY + (row + 0.08f + rng.nextFloat() * 0.84f) * cellH
             }
 
-            if (env.avoidHud && isInHudForbiddenZone(rx, ry)) continue
-            if (env.avoidOverlap) {
-                val tooClose = activeInstances.any { other ->
-                    other.env.surface == SurfaceCarrier.SCREEN &&
-                        other.env.group == env.group &&
-                        abs(other.rx - rx) < env.minSepX &&
-                        abs(other.ry - ry) < env.minSepY
+            candRx = candRx.coerceIn(minRx, maxRx)
+            candRy = candRy.coerceIn(minRy, maxRy)
+
+            val inHud = env.avoidHud && isInHudForbiddenZone(candRx, candRy)
+            var minEllipRatio = 4.0f
+            var minObbNorm = 4.0f
+            var hasCollision = false
+
+            if (env.avoidOverlap && activeInstances.isNotEmpty()) {
+                val candCx = candRx * sw + env.ox
+                val candCy = candRy * sh + env.oy
+
+                for (i in activeInstances.indices) {
+                    val other = activeInstances[i]
+                    if (other === ignoreInstance || other.env.surface != SurfaceCarrier.SCREEN) continue
+                    val sameGroup = other.env.group == env.group
+                    val weight = if (sameGroup) 1.0f else 0.72f
+
+                    val dxNorm = (candRx - other.rx) / (sepX * weight)
+                    val dyNorm = (candRy - other.ry) / (sepY * weight)
+                    val ellip = sqrt(dxNorm * dxNorm + dyNorm * dyNorm)
+                    if (sameGroup && ellip < minEllipRatio) {
+                        minEllipRatio = ellip
+                    }
+
+                    val otherExt = estimateLocalHalfExtentsPx(other.env, other.textCompiled, other.scale, other.cachedNodeBounds)
+                    val otherRad = Math.toRadians(other.angleDeg.toDouble())
+                    val otherCx = other.rx * sw + other.env.ox
+                    val otherCy = other.ry * sh + other.env.oy
+                    val gapPx = computeObbClearancePx(
+                        candCx, candCy, selfHw, selfHh, selfCos, selfSin,
+                        otherCx, otherCy, otherExt.first, otherExt.second, cos(otherRad).toFloat(), sin(otherRad).toFloat(),
+                        padPx = if (sameGroup) 10f else 6f
+                    )
+                    val obbNorm = 1.0f + (gapPx / 36.0f)
+                    if (obbNorm < minObbNorm) {
+                        minObbNorm = obbNorm
+                    }
+                    if (gapPx < 0f || (sameGroup && ellip < 1.0f)) {
+                        hasCollision = true
+                    }
                 }
-                if (tooClose && attempt < 11) continue
             }
-            return FloatPair.of(rx, ry)
+
+            if (!inHud && !hasCollision) {
+                return FloatPair.of(candRx, candRy)
+            }
+
+            val score = min(minEllipRatio, minObbNorm) - (if (inHud) 3.0f else 0.0f)
+            if (score > bestScore) {
+                bestScore = score
+                bestRx = candRx
+                bestRy = candRy
+            }
         }
-        return FloatPair.of(0.24f, 0.28f)
+        return FloatPair.of(bestRx, bestRy)
     }
 
     private fun isInHudForbiddenZone(rx: Float, ry: Float): Boolean {
+        if (rx <= 0.075f && ry in 0.16f..0.62f) {
+            return true
+        }
         for (rect in EpiphyProtocolSpec.HUD_FORBIDDEN_PRESETS.values) {
             if (rx >= rect.x && rx <= rect.x + rect.w && ry >= rect.y && ry <= rect.y + rect.h) {
                 return true
@@ -723,7 +892,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val nowMs = (nowNs0 - baseNanoOrigin) / 1_000_000.0
 
         if (!isPostPass) {
-            pumpQueueAndLifecycle(nowMs, screenW, font)
+            pumpQueueAndLifecycle(nowMs, screenW, font, screenH)
         }
         ensureCarrierBucketsFresh()
         if (screenInstances.isEmpty()) return
@@ -924,7 +1093,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
         val mappedFadeStyle = if (env.fadeStyle == "shatter") "split" else env.fadeStyle
         val outlineWire = env.outlineMode.wireName
-        if (compiled.mainScene != null && keepEnd > startSkip) {
+        val hasBlinkCursor = phase.showCursor && env.cursor.isNotEmpty()
+        val cursorOnMain = hasBlinkCursor && (compiled.subScene == null || phase.visibleMainChars < mainTotal || compiled.subVisCount <= 0)
+        val cursorOnSub = hasBlinkCursor && !cursorOnMain && compiled.subScene != null
+
+        if (compiled.mainScene != null && (keepEnd > startSkip || cursorOnMain)) {
             NativeTextBatchEngine.INSTANCE.renderScene(
                 compiled.mainScene,
                 mat,
@@ -947,11 +1120,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 cosA, -sinA, sinA, cosA,
                 if (inWorldPlane) 16384f else screenW,
                 if (inWorldPlane) 16384f else screenH,
-                64f
+                64f,
+                if (cursorOnMain) env.cursor else null
             )
         }
 
-        if (compiled.subScene != null && phase.visibleSubChars > 0) {
+        if (compiled.subScene != null && (phase.visibleSubChars > 0 || cursorOnSub)) {
             graphics.pose().withPose {
                 translate(0.0, compiled.subOffsetY.toDouble(), 0.0)
                 scale(0.82f, 0.82f, 1.0f)
@@ -978,14 +1152,10 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     cosA * 0.82f, -sinA * 0.82f, sinA * 0.82f, cosA * 0.82f,
                     if (inWorldPlane) 16384f else screenW,
                     if (inWorldPlane) 16384f else screenH,
-                    64f
+                    64f,
+                    if (cursorOnSub) env.cursor else null
                 )
             }
-        }
-
-        if (phase.showCursor && font != null && env.cursor.isNotEmpty() && mainTotal > 0) {
-            val cx = (-compiled.blockWidthPx * 0.5f + (phase.visibleMainChars.toFloat() / mainTotal) * compiled.blockWidthPx).roundToInt()
-            graphics.drawString(font, env.cursor, cx, (-compiled.blockHeightPx * 0.5f).roundToInt(), 0xFF000000.toInt() or env.colorRgb, env.shadow)
         }
         graphics.flush()
     }

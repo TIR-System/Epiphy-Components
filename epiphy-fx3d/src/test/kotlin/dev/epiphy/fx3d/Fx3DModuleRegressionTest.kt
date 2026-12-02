@@ -642,4 +642,136 @@ class Fx3DModuleRegressionTest {
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.setClientDistOverrideForTest(null)
         }
     }
+
+    @Test
+    fun `ProceduralItemMeshBuilder and Fx3DItemV7Executor bake Frenet multi-strand helix, co-rotating ring markers, helix nodes, and multi-group sprite clusters`() {
+        // 1. 默认 startOffset = 0 时螺旋沿 +X 正半轴延伸，不向负半轴倒退穿透握柄区域
+        val helixMesh = dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.buildRibbonHelix(
+            cx = 0f, cy = 0f, cz = 0f,
+            radius = 0.14f, minRadius = 0.10f, length = 0.70f, startOffset = 0.0f,
+            width = 0.012f, segments = 24, strands = 2, turns = 2.5f, freqPerUnit = 0.185f * 64f,
+            argbColor = (210 shl 24) or 0xA8F0FF,
+            strandSpecs = listOf(
+                dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.HelixStrandSpec(
+                    phaseRad = 0.0f,
+                    argbColor = (215 shl 24) or 0xA8F0FF,
+                    argbCoreColor = (160 shl 24) or 0xFFFFFF,
+                    nodes = 3,
+                    nodeRadius = 0.03f,
+                    nodeAlpha = 225
+                ),
+                dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.HelixStrandSpec(
+                    phaseRad = Math.PI.toFloat(),
+                    argbColor = (195 shl 24) or 0xFF9CD6,
+                    argbCoreColor = (145 shl 24) or 0xFFF0FA,
+                    nodes = 3,
+                    nodeRadius = 0.03f,
+                    nodeAlpha = 225
+                )
+            )
+        )
+        assertTrue(helixMesh.vertexCount > 0)
+        var minHelixX = Float.POSITIVE_INFINITY
+        var maxHelixX = Float.NEGATIVE_INFINITY
+        for (i in 0 until helixMesh.vertexCount) {
+            val vx = helixMesh.vertexXyzUv[i * 5]
+            val vy = helixMesh.vertexXyzUv[i * 5 + 1]
+            val vz = helixMesh.vertexXyzUv[i * 5 + 2]
+            assertTrue(vx.isFinite() && vy.isFinite() && vz.isFinite())
+            if (vx < minHelixX) minHelixX = vx
+            if (vx > maxHelixX) maxHelixX = vx
+        }
+        assertTrue(minHelixX >= -0.025f, "Helix with startOffset=0 must not protrude backward into -X, got minX=$minHelixX")
+        assertTrue(maxHelixX >= 0.65f, "Helix should extend across +X span, got maxX=$maxHelixX")
+
+        // 2. 圆环共轨标记与螺旋共轨节点均按每节点 3 正交面片（12 顶点）生成
+        val ringMarkers = dev.epiphy.fx3d.item.ProceduralItemMeshBuilder.buildRibbonRingMarkers(
+            radius = 0.25f, ellipticZ = 0.92f, arcSpanRad = 2.25f,
+            markers = 3, markerRadius = 0.035f, argbMarkerColor = (230 shl 24) or 0xFFF2C8
+        )
+        assertEquals(3 * 3 * 4, ringMarkers.vertexCount)
+
+        // 3. V7 fx3d.item 执行器完整编译圆环共轨标记、异色双螺旋节点与双组反向公转星芒簇
+        NativeItem3DBridge.renderTypeFactoryOverrideForTest = { shaderId, _, blendMode, _, _, _, _ ->
+            DummyRenderType("v7_ext_${shaderId ?: blendMode.wireName}")
+        }
+        val catalog = object : dev.epiphy.api.v7.V7CapabilityCatalog {
+            override fun supportedMajors(capabilityId: String): Set<Int> = setOf(2)
+            override fun providerModuleId(capabilityId: String): String = "epiphy_fx3d"
+        }
+        val runtime = dev.epiphy.api.v7.V7ProgramRuntime(catalog)
+        runtime.registerExecutor(dev.epiphy.api.v7.V7Capability.FX3D_ITEM, dev.epiphy.fx3d.item.Fx3DItemV7Executor)
+
+        val rawV7 = mapOf(
+            "format" to 7,
+            "programId" to "multi_pass_orbital_test",
+            "owner" to "test_suite",
+            "run" to listOf(
+                mapOf(
+                    "on" to "fx3d.item@2",
+                    "op" to "bind",
+                    "target" to "minecraft:golden_sword",
+                    "params" to mapOf(
+                        "materials" to mapOf(
+                            "rib" to mapOf("texture" to "epiphy:textures/effect/glow_ribbon.png", "blend" to "additive"),
+                            "flare" to mapOf("texture" to "epiphy:textures/effect/star_flare.png", "blend" to "additive")
+                        ),
+                        "frame" to mapOf("pixelCanvas" to 64, "pixelOrigin" to listOf(23.4, 42.3, 0.5), "axisDir" to listOf(0.7, 0.714)),
+                        "layers" to listOf(
+                            mapOf(
+                                "id" to "ring_with_markers",
+                                "type" to "ribbon_ring",
+                                "material" to "test_suite:rib",
+                                "markerMaterial" to "test_suite:flare",
+                                "transform" to mapOf("axisOffset" to 12.0, "spinSpeed" to 0.55),
+                                "geometry" to mapOf(
+                                    "radius" to 16.0, "width" to 0.45, "segments" to 32,
+                                    "color" to 0xFFE6A3, "colorEnd" to 0x9AE8FF, "ticks" to 8,
+                                    "markers" to 4, "markerSize" to 2.1
+                                )
+                            ),
+                            mapOf(
+                                "id" to "dual_helix_with_nodes",
+                                "type" to "ribbon_helix",
+                                "material" to "test_suite:rib",
+                                "nodeMaterial" to "test_suite:flare",
+                                "transform" to mapOf("spinSpeed" to -0.82),
+                                "geometry" to mapOf(
+                                    "start" to 8.5, "span" to 45.5, "radius" to 8.8, "minRadius" to 6.4,
+                                    "freq" to 0.185, "steps" to 32, "nodes" to 3, "nodeSize" to 1.85,
+                                    "strands" to listOf(
+                                        mapOf("phase" to 0.0, "color" to 0xA8F0FF, "coreColor" to 0xFFFFFF),
+                                        mapOf("phase" to Math.PI, "color" to 0xFF9CD6, "coreColor" to 0xFFF0FA)
+                                    )
+                                )
+                            ),
+                            mapOf(
+                                "id" to "dual_group_cluster",
+                                "type" to "sprite_cluster",
+                                "material" to "test_suite:flare",
+                                "geometry" to mapOf(
+                                    "count" to 8, "groups" to 2, "orbitSpeeds" to listOf(0.40, -0.32),
+                                    "spanStart" to 12.0, "spanLength" to 38.0, "orbitMin" to 8.0, "orbitMax" to 12.2,
+                                    "palette" to listOf(0xFFF3C4, 0xB8F2FF, 0xFFC2EB)
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        try {
+            val manifest = dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(rawV7)
+            val report = runtime.loadBatch(listOf(manifest))
+            assertTrue(report.valid, "Expected multi-pass V7 item manifest to load cleanly: ${report.errors}")
+            val compiled = NativeItem3DEngine.peekCompiledModelForTest("minecraft:golden_sword")
+            assertNotNull(compiled)
+            // 1 ring + 1 ring_markers + 1 helix + 1 helix_nodes + 2 cluster groups = 6 passes
+            assertEquals(6, compiled!!.passes.size)
+            assertEquals(0.40f, compiled.passes[4].transform.spinSpeed, 1e-4f)
+            assertEquals(-0.32f, compiled.passes[5].transform.spinSpeed, 1e-4f)
+        } finally {
+            runtime.revokeProgram("multi_pass_orbital_test")
+        }
+    }
 }

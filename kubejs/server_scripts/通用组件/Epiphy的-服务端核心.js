@@ -2395,6 +2395,10 @@
         return resolveControlBus() != null;
     }
 
+    function isValveReady() {
+        return resolveControlBus() != null;
+    }
+
     function registerSubcommandSafe(subSpec) {
         if (!subSpec || !subSpec.name) return false;
         var bus = resolveControlBus();

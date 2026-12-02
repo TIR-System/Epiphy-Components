@@ -708,4 +708,144 @@ class EngineeringCharterGuardTest {
             )
         }
     }
+
+    @Test
+    fun `kubejs scripts export only declared symbols and guard direct engine getters behind bus gate`() {
+        val root = locateRepoRoot()
+        val kubejsDir = root.resolve("kubejs")
+        if (!Files.isDirectory(kubejsDir)) return
+
+        val jsBuiltinGlobals = setOf(
+            "undefined", "null", "true", "false", "NaN", "Infinity", "arguments", "this",
+            "Object", "Array", "String", "Number", "Boolean", "Math", "Date", "JSON", "RegExp", "Error", "Map", "Set",
+            "parseInt", "parseFloat", "isNaN", "isFinite",
+            "console", "global", "Client", "Utils", "Java", "Platform", "Text", "Item", "Block", "Ingredient",
+            "EpiphyNative", "EpiphyMath", "EpiphyControlBus", "EpiphySurface2D", "EpiphyFx3D",
+            "StartupEvents", "ServerEvents", "ClientEvents", "PlayerEvents", "BlockEvents", "ItemEvents",
+            "EntityEvents", "LevelEvents", "NetworkEvents", "ForgeEvents", "KubeJSEvents", "RenderJSEvents"
+        )
+        val fnDeclRegex = Regex("""\bfunction(?:\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*\(([^)]*)\)""")
+        val arrowParenRegex = Regex("""\(([^()]*)\)\s*=>""")
+        val arrowSingleRegex = Regex("""\b([A-Za-z_$][A-Za-z0-9_$]*)\s*=>""")
+        val catchRegex = Regex("""\bcatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)""")
+        val varStmtRegex = Regex("""\b(?:var|let|const)\s+([^;\n]+)""")
+        val identStartRegex = Regex("""^([A-Za-z_$][A-Za-z0-9_$]*)""")
+        val propRefRegex = Regex("""(?:^|[,{]\s*)(?:['"][^'"]+['"]|[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?=[,}])""", RegexOption.MULTILINE)
+
+        fun addParamList(rawParams: String, sink: MutableSet<String>) {
+            for (part in rawParams.split(',')) {
+                val clean = part.substringBefore('=').trim().removePrefix("...")
+                val m = identStartRegex.find(clean)
+                if (m != null) sink.add(m.groupValues[1])
+            }
+        }
+
+        fun splitTopLevelCommas(stmt: String): List<String> {
+            val res = ArrayList<String>()
+            var depth = 0
+            var start = 0
+            for (i in stmt.indices) {
+                when (stmt[i]) {
+                    '(', '[', '{' -> depth++
+                    ')', ']', '}' -> if (depth > 0) depth--
+                    ',' -> if (depth == 0) {
+                        res.add(stmt.substring(start, i))
+                        start = i + 1
+                    }
+                }
+            }
+            res.add(stmt.substring(start))
+            return res
+        }
+
+        fun stripJsCommentsAndStrings(src: String): String {
+            val sb = StringBuilder(src.length)
+            var i = 0
+            val n = src.length
+            while (i < n) {
+                val c = src[i]
+                if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+                    i += 2
+                    while (i < n && src[i] != '\n') i++
+                } else if (c == '/' && i + 1 < n && src[i + 1] == '*') {
+                    i += 2
+                    while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) {
+                        if (src[i] == '\n') sb.append('\n')
+                        i++
+                    }
+                    i += 2
+                } else if (c == '\'' || c == '"' || c == '`') {
+                    val quote = c
+                    sb.append("\"\"")
+                    i++
+                    while (i < n && src[i] != quote) {
+                        if (src[i] == '\\' && i + 1 < n) {
+                            i += 2
+                        } else {
+                            if (src[i] == '\n') sb.append('\n')
+                            i++
+                        }
+                    }
+                    i++
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+            return sb.toString()
+        }
+
+        val violations = ArrayList<String>()
+        var scannedScripts = 0
+
+        Files.walk(kubejsDir).use { stream ->
+            for (file in stream) {
+                if (!Files.isRegularFile(file) || !file.fileName.toString().endsWith(".js")) continue
+                scannedScripts++
+                val relPath = root.relativize(file).toString().replace('\\', '/')
+                val rawSrc = Files.readString(file, StandardCharsets.UTF_8)
+                val cleanSrc = stripJsCommentsAndStrings(rawSrc)
+
+                val declared = HashSet<String>(jsBuiltinGlobals)
+                for (m in fnDeclRegex.findAll(cleanSrc)) {
+                    val fnName = m.groupValues[1]
+                    if (fnName.isNotEmpty()) declared.add(fnName)
+                    addParamList(m.groupValues[2], declared)
+                }
+                for (m in arrowParenRegex.findAll(cleanSrc)) {
+                    addParamList(m.groupValues[1], declared)
+                }
+                for (m in arrowSingleRegex.findAll(cleanSrc)) {
+                    declared.add(m.groupValues[1])
+                }
+                for (m in catchRegex.findAll(cleanSrc)) {
+                    declared.add(m.groupValues[1])
+                }
+                for (m in varStmtRegex.findAll(cleanSrc)) {
+                    for (clause in splitTopLevelCommas(m.groupValues[1])) {
+                        val idMatch = identStartRegex.find(clause.trim())
+                        if (idMatch != null) declared.add(idMatch.groupValues[1])
+                    }
+                }
+
+                for (m in propRefRegex.findAll(cleanSrc)) {
+                    val refIdent = m.groupValues[1]
+                    if (refIdent !in declared) {
+                        violations.add("$relPath references undeclared identifier '$refIdent' in object property -> '${m.value.trim()}'")
+                    }
+                }
+
+                if (cleanSrc.contains(".getAudioClient(") && !cleanSrc.contains("isDirectEngineAccessAllowed")) {
+                    violations.add("$relPath calls direct engine getter .getAudioClient() without checking isDirectEngineAccessAllowed()")
+                }
+            }
+        }
+
+        assertTrue(scannedScripts >= 10, "Expected at least 10 KubeJS scripts scanned, got $scannedScripts")
+        if (violations.isNotEmpty()) {
+            fail<Unit>(
+                "KubeJS script integrity / bus-gate guard failed:\n  - " + violations.joinToString("\n  - ")
+            )
+        }
+    }
 }

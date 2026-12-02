@@ -37,9 +37,9 @@ public final class NativeTextBatchEngine {
 
     public static final NativeTextBatchEngine INSTANCE = new NativeTextBatchEngine();
 
-    private static final int SENTINEL_R = 254;
-    private static final int SENTINEL_G = 253;
-    private static final int SENTINEL_B = 252;
+    private static final int SENTINEL_R = 212;
+    private static final int SENTINEL_G = 213;
+    private static final int SENTINEL_B = 214;
     private static final int SENTINEL_PACKED_ARGB = (0xFF << 24) | (SENTINEL_R << 16) | (SENTINEL_G << 8) | SENTINEL_B;
     private static final int FULL_BRIGHT_LIGHT = 15728880;
     private static final int OUTLINE_ALPHA_CUTOFF = 6;
@@ -506,6 +506,69 @@ public final class NativeTextBatchEngine {
             float screenH,
             float offPadPx
     ) {
+        return renderScene(
+                sceneHandle,
+                baseItemMat,
+                bufferSource,
+                font,
+                seeThrough,
+                startSkipVis,
+                keepEndVis,
+                ageMs,
+                activeShakeAmp,
+                isPerCharShake,
+                shadow,
+                defOutlineModeStr,
+                defOutlineColor,
+                defOutlineWidth,
+                inFade,
+                fadeStyleStr,
+                fadeProgress,
+                px,
+                py,
+                mxx,
+                mxy,
+                myx,
+                myy,
+                screenW,
+                screenH,
+                offPadPx,
+                null
+        );
+    }
+
+    /**
+     * 单次调用完成整条富文本所有可见字素与可选打字机闪烁光标的运动学更新、视口裁剪、按 Pass 分组与纹理图集分桶批量绘制。
+     */
+    public boolean renderScene(
+            Object sceneHandle,
+            Matrix4f baseItemMat,
+            MultiBufferSource bufferSource,
+            Font font,
+            boolean seeThrough,
+            int startSkipVis,
+            int keepEndVis,
+            double ageMs,
+            double activeShakeAmp,
+            boolean isPerCharShake,
+            boolean shadow,
+            String defOutlineModeStr,
+            int defOutlineColor,
+            float defOutlineWidth,
+            boolean inFade,
+            String fadeStyleStr,
+            float fadeProgress,
+            float px,
+            float py,
+            float mxx,
+            float mxy,
+            float myx,
+            float myy,
+            float screenW,
+            float screenH,
+            float offPadPx,
+            String cursorText
+    ) {
         if (!Surface2DConfig.surface2DEnabled || !Surface2DConfig.nativeTextBatcherEnabled) {
             return false;
         }
@@ -515,7 +578,8 @@ public final class NativeTextBatchEngine {
         if (font == null && this.optionalBackend == null) {
             return false;
         }
-        if (keepEndVis <= startSkipVis || scene.topCount == 0) {
+        boolean hasCursor = cursorText != null && !cursorText.isEmpty() && !inFade;
+        if ((keepEndVis <= startSkipVis && !hasCursor) || scene.topCount == 0) {
             return true;
         }
 
@@ -580,7 +644,7 @@ public final class NativeTextBatchEngine {
         // 1. 二分定位可见顶层单元区间 [lo, hi)
         int lo = lowerBoundVisEnd(scene.visEnd, scene.topCount, startSkipVis);
         int hi = upperBoundVisStart(scene.visStart, lo, scene.topCount, keepEndVis);
-        if (lo >= hi) {
+        if (lo >= hi && !hasCursor) {
             return true;
         }
 
@@ -805,6 +869,30 @@ public final class NativeTextBatchEngine {
             }
         }
 
+        // 2.5 打字机闪烁光标同批绘制（复用一致的 SDF、描边/柔光与图集分桶，避免脱离基线或二次提交）
+        if (hasCursor) {
+            int refIdx = lastVisNodeIdx >= 0 ? lastVisNodeIdx : 0;
+            float curX = lastVisNodeIdx >= 0
+                    ? (scene.baseX[lastVisNodeIdx] + scene.width[lastVisNodeIdx] + 0.5f)
+                    : scene.baseX[0];
+            float curY = scene.baseY[refIdx];
+            float curScale = scene.charScale[refIdx] > 0.2f ? scene.charScale[refIdx] : 1.0f;
+            if (!isOutOfViewport(curX + 3.0f, curY + 4.0f, 6.0f * curScale + 4.0f, 6.0f * curScale + 4.0f, px, py, mxx, mxy, myx, myy, screenW, screenH, offPadPx)) {
+                if (!emitRawGlyphToBuckets(
+                        scratch, cursorText, 0.0f,
+                        scene.outlineCode[refIdx], scene.outlineColor[refIdx], scene.colorRgb[refIdx], curScale,
+                        curX, curY, 0.0f,
+                        font, backend, seeThrough, preferSdfGlobal,
+                        qualityLevel, defOutCode, defOutlineColor, defOutlineWidth,
+                        shadow, baseA, isSplitFade, isBlurFade,
+                        splitHaloAlpha, splitCoreByte, splitSpreadPx, splitCoreShd,
+                        blurRad, blurY, blurMistByte, blurCoreByte, blurGlowOutAlpha, blurAllowShadow
+                )) {
+                    return false;
+                }
+            }
+        }
+
         // 3. 按深度阶段依次将各纹理图集桶一次性冲刷至 MultiBufferSource
         int flushes = 0;
         long quads = 0L;
@@ -861,16 +949,61 @@ public final class NativeTextBatchEngine {
     ) {
         String rawText = scene.rawTexts[nodeIdx];
         if (rawText == null || rawText.isEmpty()) return true;
+        float sc = scene.charScale[nodeIdx] > 0.2f ? scene.charScale[nodeIdx] : 1.0f;
+        return emitRawGlyphToBuckets(
+                scratch, rawText, scene.width[nodeIdx] * 0.5f,
+                scene.outlineCode[nodeIdx], scene.outlineColor[nodeIdx], scene.colorRgb[nodeIdx], sc,
+                floatX, floatY, rotDeg,
+                font, backend, seeThrough, preferSdfGlobal,
+                qualityLevel, defOutCode, defOutlineColor, defOutlineWidth,
+                shadow, baseA, isSplitFade, isBlurFade,
+                splitHaloAlpha, splitCoreByte, splitSpreadPx, splitCoreShd,
+                blurRad, blurY, blurMistByte, blurCoreByte, blurGlowOutAlpha, blurAllowShadow
+        );
+    }
+
+    private boolean emitRawGlyphToBuckets(
+            ThreadScratch scratch,
+            String rawText,
+            float pivotHalfW,
+            byte rawOut,
+            int nodeOutlineColor,
+            int rgbColor,
+            float sc,
+            float floatX,
+            float floatY,
+            float rotDeg,
+            Font font,
+            GlyphCaptureBackend backend,
+            boolean seeThrough,
+            boolean preferSdfGlobal,
+            int qualityLevel,
+            byte defOutCode,
+            int defOutlineColor,
+            float defOutlineWidth,
+            boolean shadow,
+            float baseA,
+            boolean isSplitFade,
+            boolean isBlurFade,
+            int splitHaloAlpha,
+            int splitCoreByte,
+            float splitSpreadPx,
+            boolean splitCoreShd,
+            float blurRad,
+            float blurY,
+            int blurMistByte,
+            int blurCoreByte,
+            float blurGlowOutAlpha,
+            boolean blurAllowShadow
+    ) {
+        if (rawText == null || rawText.isEmpty()) return true;
 
         PassBucketBuffer pass0Buckets = scratch.pass0Buckets;
         PassBucketBuffer pass1Buckets = scratch.pass1Buckets;
         PassBucketBuffer pass2Buckets = scratch.pass2Buckets;
 
-        byte rawOut = scene.outlineCode[nodeIdx];
         byte outMode = rawOut == OUT_INHERIT ? defOutCode : (qualityLevel <= 0 ? OUT_NONE : rawOut);
-        int outCol = scene.outlineColor[nodeIdx] >= 0 ? scene.outlineColor[nodeIdx] : defOutlineColor;
-        int rgbColor = scene.colorRgb[nodeIdx];
-        float sc = scene.charScale[nodeIdx] > 0.2f ? scene.charScale[nodeIdx] : 1.0f;
+        int outCol = nodeOutlineColor >= 0 ? nodeOutlineColor : defOutlineColor;
         boolean hasScale = Math.abs(sc - 1.0f) > 0.01f;
         boolean hasRot = Math.abs(rotDeg) > 0.15f;
         boolean needTransform = hasScale || hasRot;
@@ -896,10 +1029,9 @@ public final class NativeTextBatchEngine {
         float gx = floatX, gy = floatY;
 
         if (!isSplitFade && needTransform) {
-            float halfW = scene.width[nodeIdx] * 0.5f;
-            atx = floatX + halfW;
+            atx = floatX + pivotHalfW;
             aty = floatY + 4.0f;
-            gx = -halfW;
+            gx = -pivotHalfW;
             gy = -4.0f;
             if (hasRot) {
                 float rad = rotDeg * DEG_TO_RAD;
@@ -1057,10 +1189,41 @@ public final class NativeTextBatchEngine {
             }
         }
 
-        CapturedGlyphUnit built = ok ? capturer.buildUnit(usedCompat) : CapturedGlyphUnit.UNCAPTURABLE;
+        boolean hasColorOverride = containsLegacyColorCode(rawText)
+                || (usedCompat && backend != null && safeHasColorEmoji(backend, rawText));
+        boolean forceInheritAll = !hasColorOverride;
+
+        CapturedGlyphUnit built = ok ? capturer.buildUnit(usedCompat, forceInheritAll) : CapturedGlyphUnit.UNCAPTURABLE;
         scratch.frameGlyphCache.put(key, built);
         lastObservedCacheSize.set(scratch.frameGlyphCache.size());
         return built;
+    }
+
+    private static boolean safeHasColorEmoji(GlyphCaptureBackend backend, String rawText) {
+        try {
+            return backend.hasColorEmoji(rawText);
+        } catch (Throwable err) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(err);
+            return false;
+        }
+    }
+
+    private static boolean containsLegacyColorCode(String text) {
+        if (text == null) return false;
+        int len = text.length();
+        for (int i = 0; i < len - 1; i++) {
+            if (text.charAt(i) == '§') {
+                char c = text.charAt(i + 1);
+                if ((c >= '0' && c <= '9')
+                        || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F')
+                        || c == 'r'
+                        || c == 'R') {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static int lowerBoundVisEnd(int[] visEnd, int count, int startSkipVis) {
@@ -1312,7 +1475,7 @@ public final class NativeTextBatchEngine {
             return created;
         }
 
-        CapturedGlyphUnit buildUnit(boolean fromCompatBackend) {
+        CapturedGlyphUnit buildUnit(boolean fromCompatBackend, boolean forceInheritAll) {
             if (malformed) return CapturedGlyphUnit.UNCAPTURABLE;
             int totalVertices = 0;
             for (int i = 0; i < captures.size(); i++) {
@@ -1344,7 +1507,11 @@ public final class NativeTextBatchEngine {
                 }
                 System.arraycopy(c.xyzUv, 0, qXyzUv, vCursor * 5, c.vertCount * 5);
                 System.arraycopy(c.rgba, 0, qRgba, vCursor, c.vertCount);
-                System.arraycopy(c.inheritRgb, 0, inherit, vCursor, c.vertCount);
+                if (forceInheritAll) {
+                    Arrays.fill(inherit, vCursor, vCursor + c.vertCount, true);
+                } else {
+                    System.arraycopy(c.inheritRgb, 0, inherit, vCursor, c.vertCount);
+                }
                 vCursor += c.vertCount;
             }
 
@@ -1437,7 +1604,7 @@ public final class NativeTextBatchEngine {
                 xyzUv[fBase + 3] = cu;
                 xyzUv[fBase + 4] = cv;
                 rgba[idx] = (cr << 24) | (cg << 16) | (cb << 8) | ca;
-                inheritRgb[idx] = (Math.abs(cr - SENTINEL_R) <= 1 && Math.abs(cg - SENTINEL_G) <= 1 && Math.abs(cb - SENTINEL_B) <= 1);
+                inheritRgb[idx] = (Math.abs(cr - SENTINEL_R) <= 4 && Math.abs(cg - SENTINEL_G) <= 4 && Math.abs(cb - SENTINEL_B) <= 4);
             }
 
             @Override

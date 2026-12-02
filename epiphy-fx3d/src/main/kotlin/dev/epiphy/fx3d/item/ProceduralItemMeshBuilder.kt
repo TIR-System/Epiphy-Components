@@ -1,10 +1,10 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.item
 
-import dev.epiphy.api.math.DeterministicHash
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -12,19 +12,21 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 原生程序化物品 3D 几何网格烘焙器（消除外部脚本预先生成顶点数组的跨界依赖）。
+ * 原生程序化物品 3D 几何网格烘焙器（将声明式几何图元直接编译为紧凑顶点与颜色原始数组）。
  *
  * 工作机制与坐标系约定：
  * 1. 所有带局部轴变换（`local_axis` / `local_axis_bob`）的轨道几何原语围绕局部原点 `(0, 0, 0)` 烘焙，
- *    并以 **`+X` 轴作为局部主轴**（对齐 [NativeItem3DEngine] 的 `Axis.ZP.rotation(axisAngleRad)` 与 `Axis.XP.rotation(spin)`）：
- *    - [buildRibbonRing]：在 `Y-Z` 平面（法线朝 `+X`）生成连续共享端点的径向/轴向正交双丝带（`v = 0..1` 跨宽度采样柔光中心亮芯，`u = 0..1` 沿弧长延伸），支持非闭合弧段渐隐、椭圆截面、波浪包络、双色渐变与径向刻度；
- *    - [buildRibbonHelix]：沿 `+X` 主轴攀升，支持正弦收尖包络、最小防穿模内径与正交双面丝带；
- *    - [buildSpriteCluster]：围绕 `+X` 主轴分布三正交面片精灵簇，使任意观察视角保持饱满体积且无共面闪烁；
+ *    并以 **`+X` 轴作为局部主轴**（对齐 [NativeItem3DEngine] 的 `rotateZ(axisAngleRad)` 与 `rotateX(spin)`）：
+ *    - [buildRibbonRing] / [buildRibbonRingMarkers]：在 `Y-Z` 平面（法线朝 `+X`）生成连续共享端点的径向/轴向正交双丝带，
+ *      支持非闭合弧段首尾收尖渐隐、椭圆截面、轴向波浪包络、主/芯双色周期渐变、余弦脉动、径向主副刻度与共轨正交精灵标记；
+ *    - [buildRibbonHelix] / [buildRibbonHelixNodes]：沿 `+X` 主轴从显式起点 `startOffset`（默认 `0.0`）延伸 `length`，
+ *      采用中心差分切向量与 Gram-Schmidt 正交化 Frenet 标架生成双正交丝带，支持多股独立相位/配色、内径包络与共轨精灵节点；
+ *    - [buildSpriteCluster]：围绕 `+X` 主轴按确定性伪随机分布生成三正交面片精灵簇，支持多公转分组筛选；
  * 2. [buildSurfaceOverlay]：在 `[0, 1]^3` 模型空间生成前后微偏移（`zFront / zBack`）贴合覆层面片。
  *
  * 已知边界：
- * - 本类仅在物品模型注册或资源重载烘焙期执行一次，产出的紧凑 `FloatArray` / `IntArray` 在渲染期直接复用；
- * - 输入几何参数若含非有限浮点数会在入口钳制回安全默认值，避免非法坐标写入缓冲。
+ * - 本类仅在物品模型注册或资源重载烘焙期执行，产出的 `FloatArray` / `IntArray` 在渲染期只读复用；
+ * - 输入几何参数若含非有限浮点数会在入口钳制回安全默认值，避免非法坐标写入顶点缓冲。
  */
 object ProceduralItemMeshBuilder {
 
@@ -36,6 +38,21 @@ object ProceduralItemMeshBuilder {
     ) {
         val vertexCount: Int get() = vertexRgba.size
     }
+
+    /**
+     * 多股螺旋丝带的单股纯数据样式与共轨节点描述。
+     */
+    data class HelixStrandSpec(
+        val phaseRad: Float = 0.0f,
+        val argbColor: Int = 0xFFFFFFFF.toInt(),
+        val argbColorEnd: Int = argbColor,
+        val argbCoreColor: Int = argbColor,
+        val argbCoreColorEnd: Int = argbColorEnd,
+        val crossAlpha: Int = -1,
+        val nodes: Int = 0,
+        val nodeRadius: Float = 0.025f,
+        val nodeAlpha: Int = 168
+    )
 
     private class QuadCollector(expectedQuads: Int) {
         private var xyzUv = FloatArray(max(16, expectedQuads * 20))
@@ -120,6 +137,11 @@ object ProceduralItemMeshBuilder {
         val g = (g0 + (g1 - g0) * f).roundToInt().coerceIn(0, 255)
         val b = (b0 + (b1 - b0) * f).roundToInt().coerceIn(0, 255)
         return (r shl 16) or (g shl 8) or b
+    }
+
+    private fun fractSin(arg: Double, mul: Double): Float {
+        val v = sin(arg) * mul
+        return (v - floor(v)).toFloat()
     }
 
     /**
@@ -234,7 +256,18 @@ object ProceduralItemMeshBuilder {
         waveAmp: Float = 0.0f,
         waveFreq: Float = 3.0f,
         crossPlane: Boolean = true,
-        ticks: Int = 0
+        ticks: Int = 0,
+        argbCoreColor: Int = argbColor,
+        argbCoreColorEnd: Int = argbColorEnd,
+        crossAlpha: Int = -1,
+        gradientCycles: Float = Float.NaN,
+        pulseAmp: Float = 0.0f,
+        pulseFreq: Float = 2.0f,
+        tickWidthRatio: Float = 0.44f,
+        tickMajorOut: Float = -1f,
+        tickMinorOut: Float = -1f,
+        tickMajorIn: Float = -1f,
+        tickMinorIn: Float = -1f
     ): BakedMeshArrays {
         val segs = segments.coerceIn(6, 96)
         val effR = radius.coerceAtLeast(0.008f)
@@ -243,10 +276,18 @@ object ProceduralItemMeshBuilder {
         val isFull = abs(arcSpanRad.toDouble()) >= (TWO_PI - 1e-4)
 
         val baseA = ((argbColor ushr 24) and 0xFF).let { if (it == 0 && argbColor != 0) 168 else it }
-        val axisA = (baseA * 0.68f).roundToInt().coerceIn(8, 255)
+        val axisA = if (crossAlpha >= 0) crossAlpha.coerceIn(0, 255) else (baseA * 0.68f).roundToInt().coerceIn(8, 255)
         val rgbStart = argbColor and 0x00FFFFFF
         val rgbEnd = argbColorEnd and 0x00FFFFFF
-        val gradCycles = if (isFull) 2.0 else 1.0
+        val rgbCoreStart = argbCoreColor and 0x00FFFFFF
+        val rgbCoreEnd = argbCoreColorEnd and 0x00FFFFFF
+        val effGradCycles = if (gradientCycles.isFinite() && gradientCycles > 0f) {
+            gradientCycles.toDouble()
+        } else {
+            if (isFull) 2.0 else 1.0
+        }
+        val clampedPulseAmp = if (pulseAmp.isFinite()) pulseAmp.coerceIn(0.0f, 0.65f).toDouble() else 0.0
+        val effPulseFreq = if (pulseFreq.isFinite()) pulseFreq.toDouble() else 2.0
 
         val px = FloatArray(segs + 1)
         val py = FloatArray(segs + 1)
@@ -279,12 +320,18 @@ object ProceduralItemMeshBuilder {
             rzArr[i] = nrz
 
             val env = if (isFull) 1.0 else max(0.0, sin(frac * PI)).pow(0.72)
-            val gradT = if (isFull) (0.5 - 0.5 * cos(frac * TWO_PI * gradCycles)) else frac
+            val pulse = if (clampedPulseAmp > 0.0) {
+                1.0 - clampedPulseAmp + clampedPulseAmp * (0.5 + 0.5 * cos(frac * TWO_PI * effPulseFreq))
+            } else {
+                1.0
+            }
+            val gradT = if (isFull) (0.5 - 0.5 * cos(frac * TWO_PI * effGradCycles)) else frac
             val rgbCur = if (rgbStart != rgbEnd) lerpRgb(rgbStart, rgbEnd, gradT) else rgbStart
+            val rgbCoreCur = if (rgbCoreStart != rgbCoreEnd) lerpRgb(rgbCoreStart, rgbCoreEnd, gradT) else rgbCoreStart
 
             hwArr[i] = (halfW * (if (isFull) 1.0 else (0.36 + 0.64 * env))).toFloat()
-            colMain[i] = packRgbWithAlpha(rgbCur, (baseA * env).roundToInt())
-            colCross[i] = packRgbWithAlpha(rgbCur, (axisA * env).roundToInt())
+            colMain[i] = packRgbWithAlpha(rgbCur, (baseA * env * pulse).roundToInt())
+            colCross[i] = packRgbWithAlpha(rgbCoreCur, (axisA * env * pulse).roundToInt())
         }
 
         val clampedTicks = ticks.coerceIn(0, 32)
@@ -307,12 +354,13 @@ object ProceduralItemMeshBuilder {
         }
 
         if (clampedTicks > 0) {
-            val tickW = halfW * 0.44f
-            val majOut = effR * 0.11f
-            val minOut = effR * 0.065f
-            val majIn = effR * 0.05f
-            val minIn = effR * 0.025f
-            val rgbaTk = packRgbWithAlpha(rgbStart, (baseA * 0.9f).roundToInt())
+            val effTickRatio = if (tickWidthRatio.isFinite() && tickWidthRatio > 0.05f) tickWidthRatio else 0.44f
+            val tickW = halfW * effTickRatio
+            val majOut = if (tickMajorOut > 0f) tickMajorOut else (effR * 0.1085f)
+            val minOut = if (tickMinorOut > 0f) tickMinorOut else (effR * 0.064f)
+            val majIn = if (tickMajorIn > 0f) tickMajorIn else (effR * 0.049f)
+            val minIn = if (tickMinorIn > 0f) tickMinorIn else (effR * 0.0236f)
+            val rgbaTk = packRgbWithAlpha(rgbCoreStart, (baseA * 0.96f).roundToInt().coerceAtMost(255))
             val rgbaTip = packRgbWithAlpha(rgbStart, 24)
             for (tk in 0 until clampedTicks) {
                 val tFrac = if (isFull) (tk.toDouble() / clampedTicks) else ((tk + 0.5) / clampedTicks)
@@ -343,7 +391,59 @@ object ProceduralItemMeshBuilder {
     }
 
     /**
-     * 沿局部 `+X` 主轴烘焙多股螺旋柔光丝带（支持首尾收尖与防穿模最小内径）。
+     * 在圆环或弧段上烘焙共轨三正交精灵标记点（共享圆环局部变换以同步公转）。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun buildRibbonRingMarkers(
+        cx: Float = 0.0f,
+        cy: Float = 0.0f,
+        cz: Float = 0.0f,
+        radius: Float = 0.16f,
+        ellipticZ: Float = 1.0f,
+        markers: Int = 0,
+        markerRadius: Float = 0.034f,
+        arcStartRad: Float = 0.0f,
+        arcSpanRad: Float = TWO_PI.toFloat(),
+        markerPhase: Float = 0.35f,
+        waveAmp: Float = 0.0f,
+        waveFreq: Float = 3.0f,
+        argbMarkerColor: Int = 0xA2FFFFFF.toInt()
+    ): BakedMeshArrays {
+        val clamped = markers.coerceIn(0, 16)
+        if (clamped <= 0) return BakedMeshArrays(FloatArray(0), IntArray(0))
+        val effR = radius.coerceAtLeast(0.008f)
+        val mR = markerRadius.coerceAtLeast(0.004f)
+        val ellZ = if (ellipticZ.isFinite() && abs(ellipticZ) > 0.05f) ellipticZ else 1.0f
+        val isFull = abs(arcSpanRad.toDouble()) >= (TWO_PI - 1e-4)
+        val baseA = ((argbMarkerColor ushr 24) and 0xFF).let { if (it == 0 && argbMarkerColor != 0) 162 else it }
+        val rgba = packRgbWithAlpha(argbMarkerColor and 0x00FFFFFF, baseA)
+
+        val out = QuadCollector(clamped * 3)
+        for (pk in 0 until clamped) {
+            val pa = if (isFull) {
+                arcStartRad + (pk.toDouble() / clamped) * TWO_PI + markerPhase
+            } else {
+                arcStartRad + ((pk + 0.5) / clamped) * arcSpanRad
+            }
+            val pc = cos(pa).toFloat()
+            val ps = sin(pa).toFloat()
+            val wx = cx + (if (waveAmp != 0f) (sin(pa * waveFreq) * waveAmp).toFloat() else 0f)
+            pushOrthoSpriteQuads(
+                out,
+                wx, cy + effR * pc, cz + effR * ellZ * ps,
+                0f, pc, ps,
+                0f, -ps, pc,
+                1f, 0f, 0f,
+                mR,
+                rgba
+            )
+        }
+        return out.toArrays()
+    }
+
+    /**
+     * 沿局部 `+X` 主轴烘焙多股 Frenet 正交双面螺旋柔光丝带。
      */
     @JvmStatic
     @JvmOverloads
@@ -362,66 +462,214 @@ object ProceduralItemMeshBuilder {
         minRadius: Float = -1f,
         ellipticZ: Float = 1.0f,
         taperPower: Float = 0.78f,
-        startOffset: Float = Float.NaN
+        startOffset: Float = 0.0f,
+        freqPerUnit: Float = Float.NaN,
+        pulseAmp: Float = 0.0f,
+        pulseFreq: Float = 2.0f,
+        crossPlane: Boolean = true,
+        strandSpecs: List<HelixStrandSpec>? = null
     ): BakedMeshArrays {
         val segs = segments.coerceIn(8, 96)
-        val nStrands = strands.coerceIn(1, 6)
         val radMax = radius.coerceAtLeast(0.01f)
         val radMin = if (minRadius >= 0f) minRadius else (radMax * 0.28f)
         val ellZ = if (ellipticZ.isFinite() && abs(ellipticZ) > 0.05f) ellipticZ else 1.0f
         val halfW = width.coerceAtLeast(0.002f)
-        val xStart = if (startOffset.isFinite()) (cx + startOffset) else (cx - length * 0.5f)
+        val effStart = if (startOffset.isFinite()) startOffset else 0.0f
+        val effTaper = if (taperPower.isFinite() && taperPower > 0.05f) taperPower.toDouble() else 0.78
+        val clampedPulse = if (pulseAmp.isFinite()) pulseAmp.coerceIn(0.0f, 0.60f).toDouble() else 0.0
+        val effPulseFreq = if (pulseFreq.isFinite()) pulseFreq.toDouble() else 2.0
+        val useWaveFreq = freqPerUnit.isFinite() && abs(freqPerUnit) > 1e-5f
 
-        val baseA = ((argbColor ushr 24) and 0xFF).let { if (it == 0 && argbColor != 0) 156 else it }
-        val crossA = (baseA * 0.72f).roundToInt().coerceIn(8, 255)
-        val rgbStart = argbColor and 0x00FFFFFF
-        val rgbEnd = argbColorEnd and 0x00FFFFFF
-
-        val out = QuadCollector(segs * nStrands * 2)
-        for (st in 0 until nStrands) {
-            val phase = (st * TWO_PI) / nStrands
-            for (i in 0 until segs) {
-                val f0 = i.toDouble() / segs
-                val f1 = (i + 1).toDouble() / segs
-                val env0 = max(0.0, sin(f0 * PI)).pow(taperPower.toDouble())
-                val env1 = max(0.0, sin(f1 * PI)).pow(taperPower.toDouble())
-                val r0 = (radMin + (radMax - radMin) * env0).toFloat()
-                val r1 = (radMin + (radMax - radMin) * env1).toFloat()
-                val a0 = phase + f0 * turns * TWO_PI
-                val a1 = phase + f1 * turns * TWO_PI
-                val c0 = cos(a0).toFloat()
-                val s0 = sin(a0).toFloat()
-                val c1 = cos(a1).toFloat()
-                val s1 = sin(a1).toFloat()
-
-                val x0 = xStart + (f0 * length).toFloat()
-                val y0 = cy + r0 * c0
-                val z0 = cz + r0 * ellZ * s0
-                val x1 = xStart + (f1 * length).toFloat()
-                val y1 = cy + r1 * c1
-                val z1 = cz + r1 * ellZ * s1
-
-                val hw0 = (halfW * (0.35 + 0.65 * env0)).toFloat()
-                val hw1 = (halfW * (0.35 + 0.65 * env1)).toFloat()
-                val col0 = if (rgbStart != rgbEnd) lerpRgb(rgbStart, rgbEnd, f0) else rgbStart
-                val col1 = if (rgbStart != rgbEnd) lerpRgb(rgbStart, rgbEnd, f1) else rgbStart
-
-                val rgba0 = packRgbWithAlpha(col0, (baseA * env0).roundToInt())
-                val rgba1 = packRgbWithAlpha(col1, (baseA * env1).roundToInt())
-                val rgbaCross0 = packRgbWithAlpha(col0, (crossA * env0).roundToInt())
-                val rgbaCross1 = packRgbWithAlpha(col1, (crossA * env1).roundToInt())
-
-                pushConnectedRibbonQuad(
-                    out,
-                    x0, y0, z0, 0f, c0, s0 * ellZ, hw0,
-                    x1, y1, z1, 0f, c1, s1 * ellZ, hw1,
-                    rgba0, rgba1
+        val effectiveStrands: List<HelixStrandSpec> = if (!strandSpecs.isNullOrEmpty()) {
+            strandSpecs.take(8)
+        } else {
+            val n = strands.coerceIn(1, 6)
+            List(n) { idx ->
+                HelixStrandSpec(
+                    phaseRad = ((idx * TWO_PI) / n).toFloat(),
+                    argbColor = argbColor,
+                    argbColorEnd = argbColorEnd
                 )
+            }
+        }
+
+        val px = FloatArray(segs + 1)
+        val py = FloatArray(segs + 1)
+        val pz = FloatArray(segs + 1)
+        val radY = FloatArray(segs + 1)
+        val radZ = FloatArray(segs + 1)
+        val envs = DoubleArray(segs + 1)
+        val n1xArr = FloatArray(segs + 1)
+        val n1yArr = FloatArray(segs + 1)
+        val n1zArr = FloatArray(segs + 1)
+        val n2xArr = FloatArray(segs + 1)
+        val n2yArr = FloatArray(segs + 1)
+        val n2zArr = FloatArray(segs + 1)
+        val hwArr = FloatArray(segs + 1)
+        val col1Arr = IntArray(segs + 1)
+        val col2Arr = IntArray(segs + 1)
+
+        val out = QuadCollector(segs * effectiveStrands.size * 2)
+        for (st in effectiveStrands) {
+            val baseA = ((st.argbColor ushr 24) and 0xFF).let { if (it == 0 && st.argbColor != 0) 162 else it }
+            val crossA = if (st.crossAlpha >= 0) st.crossAlpha.coerceIn(0, 255) else (baseA * 0.65f).roundToInt().coerceIn(8, 255)
+            val rgbStart = st.argbColor and 0x00FFFFFF
+            val rgbEnd = st.argbColorEnd and 0x00FFFFFF
+            val rgbCoreStart = st.argbCoreColor and 0x00FFFFFF
+            val rgbCoreEnd = st.argbCoreColorEnd and 0x00FFFFFF
+
+            for (i in 0..segs) {
+                val frac = i.toDouble() / segs
+                val uNorm = effStart + (frac * length).toFloat()
+                val env = max(0.0, sin(frac * PI)).pow(effTaper)
+                val r = (radMin + (radMax - radMin) * env).toFloat()
+                val ang = if (useWaveFreq) {
+                    st.phaseRad.toDouble() + uNorm.toDouble() * freqPerUnit.toDouble()
+                } else {
+                    st.phaseRad.toDouble() + frac * turns * TWO_PI
+                }
+                val ca = cos(ang).toFloat()
+                val sa = sin(ang).toFloat()
+                px[i] = cx + uNorm
+                py[i] = cy + r * ca
+                pz[i] = cz + r * ellZ * sa
+                radY[i] = ca
+                radZ[i] = sa * ellZ
+                envs[i] = env
+            }
+
+            for (i in 0..segs) {
+                val frac = i.toDouble() / segs
+                val prevIdx = if (i > 0) i - 1 else 0
+                val nextIdx = if (i < segs) i + 1 else segs
+                var tx = px[nextIdx] - px[prevIdx]
+                var ty = py[nextIdx] - py[prevIdx]
+                var tz = pz[nextIdx] - pz[prevIdx]
+                val tLen = sqrt((tx * tx + ty * ty + tz * tz).toDouble()).toFloat()
+                if (tLen < 1e-6f) {
+                    tx = 1f; ty = 0f; tz = 0f
+                } else {
+                    tx /= tLen; ty /= tLen; tz /= tLen
+                }
+
+                val ry = radY[i]
+                val rz = radZ[i]
+                val dot = ry * ty + rz * tz
+                var n1x = -dot * tx
+                var n1y = ry - dot * ty
+                var n1z = rz - dot * tz
+                val n1Len = sqrt((n1x * n1x + n1y * n1y + n1z * n1z).toDouble()).toFloat()
+                if (n1Len < 1e-5f) {
+                    n1x = 0f; n1y = 1f; n1z = 0f
+                } else {
+                    n1x /= n1Len; n1y /= n1Len; n1z /= n1Len
+                }
+
+                var n2x = ty * n1z - tz * n1y
+                var n2y = tz * n1x - tx * n1z
+                var n2z = tx * n1y - ty * n1x
+                val n2Len = sqrt((n2x * n2x + n2y * n2y + n2z * n2z).toDouble()).toFloat()
+                if (n2Len > 1e-5f) {
+                    n2x /= n2Len; n2y /= n2Len; n2z /= n2Len
+                }
+
+                val env = envs[i]
+                val pulse = if (clampedPulse > 0.0) {
+                    1.0 - clampedPulse + clampedPulse * (0.5 + 0.5 * sin(frac * TWO_PI * effPulseFreq))
+                } else {
+                    1.0
+                }
+                val col1 = if (rgbStart != rgbEnd) lerpRgb(rgbStart, rgbEnd, frac) else rgbStart
+                val col2 = if (rgbCoreStart != rgbCoreEnd) lerpRgb(rgbCoreStart, rgbCoreEnd, frac) else rgbCoreStart
+
+                n1xArr[i] = n1x; n1yArr[i] = n1y; n1zArr[i] = n1z
+                n2xArr[i] = n2x; n2yArr[i] = n2y; n2zArr[i] = n2z
+                hwArr[i] = (halfW * (0.42 + 0.58 * env)).toFloat()
+                col1Arr[i] = packRgbWithAlpha(col1, (baseA * env * pulse).roundToInt())
+                col2Arr[i] = packRgbWithAlpha(col2, (crossA * env * pulse).roundToInt())
+            }
+
+            for (i in 0 until segs) {
                 pushConnectedRibbonQuad(
                     out,
-                    x0, y0, z0, 1f, 0f, 0f, hw0 * 0.8f,
-                    x1, y1, z1, 1f, 0f, 0f, hw1 * 0.8f,
-                    rgbaCross0, rgbaCross1
+                    px[i], py[i], pz[i], n1xArr[i], n1yArr[i], n1zArr[i], hwArr[i],
+                    px[i + 1], py[i + 1], pz[i + 1], n1xArr[i + 1], n1yArr[i + 1], n1zArr[i + 1], hwArr[i + 1],
+                    col1Arr[i], col1Arr[i + 1]
+                )
+                if (crossPlane) {
+                    pushConnectedRibbonQuad(
+                        out,
+                        px[i], py[i], pz[i], n2xArr[i], n2yArr[i], n2zArr[i], hwArr[i] * 0.82f,
+                        px[i + 1], py[i + 1], pz[i + 1], n2xArr[i + 1], n2yArr[i + 1], n2zArr[i + 1], hwArr[i + 1] * 0.82f,
+                        col2Arr[i], col2Arr[i + 1]
+                    )
+                }
+            }
+        }
+        return out.toArrays()
+    }
+
+    /**
+     * 沿多股螺旋丝带共轨镶嵌三正交柔光精灵节点（随螺旋同步盘旋）。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun buildRibbonHelixNodes(
+        cx: Float = 0.0f,
+        cy: Float = 0.0f,
+        cz: Float = 0.0f,
+        radius: Float = 0.14f,
+        length: Float = 0.70f,
+        turns: Float = 1.8f,
+        minRadius: Float = -1f,
+        ellipticZ: Float = 1.0f,
+        taperPower: Float = 0.78f,
+        startOffset: Float = 0.0f,
+        freqPerUnit: Float = Float.NaN,
+        strandSpecs: List<HelixStrandSpec>
+    ): BakedMeshArrays {
+        if (strandSpecs.isEmpty()) return BakedMeshArrays(FloatArray(0), IntArray(0))
+        val radMax = radius.coerceAtLeast(0.01f)
+        val radMin = if (minRadius >= 0f) minRadius else (radMax * 0.28f)
+        val ellZ = if (ellipticZ.isFinite() && abs(ellipticZ) > 0.05f) ellipticZ else 1.0f
+        val effStart = if (startOffset.isFinite()) startOffset else 0.0f
+        val effTaper = if (taperPower.isFinite() && taperPower > 0.05f) taperPower.toDouble() else 0.78
+        val useWaveFreq = freqPerUnit.isFinite() && abs(freqPerUnit) > 1e-5f
+
+        val totalNodes = strandSpecs.sumOf { it.nodes.coerceIn(0, 8) }
+        if (totalNodes <= 0) return BakedMeshArrays(FloatArray(0), IntArray(0))
+
+        val out = QuadCollector(totalNodes * 3)
+        for (st in strandSpecs.take(8)) {
+            val nCount = st.nodes.coerceIn(0, 8)
+            if (nCount <= 0) continue
+            val nRad = st.nodeRadius.coerceAtLeast(0.004f)
+            val aNode = st.nodeAlpha.coerceIn(0, 255)
+            val rgbStart = st.argbColor and 0x00FFFFFF
+            val rgbEnd = st.argbColorEnd and 0x00FFFFFF
+
+            for (ni in 0 until nCount) {
+                val frac = (ni + 1).toDouble() / (nCount + 1).toDouble()
+                val uNorm = effStart + (frac * length).toFloat()
+                val env = max(0.0, sin(frac * PI)).pow(effTaper)
+                val r = (radMin + (radMax - radMin) * env).toFloat()
+                val ang = if (useWaveFreq) {
+                    st.phaseRad.toDouble() + uNorm.toDouble() * freqPerUnit.toDouble()
+                } else {
+                    st.phaseRad.toDouble() + frac * turns * TWO_PI
+                }
+                val ca = cos(ang).toFloat()
+                val sa = sin(ang).toFloat()
+                val col = if (rgbStart != rgbEnd) lerpRgb(rgbStart, rgbEnd, frac) else rgbStart
+                val rgba = packRgbWithAlpha(col, (aNode * (0.65 + 0.35 * env)).roundToInt())
+                pushOrthoSpriteQuads(
+                    out,
+                    cx + uNorm, cy + r * ca, cz + r * ellZ * sa,
+                    0f, ca, sa,
+                    0f, -sa, ca,
+                    1f, 0f, 0f,
+                    nRad,
+                    rgba
                 )
             }
         }
@@ -429,7 +677,7 @@ object ProceduralItemMeshBuilder {
     }
 
     /**
-     * 围绕局部 `+X` 主轴烘焙三正交面片精灵轨道簇。
+     * 围绕局部 `+X` 主轴烘焙三正交面片精灵轨道簇（支持多公转分组筛选）。
      */
     @JvmStatic
     @JvmOverloads
@@ -440,29 +688,36 @@ object ProceduralItemMeshBuilder {
         spreadRadius: Float = 0.18f,
         spriteSize: Float = 0.038f,
         count: Int = 6,
-        seed: Int = 1337,
+        seed: Int = 0,
         argbColor: Int = 0xFFFFFFFF.toInt(),
         orbitMin: Float = -1f,
         spriteMin: Float = -1f,
-        spanStart: Float = -0.25f,
+        spanStart: Float = 0.0f,
         spanLength: Float = 0.50f,
         ellipticZ: Float = 1.0f,
-        palette: IntArray? = null
+        palette: IntArray? = null,
+        groupIndex: Int = 0,
+        groupCount: Int = 1
     ): BakedMeshArrays {
         val n = count.coerceIn(1, 48)
+        val effGroups = groupCount.coerceIn(1, 8)
+        val effGroupIdx = groupIndex.coerceIn(0, effGroups - 1)
         val rMax = spreadRadius.coerceAtLeast(0.01f)
         val rMin = if (orbitMin >= 0f) minOf(orbitMin, rMax) else (rMax * 0.35f)
-        val spMax = (spriteSize * 0.5f).coerceAtLeast(0.006f)
-        val spMin = if (spriteMin > 0f) minOf(spriteMin * 0.5f, spMax) else (spMax * 0.65f)
+        // spriteSize/spriteMax 与 spriteMin 若表示精灵半径或直径：当 spriteMin 显式给定时，与原版正交精灵半宽语义对齐
+        val spMax = (if (spriteMin > 0f) spriteSize else spriteSize * 0.5f).coerceAtLeast(0.006f)
+        val spMin = if (spriteMin > 0f) minOf(spriteMin, spMax) else (spMax * 0.65f)
         val ellZ = if (ellipticZ.isFinite() && abs(ellipticZ) > 0.05f) ellipticZ else 1.0f
         val baseA = ((argbColor ushr 24) and 0xFF).let { if (it == 0 && argbColor != 0) 155 else it }
         val baseRgb = argbColor and 0x00FFFFFF
+        val seedBias = if (seed == 0 || seed == 1337) 0.0 else (seed % 997) * 0.017
 
-        val out = QuadCollector(n * 3)
+        val out = QuadCollector(max(1, (n + effGroups - 1) / effGroups) * 3)
         for (i in 0 until n) {
-            val h1 = DeterministicHash.hashUnitFloat(seed, i * 31 + 1)
-            val h2 = DeterministicHash.hashUnitFloat(seed, i * 73 + 2)
-            val h3 = DeterministicHash.hashUnitFloat(seed, i * 127 + 3)
+            if ((i % effGroups) != effGroupIdx) continue
+            val h1 = fractSin(i * 17.31 + 2.13 + seedBias, 43758.5453)
+            val h2 = fractSin(i * 71.19 + 5.47 + seedBias * 1.7, 19283.1234)
+            val h3 = fractSin(i * 43.87 + 1.91 + seedBias * 2.3, 28411.9812)
 
             val uPos = cx + spanStart + h1 * spanLength
             val orbR = rMin + h2 * (rMax - rMin)
