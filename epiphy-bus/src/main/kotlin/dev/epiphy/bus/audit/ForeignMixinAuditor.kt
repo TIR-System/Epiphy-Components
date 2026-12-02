@@ -140,17 +140,88 @@ object ForeignMixinAuditor {
     }
 
     /**
-     * 在 Mixin `prepare()` 完成后采集当前运行时的 `Mixins.getConfigs()` 并运行审计。
+     * 在 Mixin `prepare()` 完成后采集当前运行时的 `Mixins.getConfigs()` 与活跃 `MixinProcessor` 已准备配置并运行审计。
      */
     fun runLiveMixinAudit(guardedClasses: List<Class<*>>): MixinAuditReport {
-        val snapshot = LinkedHashMap<String, Collection<String>>()
+        val snapshot = LinkedHashMap<String, MutableSet<String>>()
         try {
+            fun recordTargets(cfgName: String?, rawTargets: Collection<String>) {
+                val clean = cfgName?.trim().orEmpty()
+                if (clean.isEmpty()) return
+                val bucket = snapshot.computeIfAbsent(clean) { LinkedHashSet() }
+                for (t in rawTargets) {
+                    if (t.isNotBlank()) bucket.add(t)
+                }
+            }
+
+            fun extractTargetsFromMixinConfig(inner: Any?): Collection<String> {
+                if (inner == null) return emptyList()
+                val out = LinkedHashSet<String>()
+                runCatching {
+                    val m = inner.javaClass.getMethod("getTargets")
+                    @Suppress("UNCHECKED_CAST")
+                    val col = m.invoke(inner) as? Collection<*>
+                    col?.forEach { it?.toString()?.let(out::add) }
+                }
+                if (out.isEmpty()) {
+                    // MixinBooster / Fabric Mixin 下部分配置在目标应用后需直接读取 mixinMapping 键集
+                    runCatching {
+                        var cls: Class<*>? = inner.javaClass
+                        while (cls != null) {
+                            val f = runCatching { cls.getDeclaredField("mixinMapping") }.getOrNull()
+                            if (f != null) {
+                                f.isAccessible = true
+                                val map = f.get(inner) as? Map<*, *>
+                                map?.keys?.forEach { it?.toString()?.let(out::add) }
+                                break
+                            }
+                            cls = cls.superclass
+                        }
+                    }
+                }
+                return out
+            }
+
+            // 1. 标准 Mixins.getConfigs()
             val configs: Set<Config> = Mixins.getConfigs()
             for (cfg in configs) {
-                val name = cfg.name ?: continue
-                val inner = cfg.config
-                val targets: Collection<String> = runCatching { inner.targets }.getOrDefault(emptyList())
-                snapshot[name] = targets
+                recordTargets(cfg.name, extractTargetsFromMixinConfig(cfg.config))
+            }
+
+            // 2. 补充从活跃 MixinTransformer -> processor -> configs 读取已由 MANIFEST.MF MixinConfigs 加载并 prepare 完成的配置
+            runCatching {
+                val env = org.spongepowered.asm.mixin.MixinEnvironment.getCurrentEnvironment()
+                val transformer = env?.activeTransformer
+                if (transformer != null) {
+                    var cls: Class<*>? = transformer.javaClass
+                    var processor: Any? = null
+                    while (cls != null && processor == null) {
+                        val pf = runCatching { cls.getDeclaredField("processor") }.getOrNull()
+                        if (pf != null) {
+                            pf.isAccessible = true
+                            processor = pf.get(transformer)
+                        }
+                        cls = cls.superclass
+                    }
+                    if (processor != null) {
+                        var pCls: Class<*>? = processor.javaClass
+                        var preparedList: Collection<*>? = null
+                        while (pCls != null && preparedList == null) {
+                            val cf = runCatching { pCls.getDeclaredField("configs") }.getOrNull()
+                            if (cf != null) {
+                                cf.isAccessible = true
+                                preparedList = cf.get(processor) as? Collection<*>
+                            }
+                            pCls = pCls.superclass
+                        }
+                        preparedList?.forEach { rawCfg ->
+                            if (rawCfg != null) {
+                                val name = runCatching { rawCfg.javaClass.getMethod("getName").invoke(rawCfg)?.toString() }.getOrNull()
+                                recordTargets(name, extractTargetsFromMixinConfig(rawCfg))
+                            }
+                        }
+                    }
+                }
             }
         } catch (ex: Throwable) {
             val failed = MixinAuditReport(

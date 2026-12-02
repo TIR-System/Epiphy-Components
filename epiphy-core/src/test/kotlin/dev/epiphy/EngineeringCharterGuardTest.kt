@@ -1149,5 +1149,22 @@ class EngineeringCharterGuardTest {
             rawPermCmdViolations,
             "Governance violation: feature modules must route /epiphy subcommands through ControlBusSpi / NativePermissionValve instead of raw CommandSourceStack.hasPermission(...): $rawPermCmdViolations"
         )
+
+        // 10. 凡携带 META-INF/mods.toml 的 Forge 模组子工程均须提供有效 pack.mcmeta，防止原版资源包管理器跳过模组资源与语言包
+        val missingPackMcmeta = ArrayList<String>()
+        for (mod in discoverIncludedModules(root)) {
+            val resDir = root.resolve("$mod/src/main/resources")
+            if (Files.isRegularFile(resDir.resolve("META-INF/mods.toml"))) {
+                val packMeta = resDir.resolve("pack.mcmeta")
+                if (!Files.isRegularFile(packMeta) || Files.size(packMeta) < 10L) {
+                    missingPackMcmeta.add("$mod/src/main/resources/pack.mcmeta")
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            missingPackMcmeta,
+            "Every Forge mod subproject with META-INF/mods.toml must include pack.mcmeta: $missingPackMcmeta"
+        )
     }
 }
