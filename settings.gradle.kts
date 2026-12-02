@@ -33,5 +33,6 @@ include(
     "epiphy-bus",
     "epiphy-surface2d",
     "epiphy-fx3d",
+    "epiphy-audio",
     "epiphy-bundle"
 )

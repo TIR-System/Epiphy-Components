@@ -92,6 +92,7 @@ class AtomicJsonStore<T : Any>(
         val mainErr = mainAttempt.exceptionOrNull() ?: IOException("Unknown JSON decode failure: $filePath")
         val quarantined = quarantineCorruptMainFile()
 
+        var finalErr: Throwable = mainErr
         if (bakExists) {
             val bakAttempt = runCatching {
                 val bakRaw = Files.readString(backupPath, StandardCharsets.UTF_8)
@@ -100,11 +101,16 @@ class AtomicJsonStore<T : Any>(
             }
             if (bakAttempt.isSuccess) {
                 val (bakRaw, bakParsed) = bakAttempt.getOrThrow()
-                // 用完好的 .bak 修复正本
-                runCatching { writeRawStringAtomically(filePath, bakRaw, rotateBackup = false) }
-                lastSerializedSnapshot = bakRaw
-                isCorruptLocked = false
-                return LoadOutcome.RecoveredFromBackup(bakParsed, quarantined)
+                // 用完好的 .bak 修复正本；若回写失败则进入损坏锁，避免下次重启缺失正本而误判为 Missing
+                val restoreAttempt = runCatching {
+                    writeRawStringAtomically(filePath, bakRaw, rotateBackup = false)
+                }
+                if (restoreAttempt.isSuccess) {
+                    lastSerializedSnapshot = bakRaw
+                    isCorruptLocked = false
+                    return LoadOutcome.RecoveredFromBackup(bakParsed, quarantined)
+                }
+                finalErr = restoreAttempt.exceptionOrNull() ?: mainErr
             }
         }
 
@@ -112,7 +118,7 @@ class AtomicJsonStore<T : Any>(
             isCorruptLocked = true
         }
         lastCorruptQuarantinePath = quarantined
-        return LoadOutcome.CorruptLocked(quarantined, mainErr)
+        return LoadOutcome.CorruptLocked(quarantined, finalErr)
     }
 
     @Synchronized

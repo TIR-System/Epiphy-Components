@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "dev.epiphy.audio.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "plugin": "dev.epiphy.audio.mixin.EpiphyAudioMixinPlugin",
+  "refmap": "epiphy_audio.refmap.json",
+  "mixins": [],
+  "client": [
+    "client.AbstractSoundInstanceAccessor",
+    "client.GuiAccessor",
+    "client.SoundEngineAccessor",
+    "client.SoundManagerAccessor"
+  ]
+}

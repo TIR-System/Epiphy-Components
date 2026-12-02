@@ -364,4 +364,84 @@ class CoreInfrastructureRobustnessTest {
             dev.epiphy.core.bridge.EpiphyBridgeRegistry.modLoadedProbeForTest = null
         }
     }
+
+    @Test
+    fun `EpiphyLogEngine applies switchLogDirectory reliably under burst load and drains on close`(
+        @TempDir tempDir: Path
+    ) {
+        val dirA = tempDir.resolve("logs_a")
+        val dirB = tempDir.resolve("logs_b")
+        val log = EpiphyLogEngine(dirA, defaultRateLimitMs = 0L, queueCapacity = 128)
+        for (i in 0 until 600) {
+            log.info("SwitchTest", "Before", "msg-$i")
+        }
+        log.switchLogDirectory(dirB)
+        log.info("SwitchTest", "After", "final-in-dir-b")
+        assertTrue(log.flushSync(3_000L))
+        log.close()
+
+        assertTrue(Files.isDirectory(dirB), "Log directory B must be created even when switchLogDirectory is called during burst load")
+        val bFiles = Files.list(dirB).use { it.toList() }
+        assertTrue(bFiles.isNotEmpty(), "Expected at least one log file in switched directory B")
+        val bContent = Files.readString(bFiles.first(), StandardCharsets.UTF_8)
+        assertTrue(bContent.contains("final-in-dir-b"), "Expected post-switch log message in directory B")
+    }
+
+    @Test
+    fun `EpiphyNetwork rejects malformed wire subChannels containing control chars or newlines`() {
+        assertEquals("surface2d/s2c_frame", dev.epiphy.core.network.EpiphyNetwork.validateWireSubChannelOrNull("Surface2D/S2C_Frame"))
+        assertEquals(null, dev.epiphy.core.network.EpiphyNetwork.validateWireSubChannelOrNull("bad\nchannel"))
+        assertEquals(null, dev.epiphy.core.network.EpiphyNetwork.validateWireSubChannelOrNull("bad\r\n[WARN] forged"))
+        assertEquals(null, dev.epiphy.core.network.EpiphyNetwork.validateWireSubChannelOrNull("bad space"))
+        assertEquals(null, dev.epiphy.core.network.EpiphyNetwork.validateWireSubChannelOrNull(""))
+    }
+
+    @Test
+    fun `NativeBlockTrackerService shares single tracked pool across multiple subscribers and round-trips SavedData NBT`() {
+        val svc = dev.epiphy.core.world.NativeBlockTrackerService
+        svc.resetAllForTest()
+        try {
+            val foundA = ArrayList<String>()
+            val removedA = ArrayList<String>()
+            val foundB = ArrayList<String>()
+
+            svc.subscribe("sub_a", object : dev.epiphy.core.world.NativeBlockTrackerService.SubscriberCallbacks {
+                override fun onBlockFound(level: net.minecraft.server.level.ServerLevel?, pos: dev.epiphy.core.world.NativeBlockTrackerService.TrackedBlockPos) {
+                    foundA.add("${pos.blockId}@${pos.x},${pos.y},${pos.z}")
+                }
+                override fun onBlockRemoved(level: net.minecraft.server.level.ServerLevel?, pos: dev.epiphy.core.world.NativeBlockTrackerService.TrackedBlockPos) {
+                    removedA.add("${pos.blockId}@${pos.x},${pos.y},${pos.z}")
+                }
+            })
+            svc.subscribe("sub_b", object : dev.epiphy.core.world.NativeBlockTrackerService.SubscriberCallbacks {
+                override fun onBlockFound(level: net.minecraft.server.level.ServerLevel?, pos: dev.epiphy.core.world.NativeBlockTrackerService.TrackedBlockPos) {
+                    foundB.add("${pos.blockId}@${pos.x},${pos.y},${pos.z}")
+                }
+            })
+
+            svc.bindBlock("sub_a", "minecraft:beacon")
+            assertTrue(svc.recordPositionForTest("minecraft:overworld", 10, 64, -5, "minecraft:beacon"))
+            assertEquals(listOf("minecraft:beacon@10,64,-5"), foundA)
+            assertEquals(1, svc.totalTrackedCount())
+
+            // 第二个订阅者后加入同一方块时，直接获得池中已有记录，不重复存储
+            svc.bindBlock("sub_b", "minecraft:beacon")
+            assertEquals(listOf("minecraft:beacon@10,64,-5"), foundB)
+            assertEquals(1, svc.totalTrackedCount())
+
+            assertTrue(svc.removePositionForTest("minecraft:overworld", 10, 64, -5, "minecraft:beacon"))
+            assertEquals(listOf("minecraft:beacon@10,64,-5"), removedA)
+            assertEquals(0, svc.totalTrackedCount())
+
+            // 验证 NativeBlockTrackerSavedData 紧凑 long[] NBT 往返
+            val data = dev.epiphy.core.world.NativeBlockTrackerSavedData()
+            val p1 = net.minecraft.core.BlockPos.asLong(12, 70, -34)
+            assertTrue(data.addPosition("minecraft:beacon", p1))
+            val tag = data.save(net.minecraft.nbt.CompoundTag())
+            val reloaded = dev.epiphy.core.world.NativeBlockTrackerSavedData.load(tag)
+            assertEquals(setOf(p1), reloaded.snapshotAll()["minecraft:beacon"])
+        } finally {
+            svc.resetAllForTest()
+        }
+    }
 }

@@ -5,12 +5,10 @@
   "compatibilityLevel": "JAVA_17",
   "plugin": "dev.epiphy.mixin.EpiphyMixinPlugin",
   "refmap": "epiphy.refmap.json",
-  "mixins": [],
+  "mixins": [
+    "LevelChunkBlockChangeMixin"
+  ],
   "client": [
-    "client.AbstractSoundInstanceAccessor",
-    "client.GuiAccessor",
-    "client.PoseStackAccessor",
-    "client.SoundEngineAccessor",
-    "client.SoundManagerAccessor"
+    "client.PoseStackAccessor"
   ]
 }

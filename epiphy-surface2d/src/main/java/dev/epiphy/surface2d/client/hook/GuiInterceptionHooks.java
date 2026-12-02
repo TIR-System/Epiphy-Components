@@ -234,9 +234,9 @@ public final class GuiInterceptionHooks {
         if (screen instanceof AbstractContainerScreen<?>) return;
         GuiGraphics graphics = event.getGuiGraphics();
         for (GeneralScreenPassListener l : SCREEN_LISTENERS) {
-            PoseStackWatermark.INSTANCE.runGuarded(graphics.pose(), circuitBreaker, "afterScreenBg", () -> {
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "afterScreenBg", () -> {
                 l.onAfterScreenBackground(screen, graphics);
-                return Unit.INSTANCE;
+                return;
             });
         }
     }
@@ -250,9 +250,9 @@ public final class GuiInterceptionHooks {
         int mouseY = event.getMouseY();
         float partialTick = event.getPartialTick();
         for (GeneralScreenPassListener l : SCREEN_LISTENERS) {
-            PoseStackWatermark.INSTANCE.runGuarded(graphics.pose(), circuitBreaker, "afterScreenPost", () -> {
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "afterScreenPost", () -> {
                 l.onAfterScreenRender(screen, graphics, mouseX, mouseY, partialTick);
-                return Unit.INSTANCE;
+                return;
             });
         }
     }
@@ -270,9 +270,9 @@ public final class GuiInterceptionHooks {
     ) {
         if (!hasContainerListeners || circuitBreaker.isTripped()) return;
         for (ContainerPassListener l : CONTAINER_LISTENERS) {
-            PoseStackWatermark.INSTANCE.runGuarded(graphics.pose(), circuitBreaker, "afterBackground", () -> {
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "afterBackground", () -> {
                 l.onAfterBackground(screen, graphics, mouseX, mouseY, partialTick);
-                return Unit.INSTANCE;
+                return;
             });
         }
     }
@@ -281,9 +281,9 @@ public final class GuiInterceptionHooks {
         if (!hasContainerListeners || circuitBreaker.isTripped()) return;
         String ctx = "beforeSlot#" + slot.index;
         for (ContainerPassListener l : CONTAINER_LISTENERS) {
-            PoseStackWatermark.INSTANCE.runGuarded(graphics.pose(), circuitBreaker, ctx, () -> {
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, ctx, () -> {
                 l.onBeforeSlot(screen, graphics, slot);
-                return Unit.INSTANCE;
+                return;
             });
         }
     }
@@ -292,9 +292,9 @@ public final class GuiInterceptionHooks {
         if (!hasContainerListeners || circuitBreaker.isTripped()) return;
         String ctx = "afterSlot#" + slot.index;
         for (ContainerPassListener l : CONTAINER_LISTENERS) {
-            PoseStackWatermark.INSTANCE.runGuarded(graphics.pose(), circuitBreaker, ctx, () -> {
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, ctx, () -> {
                 l.onAfterSlot(screen, graphics, slot);
-                return Unit.INSTANCE;
+                return;
             });
         }
     }
@@ -308,9 +308,9 @@ public final class GuiInterceptionHooks {
     ) {
         if (!hasContainerListeners || circuitBreaker.isTripped()) return;
         for (ContainerPassListener l : CONTAINER_LISTENERS) {
-            PoseStackWatermark.INSTANCE.runGuarded(graphics.pose(), circuitBreaker, "afterForeground", () -> {
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "afterForeground", () -> {
                 l.onAfterForeground(screen, graphics, mouseX, mouseY, partialTick);
-                return Unit.INSTANCE;
+                return;
             });
         }
     }

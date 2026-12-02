@@ -58,12 +58,13 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/java/dev/epiphy/api/cache/BoundedCache.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/module/EpiphyModuleDescriptor.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/preset/PresetRegistry.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/spec/EpiphyProtocolSpec.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/spec/EpiphyProtocolSpec.java",
             "epiphy-api/src/main/java/dev/epiphy/api/track/TrackInterpolator.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/track/SceneStateModels.kt",
-            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/PureDataGuard.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/v7/PureDataGuard.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Capability.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Units.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/v7/V7Values.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramModel.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramBuilder.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramRuntime.kt",
@@ -88,6 +89,9 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/java/dev/epiphy/core/i18n/BusMessages.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/LevelLookup.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/NativeSectionScanner.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/world/BlockChangeHook.java",
+            "epiphy-core/src/main/java/dev/epiphy/core/world/NativeBlockTrackerSavedData.java",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/world/NativeBlockTrackerService.kt",
             "epiphy-core/src/main/java/dev/epiphy/core/world/ServerWorldQueries.java",
             "epiphy-core/src/main/java/dev/epiphy/core/player/PlayerItemLookup.java",
             "epiphy-core/src/compat/java/dev/epiphy/compat/curios/CuriosCompatBridge.java",
@@ -100,10 +104,19 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/kotlin/dev/epiphy/core/config/EpiphyConfig.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyNetwork.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/debug/EpiphyRenderPerfReporter.kt",
-            "epiphy-core/src/main/kotlin/dev/epiphy/client/util/PoseStackWatermark.kt",
-            "epiphy-core/src/main/kotlin/dev/epiphy/client/util/RenderFaultCircuitBreaker.kt",
-            "epiphy-core/src/main/kotlin/dev/epiphy/client/shader/EpiphyCoreShaders.kt",
-            "epiphy-core/src/main/java/dev/epiphy/client/audio/NativeAudioClientAccess.java",
+            "epiphy-core/src/main/java/dev/epiphy/client/util/PoseStackWatermark.java",
+            "epiphy-core/src/main/java/dev/epiphy/client/util/RenderFaultCircuitBreaker.java",
+            "epiphy-core/src/main/java/dev/epiphy/client/shader/EpiphyCoreShaders.java",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/EpiphyAudioMod.kt",
+            "epiphy-audio/src/main/java/dev/epiphy/audio/common/AudioAttenuationMath.java",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/common/AudioFieldModels.kt",
+            "epiphy-audio/src/main/java/dev/epiphy/audio/common/AudioBinaryCodec.java",
+            "epiphy-audio/src/main/java/dev/epiphy/audio/client/NativeAudioClientAccess.java",
+            "epiphy-audio/src/main/java/dev/epiphy/audio/client/AudioClientPlayerEngine.java",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioServerScheduler.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioJsFacade.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/v7/AudioV7Executor.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/config/Surface2DConfig.kt",
             "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/fbo/FboCachePool.java",
@@ -245,7 +258,8 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-bus/src/compat"),
             root.resolve("epiphy-surface2d/src/main"),
             root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main")
+            root.resolve("epiphy-fx3d/src/main"),
+            root.resolve("epiphy-audio/src/main")
         )
         if (Files.isDirectory(kubejsDir)) {
             Files.walk(kubejsDir, 3).use { stream ->
@@ -333,7 +347,8 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-bus/src/compat"),
             root.resolve("epiphy-surface2d/src/main"),
             root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main")
+            root.resolve("epiphy-fx3d/src/main"),
+            root.resolve("epiphy-audio/src/main")
         )
         val kubejsDir = root.resolve("kubejs")
         if (Files.isDirectory(kubejsDir)) {
@@ -388,6 +403,7 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-core/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-surface2d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-fx3d/src/main/resources/META-INF/mods.toml"),
+            root.resolve("epiphy-audio/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/zh_cn.json"),
             root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/en_us.json"),
             root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/zh_cn.json"),
@@ -395,7 +411,9 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-surface2d/src/main/resources/assets/epiphy_surface2d/lang/zh_cn.json"),
             root.resolve("epiphy-surface2d/src/main/resources/assets/epiphy_surface2d/lang/en_us.json"),
             root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/zh_cn.json"),
-            root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/en_us.json")
+            root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/en_us.json"),
+            root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/zh_cn.json"),
+            root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/en_us.json")
         )
         for (doc in primaryDocs) {
             if (!Files.isRegularFile(doc)) continue
@@ -454,7 +472,8 @@ class EngineeringCharterGuardTest {
         val mixinDirs = listOf(
             root.resolve("epiphy-core/src/main/java/dev/epiphy/mixin"),
             root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/mixin"),
-            root.resolve("epiphy-fx3d/src/main/java/dev/epiphy/fx3d/mixin")
+            root.resolve("epiphy-fx3d/src/main/java/dev/epiphy/fx3d/mixin"),
+            root.resolve("epiphy-audio/src/main/java/dev/epiphy/audio/mixin")
         )
 
         val destructiveAnnotRegex = Regex("""@(?:org\.spongepowered\.asm\.mixin\.(?:injection\.)?)?(Overwrite|Redirect)\b""")
@@ -534,7 +553,8 @@ class EngineeringCharterGuardTest {
             ModuleBundleSpec("epiphy-core", "epiphy", "epiphy", "epiphy."),
             ModuleBundleSpec("epiphy-bus", "epiphy_bus", "epiphy_bus", "epiphy_bus."),
             ModuleBundleSpec("epiphy-surface2d", "epiphy_surface2d", "epiphy_surface2d", "epiphy_surface2d."),
-            ModuleBundleSpec("epiphy-fx3d", "epiphy_fx3d", "epiphy_fx3d", "epiphy_fx3d.")
+            ModuleBundleSpec("epiphy-fx3d", "epiphy_fx3d", "epiphy_fx3d", "epiphy_fx3d."),
+            ModuleBundleSpec("epiphy-audio", "epiphy_audio", "epiphy_audio", "epiphy_audio.")
         )
 
         val catalog = BusTextCatalog()
@@ -594,7 +614,8 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-bus/src/compat"),
             root.resolve("epiphy-surface2d/src/main"),
             root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main")
+            root.resolve("epiphy-fx3d/src/main"),
+            root.resolve("epiphy-audio/src/main")
         )
 
         val stringLiteralRegex = Regex(""""(?:\\.|[^"\\])*"""")
@@ -693,7 +714,8 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-bus/src/compat"),
             root.resolve("epiphy-surface2d/src/main"),
             root.resolve("epiphy-surface2d/src/compat"),
-            root.resolve("epiphy-fx3d/src/main")
+            root.resolve("epiphy-fx3d/src/main"),
+            root.resolve("epiphy-audio/src/main")
         )
         val forbiddenSymbols = listOf(
             "ProtoV6SchemaDocument",
@@ -885,7 +907,7 @@ class EngineeringCharterGuardTest {
         // Kotlin 纯度门禁：禁止在生产 .kt 源码中直接写 java.lang.Boolean.parseBoolean 等 Java 包装类解析写法
         val javaInKtRegex = Regex("""\bjava\.lang\.(?:Boolean|Integer|Long|Double|Float)\.parse""")
         val ktPurityViolations = ArrayList<String>()
-        val modules = listOf("epiphy-api", "epiphy-object-model", "epiphy-core", "epiphy-bus", "epiphy-surface2d", "epiphy-fx3d")
+        val modules = listOf("epiphy-api", "epiphy-object-model", "epiphy-core", "epiphy-bus", "epiphy-surface2d", "epiphy-fx3d", "epiphy-audio")
         for (mod in modules) {
             val srcRoot = root.resolve("$mod/src")
             if (!Files.isDirectory(srcRoot)) continue
@@ -903,6 +925,95 @@ class EngineeringCharterGuardTest {
         assertTrue(
             ktPurityViolations.isEmpty(),
             "Do not write Java-style boxed wrapper parsers inside .kt files: $ktPurityViolations"
+        )
+    }
+
+    @Test
+    fun `anti-fragmentation and single-responsibility module ownership guard`() {
+        val root = locateRepoRoot()
+        val kubejsDir = root.resolve("kubejs")
+
+        // 1. 已退役的音频 JS 脚本不得回流
+        assertFalse(
+            Files.exists(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-音频组件.js")),
+            "Retired Epiphy的-音频组件.js must stay deleted (migrated to :epiphy-audio)"
+        )
+        assertFalse(
+            Files.exists(kubejsDir.resolve("client_scripts/通用组件/Epiphy的-音频播放器.js")),
+            "Retired Epiphy的-音频播放器.js must stay deleted (migrated to :epiphy-audio)"
+        )
+
+        // 2. epiphy-core 严禁混入音频域源码或 WorldOps 地形批处理源码
+        val coreMain = root.resolve("epiphy-core/src/main")
+        val foreignCoreFiles = ArrayList<String>()
+        Files.walk(coreMain).use { stream ->
+            for (f in stream) {
+                if (!Files.isRegularFile(f)) continue
+                val fn = f.fileName.toString()
+                if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                if (fn.contains("Audio", ignoreCase = true) ||
+                    fn.contains("SoundEngine") ||
+                    fn.contains("SoundManager") ||
+                    fn.contains("WorldOps", ignoreCase = true)
+                ) {
+                    foreignCoreFiles.add(root.relativize(f).toString().replace('\\', '/'))
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            foreignCoreFiles,
+            "Anti-fragmentation violation: epiphy-core must not own audio or WorldOps classes: $foreignCoreFiles"
+        )
+
+        // 3. 功能模块严禁各自私建重复的区块段扫描循环（必须统一订阅 epiphy-core 的 NativeBlockTrackerService）
+        val featureMainDirs = listOf(
+            root.resolve("epiphy-surface2d/src/main"),
+            root.resolve("epiphy-fx3d/src/main"),
+            root.resolve("epiphy-audio/src/main")
+        )
+        val duplicatedScannerViolations = ArrayList<String>()
+        for (dir in featureMainDirs) {
+            if (!Files.isDirectory(dir)) continue
+            Files.walk(dir).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f)) continue
+                    val fn = f.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    if (text.contains("NativeSectionScanner")) {
+                        duplicatedScannerViolations.add(root.relativize(f).toString().replace('\\', '/'))
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            duplicatedScannerViolations,
+            "Anti-fragmentation violation: feature modules must subscribe to NativeBlockTrackerService instead of calling NativeSectionScanner directly: $duplicatedScannerViolations"
+        )
+
+        // 4. 防止 Java-in-Kotlin 静态工具类回潮：单个生产 .kt 文件内 @JvmStatic 数量不得超过 6 个（超出应改写为纯 Java 17 静态类）
+        val jvmStaticBloat = ArrayList<String>()
+        val prodModules = listOf("epiphy-api", "epiphy-core", "epiphy-bus", "epiphy-surface2d", "epiphy-fx3d", "epiphy-audio")
+        val jvmStaticRegex = Regex("""@JvmStatic\b""")
+        for (mod in prodModules) {
+            val mainDir = root.resolve("$mod/src/main")
+            if (!Files.isDirectory(mainDir)) continue
+            Files.walk(mainDir).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f) || !f.fileName.toString().endsWith(".kt")) continue
+                    val count = jvmStaticRegex.findAll(Files.readString(f, StandardCharsets.UTF_8)).count()
+                    if (count > 6) {
+                        jvmStaticBloat.add("${root.relativize(f).toString().replace('\\', '/')} ($count @JvmStatic annotations)")
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            jvmStaticBloat,
+            "Language-convergence violation: Kotlin files with >6 @JvmStatic methods should be pure Java 17 static utilities: $jvmStaticBloat"
         )
     }
 }

@@ -1,0 +1,10 @@
+{
+  "epiphy_audio.module.name": "Epiphy Audio",
+  "epiphy_audio.cmd.play.ok": "[EpiphyAudio] Started audio handle #%s (%s).",
+  "epiphy_audio.cmd.play.failed": "[EpiphyAudio] Failed to start audio '%s' (quota or invalid parameter).",
+  "epiphy_audio.cmd.stop.ok": "[EpiphyAudio] Stopped %s audio handle(s).",
+  "epiphy_audio.cmd.list.header": "[EpiphyAudio] Active handles (%s):",
+  "epiphy_audio.cmd.list.empty": "[EpiphyAudio] No active audio handles.",
+  "epiphy_audio.cmd.status": "[EpiphyAudio] handles=%s, blockBindings=%s, framesSent=%s, bytesSent=%s",
+  "epiphy_audio.err.disabled": "[EpiphyAudio] Spatial audio is disabled in client config."
+}

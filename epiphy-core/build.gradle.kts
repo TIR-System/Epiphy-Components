@@ -86,6 +86,9 @@ repositories {
     }
 }
 
+evaluationDependsOn(":epiphy-api")
+evaluationDependsOn(":epiphy-object-model")
+
 // ============================================================================
 // 编译期物理硬隔离：
 // - main SourceSet   : 零第三方业务 Mod 依赖（若误引用 KubeJS/ModernUI/Curios 编译期直接报错）
@@ -340,7 +343,7 @@ val verifyNoBundledKotlin by tasks.registering {
                 val refmapText = jf.getInputStream(refmapEntry).bufferedReader(Charsets.UTF_8).readText()
                 val requiredMixinKeys = listOf(
                     "dev/epiphy/mixin/client/PoseStackAccessor",
-                    "dev/epiphy/mixin/client/SoundEngineAccessor"
+                    "dev/epiphy/mixin/LevelChunkBlockChangeMixin"
                 )
                 for (mk in requiredMixinKeys) {
                     if (!refmapText.contains(mk)) {

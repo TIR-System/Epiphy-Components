@@ -20,6 +20,7 @@ import dev.epiphy.core.player.PlayerItemLookup
 import dev.epiphy.core.storage.EpiphyDataManager
 import dev.epiphy.core.storage.RawJsonFileStore
 import dev.epiphy.core.world.LevelLookup
+import dev.epiphy.core.world.NativeBlockTrackerService
 import dev.epiphy.core.world.NativeSectionScanner
 import dev.epiphy.core.world.ServerWorldQueries
 import dev.latvian.mods.kubejs.BuiltinKubeJSPlugin
@@ -601,6 +602,19 @@ object EpiphyNativeJsFacade {
 
     fun getConfigSnapshot(): Map<String, Any> = EpiphyConfig.snapshotMap()
 
+    fun getBlockTrackerStats(): Map<String, Any> = NativeBlockTrackerService.collectStats()
+
+    fun createBlockTracker(spec: Any?): JsBlockTrackerHandle {
+        val map = spec as? Map<*, *> ?: emptyMap<Any?, Any?>()
+        val rawName = map["name"]?.toString()?.trim().orEmpty()
+        val subId = if (rawName.isNotEmpty()) "kjs:$rawName" else "kjs:tracker_${System.nanoTime()}"
+        val onFoundCb = map["onFound"]
+        val onRemovedCb = map["onRemoved"]
+        val handle = JsBlockTrackerHandle(subId, onFoundCb, onRemovedCb)
+        handle.attach()
+        return handle
+    }
+
     fun getSurface2D(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_ACCEL)
     fun getFboPool(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_FBO)
     fun getGuiHooks(): Any? = EpiphyBridgeRegistry.getExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_GUI_HOOKS)
@@ -614,4 +628,69 @@ object EpiphyNativeJsFacade {
     fun requireWorld3D(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_WORLD_BATCH)
     fun requireItem3D(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.FX3D_ITEM_BRIDGE)
     fun requireAudioClient(): Any = EpiphyBridgeRegistry.requireExternalAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS)
+}
+
+/**
+ * 面向 KubeJS 脚本暴露的原生 [NativeBlockTrackerService] 订阅者句柄。
+ */
+class JsBlockTrackerHandle(
+    val subscriberId: String,
+    private val onFoundCallback: Any?,
+    private val onRemovedCallback: Any?
+) {
+    fun attach() {
+        NativeBlockTrackerService.subscribe(
+            subscriberId,
+            object : NativeBlockTrackerService.SubscriberCallbacks {
+                override fun onBlockFound(level: ServerLevel?, pos: NativeBlockTrackerService.TrackedBlockPos) {
+                    invokeJsCallback(onFoundCallback, pos)
+                }
+
+                override fun onBlockRemoved(level: ServerLevel?, pos: NativeBlockTrackerService.TrackedBlockPos) {
+                    invokeJsCallback(onRemovedCallback, pos)
+                }
+            }
+        )
+    }
+
+    @JvmOverloads
+    fun bind(blockId: String, @Suppress("UNUSED_PARAMETER") opts: Any? = null): Boolean {
+        return NativeBlockTrackerService.bindBlock(subscriberId, blockId) != null
+    }
+
+    fun unbind(blockId: String): Boolean = NativeBlockTrackerService.unbindBlock(subscriberId, blockId)
+
+    fun destroy() {
+        NativeBlockTrackerService.unsubscribe(subscriberId)
+    }
+
+    private fun invokeJsCallback(cb: Any?, pos: NativeBlockTrackerService.TrackedBlockPos) {
+        if (cb == null) return
+        val rec = linkedMapOf<String, Any>(
+            "dim" to pos.dimensionKey,
+            "blockId" to pos.blockId,
+            "x" to pos.x,
+            "y" to pos.y,
+            "z" to pos.z
+        )
+        runCatching {
+            when (cb) {
+                is Callable -> {
+                    val cx = Context.enter()
+                    val scope: Scriptable = (cb as? Scriptable)?.parentScope ?: cx.initStandardObjects()
+                    cb.call(cx, scope, scope, arrayOf<Any>(rec))
+                }
+                is java.util.function.Consumer<*> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    (cb as java.util.function.Consumer<Any>).accept(rec)
+                }
+                else -> {
+                    val m = cb.javaClass.methods.firstOrNull { it.name == "call" || it.name == "accept" || it.name == "invoke" }
+                    if (m != null && m.parameterCount == 1) {
+                        m.invoke(cb, rec)
+                    }
+                }
+            }
+        }
+    }
 }

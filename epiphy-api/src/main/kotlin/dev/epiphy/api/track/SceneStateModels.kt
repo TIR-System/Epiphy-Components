@@ -41,7 +41,6 @@ sealed interface SceneVarValue {
         const val MAX_VAR_KEY_CHARS: Int = 96
         const val MAX_VAR_TEXT_CHARS: Int = 512
 
-        @JvmStatic
         fun fromAnyOrNull(raw: Any?): SceneVarValue? = when (raw) {
             null -> null
             is SceneVarValue -> raw
@@ -62,7 +61,6 @@ sealed interface SceneVarValue {
             else -> null
         }
 
-        @JvmStatic
         fun parseVarsMap(raw: Any?, maxEntries: Int = 64): Map<String, SceneVarValue> {
             val map = raw as? Map<*, *> ?: return emptyMap()
             if (map.isEmpty()) return emptyMap()
@@ -77,7 +75,6 @@ sealed interface SceneVarValue {
             return out
         }
 
-        @JvmStatic
         fun writeVarsMap(out: DataOutput, vars: Map<String, SceneVarValue>, maxEntries: Int = 64) {
             val count = vars.size.coerceAtMost(maxEntries)
             out.writeShort(count)
@@ -103,7 +100,6 @@ sealed interface SceneVarValue {
             }
         }
 
-        @JvmStatic
         fun readVarsMap(inp: DataInput, maxEntries: Int = 64): Map<String, SceneVarValue> {
             val count = inp.readUnsignedShort().coerceAtMost(maxEntries)
             if (count == 0) return emptyMap()
@@ -149,7 +145,6 @@ data class SceneTrackSpec(
         )
 
     companion object {
-        @JvmStatic
         fun parseEasing(raw: Any?, fallback: TrackInterpolator.Easing = TrackInterpolator.Easing.OUT_CUBIC): TrackInterpolator.Easing {
             val s = raw?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return when (s) {
@@ -160,7 +155,6 @@ data class SceneTrackSpec(
             }
         }
 
-        @JvmStatic
         fun parseMode(raw: Any?, fallback: TrackInterpolator.Mode = TrackInterpolator.Mode.LERP): TrackInterpolator.Mode {
             val s = raw?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return when (s) {
@@ -171,7 +165,6 @@ data class SceneTrackSpec(
             }
         }
 
-        @JvmStatic
         fun parseTracksList(raw: Any?, maxTracks: Int = 32): List<SceneTrackSpec> {
             val map = raw as? Map<*, *> ?: return emptyList()
             if (map.isEmpty()) return emptyList()
@@ -216,7 +209,6 @@ data class SceneTrackSpec(
         /**
          * 为活跃实例预构建 `sourceVar -> List<channelName>` 反向索引，使增量 `PATCH` 更新轨道目标降为 `O(1)` 键查找。
          */
-        @JvmStatic
         fun buildSourceVarIndex(tracks: List<SceneTrackSpec>): Map<String, List<String>> {
             if (tracks.isEmpty()) return emptyMap()
             val out = LinkedHashMap<String, MutableList<String>>()
@@ -226,7 +218,6 @@ data class SceneTrackSpec(
             return out
         }
 
-        @JvmStatic
         fun writeTracksList(out: DataOutput, tracks: List<SceneTrackSpec>, maxTracks: Int = 32) {
             val count = tracks.size.coerceAtMost(maxTracks)
             out.writeShort(count)
@@ -242,7 +233,6 @@ data class SceneTrackSpec(
             }
         }
 
-        @JvmStatic
         fun readTracksList(inp: DataInput, maxTracks: Int = 32): List<SceneTrackSpec> {
             val count = inp.readUnsignedShort().coerceAtMost(maxTracks)
             if (count == 0) return emptyList()

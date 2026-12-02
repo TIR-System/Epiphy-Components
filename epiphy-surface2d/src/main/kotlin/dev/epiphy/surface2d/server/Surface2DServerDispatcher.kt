@@ -71,7 +71,6 @@ object Surface2DServerDispatcher {
     }
 
     fun sendToPlayer(player: ServerPlayer, envelope: Surface2DFrameEnvelope): Boolean {
-        trackWorldPlaneMutation(envelope, player.serverLevel(), allowPublicPush = false)
         val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return false
         val ok = EpiphyNetwork.sendToPlayer(player, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
@@ -85,7 +84,6 @@ object Surface2DServerDispatcher {
     fun sendToPlayers(players: Iterable<ServerPlayer>, envelope: Surface2DFrameEnvelope): Int {
         val list = players.toList()
         if (list.isEmpty()) return 0
-        trackWorldPlaneMutation(envelope, list.first().serverLevel(), allowPublicPush = false)
         val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         var count = 0
@@ -109,7 +107,7 @@ object Surface2DServerDispatcher {
         radius: Double,
         envelope: Surface2DFrameEnvelope
     ): Int {
-        trackWorldPlaneMutation(envelope, level, allowPublicPush = true)
+        trackPublicWorldPlaneMutation(envelope, level)
         val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         val count = EpiphyNetwork.sendNear(level, x, y, z, radius, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
@@ -121,7 +119,7 @@ object Surface2DServerDispatcher {
     }
 
     fun sendInDimension(level: ServerLevel, envelope: Surface2DFrameEnvelope): Int {
-        trackWorldPlaneMutation(envelope, level, allowPublicPush = true)
+        trackPublicWorldPlaneMutation(envelope, level)
         val bytes = Surface2DBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         val count = EpiphyNetwork.sendToDimension(level, Surface2DConstants.SUBCHANNEL_S2C_FRAME, bytes)
@@ -226,7 +224,7 @@ object Surface2DServerDispatcher {
         "rejectedPlaneClicks" to rejectedPlaneClicks.get()
     )
 
-    private fun trackWorldPlaneMutation(env: Surface2DFrameEnvelope, level: ServerLevel?, allowPublicPush: Boolean) {
+    private fun trackPublicWorldPlaneMutation(env: Surface2DFrameEnvelope, level: ServerLevel?) {
         if (env.surface != SurfaceCarrier.WORLD_PLANE && env.action != SurfaceAction.CLEAR && env.action != SurfaceAction.DEACTIVATE) {
             return
         }
@@ -270,7 +268,6 @@ object Surface2DServerDispatcher {
                 }
             }
             SurfaceAction.PUSH -> {
-                if (!allowPublicPush) return
                 if (env.surface == SurfaceCarrier.WORLD_PLANE &&
                     slotKey.isNotEmpty() &&
                     (env.lifeMode == SurfaceLifeMode.PERSISTENT || env.lifeMode == SurfaceLifeMode.ACTIVE)

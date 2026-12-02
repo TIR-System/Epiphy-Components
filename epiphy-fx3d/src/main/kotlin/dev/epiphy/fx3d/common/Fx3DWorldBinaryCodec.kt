@@ -21,7 +21,6 @@ import java.io.DataOutputStream
  */
 object Fx3DWorldBinaryCodec {
 
-    @JvmStatic
     fun encodeFrame(env: Fx3DWorldEnvelope): ByteArray {
         val baos = ByteArrayOutputStream(if (env.action == Fx3DWorldAction.PUSH) 384 else 96)
         DataOutputStream(baos).use { out ->
@@ -84,7 +83,6 @@ object Fx3DWorldBinaryCodec {
         return baos.toByteArray()
     }
 
-    @JvmStatic
     fun decodeFrame(bytes: ByteArray): Fx3DWorldEnvelope {
         DataInputStream(ByteArrayInputStream(bytes)).use { inp ->
             val magic = inp.readInt()

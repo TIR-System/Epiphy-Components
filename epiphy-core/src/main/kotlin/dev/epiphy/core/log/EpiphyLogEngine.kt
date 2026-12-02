@@ -261,11 +261,17 @@ class EpiphyLogEngine(
 
         try {
             while (true) {
-                val cmd = queue.poll(500L, TimeUnit.MILLISECONDS)
+                val cmd = if (closed.get()) queue.poll() else queue.poll(500L, TimeUnit.MILLISECONDS)
                 if (cmd == null) {
                     runCatching { writer?.flush() }
                     if (closed.get() && queue.isEmpty()) break
                     continue
+                }
+                val desiredDir = currentLogDir
+                if (desiredDir != activeDir) {
+                    closeWriterQuietly()
+                    activeDir = desiredDir
+                    activeDate = null
                 }
                 when (cmd) {
                     is QueueCommand.Entry -> {
@@ -292,9 +298,10 @@ class EpiphyLogEngine(
                     }
 
                     is QueueCommand.SwitchDir -> {
-                        if (cmd.newDir != activeDir) {
+                        val target = currentLogDir
+                        if (target != activeDir) {
                             closeWriterQuietly()
-                            activeDir = cmd.newDir
+                            activeDir = target
                             activeDate = null
                         }
                     }
@@ -305,8 +312,10 @@ class EpiphyLogEngine(
                     }
 
                     QueueCommand.Shutdown -> {
-                        closeWriterQuietly()
-                        break
+                        if (queue.isEmpty()) {
+                            closeWriterQuietly()
+                            break
+                        }
                     }
                 }
             }

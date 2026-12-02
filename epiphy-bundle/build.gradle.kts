@@ -21,6 +21,7 @@ evaluationDependsOn(":epiphy-core")
 evaluationDependsOn(":epiphy-bus")
 evaluationDependsOn(":epiphy-surface2d")
 evaluationDependsOn(":epiphy-fx3d")
+evaluationDependsOn(":epiphy-audio")
 
 val apiProject = project(":epiphy-api")
 val objectModelProject = project(":epiphy-object-model")
@@ -28,6 +29,7 @@ val coreProject = project(":epiphy-core")
 val busProject = project(":epiphy-bus")
 val surface2dProject = project(":epiphy-surface2d")
 val fx3dProject = project(":epiphy-fx3d")
+val audioProject = project(":epiphy-audio")
 
 /**
  * 0. 导出独立纯 Java 17 零前置库产物 `epiphy-<version>-object-model.jar`：
@@ -182,14 +184,17 @@ val assembleBundleJar by tasks.registering {
         surface2dProject.tasks.named("jar"),
         surface2dProject.tasks.named("reobfJar"),
         fx3dProject.tasks.named("jar"),
-        fx3dProject.tasks.named("reobfJar")
+        fx3dProject.tasks.named("reobfJar"),
+        audioProject.tasks.named("jar"),
+        audioProject.tasks.named("reobfJar")
     )
 
     val coreBusJarProvider = layout.buildDirectory.file("libs/epiphy-$modVersion-core-bus.jar")
     val s2dJarProvider = surface2dProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
     val fx3dJarProvider = fx3dProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
+    val audioJarProvider = audioProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
 
-    inputs.files(coreBusJarProvider, s2dJarProvider, fx3dJarProvider)
+    inputs.files(coreBusJarProvider, s2dJarProvider, fx3dJarProvider, audioJarProvider)
     inputs.property("modVersion", modVersion)
     inputs.property("mixinExtrasVersion", mixinExtrasVersion)
 
@@ -200,8 +205,9 @@ val assembleBundleJar by tasks.registering {
         val coreBusJar = coreBusJarProvider.get().asFile
         val s2dJar = s2dJarProvider.get().asFile
         val fx3dJar = fx3dJarProvider.get().asFile
+        val audioJar = audioJarProvider.get().asFile
 
-        for (f in listOf(coreBusJar, s2dJar, fx3dJar)) {
+        for (f in listOf(coreBusJar, s2dJar, fx3dJar, audioJar)) {
             if (!f.isFile) throw GradleException("Required input JAR missing for bundle assembly: ${f.absolutePath}")
         }
 
@@ -210,6 +216,7 @@ val assembleBundleJar by tasks.registering {
 
         val s2dNestedName = "META-INF/jarjar/${s2dJar.name}"
         val fx3dNestedName = "META-INF/jarjar/${fx3dJar.name}"
+        val audioNestedName = "META-INF/jarjar/${audioJar.name}"
         val mixinExtrasNestedName = "META-INF/jarjar/mixinextras-forge-$mixinExtrasVersion.jar"
 
         val metadataJson = """
@@ -250,6 +257,18 @@ val assembleBundleJar by tasks.registering {
                   },
                   "path": "$fx3dNestedName",
                   "isObfuscated": true
+                },
+                {
+                  "identifier": {
+                    "group": "dev.epiphy",
+                    "artifact": "epiphy-audio"
+                  },
+                  "version": {
+                    "range": "[$modVersion,)",
+                    "artifactVersion": "$modVersion"
+                  },
+                  "path": "$audioNestedName",
+                  "isObfuscated": true
                 }
               ]
             }
@@ -273,7 +292,11 @@ val assembleBundleJar by tasks.registering {
                 jos.write(metadataJson.toByteArray(StandardCharsets.UTF_8))
                 jos.closeEntry()
 
-                for ((nestedPath, nestedFile) in listOf(s2dNestedName to s2dJar, fx3dNestedName to fx3dJar)) {
+                for ((nestedPath, nestedFile) in listOf(
+                    s2dNestedName to s2dJar,
+                    fx3dNestedName to fx3dJar,
+                    audioNestedName to audioJar
+                )) {
                     val jarEntry = JarEntry(nestedPath)
                     jarEntry.time = nestedFile.lastModified()
                     jos.putNextEntry(jarEntry)
@@ -306,7 +329,8 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         coreProject.tasks.named("check"),
         busProject.tasks.named("check"),
         surface2dProject.tasks.named("check"),
-        fx3dProject.tasks.named("check")
+        fx3dProject.tasks.named("check"),
+        audioProject.tasks.named("check")
     )
 
     doLast {
@@ -339,7 +363,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         if (apiProjDeps.isNotEmpty()) {
             throw GradleException("Thin-contract violation: :epiphy-api must have zero subproject dependencies, found: $apiProjDeps")
         }
-        for (modProj in listOf(apiProject, objectModelProject, coreProject, busProject, surface2dProject, fx3dProject)) {
+        for (modProj in listOf(apiProject, objectModelProject, coreProject, busProject, surface2dProject, fx3dProject, audioProject)) {
             val apiCfg = modProj.configurations.findByName("api")
             val leakedApiDeps = apiCfg?.dependencies
                 ?.map { "${it.group}:${it.name}" }
@@ -357,6 +381,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         val busJar = busProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val s2dJar = surface2dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val fx3dJar = fx3dProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        val audioJar = audioProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile
         val standaloneEomJar = layout.buildDirectory.file("libs/epiphy-$modVersion-object-model.jar").get().asFile
         val coreLiteJar = layout.buildDirectory.file("libs/epiphy-$modVersion-core-lite.jar").get().asFile
         val coreBusJar = layout.buildDirectory.file("libs/epiphy-$modVersion-core-bus.jar").get().asFile
@@ -386,6 +411,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         val (busPkgs, busClasses) = collectPackagesAndClassBytes(busJar)
         val (s2dPkgs, s2dClasses) = collectPackagesAndClassBytes(s2dJar)
         val (fx3dPkgs, fx3dClasses) = collectPackagesAndClassBytes(fx3dJar)
+        val (audioPkgs, audioClasses) = collectPackagesAndClassBytes(audioJar)
 
         // 0.5 非空基数自检（严防路径漂移或空构建产物导致模块边界守卫发生「0 行静默通过」）+ epiphy-api 薄契约纯度检查
         val minExpectedCounts = listOf(
@@ -394,7 +420,8 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             Triple("epiphy-core", coreClasses.size, 20),
             Triple("epiphy-bus", busClasses.size, 5),
             Triple("epiphy-surface2d", s2dClasses.size, 10),
-            Triple("epiphy-fx3d", fx3dClasses.size, 8)
+            Triple("epiphy-fx3d", fx3dClasses.size, 8),
+            Triple("epiphy-audio", audioClasses.size, 8)
         )
         for ((modName, actualCount, minCount) in minExpectedCounts) {
             if (actualCount < minCount) {
@@ -410,7 +437,13 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         }
 
         // 1. JPMS 零分裂包检查
-        val namedPkgs = listOf("core" to corePkgs, "bus" to busPkgs, "surface2d" to s2dPkgs, "fx3d" to fx3dPkgs)
+        val namedPkgs = listOf(
+            "core" to corePkgs,
+            "bus" to busPkgs,
+            "surface2d" to s2dPkgs,
+            "fx3d" to fx3dPkgs,
+            "audio" to audioPkgs
+        )
         for (i in namedPkgs.indices) {
             for (j in i + 1 until namedPkgs.size) {
                 val overlap = namedPkgs[i].second.intersect(namedPkgs[j].second)
@@ -447,14 +480,27 @@ val verifyModularArchitectureAndBundle by tasks.registering {
                 "dev/epiphy/core/",
                 "dev/epiphy/bus/",
                 "dev/epiphy/surface2d/",
-                "dev/epiphy/fx3d/"
+                "dev/epiphy/fx3d/",
+                "dev/epiphy/audio/"
             )
         )
         assertNoForbiddenClassRef("epiphy-api", apiClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/core/", "dev/epiphy/bus/"))
-        assertNoForbiddenClassRef("epiphy-core", coreClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
-        assertNoForbiddenClassRef("epiphy-bus", busClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
-        assertNoForbiddenClassRef("epiphy-surface2d", s2dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/fx3d/"))
-        assertNoForbiddenClassRef("epiphy-fx3d", fx3dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/"))
+        assertNoForbiddenClassRef("epiphy-core", coreClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/", "dev/epiphy/audio/"))
+        assertNoForbiddenClassRef("epiphy-bus", busClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/", "dev/epiphy/audio/"))
+        assertNoForbiddenClassRef("epiphy-surface2d", s2dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/fx3d/", "dev/epiphy/audio/"))
+        assertNoForbiddenClassRef("epiphy-fx3d", fx3dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/audio/"))
+        assertNoForbiddenClassRef("epiphy-audio", audioClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/"))
+
+        // 2.5 反碎片化与单职责归属门禁：core 严禁重新长出音频类或地形批处理类；功能模块严禁绕过 NativeBlockTrackerService 直接调用 NativeSectionScanner
+        val leakedAudioInCore = coreClasses.keys.filter {
+            it.contains("Audio", ignoreCase = true) || it.contains("SoundEngine") || it.contains("SoundManager")
+        }
+        if (leakedAudioInCore.isNotEmpty()) {
+            throw GradleException("Anti-fragmentation violation: epiphy-core must not carry audio-domain classes (owned by :epiphy-audio), found: $leakedAudioInCore")
+        }
+        assertNoForbiddenClassRef("epiphy-surface2d (block-tracker)", s2dClasses, listOf("dev/epiphy/core/world/NativeSectionScanner"))
+        assertNoForbiddenClassRef("epiphy-fx3d (block-tracker)", fx3dClasses, listOf("dev/epiphy/core/world/NativeSectionScanner"))
+        assertNoForbiddenClassRef("epiphy-audio (block-tracker)", audioClasses, listOf("dev/epiphy/core/world/NativeSectionScanner"))
 
         // 3. core-lite 纯净性检查（严禁混入或外借 epiphy-bus）
         if (!coreLiteJar.isFile) throw GradleException("core-lite JAR missing: ${coreLiteJar.absolutePath}")
@@ -489,6 +535,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
                 "META-INF/jarjar/metadata.json",
                 "META-INF/jarjar/${s2dJar.name}",
                 "META-INF/jarjar/${fx3dJar.name}",
+                "META-INF/jarjar/${audioJar.name}",
                 "META-INF/jarjar/mixinextras-forge-$mixinExtrasVersion.jar"
             )
             for (req in requiredEntries) {
@@ -498,7 +545,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             }
             val metaText = bjf.getInputStream(bjf.getJarEntry("META-INF/jarjar/metadata.json"))
                 .bufferedReader(StandardCharsets.UTF_8).readText()
-            if (!metaText.contains("\"epiphy-surface2d\"") || !metaText.contains("\"epiphy-fx3d\"")) {
+            if (!metaText.contains("\"epiphy-surface2d\"") || !metaText.contains("\"epiphy-fx3d\"") || !metaText.contains("\"epiphy-audio\"")) {
                 throw GradleException("Bundle metadata.json missing nested module declarations!")
             }
         }

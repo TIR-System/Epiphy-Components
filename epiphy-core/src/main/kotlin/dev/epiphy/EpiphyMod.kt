@@ -14,6 +14,7 @@ import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.CoreKernelBridge
 import dev.epiphy.core.kernel.EomOptionalIntegration
 import dev.epiphy.core.network.EpiphyNetwork
+import dev.epiphy.core.world.NativeBlockTrackerService
 import dev.epiphy.mixin.EpiphyMixinPlugin
 import net.minecraftforge.event.entity.player.PlayerEvent
 import net.minecraftforge.event.server.ServerAboutToStartEvent
@@ -48,7 +49,6 @@ object EpiphyMod {
         BusMessages.registerModuleBundle(ID, ID, ownClassLoader)
         EpiphyBridgeRegistry.markCoreBootstrapped(VERSION, EpiphyMixinPlugin.isMixinBoosterActive())
         val coreContracts = LinkedHashMap<String, Set<Int>>().apply {
-            put(AcceleratorDomain.AUDIO_CLIENT_ACCESS.domainId, setOf(AcceleratorDomain.AUDIO_CLIENT_ACCESS.contractMajor))
             put(AcceleratorDomain.SHADER_REGISTRY.domainId, setOf(AcceleratorDomain.SHADER_REGISTRY.contractMajor))
             put(AcceleratorDomain.DEBUG_RENDER_PERF.domainId, setOf(AcceleratorDomain.DEBUG_RENDER_PERF.contractMajor))
             put(V7Capability.BUS_SIGNAL.id, setOf(1))
@@ -87,6 +87,7 @@ object EpiphyMod {
         FORGE_BUS.addListener(::onServerAboutToStart)
         FORGE_BUS.addListener(::onServerStopped)
         FORGE_BUS.addListener(::onPlayerLoggedOut)
+        NativeBlockTrackerService.registerEvents(FORGE_BUS)
 
         // runForDist 为 inline 函数，clientTarget 内仅调用无客户端专属参数类型的静态跳板入口，
         // 严禁在此闭包中直接引用任何 @OnlyIn(Dist.CLIENT) 事件类，防止 Dedicated Server 类验证崩溃。

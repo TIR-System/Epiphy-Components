@@ -123,11 +123,11 @@ object Fx3DWorldClientEngine {
     @Volatile var maxRenderUs: Long = 0L
 
     val circuitBreaker = RenderFaultCircuitBreaker(
-        module = "EpiphyFx3D",
-        channelTag = "Fx3DWorldCompositor",
-        tripThreshold = 8,
-        warnRateLimitMs = 5_000L,
-        onTripCallback = ::onWorldCompositorTripped
+        "EpiphyFx3D",
+        "Fx3DWorldCompositor",
+        8,
+        5_000L,
+        Runnable(::onWorldCompositorTripped)
     )
 
     fun initClient(forgeBus: IEventBus) {

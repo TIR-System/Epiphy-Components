@@ -2,7 +2,6 @@
 package dev.epiphy.client
 
 import com.mojang.blaze3d.vertex.PoseStack
-import dev.epiphy.client.audio.NativeAudioClientAccess
 import dev.epiphy.client.util.PoseStackWatermark
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import dev.epiphy.mixin.client.PoseStackAccessor
@@ -57,7 +56,7 @@ class ClientSubsystemsRegressionTest {
         stack.translate(12.5f, -4.0f, 3.0f)
         val expectedEntryMatrix = Matrix4f(stack.last().pose())
 
-        val breaker = RenderFaultCircuitBreaker("TestMod", "PoseGuard", tripThreshold = 4, warnRateLimitMs = 0L)
+        val breaker = RenderFaultCircuitBreaker("TestMod", "PoseGuard", 4, 0L)
 
         PoseStackWatermark.runGuarded(stack, breaker, "overflowCase") {
             repeat(4) { stack.pushPose() }
@@ -106,42 +105,5 @@ class ClientSubsystemsRegressionTest {
             }
         }
         assertTrue(breaker.isTripped)
-    }
-
-    @Test
-    fun `NativeAudioClientAccess keeps -1 stopped as a monotonic terminal state across repeated polls`() {
-        val audioExecutor = Executors.newSingleThreadExecutor()
-        try {
-            val handleToken = Any()
-            val latch = CountDownLatch(1)
-
-            val firstPoll = NativeAudioClientAccess.INSTANCE.coordinateChannelState(
-                handleToken,
-                false,
-                0.8f,
-                false,
-                false
-            ) { onAudioThread ->
-                audioExecutor.execute {
-                    onAudioThread.onState(true, {}, {}, {})
-                    latch.countDown()
-                }
-            }
-            assertEquals(1, firstPoll)
-            assertTrue(latch.await(2, TimeUnit.SECONDS))
-
-            for (pollRound in 2..4) {
-                val pollRes = NativeAudioClientAccess.INSTANCE.coordinateChannelState(
-                    handleToken,
-                    false,
-                    0.8f,
-                    false,
-                    false
-                ) { _ -> }
-                assertEquals(-1, pollRes, "Poll round #$pollRound must stay in monotonic stopped state -1")
-            }
-        } finally {
-            audioExecutor.shutdownNow()
-        }
     }
 }

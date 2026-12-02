@@ -145,11 +145,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     private val baseNanoOrigin: Long = System.nanoTime()
 
     val circuitBreaker = RenderFaultCircuitBreaker(
-        module = "EpiphySurface2D",
-        channelTag = "Surface2DCompositor",
-        tripThreshold = 8,
-        warnRateLimitMs = 5_000L,
-        onTripCallback = ::onCompositorTripped
+        "EpiphySurface2D",
+        "Surface2DCompositor",
+        8,
+        5_000L,
+        Runnable(::onCompositorTripped)
     )
 
     fun initClient(forgeBus: IEventBus) {

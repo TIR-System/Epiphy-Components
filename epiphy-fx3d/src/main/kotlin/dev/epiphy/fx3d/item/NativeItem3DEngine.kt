@@ -203,9 +203,9 @@ object NativeItem3DEngine {
     private val isolatedSlotInUse = BooleanArray(MAX_ISOLATION_SLOTS)
 
     val passCircuitBreaker = RenderFaultCircuitBreaker(
-        module = "EpiphyItem3D",
-        channelTag = "NativeItem3DPass",
-        tripThreshold = 16
+        "EpiphyItem3D",
+        "NativeItem3DPass",
+        16
     )
 
     private val renderCalls = AtomicLong(0L)

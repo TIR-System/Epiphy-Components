@@ -141,7 +141,7 @@ public final class Item3DRenderHooks {
         if (!hasBoundItems || stack == null || stack.isEmpty() || circuitBreaker.isTripped()) return;
         BoundItemEntry entry = REGISTRY.get(stack.getItem());
         if (entry == null) return;
-        PoseStackWatermark.INSTANCE.runGuarded(poseStack, circuitBreaker, String.valueOf(stack.getItem()), () -> {
+        PoseStackWatermark.runGuarded(poseStack, circuitBreaker, String.valueOf(stack.getItem()), () -> {
             entry.renderer().renderOverlay(
                 stack,
                 displayContext,
@@ -152,7 +152,7 @@ public final class Item3DRenderHooks {
                 combinedOverlay,
                 bakedModel
             );
-            return Unit.INSTANCE;
+            return;
         });
     }
 

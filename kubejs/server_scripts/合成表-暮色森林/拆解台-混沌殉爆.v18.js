@@ -2893,14 +2893,13 @@
     }
 
     // ------------------------------------------------------------------------
-    // 接入 EpiphyBlockTracker 自动发现与追踪存量拆解台及 5 阶段失稳方块
+    // 接入原生 EpiphyNative.createBlockTracker 自动发现与追踪存量拆解台及 5 阶段失稳方块
     // ------------------------------------------------------------------------
     function ensureUncraftingTrackerAttached() {
         if (uncraftingTracker != null) return
         try {
-            uncraftingTracker = WORLD_OPS.createTracker({
-                name:             'uncrafting_chaos',
-                maintainInterval: 10,
+            uncraftingTracker = NATIVE.createBlockTracker({
+                name: 'uncrafting_chaos',
                 onFound: function (rec) {
                     if (rec == null || !isAllowedDim(rec.dim)) return
                     var lv = resolveLevelByDim(rec.dim, null)
@@ -2935,9 +2934,9 @@
                 }
             })
             if (uncraftingTracker != null && typeof uncraftingTracker.bind === 'function') {
-                uncraftingTracker.bind(TARGET_ID, { scanRadius: 64 })
+                uncraftingTracker.bind(TARGET_ID)
                 for (var bi = 0; bi < STAGE_BLOCKS.length; bi++) {
-                    uncraftingTracker.bind(STAGE_BLOCKS[bi], { scanRadius: 64 })
+                    uncraftingTracker.bind(STAGE_BLOCKS[bi])
                 }
             }
         } catch (eTrk) {

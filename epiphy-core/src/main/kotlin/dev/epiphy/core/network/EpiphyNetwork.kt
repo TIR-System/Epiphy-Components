@@ -143,13 +143,17 @@ object EpiphyNetwork {
         require(payload.size <= MAX_S2C_FRAME_BYTES) {
             "S2C payload on '$norm' (${payload.size} bytes) exceeds cap $MAX_S2C_FRAME_BYTES"
         }
+        return sendNormalizedToPlayer(player, norm, payload)
+    }
+
+    private fun sendNormalizedToPlayer(player: ServerPlayer, normSubChannel: String, payload: ByteArray): Boolean {
         val loopback = s2cLoopbackForTest
         if (loopback != null) {
-            loopback.invoke(player, norm, payload.copyOf())
+            loopback.invoke(player, normSubChannel, payload.copyOf())
             return true
         }
         if (!initialized) return false
-        channel.send(PacketDistributor.PLAYER.with { player }, MuxS2CPacket(norm, payload))
+        channel.send(PacketDistributor.PLAYER.with { player }, MuxS2CPacket(normSubChannel, payload))
         return true
     }
 
@@ -175,7 +179,7 @@ object EpiphyNetwork {
             val dy = p.y - y
             val dz = p.z - z
             if (dx * dx + dy * dy + dz * dz <= rSq) {
-                if (sendToPlayer(p, norm, payload)) {
+                if (sendNormalizedToPlayer(p, norm, payload)) {
                     sent++
                 }
             }
@@ -190,7 +194,7 @@ object EpiphyNetwork {
         }
         var sent = 0
         for (p in level.players()) {
-            if (!p.isRemoved && sendToPlayer(p, norm, payload)) {
+            if (!p.isRemoved && sendNormalizedToPlayer(p, norm, payload)) {
                 sent++
             }
         }
@@ -249,14 +253,23 @@ object EpiphyNetwork {
         buf.writeByteArray(pkt.payload)
     }
 
+    internal fun validateWireSubChannelOrNull(raw: String): String? {
+        val norm = raw.trim().lowercase(Locale.ROOT)
+        return if (SUBCHANNEL_REGEX.matches(norm)) norm else null
+    }
+
     private fun decodeS2C(buf: FriendlyByteBuf): MuxS2CPacket {
-        val sub = buf.readUtf(MAX_SUBCHANNEL_LEN).trim().lowercase(Locale.ROOT)
+        val sub = validateWireSubChannelOrNull(buf.readUtf(MAX_SUBCHANNEL_LEN)).orEmpty()
         val data = buf.readByteArray(MAX_S2C_FRAME_BYTES)
         return MuxS2CPacket(sub, data)
     }
 
     private fun handleS2C(pkt: MuxS2CPacket, ctxSupplier: Supplier<NetworkEvent.Context>) {
         val ctx = ctxSupplier.get()
+        if (pkt.subChannel.isEmpty()) {
+            ctx.packetHandled = true
+            return
+        }
         ctx.enqueueWork {
             val handler = s2cHandlers[pkt.subChannel]
             if (handler != null) {
@@ -280,7 +293,7 @@ object EpiphyNetwork {
     }
 
     private fun decodeC2S(buf: FriendlyByteBuf): MuxC2SPacket {
-        val sub = buf.readUtf(MAX_SUBCHANNEL_LEN).trim().lowercase(Locale.ROOT)
+        val sub = validateWireSubChannelOrNull(buf.readUtf(MAX_SUBCHANNEL_LEN)).orEmpty()
         val data = buf.readByteArray(MAX_C2S_FRAME_BYTES)
         return MuxC2SPacket(sub, data)
     }
@@ -288,7 +301,7 @@ object EpiphyNetwork {
     private fun handleC2S(pkt: MuxC2SPacket, ctxSupplier: Supplier<NetworkEvent.Context>) {
         val ctx = ctxSupplier.get()
         val sender = ctx.sender
-        if (sender == null) {
+        if (sender == null || pkt.subChannel.isEmpty()) {
             ctx.packetHandled = true
             return
         }

@@ -148,12 +148,18 @@
         })
     }
 
-    var audioBindingSpec = { preset: AUDIO_PRESET_ID }
-    if (!global.EpiphyAudioBlockBindings || typeof global.EpiphyAudioBlockBindings !== 'object') {
-        global.EpiphyAudioBlockBindings = {}
+    var audioBindingSpec = {
+        sound:         SOUND_ID,
+        category:      'records',
+        range:         EFFECT_RADIUS,
+        volume:        1.0,
+        loop:          true,
+        duckMusic:     true,
+        falloff:       'smooth',
+        fadeIn:        '1s',
+        fadeOut:       '1s',
+        mergeClusters: true
     }
-    global.EpiphyAudioBlockBindings[BLOCK_ID] = audioBindingSpec
-
     if (global.EpiphyAudio && typeof global.EpiphyAudio.bindBlock === 'function') {
         global.EpiphyAudio.bindBlock(BLOCK_ID, audioBindingSpec)
     }

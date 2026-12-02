@@ -48,7 +48,7 @@ enum class V7Capability(
     ),
     AUDIO_FIELD(
         id = "audio.field",
-        ownerModId = "epiphy",
+        ownerModId = "epiphy_audio",
         clientOnly = false
     ),
     BUS_SIGNAL(

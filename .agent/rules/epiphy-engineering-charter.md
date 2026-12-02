@@ -32,6 +32,11 @@ flowchart LR
 - 具体视觉或玩法结果（例如“三正交面片星芒/光点”）应当作为**某项底层通用能力的预设参数（Preset / Configuration）**提供，而不应作为能力主体本身来命名和设计模块（例如底层能力是“锚点几何实例化”，三正交面片星芒只是其中的一种形态预设）。
 - 在追求更高语义密度与通用性的同时，严控抽象层级，避免过度抽象导致概念晦涩或调用成本升高；设计应保持直白可读、职责清晰。
 
+### 1.2 单职责归属与防碎片化铁律（自动化门禁保障）
+- **一个模块绝不承担不属于它的职责**：`epiphy-core` 仅承载跨模块公共底座（存储、日志、网络、着色器注册、全服唯一 `NativeBlockTrackerService`）；音频域（`epiphy-audio`）、2D 平面（`epiphy-surface2d`）、3D 特效（`epiphy-fx3d`）、控制总线（`epiphy-bus`）各自独立归属且保持零横向引用。
+- **同类基础能力全服唯一实现，禁止重复造轮子**：物理方块追踪与区块段扫描统一由 `epiphy-core` 的 `NativeBlockTrackerService` 承担，功能模块一律作为薄订阅者消费，严禁私建重复扫描队列或直接调用 `NativeSectionScanner`（由 `EngineeringCharterGuardTest` 与 `epiphy-bundle` 字节码门禁联合拦截）。
+- **防止语言混写回潮**：单个生产 `.kt` 文件内 `@JvmStatic` 超过 6 个时由门禁自动拦截，促使其收敛为纯 Java 17 静态工具类。
+
 ---
 
 ## 2. 默认不完美原则与平实自然的注释规范

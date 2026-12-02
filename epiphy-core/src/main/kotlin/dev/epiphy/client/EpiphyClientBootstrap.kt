@@ -3,7 +3,6 @@ package dev.epiphy.client
 
 import com.mojang.logging.LogUtils
 import dev.epiphy.api.bus.CoreShaderReadView
-import dev.epiphy.client.audio.NativeAudioClientAccess
 import dev.epiphy.client.config.EpiphyConfigScreen
 import dev.epiphy.client.config.EpiphyConfigSectionBuilder
 import dev.epiphy.client.config.EpiphyConfigSectionContributor
@@ -117,8 +116,7 @@ object EpiphyClientBootstrap {
         applyCoreClientConfigNow()
         EpiphyRenderPerfReporter.registerToDebugHub()
 
-        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess.INSTANCE)
-        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SHADER_REGISTRY, EpiphyCoreShaders)
+        EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SHADER_REGISTRY, EpiphyCoreShaders.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.DEBUG_RENDER_PERF, EpiphyRenderPerfReporter)
 
         CoreKernelBridge.registerClientShaderReadView(object : CoreShaderReadView {
@@ -129,15 +127,13 @@ object EpiphyClientBootstrap {
     }
 
     private fun applyCoreClientConfigNow() {
-        if (!EpiphyConfig.spatialAudioEnabled || !EpiphyConfig.vanillaMusicDuckingEnabled) {
-            NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(false)
-        }
+        // 音频静音与原版音乐避让配置由独立子模块 epiphy-audio 监听 EpiphyConfig 同步事件自行响应
     }
 
     private fun onClientSetup(event: FMLClientSetupEvent) {
         event.enqueueWork {
             EpiphyConfig.syncFromSpecs()
-            LOGGER.info("[EpiphyCoreClient] Core client infrastructure initialized (shaderRegistry, configHub, audioAccess, perfTelemetry).")
+            LOGGER.info("[EpiphyCoreClient] Core client infrastructure initialized (shaderRegistry, configHub, perfTelemetry).")
         }
     }
 
@@ -147,7 +143,7 @@ object EpiphyClientBootstrap {
         }
     }
 
-    private fun onClientLoggingOut(event: ClientPlayerNetworkEvent.LoggingOut) {
-        NativeAudioClientAccess.INSTANCE.resetSessionState()
+    private fun onClientLoggingOut(@Suppress("UNUSED_PARAMETER") event: ClientPlayerNetworkEvent.LoggingOut) {
+        // 客户端音频会话清理由 epiphy-audio 自行监听处理
     }
 }

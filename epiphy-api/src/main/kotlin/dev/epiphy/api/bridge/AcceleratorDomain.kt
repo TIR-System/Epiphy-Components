@@ -20,7 +20,7 @@ enum class AcceleratorDomain(
 ) {
     AUDIO_CLIENT_ACCESS(
         domainId = "audio.clientAccess",
-        ownerModId = "epiphy",
+        ownerModId = "epiphy_audio",
         clientOnly = true,
         summary = "Client spatial audio & subtitle access"
     ),

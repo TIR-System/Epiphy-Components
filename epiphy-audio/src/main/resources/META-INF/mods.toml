@@ -1,0 +1,55 @@
+modLoader = "kotlinforforge"
+loaderVersion = "[4,5)"
+license = "RAL-1.6"
+issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
+
+[[mods]]
+modId = "epiphy_audio"
+version = "${file.jarVersion}"
+displayName = "Epiphy Audio"
+displayURL = "https://github.com/TIR-System/Epiphy-Components"
+authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
+credits = "Mascot: DeepSeek"
+description = '''
+Epiphy 空间音频与流式声场独立模块（依赖于 Epiphy Core）。
+
+提供能力：
+• 服务端空间声场句柄状态机、实体/方块锚点追踪、球簇合并与玩家层单向淘汰配额保护；
+• 客户端基于编译期 Mixin @Accessor 的 3D OpenAL 声源坐标/增益控制、自定义衰减曲线、原版音乐避让与字幕保活；
+• V7 声明式能力 `audio.field@1` 与 `EpiphyAudio` 顶层网关。
+'''
+
+[[dependencies.epiphy_audio]]
+modId = "epiphy"
+mandatory = true
+versionRange = "[${mod_version},)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_audio]]
+modId = "forge"
+mandatory = true
+versionRange = "[47.2.20,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_audio]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1,1.20.2)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_audio]]
+modId = "kotlinforforge"
+mandatory = true
+versionRange = "[4.12.0,5)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_audio]]
+modId = "mixinbooster"
+mandatory = true
+versionRange = "[0.1.3,)"
+ordering = "NONE"
+side = "BOTH"

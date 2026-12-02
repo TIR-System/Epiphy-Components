@@ -303,7 +303,7 @@ public final class Fx3DRenderTypePool extends RenderStateShard {
         if (k.shaderId() != null) {
             String sid = k.shaderId();
             shaderShard = new ShaderStateShard(() -> {
-                CompiledShaderHandle h = EpiphyCoreShaders.INSTANCE.getShaderByString(sid);
+                CompiledShaderHandle h = EpiphyCoreShaders.getShaderByString(sid);
                 return h != null ? h.getInstance() : fallbackShader.get();
             });
         } else {

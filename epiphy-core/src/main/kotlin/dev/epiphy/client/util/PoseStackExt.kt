@@ -17,3 +17,18 @@ inline fun PoseStack.withPose(block: PoseStack.() -> Unit) {
         this.popPose()
     }
 }
+
+/**
+ * Kotlin 侧无闭包分配的内联熔断执行扩展（复用纯 Java 17 [RenderFaultCircuitBreaker] 状态机）。
+ */
+inline fun RenderFaultCircuitBreaker.runGuardedInline(detailContext: String? = null, block: () -> Unit): Boolean {
+    if (isTripped) return false
+    return try {
+        block()
+        recordSuccess()
+        true
+    } catch (t: Throwable) {
+        recordFailure(t, detailContext)
+        false
+    }
+}

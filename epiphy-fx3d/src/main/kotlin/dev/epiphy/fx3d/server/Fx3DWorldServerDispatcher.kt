@@ -57,7 +57,6 @@ object Fx3DWorldServerDispatcher {
     }
 
     fun sendToPlayer(player: ServerPlayer, envelope: Fx3DWorldEnvelope): Boolean {
-        trackPersistentMutation(envelope, player.serverLevel(), allowPublicPush = false)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return false
         val ok = EpiphyNetwork.sendToPlayer(player, Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD, bytes)
@@ -71,7 +70,6 @@ object Fx3DWorldServerDispatcher {
     fun sendToPlayers(players: Iterable<ServerPlayer>, envelope: Fx3DWorldEnvelope): Int {
         val list = players.toList()
         if (list.isEmpty()) return 0
-        trackPersistentMutation(envelope, list.first().serverLevel(), allowPublicPush = false)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         var count = 0
@@ -100,7 +98,7 @@ object Fx3DWorldServerDispatcher {
         } else {
             envelope
         }
-        trackPersistentMutation(withPos, level, allowPublicPush = true)
+        trackPublicPersistentMutation(withPos, level)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(withPos)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         val count = EpiphyNetwork.sendNear(level, x, y, z, radius, Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD, bytes)
@@ -112,7 +110,7 @@ object Fx3DWorldServerDispatcher {
     }
 
     fun sendInDimension(level: ServerLevel, envelope: Fx3DWorldEnvelope): Int {
-        trackPersistentMutation(envelope, level, allowPublicPush = true)
+        trackPublicPersistentMutation(envelope, level)
         val bytes = Fx3DWorldBinaryCodec.encodeFrame(envelope)
         if (bytes.size > EpiphyNetwork.MAX_S2C_FRAME_BYTES) return 0
         val count = EpiphyNetwork.sendToDimension(level, Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD, bytes)
@@ -172,7 +170,7 @@ object Fx3DWorldServerDispatcher {
         "activePersistentEffects" to activePersistentEffects.size
     )
 
-    private fun trackPersistentMutation(env: Fx3DWorldEnvelope, level: ServerLevel?, allowPublicPush: Boolean) {
+    private fun trackPublicPersistentMutation(env: Fx3DWorldEnvelope, level: ServerLevel?) {
         val nowMs = System.currentTimeMillis()
         val slotKey = env.slotId.ifEmpty { env.key }
         when (env.action) {
@@ -210,7 +208,6 @@ object Fx3DWorldServerDispatcher {
                 }
             }
             Fx3DWorldAction.PUSH -> {
-                if (!allowPublicPush) return
                 val mapKey = "${env.namespace}::$slotKey"
                 if (slotKey.isNotEmpty() &&
                     (env.lifeMode == Fx3DWorldLifeMode.PERSISTENT || env.lifeMode == Fx3DWorldLifeMode.ACTIVE) &&
