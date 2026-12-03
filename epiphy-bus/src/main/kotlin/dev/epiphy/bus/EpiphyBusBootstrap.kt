@@ -4,6 +4,7 @@ package dev.epiphy.bus
 import com.mojang.logging.LogUtils
 import dev.epiphy.api.module.EpiphyModuleDescriptor
 import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.bus.audit.BusMixinPanelContributor
 import dev.epiphy.bus.audit.ForeignMixinAuditor
 import dev.epiphy.bus.valve.NativePermissionValve
 import dev.epiphy.bus.valve.PermissionValveStore
@@ -67,6 +68,7 @@ class EpiphyBusBootstrap : BusBootstrapHook {
         EpiphyBridgeRegistry.registerAccelerator("bus.valve", nativeValve)
 
         registerBusDebugProviders(governedBus, nativeValve)
+        BusMixinPanelContributor.registerAll()
 
         if (CoreKernelBridge.isDevModeJvmFlagEnabled()) {
             LOGGER.warn(

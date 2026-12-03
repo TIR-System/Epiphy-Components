@@ -2,20 +2,28 @@
 package dev.epiphy.api.panel
 
 import dev.epiphy.api.bus.BusOperatingMode
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * 无宿主依赖的跨模块控制面板分区与新手引导注册表。
+ * 无宿主依赖的跨模块通用 GUI 基座注册表。
  *
  * 工作机制与已知边界：
- * - 任意模块可向本注册表登记 [PanelSectionContributor] 与 [PanelOnboardingStep]，无需反向依赖 `epiphy-surface2d`；
- * - [snapshotSectionsForMode] 根据传入的 [BusOperatingMode] 自动剔除不满足前置条件（如 `core-lite` 下的 `REQUIRE_GOVERNED_BUS`）的分区；
- * - 已知边界：注册表仅维护进程内描述符列表，不执行跨网络同步；当 [isWriteLocked] 为 `true`（`FAULT_QUARANTINED` 故障隔离态）时，上层视图必须禁止一切参数写回与动作触发。
+ * - `epiphy-surface2d` 仅作为通用 GUI 渲染基座读取本注册表中的抽象契约；
+ * - 各模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d` 及后续扩展模块）在各自模块内部向本注册表写入自身的概览指标、
+ *   配置分区、注入点本地化标签、节点拓扑图提供器与诊断遥测提供器，通过接口实现松耦合可选依赖；
+ * - 已知边界：注册表仅维护当前 JVM 进程内的贡献器引用，不执行跨网络同步；当 [isWriteLocked] 为 `true`（`FAULT_QUARANTINED` 故障隔离态）时，基座强制禁止一切参数写回。
  */
 object ControlPanelRegistry {
 
     private val sections = CopyOnWriteArrayList<PanelSectionContributor>()
     private val onboardingSteps = CopyOnWriteArrayList<PanelOnboardingStep>()
+    private val overviewStats = CopyOnWriteArrayList<PanelOverviewStat>()
+    private val domainStatuses = CopyOnWriteArrayList<PanelDomainStatus>()
+    private val topologyContributors = CopyOnWriteArrayList<PanelTopologyContributor>()
+    private val diagnosticsContributors = CopyOnWriteArrayList<PanelDiagnosticsContributor>()
+    private val targetPointTitleKeys = ConcurrentHashMap<String, String>()
+    private val moduleShortLabelKeys = ConcurrentHashMap<String, String>()
 
     fun registerSection(contributor: PanelSectionContributor) {
         require(contributor.sectionId.isNotBlank()) { "Panel sectionId must not be blank" }
@@ -49,14 +57,90 @@ object ControlPanelRegistry {
 
     fun snapshotOnboardingSteps(): List<PanelOnboardingStep> = ArrayList(onboardingSteps)
 
+    fun registerOverviewStat(stat: PanelOverviewStat) {
+        require(stat.statId.isNotBlank()) { "statId must not be blank" }
+        overviewStats.removeIf { it.statId.equals(stat.statId, ignoreCase = true) }
+        overviewStats.add(stat)
+    }
+
+    fun snapshotOverviewStatsSorted(): List<PanelOverviewStat> =
+        overviewStats.sortedWith(compareBy<PanelOverviewStat> { it.sortOrder }.thenBy { it.statId })
+
+    fun registerDomainStatus(status: PanelDomainStatus) {
+        require(status.domainId.isNotBlank()) { "domainId must not be blank" }
+        domainStatuses.removeIf { it.domainId.equals(status.domainId, ignoreCase = true) }
+        domainStatuses.add(status)
+    }
+
+    fun snapshotDomainStatusesSorted(): List<PanelDomainStatus> =
+        domainStatuses.sortedWith(compareBy<PanelDomainStatus> { it.sortOrder }.thenBy { it.domainId })
+
+    fun registerTopologyContributor(contributor: PanelTopologyContributor) {
+        require(contributor.providerId.isNotBlank()) { "Topology providerId must not be blank" }
+        topologyContributors.removeIf { it.providerId.equals(contributor.providerId, ignoreCase = true) }
+        topologyContributors.add(contributor)
+    }
+
+    fun snapshotTopologyContributorsForMode(mode: BusOperatingMode): List<PanelTopologyContributor> {
+        val sorted = topologyContributors.sortedWith(
+            compareBy<PanelTopologyContributor> { it.sortOrder }.thenBy { it.providerId }
+        )
+        if (mode == BusOperatingMode.GOVERNED_CORE_BUS) {
+            return sorted
+        }
+        return sorted.filter { it.modeRequirement == PanelModeRequirement.ANY }
+    }
+
+    fun registerDiagnosticsContributor(contributor: PanelDiagnosticsContributor) {
+        require(contributor.contributorId.isNotBlank()) { "Diagnostics contributorId must not be blank" }
+        diagnosticsContributors.removeIf { it.contributorId.equals(contributor.contributorId, ignoreCase = true) }
+        diagnosticsContributors.add(contributor)
+    }
+
+    fun snapshotDiagnosticsContributorsSorted(): List<PanelDiagnosticsContributor> =
+        diagnosticsContributors.sortedWith(
+            compareBy<PanelDiagnosticsContributor> { it.sortOrder }.thenBy { it.contributorId }
+        )
+
     /**
-     * 判定在给定底座运行模式下控制面板是否处于强制只读锁定状态。
+     * 由拥有具体注入点的模块在各自模块内部登记其目标点的本地化标题键（禁止在 GUI 基座中硬编码其他模块的目标点名称）。
      */
+    fun registerTargetPointTitleKey(targetPoint: String, titleKey: String) {
+        val cleanTp = targetPoint.trim()
+        val cleanKey = titleKey.trim()
+        if (cleanTp.isNotEmpty() && cleanKey.isNotEmpty()) {
+            targetPointTitleKeys[cleanTp] = cleanKey
+        }
+    }
+
+    fun resolveTargetPointTitleKey(targetPoint: String): String? =
+        targetPointTitleKeys[targetPoint.trim()]
+
+    /**
+     * 由各模块自身登记其 `moduleId` 对应的简短本地化显示键。
+     */
+    fun registerModuleShortLabelKey(moduleId: String, labelKey: String) {
+        val cleanId = moduleId.trim()
+        val cleanKey = labelKey.trim()
+        if (cleanId.isNotEmpty() && cleanKey.isNotEmpty()) {
+            moduleShortLabelKeys[cleanId] = cleanKey
+        }
+    }
+
+    fun resolveModuleShortLabelKey(moduleId: String): String? =
+        moduleShortLabelKeys[moduleId.trim()]
+
     fun isWriteLocked(mode: BusOperatingMode): Boolean =
         mode == BusOperatingMode.FAULT_QUARANTINED
 
     fun clearAllForTest() {
         sections.clear()
         onboardingSteps.clear()
+        overviewStats.clear()
+        domainStatuses.clear()
+        topologyContributors.clear()
+        diagnosticsContributors.clear()
+        targetPointTitleKeys.clear()
+        moduleShortLabelKeys.clear()
     }
 }

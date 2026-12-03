@@ -123,5 +123,17 @@
   "epiphy_bus.auth.noop_failed": "§c[Epiphy Valve] Operation did not take effect; verify arguments and auth mode.",
   "epiphy_bus.auth.players_granted": "§a[Epiphy Valve] Granted scope [%1$s] to %2$s player(s).",
   "epiphy_bus.auth.players_revoked": "§a[Epiphy Valve] Revoked scope [%1$s] from %2$s player(s).",
-  "epiphy_bus.cmd.exec_failed": "§c[%1$s] Command execution error: %2$s"
+  "epiphy_bus.cmd.exec_failed": "§c[%1$s] Command execution error: %2$s",
+
+  "epiphy_bus.panel.moduleShort": "ControlBus",
+  "epiphy_bus.panel.domainTitle": "Governed Bus & Mixin Audit",
+  "epiphy_bus.panel.domainStateOk": "Governed",
+  "epiphy_bus.panel.domainStateWarn": "Check Audit",
+  "epiphy_bus.panel.mixin.tabTitle": "Mixin Coexistence",
+  "epiphy_bus.panel.mixin.canvasHeader": "Coexistence: Mod Mixin Configs ➔ Host Target Class ➔ Merge Priority",
+  "epiphy_bus.panel.mixin.hostHeader": "Target Class",
+  "epiphy_bus.panel.mixin.mergeHeader": "Merge Summary",
+  "epiphy_bus.panel.mixin.coexistRatio": "Own %s · Ext %s",
+  "epiphy_bus.panel.mixin.selectedPrio": "Selected Prio %s",
+  "epiphy_bus.panel.mixin.inspectorMeta": "Config: %s  |  Priority: %s  |  Scanned %s cfgs (Own %s · Foreign on core %s)"
 }

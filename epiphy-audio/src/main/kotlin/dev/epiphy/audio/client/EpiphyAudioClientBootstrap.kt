@@ -2,6 +2,7 @@
 package dev.epiphy.audio.client
 
 import dev.epiphy.api.bridge.AcceleratorDomain
+import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.audio.common.AudioConstants
 import dev.epiphy.audio.config.EpiphyAudioConfig
 import dev.epiphy.client.config.EpiphyConfigScreen
@@ -62,6 +63,7 @@ object EpiphyAudioClientBootstrap {
 
     fun init(forgeBus: IEventBus) {
         EpiphyConfigSectionRegistry.register(AudioConfigContributor)
+        ControlPanelRegistry.registerModuleShortLabelKey("epiphy_audio", "epiphy_audio.panel.module.short")
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
             ConfigScreenHandler.ConfigScreenFactory { _, parent ->
                 EpiphyConfigScreen(parent, focusSectionId = "epiphy_audio")

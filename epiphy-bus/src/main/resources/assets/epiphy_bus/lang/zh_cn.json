@@ -123,5 +123,17 @@
   "epiphy_bus.auth.noop_failed": "§c[Epiphy 权限阀] 操作未生效，请检查参数或权限模式。",
   "epiphy_bus.auth.players_granted": "§a[Epiphy 权限阀] 已授予 %2$s 名玩家 [%1$s] 权限。",
   "epiphy_bus.auth.players_revoked": "§a[Epiphy 权限阀] 已撤销 %2$s 名玩家的 [%1$s] 权限。",
-  "epiphy_bus.cmd.exec_failed": "§c[%1$s] 指令执行异常: %2$s"
+  "epiphy_bus.cmd.exec_failed": "§c[%1$s] 指令执行异常: %2$s",
+
+  "epiphy_bus.panel.moduleShort": "控制总线",
+  "epiphy_bus.panel.domainTitle": "受控治理总线与 Mixin 审计",
+  "epiphy_bus.panel.domainStateOk": "治理正常",
+  "epiphy_bus.panel.domainStateWarn": "待查告警",
+  "epiphy_bus.panel.mixin.tabTitle": "Mixin 宿主共存图",
+  "epiphy_bus.panel.mixin.canvasHeader": "宿主共存图：各模组 Mixin 配置源 ➔ 宿主目标类 ➔ 优先级合入顺序",
+  "epiphy_bus.panel.mixin.hostHeader": "宿主目标类",
+  "epiphy_bus.panel.mixin.mergeHeader": "共存合入摘要",
+  "epiphy_bus.panel.mixin.coexistRatio": "本模组 %s · 外部 %s",
+  "epiphy_bus.panel.mixin.selectedPrio": "当前选中优先级 %s",
+  "epiphy_bus.panel.mixin.inspectorMeta": "配置：%s  |  优先级：%s  |  扫描配置 %s 个（本模组目标 %s 处 · 外部触碰核心 %s 处）"
 }

@@ -1517,18 +1517,27 @@ class EngineeringCharterGuardTest {
             "RenderFaultCircuitBreaker",
             "BusOperatingMode",
             "TopologyGraphRenderer",
-            "drawChamferedBox",
-            "drawDiagonalHatch"
+            "SmoothVectorRenderer",
+            "ControlPanelRegistry"
         )
         for (sym in requiredInfraSymbols) {
             if (!allPanelSrc.contains(sym)) {
-                panelViolations.add("Surface2D panel package must integrate required NASA-Punk / topology / motion symbol '$sym'")
+                panelViolations.add("Surface2D panel package must integrate required GUI host / AA / topology symbol '$sym'")
             }
         }
-        // 零横向业务模块硬耦合审查（面板底座不得直接引用 fx3d / audio / bus 内部包）
-        for (forbiddenSibling in listOf("dev.epiphy.fx3d.", "dev.epiphy.audio.", "dev.epiphy.bus.")) {
-            if (allPanelSrc.contains(forbiddenSibling)) {
-                panelViolations.add("Surface2D panel package horizontally couples to '$forbiddenSibling'")
+        // 纯基座职责隔离与零横向耦合审查：GUI 基座不得直接抓取 EOM/Mixin/Core 内部探针或硬耦合同级业务模块
+        val forbiddenHostCouplings = listOf(
+            "dev.epiphy.fx3d.",
+            "dev.epiphy.audio.",
+            "dev.epiphy.bus.",
+            "dev.epiphy.objectmodel.",
+            "org.spongepowered.asm.mixin.",
+            "EpiphyRenderPerfReporter",
+            "debugHub"
+        )
+        for (forbiddenSym in forbiddenHostCouplings) {
+            if (allPanelSrc.contains(forbiddenSym)) {
+                panelViolations.add("Charter §7.1 GUI base-host boundary violation: Surface2D panel package directly couples to '$forbiddenSym' instead of consuming epiphy-api contributors")
             }
         }
 

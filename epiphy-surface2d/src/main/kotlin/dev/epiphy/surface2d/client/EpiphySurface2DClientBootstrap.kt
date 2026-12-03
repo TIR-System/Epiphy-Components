@@ -9,7 +9,10 @@ import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelChoiceOption
 import dev.epiphy.api.panel.PanelControlItem
+import dev.epiphy.api.panel.PanelDiagnosticsContributor
+import dev.epiphy.api.panel.PanelDomainStatus
 import dev.epiphy.api.panel.PanelMetricTone
+import dev.epiphy.api.panel.PanelOverviewStat
 import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.api.perf.PerfSubsystemProvider
@@ -39,8 +42,10 @@ import net.minecraft.client.Minecraft
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener
 import net.minecraftforge.client.ConfigScreenHandler
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
+import net.minecraftforge.client.event.InputEvent
 import net.minecraftforge.client.event.RegisterClientReloadListenersEvent
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent
+import net.minecraftforge.client.settings.KeyConflictContext
 import net.minecraftforge.event.TickEvent
 import net.minecraftforge.eventbus.api.IEventBus
 import net.minecraftforge.fml.ModLoadingContext
@@ -67,14 +72,13 @@ object EpiphySurface2DClientBootstrap {
 
     private var fboPurgeTickCounter: Int = 0
 
-    private val openPanelKeyMappingLazy = lazy {
-        KeyMapping(
-            "epiphy_surface2d.key.openPanel",
-            InputConstants.Type.KEYSYM,
-            GLFW.GLFW_KEY_F8,
-            "epiphy_surface2d.key.category"
-        )
-    }
+    val openPanelKeyMapping: KeyMapping = KeyMapping(
+        "epiphy_surface2d.key.openPanel",
+        KeyConflictContext.IN_GAME,
+        InputConstants.Type.KEYSYM,
+        GLFW.GLFW_KEY_NUM_LOCK,
+        "epiphy_surface2d.key.category"
+    )
 
     private object Surface2DPanelContributor : PanelSectionContributor {
         override val sectionId: String = "surface2d"
@@ -291,10 +295,12 @@ object EpiphySurface2DClientBootstrap {
         GuiInterceptionHooks.registerForgeEvents(forgeBus)
         Surface2DClientEngine.initClient(forgeBus)
         forgeBus.addListener(::onClientLoggingOut)
+        forgeBus.addListener(::onKeyInput)
         forgeBus.addListener(::onClientTick)
         forgeBus.addListener(::onRenderTick)
 
-        // 单一事实源注册至横向面板中心，并自动桥接给 epiphy-core 兜底配置注册表
+        // 模块自身向通用 GUI 基座注册配置分区、概览指标、域状态、自有注入点标题键与熔断复位器
+        registerSurface2DPanelContributions()
         ControlPanelRegistry.registerSection(Surface2DPanelContributor)
         EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(Surface2DPanelContributor))
         EpiphyPanelHostBridge.preferredPanelScreenFactory = { parent, focusSectionId ->
@@ -332,8 +338,76 @@ object EpiphySurface2DClientBootstrap {
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_WORLD_RAYCAST, WorldPlaneInteraction)
     }
 
+    private fun registerSurface2DPanelContributions() {
+        ControlPanelRegistry.registerModuleShortLabelKey(EpiphySurface2DMod.ID, "epiphy_surface2d.panel.moduleShort")
+        ControlPanelRegistry.registerTargetPointTitleKey(
+            "minecraft.container_screen.render_slot_head",
+            "epiphy_surface2d.hook.slotHead"
+        )
+        ControlPanelRegistry.registerTargetPointTitleKey(
+            "minecraft.container_screen.render_slot_return",
+            "epiphy_surface2d.hook.slotReturn"
+        )
+        ControlPanelRegistry.registerTargetPointTitleKey(
+            "minecraft.gui_graphics.inner_blit_plain",
+            "epiphy_surface2d.hook.blitPlain"
+        )
+        ControlPanelRegistry.registerTargetPointTitleKey(
+            "minecraft.gui_graphics.inner_blit_tinted",
+            "epiphy_surface2d.hook.blitTinted"
+        )
+
+        ControlPanelRegistry.registerOverviewStat(
+            PanelOverviewStat(
+                statId = "surface2d.active_overlays",
+                moduleId = EpiphySurface2DMod.ID,
+                sortOrder = 30,
+                labelKey = "epiphy_surface2d.panel.stat.overlays",
+                valueSupplier = { "${Surface2DClientEngine.activeCount()}" }
+            )
+        )
+        ControlPanelRegistry.registerDomainStatus(
+            PanelDomainStatus(
+                domainId = "surface2d.compositor",
+                moduleId = EpiphySurface2DMod.ID,
+                sortOrder = 30,
+                titleKey = "epiphy_surface2d.panel.domain.s2d",
+                statusSupplier = {
+                    val tripped = Surface2DClientEngine.circuitBreaker.isTripped || GuiInterceptionHooks.circuitBreaker.isTripped
+                    PanelActionFeedback(
+                        ok = !tripped,
+                        messageKey = if (!tripped) "epiphy_surface2d.panel.domain.stateReady" else "epiphy_surface2d.panel.domain.stateTripped"
+                    )
+                }
+            )
+        )
+        ControlPanelRegistry.registerDiagnosticsContributor(object : PanelDiagnosticsContributor {
+            override val contributorId: String = "surface2d.breakers"
+            override val moduleId: String = EpiphySurface2DMod.ID
+            override val sortOrder: Int = 30
+
+            override fun resetCircuitBreakers() {
+                Surface2DClientEngine.circuitBreaker.reset()
+                GuiInterceptionHooks.resetCircuitBreaker()
+            }
+        })
+    }
+
     private fun onRegisterKeyMappings(event: RegisterKeyMappingsEvent) {
-        event.register(openPanelKeyMappingLazy.value)
+        event.register(openPanelKeyMapping)
+    }
+
+    private fun onKeyInput(event: InputEvent.Key) {
+        if (event.action != GLFW.GLFW_PRESS) return
+        val mc = Minecraft.getInstance()
+        if (mc.screen != null) return
+        val pressedKey = InputConstants.getKey(event.key, event.scanCode)
+        if (pressedKey != InputConstants.UNKNOWN && openPanelKeyMapping.key == pressedKey) {
+            while (openPanelKeyMapping.consumeClick()) {
+                // 排空同帧点击计数，避免 Tick 二次触发
+            }
+            mc.setScreen(EpiphyControlPanelScreen(null))
+        }
     }
 
     private fun applyConfigNow() {
@@ -393,12 +467,10 @@ object EpiphySurface2DClientBootstrap {
 
     private fun onClientTick(event: TickEvent.ClientTickEvent) {
         if (event.phase != TickEvent.Phase.END) return
-        if (openPanelKeyMappingLazy.isInitialized()) {
-            while (openPanelKeyMappingLazy.value.consumeClick()) {
-                val mc = Minecraft.getInstance()
-                if (mc.screen == null) {
-                    mc.setScreen(EpiphyControlPanelScreen(null))
-                }
+        while (openPanelKeyMapping.consumeClick()) {
+            val mc = Minecraft.getInstance()
+            if (mc.screen == null) {
+                mc.setScreen(EpiphyControlPanelScreen(null))
             }
         }
         fboPurgeTickCounter++

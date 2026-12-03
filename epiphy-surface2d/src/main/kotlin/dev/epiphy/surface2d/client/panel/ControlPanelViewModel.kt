@@ -5,182 +5,38 @@ import dev.epiphy.api.bus.BusOperatingMode
 import dev.epiphy.api.bus.ControlBusHolder
 import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
+import dev.epiphy.api.panel.PanelDiagnosticsContributor
+import dev.epiphy.api.panel.PanelDomainStatus
+import dev.epiphy.api.panel.PanelHealthRow
+import dev.epiphy.api.panel.PanelLatencyRow
 import dev.epiphy.api.panel.PanelOnboardingStep
+import dev.epiphy.api.panel.PanelOverviewStat
 import dev.epiphy.api.panel.PanelSectionContributor
+import dev.epiphy.api.panel.PanelTopologyContributor
+import dev.epiphy.api.panel.PanelTopologyGraphView
+import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.api.v7.V7CanonicalExporter
 import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.v7.V7UnitContext
-import dev.epiphy.objectmodel.inspect.EomInspectionJsonExporter
-import dev.epiphy.objectmodel.inspect.EomInspectionSnapshot
-import dev.epiphy.objectmodel.runtime.EomFastGate
-import org.spongepowered.asm.mixin.Mixins
-import org.spongepowered.asm.mixin.extensibility.IMixinConfig
-import org.spongepowered.asm.mixin.extensibility.IMixinInfo
 import java.util.Locale
 import kotlin.math.PI
 
 /**
- * 控制面板无头视图状态机（不依赖 `Minecraft` 单例或图形上下文，支持在纯 JUnit 环境下直接驱动状态转换测试）。
+ * 通用 GUI 控制面板无头视图状态机（纯基座实现：完全面向 `:epiphy-api` 的 [ControlPanelRegistry] 契约读取各模块贡献项，
+ * 零直接耦合 EOM、Mixin 或其他业务模块内部类，支持纯 JUnit 环境无头验证）。
  *
  * 工作机制与已知边界：
- * 1. 统一协调四大工作区（[PanelWorkspaceTab]）、快捷向导跳转聚焦、模块分区草稿脏状态、纯 Java [EomInspectionSnapshot] 节点拓扑选区、
- *    基于公开 `IMixinConfig` / `IMixinInfo` 接口的宿主类 Mixin 共存拓扑快照及 2D 动效预览参数；
- * 2. 严格执行 [BusOperatingMode.FAULT_QUARANTINED] 故障只读锁：当底座处于隔离态时，拒绝一切草稿保存、重置与 `EomFastGate` 槽位变更请求；
- * 3. 已知边界：本状态机仅管理当前打开会话内的视图与草稿状态，外部持久化写入（如导出诊断报告）由上层交互回调显式调用。
+ * 1. 统一协调四大工作区（[PanelWorkspaceTab]）、已注册概览统计、模块配置分区草稿脏状态、可插拔 [PanelTopologyContributor] 节点拓扑选区、
+ *    可插拔 [PanelDiagnosticsContributor] 遥测/健康快照及 Surface2D 本模块的实时动效试播台；
+ * 2. 严格执行 [BusOperatingMode.FAULT_QUARANTINED] 故障只读锁：当底座处于隔离态时，拒绝一切草稿写回与拓扑开关变更；
+ * 3. 已知边界：本状态机仅管理当前打开会话内的草稿与选区状态，未安装某可选模块（如 `core-lite` 下缺省 `epiphy-bus`）时自动按注册表实际在场贡献项渲染。
  */
 class ControlPanelViewModel(
     private val modeProvider: () -> BusOperatingMode = {
         ControlBusHolder.currentOrNull()?.mode ?: BusOperatingMode.PASSTHROUGH_CORE_LITE
-    },
-    private val eomSnapshotProvider: () -> EomInspectionSnapshot = {
-        EomInspectionSnapshot.captureLive()
-    },
-    private val mixinHostSnapshotProvider: () -> MixinLiveTopologySnapshot = {
-        captureLiveMixinTopology()
     }
 ) {
-
-    enum class TopologySubMode {
-        EOM_CHAIN,
-        MIXIN_COEXISTENCE
-    }
-
-    data class AppliedMixinEntry(
-        val configName: String,
-        val mixinClassName: String,
-        val priority: Int,
-        val isEpiphyOwned: Boolean
-    )
-
-    data class MixinTargetTopology(
-        val targetClassName: String,
-        val shortClassName: String,
-        val appliedMixins: List<AppliedMixinEntry>,
-        val touchesEpiphy: Boolean,
-        val targetsProtectedCorePkg: Boolean
-    )
-
-    data class MixinLiveTopologySnapshot(
-        val totalConfigsCount: Int,
-        val epiphyTargetsCount: Int,
-        val foreignCoreHitsCount: Int,
-        val targets: List<MixinTargetTopology>
-    )
-
-    companion object {
-        private val PROTECTED_EPIPHY_SUBPACKAGES = setOf("core", "bus", "api", "objectmodel")
-
-        private fun isEpiphyOwnedConfig(cfgName: String, mixinPkg: String): Boolean {
-            if (mixinPkg.startsWith("dev.epiphy.")) return true
-            val stem = cfgName.removeSuffix(".mixins.json")
-            return stem != cfgName && (stem == "epiphy" || stem.startsWith("epiphy_"))
-        }
-
-        private fun targetsProtectedEpiphyPackage(dotTarget: String): Boolean {
-            if (!dotTarget.startsWith("dev.epiphy.")) return false
-            val subPkg = dotTarget.removePrefix("dev.epiphy.").substringBefore('.')
-            return subPkg in PROTECTED_EPIPHY_SUBPACKAGES
-        }
-
-        /**
-         * 通过公开导出的 Sponge Mixin `Mixins.getConfigs()` / `IMixinConfig` / `Mixins.getMixinsForClass` 采集宿主类织入拓扑，
-         * 零私有反射、零跨模块内部包依赖。
-         */
-        fun captureLiveMixinTopology(): MixinLiveTopologySnapshot {
-            return runCatching {
-                val launcherCls = runCatching {
-                    Class.forName("cpw.mods.modlauncher.Launcher", false, ControlPanelViewModel::class.java.classLoader)
-                }.getOrNull()
-                val launcherInstance = runCatching { launcherCls?.getField("INSTANCE")?.get(null) }.getOrNull()
-                if (launcherInstance == null) {
-                    return MixinLiveTopologySnapshot(0, 0, 0, emptyList())
-                }
-
-                val targetToEntries = LinkedHashMap<String, MutableList<AppliedMixinEntry>>()
-                var totalConfigs = 0
-                var epiphyTargetSetSize = 0
-                var foreignCoreHits = 0
-
-                val configs = Mixins.getConfigs()
-                for (cfg in configs) {
-                    val imCfg: IMixinConfig = runCatching { cfg.config }.getOrNull() ?: continue
-                    val cfgName = (cfg.name ?: imCfg.name).orEmpty().trim()
-                    if (cfgName.isEmpty()) continue
-                    totalConfigs++
-                    val fallbackPkg = runCatching { imCfg.mixinPackage }.getOrDefault("")
-                    val owned = isEpiphyOwnedConfig(cfgName, fallbackPkg)
-                    val rawTargets = runCatching { imCfg.targets }.getOrNull().orEmpty()
-                    if (owned) {
-                        epiphyTargetSetSize += rawTargets.size
-                    }
-                    var hitCore = false
-                    for (rawT in rawTargets) {
-                        if (rawT.isBlank()) continue
-                        val dotTarget = rawT.replace('/', '.')
-                        if (!owned && targetsProtectedEpiphyPackage(dotTarget)) {
-                            hitCore = true
-                        }
-                        val bucket = targetToEntries.computeIfAbsent(dotTarget) { ArrayList() }
-                        val appliedInfos: Set<IMixinInfo> = runCatching {
-                            Mixins.getMixinsForClass(dotTarget)
-                        }.getOrDefault(emptySet())
-                        val matchingInfos = appliedInfos.filter { info ->
-                            runCatching { info.config?.name == cfgName }.getOrDefault(false)
-                        }
-                        if (matchingInfos.isNotEmpty()) {
-                            for (info in matchingInfos) {
-                                val mCls = runCatching { info.className }.getOrDefault(info.name)
-                                val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
-                                if (bucket.none { it.configName == cfgName && it.mixinClassName == mCls }) {
-                                    bucket.add(AppliedMixinEntry(cfgName, mCls, prio, owned))
-                                }
-                            }
-                        } else if (bucket.none { it.configName == cfgName }) {
-                            val prio = runCatching { imCfg.priority }.getOrDefault(1000)
-                            bucket.add(
-                                AppliedMixinEntry(
-                                    configName = cfgName,
-                                    mixinClassName = if (fallbackPkg.isNotEmpty()) "$fallbackPkg.*" else cfgName,
-                                    priority = prio,
-                                    isEpiphyOwned = owned
-                                )
-                            )
-                        }
-                    }
-                    if (hitCore) foreignCoreHits++
-                }
-
-                val list = targetToEntries.entries.map { (targetCls, entries) ->
-                    val sorted = entries.sortedWith(compareBy<AppliedMixinEntry> { it.priority }.thenBy { it.configName })
-                    val touchesOwn = sorted.any { it.isEpiphyOwned }
-                    val hitsProtected = targetsProtectedEpiphyPackage(targetCls)
-                    val shortName = targetCls.substringAfterLast('.')
-                    MixinTargetTopology(
-                        targetClassName = targetCls,
-                        shortClassName = shortName,
-                        appliedMixins = sorted,
-                        touchesEpiphy = touchesOwn,
-                        targetsProtectedCorePkg = hitsProtected
-                    )
-                }.sortedWith(
-                    compareByDescending<MixinTargetTopology> { it.targetsProtectedCorePkg }
-                        .thenByDescending { it.touchesEpiphy }
-                        .thenByDescending { it.appliedMixins.size }
-                        .thenBy { it.shortClassName }
-                )
-
-                MixinLiveTopologySnapshot(
-                    totalConfigsCount = totalConfigs,
-                    epiphyTargetsCount = epiphyTargetSetSize,
-                    foreignCoreHitsCount = foreignCoreHits,
-                    targets = list
-                )
-            }.getOrElse {
-                MixinLiveTopologySnapshot(0, 0, 0, emptyList())
-            }
-        }
-    }
 
     var activeTab: PanelWorkspaceTab = PanelWorkspaceTab.OVERVIEW_GUIDE
         private set
@@ -197,44 +53,22 @@ class ControlPanelViewModel(
     var hasUnsavedDrafts: Boolean = false
         private set
 
-    var topologySubMode: TopologySubMode = TopologySubMode.EOM_CHAIN
+    var activeTopologyProviders: List<PanelTopologyContributor> = emptyList()
         private set
 
-    var eomSnapshot: EomInspectionSnapshot = EomInspectionSnapshot(
-        EomInspectionSnapshot.SCHEMA_VERSION,
-        0L,
-        true,
-        0,
-        0,
-        0,
-        0,
-        emptyList(),
-        emptyMap(),
-        emptyMap()
-    )
+    var selectedTopologyProviderId: String? = null
         private set
 
-    var mixinTopologySnapshot: MixinLiveTopologySnapshot = MixinLiveTopologySnapshot(0, 0, 0, emptyList())
+    var topologyFilterQuery: String = ""
         private set
 
-    var eomFilterQuery: String = ""
+    var selectedTopologyTargetId: String? = null
         private set
 
-    var selectedEomTargetPoint: String? = null
+    var selectedTopologyNodeId: String? = null
         private set
 
-    var selectedEomNodeUnitId: String? = null
-        private set
-
-    var selectedMixinTargetClass: String? = null
-        private set
-
-    var selectedMixinIndex: Int = 0
-        private set
-
-    private val collapsedTargets = HashSet<String>()
-
-    // --- 2D 动效沙盒状态 ---
+    // --- Surface2D 模块实时动效预览台参数 ---
     var sandboxPresetIndex: Int = 0
         private set
     var sandboxScale: Double = 1.15
@@ -285,10 +119,19 @@ class ControlPanelViewModel(
 
         val steps = onboardingSteps()
         onboardingIndex = if (steps.isEmpty()) 0 else onboardingIndex.coerceIn(0, steps.lastIndex)
-        refreshEomSnapshot()
+
+        refreshTopologyProviders()
+        refreshDiagnostics()
     }
 
-    fun onboardingSteps(): List<PanelOnboardingStep> = ControlPanelRegistry.snapshotOnboardingSteps()
+    fun overviewStats(): List<PanelOverviewStat> =
+        ControlPanelRegistry.snapshotOverviewStatsSorted()
+
+    fun domainStatuses(): List<PanelDomainStatus> =
+        ControlPanelRegistry.snapshotDomainStatusesSorted()
+
+    fun onboardingSteps(): List<PanelOnboardingStep> =
+        ControlPanelRegistry.snapshotOnboardingSteps()
 
     fun currentOnboardingStep(): PanelOnboardingStep? {
         val steps = onboardingSteps()
@@ -308,12 +151,6 @@ class ControlPanelViewModel(
         onboardingIndex = (onboardingIndex + delta).coerceIn(0, steps.lastIndex)
     }
 
-    fun selectOnboardingStep(index: Int) {
-        val steps = onboardingSteps()
-        if (steps.isEmpty()) return
-        onboardingIndex = index.coerceIn(0, steps.lastIndex)
-    }
-
     fun jumpFromCurrentOnboardingStep() {
         val step = currentOnboardingStep() ?: return
         if (step.targetSectionId != null && activeSections.any { it.sectionId.equals(step.targetSectionId, ignoreCase = true) }) {
@@ -325,13 +162,10 @@ class ControlPanelViewModel(
     fun switchTab(tab: PanelWorkspaceTab) {
         activeTab = tab
         if (tab == PanelWorkspaceTab.EOM_TOPOLOGY) {
-            refreshEomSnapshot()
+            refreshTopologyProviders()
+        } else if (tab == PanelWorkspaceTab.DEBUG_WORKBENCH || tab == PanelWorkspaceTab.OVERVIEW_GUIDE) {
+            refreshDiagnostics()
         }
-    }
-
-    fun switchTopologySubMode(mode: TopologySubMode) {
-        topologySubMode = mode
-        ensureTopologySelectionValid()
     }
 
     fun selectSection(sectionId: String) {
@@ -380,169 +214,103 @@ class ControlPanelViewModel(
         return true
     }
 
-    fun refreshEomSnapshot() {
-        eomSnapshot = runCatching { eomSnapshotProvider() }.getOrDefault(eomSnapshot)
-        mixinTopologySnapshot = runCatching { mixinHostSnapshotProvider() }.getOrDefault(mixinTopologySnapshot)
+    // --- 可插拔拓扑提供器调度 ---
+
+    fun refreshTopologyProviders() {
+        activeTopologyProviders = ControlPanelRegistry.snapshotTopologyContributorsForMode(operatingMode)
+        for (p in activeTopologyProviders) {
+            runCatching { p.refreshSnapshot() }
+        }
+        if (selectedTopologyProviderId == null || activeTopologyProviders.none { it.providerId == selectedTopologyProviderId }) {
+            selectedTopologyProviderId = activeTopologyProviders.firstOrNull()?.providerId
+        }
         ensureTopologySelectionValid()
     }
 
-    fun updateEomFilter(query: String) {
-        eomFilterQuery = query.take(64)
+    fun selectTopologyProviderByIndex(index: Int) {
+        val chosen = activeTopologyProviders.getOrNull(index) ?: return
+        selectedTopologyProviderId = chosen.providerId
+        selectedTopologyTargetId = null
+        selectedTopologyNodeId = null
         ensureTopologySelectionValid()
     }
 
-    fun selectEomTarget(targetPoint: String) {
-        selectedEomTargetPoint = targetPoint
-        val tp = eomSnapshot.targetPoints().firstOrNull { it.targetPoint() == targetPoint }
-        selectedEomNodeUnitId = tp?.admittedNodes()?.firstOrNull()?.unitId()
+    fun currentTopologyProvider(): PanelTopologyContributor? {
+        val id = selectedTopologyProviderId ?: return activeTopologyProviders.firstOrNull()
+        return activeTopologyProviders.firstOrNull { it.providerId == id } ?: activeTopologyProviders.firstOrNull()
     }
 
-    fun selectEomNode(unitId: String) {
-        selectedEomNodeUnitId = unitId
+    fun updateTopologyFilter(query: String) {
+        topologyFilterQuery = query.take(64)
+        ensureTopologySelectionValid()
     }
 
-    fun selectMixinTarget(targetClassName: String) {
-        selectedMixinTargetClass = targetClassName
-        selectedMixinIndex = 0
+    fun filteredTopologyTargets(): List<PanelTopologyTargetEntry> {
+        val provider = currentTopologyProvider() ?: return emptyList()
+        val all = runCatching { provider.listTargets() }.getOrDefault(emptyList())
+        val q = topologyFilterQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return all
+        return all.filter { entry ->
+            entry.targetId.lowercase(Locale.ROOT).contains(q) ||
+                entry.fallbackTitle.lowercase(Locale.ROOT).contains(q) ||
+                entry.subtitle.lowercase(Locale.ROOT).contains(q) ||
+                entry.searchKeywords.any { kw -> kw.lowercase(Locale.ROOT).contains(q) }
+        }
     }
 
-    fun selectMixinEntryIndex(index: Int) {
-        selectedMixinIndex = index.coerceAtLeast(0)
+    fun selectTopologyTarget(targetId: String) {
+        selectedTopologyTargetId = targetId
+        selectedTopologyNodeId = null
+        ensureTopologySelectionValid()
+    }
+
+    fun selectTopologyNode(nodeId: String) {
+        selectedTopologyNodeId = nodeId
     }
 
     private fun ensureTopologySelectionValid() {
-        val eomList = filteredEomTargets()
-        if (eomList.isEmpty()) {
-            selectedEomTargetPoint = null
-            selectedEomNodeUnitId = null
-        } else {
-            val activeTp = eomList.firstOrNull { it.targetPoint() == selectedEomTargetPoint } ?: eomList.first()
-            selectedEomTargetPoint = activeTp.targetPoint()
-            if (activeTp.admittedNodes().none { it.unitId() == selectedEomNodeUnitId }) {
-                selectedEomNodeUnitId = activeTp.admittedNodes().firstOrNull()?.unitId()
-            }
+        val targets = filteredTopologyTargets()
+        if (targets.isEmpty()) {
+            selectedTopologyTargetId = null
+            selectedTopologyNodeId = null
+            return
         }
-
-        val mixinList = filteredMixinTargets()
-        if (mixinList.isEmpty()) {
-            selectedMixinTargetClass = null
-            selectedMixinIndex = 0
-        } else {
-            val activeMx = mixinList.firstOrNull { it.targetClassName == selectedMixinTargetClass } ?: mixinList.first()
-            selectedMixinTargetClass = activeMx.targetClassName
-            if (selectedMixinIndex >= activeMx.appliedMixins.size) {
-                selectedMixinIndex = 0
-            }
-        }
+        val activeTarget = targets.firstOrNull { it.targetId == selectedTopologyTargetId } ?: targets.first()
+        selectedTopologyTargetId = activeTarget.targetId
     }
 
-    fun currentSelectedEomTarget(): EomInspectionSnapshot.TargetPointReport? {
-        val list = filteredEomTargets()
-        if (list.isEmpty()) return null
-        return list.firstOrNull { it.targetPoint() == selectedEomTargetPoint } ?: list.first()
+    fun buildActiveTopologyGraph(): PanelTopologyGraphView? {
+        val provider = currentTopologyProvider() ?: return null
+        val targetId = selectedTopologyTargetId ?: filteredTopologyTargets().firstOrNull()?.targetId ?: return null
+        return runCatching {
+            provider.buildGraphView(targetId, selectedTopologyNodeId, isReadOnlyLocked)
+        }.getOrNull()
     }
 
-    fun currentSelectedMixinTarget(): MixinTargetTopology? {
-        val list = filteredMixinTargets()
-        if (list.isEmpty()) return null
-        return list.firstOrNull { it.targetClassName == selectedMixinTargetClass } ?: list.first()
-    }
+    // --- 可插拔诊断与健康自检调度 ---
 
-    /**
-     * 统计共享同一 `EomFastGate` 整数槽的目标点数量，用于在拓扑图中绘制共享门禁槽联动提示。
-     */
-    fun countNodesSharingSlot(slotId: Int): Int {
-        if (slotId <= 0) return 0
-        var count = 0
-        for (tp in eomSnapshot.targetPoints()) {
-            for (n in tp.admittedNodes()) {
-                if (n.fastGateSlotId() == slotId) count++
-            }
-        }
-        return count
-    }
+    fun diagnosticsContributors(): List<PanelDiagnosticsContributor> =
+        ControlPanelRegistry.snapshotDiagnosticsContributorsSorted()
 
-    fun toggleTargetCollapsed(targetPoint: String) {
-        if (!collapsedTargets.remove(targetPoint)) {
-            collapsedTargets.add(targetPoint)
+    fun refreshDiagnostics() {
+        for (c in diagnosticsContributors()) {
+            runCatching { c.refreshHealthChecks() }
         }
     }
 
-    fun isTargetCollapsed(targetPoint: String): Boolean = targetPoint in collapsedTargets
+    fun collectAllLatencyRows(): List<PanelLatencyRow> =
+        diagnosticsContributors().flatMap { c -> runCatching { c.captureLatencyRows() }.getOrDefault(emptyList()) }
 
-    fun filteredEomTargets(): List<EomInspectionSnapshot.TargetPointReport> {
-        val q = eomFilterQuery.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return eomSnapshot.targetPoints()
-        return eomSnapshot.targetPoints().filter { tp ->
-            tp.targetPoint().lowercase(Locale.ROOT).contains(q) ||
-                tp.admittedNodes().any { n ->
-                    n.unitId().lowercase(Locale.ROOT).contains(q) ||
-                        n.owner().lowercase(Locale.ROOT).contains(q) ||
-                        n.mixinClassName().lowercase(Locale.ROOT).contains(q) ||
-                        n.methodName().lowercase(Locale.ROOT).contains(q)
-                } ||
-                tp.rejectedNodes().any { r ->
-                    r.unitId().lowercase(Locale.ROOT).contains(q) ||
-                        r.reasonCode().lowercase(Locale.ROOT).contains(q)
-                }
+    fun collectAllHealthRows(): List<PanelHealthRow> =
+        diagnosticsContributors().flatMap { c -> runCatching { c.captureHealthRows() }.getOrDefault(emptyList()) }
+
+    fun resetAllRegisteredCircuitBreakers() {
+        for (c in diagnosticsContributors()) {
+            runCatching { c.resetCircuitBreakers() }
         }
     }
 
-    fun filteredMixinTargets(): List<MixinTargetTopology> {
-        val q = eomFilterQuery.trim().lowercase(Locale.ROOT)
-        val all = mixinTopologySnapshot.targets
-        if (q.isEmpty()) return all.take(80)
-        return all.filter { item ->
-            item.targetClassName.lowercase(Locale.ROOT).contains(q) ||
-                item.shortClassName.lowercase(Locale.ROOT).contains(q) ||
-                item.appliedMixins.any { m ->
-                    m.configName.lowercase(Locale.ROOT).contains(q) ||
-                        m.mixinClassName.lowercase(Locale.ROOT).contains(q)
-                }
-        }.take(80)
-    }
-
-    fun toggleFastGateSlot(slotId: Int, currentActive: Boolean): Boolean {
-        if (isReadOnlyLocked) {
-            postToast(false, "epiphy_surface2d.panel.toast.quarantineLocked")
-            return false
-        }
-        if (slotId <= 0) return false
-        val next = !currentActive
-        val ok = EomFastGate.resetSlotFaultAndSetActive(slotId, next)
-        if (ok) {
-            refreshEomSnapshot()
-            postToast(
-                true,
-                if (next) "epiphy_surface2d.panel.toast.slotEnabled" else "epiphy_surface2d.panel.toast.slotBypassed",
-                listOf(slotId)
-            )
-        }
-        return ok
-    }
-
-    fun resetFastGateSlotFaults(slotId: Int): Boolean {
-        if (isReadOnlyLocked) {
-            postToast(false, "epiphy_surface2d.panel.toast.quarantineLocked")
-            return false
-        }
-        if (slotId <= 0) return false
-        val ok = EomFastGate.resetSlotFaultAndSetActive(slotId, true)
-        if (ok) {
-            refreshEomSnapshot()
-            postToast(true, "epiphy_surface2d.panel.toast.slotReset", listOf(slotId))
-        }
-        return ok
-    }
-
-    fun exportEomSnapshotJson(): String =
-        EomInspectionJsonExporter.toJson(eomSnapshot, true)
-
-    // --- 2D 动效沙盒调节与 V7 规范化反向导出 ---
-
-    fun cycleSandboxPreset() {
-        sandboxPresetIndex = (sandboxPresetIndex + 1) % 3
-    }
+    // --- Surface2D 动效预览与 V7 规范化导出 ---
 
     fun selectSandboxPreset(index: Int) {
         sandboxPresetIndex = index.mod(3)
@@ -556,26 +324,10 @@ class ControlPanelViewModel(
         sandboxAngleDeg = deg.coerceIn(-30.0, 30.0)
     }
 
-    fun cycleSandboxShakeMode() {
-        val modes = listOf("decay", "pulse", "per_char", "none")
-        val idx = modes.indexOf(sandboxShakeMode)
-        sandboxShakeMode = modes[(if (idx < 0) 0 else idx + 1) % modes.size]
-    }
-
     fun selectSandboxShakeMode(mode: String) {
         if (mode in listOf("decay", "pulse", "per_char", "none")) {
             sandboxShakeMode = mode
         }
-    }
-
-    fun cycleSandboxStayMs() {
-        val options = listOf(2400, 3600, 5000)
-        val idx = options.indexOf(sandboxStayMs)
-        sandboxStayMs = options[(if (idx < 0) 0 else idx + 1) % options.size]
-    }
-
-    fun toggleSandboxTypewriter() {
-        sandboxTypewriter = !sandboxTypewriter
     }
 
     fun sandboxAccentColorArgb(): Int = when (sandboxPresetIndex % 3) {

@@ -168,9 +168,10 @@ flowchart TD
 
 游戏内控制面板、新手引导、调试窗口及 EOM 注入点可视化平台在推进过程中必须严格遵守以下专属红线（由 `EngineeringCharterGuardTest` 自动审查）：
 
-1. **契约层宿主零渗透与 EOM 检视模型跨环境复用（面向未来游戏外 / IDE 工具）**：
+1. **契约层宿主零渗透、GUI 纯基座职责隔离与 EOM 检视模型跨环境复用**：
    - `:epiphy-api` 下的 `dev.epiphy.api.panel.*` 横向面板描述符与控件契约必须保持宿主、渲染 API 与脚本引擎无关，严禁引入 `net.minecraft.*`、`com.mojang.*`、`GuiGraphics`、`Screen`、`AbstractWidget`、`RenderSystem`、`GL11` 或 `GLFW`；
-   - `:epiphy-object-model` 下的 `dev.epiphy.objectmodel.inspect.*` 注入点与拓扑检视模型（含结构化 JSON 序列化器）必须维持纯 Java 17 零外部子工程与零游戏类依赖，同时向当前游戏内 GUI 与未来的游戏外 CLI / IDE 插件提供同一份快照 schema，严禁在 GUI 客户端层重复发明第二套私有的 EOM 节点数据结构。
+   - **`epiphy-surface2d` 中的 GUI 仅作为通用渲染与交互基座**：`dev.epiphy.surface2d.client.panel.*` 仅负责渲染 [ControlPanelRegistry] 中注册的抽象契约（配置分区、纯数据拓扑图节点/边、概览读数、诊断行），**严禁在 GUI 基座中直接读取 `EomFastGate`、`EomInspectionSnapshot`、`Mixins.getConfigs`、`EpiphyRenderPerfReporter` 或 `debugHub`，严禁在 `epiphy-surface2d` 语言包中越界持有其他模块注入点或业务功能的文案**；各模块往 GUI 里写入什么必须写在各模块自身内部，通过 `:epiphy-api` 接口做可选依赖连接；
+   - `:epiphy-object-model` 下的 `dev.epiphy.objectmodel.inspect.*` 注入点与拓扑检视模型（含结构化 JSON 序列化器）必须维持纯 Java 17 零外部子工程与零游戏类依赖，同时向当前游戏内提供器与未来的游戏外 CLI / IDE 插件提供同一份快照 schema。
 2. **配置与面板单一事实源及入口演进留档**：
    - 模块配置项与控制面板控件必须维持单一事实源或经单向桥接器自动映射，严禁将同一开关在两套独立注册表中手写双份草稿与落盘逻辑；
    - 替换或升级既有配置界面入口时，必须保留未安装 `epiphy-surface2d` 时的 `epiphy-core` 基础配置界面兜底，并按 §6.4 记入 [`docs/migration-ledger.md`](../../docs/migration-ledger.md)。

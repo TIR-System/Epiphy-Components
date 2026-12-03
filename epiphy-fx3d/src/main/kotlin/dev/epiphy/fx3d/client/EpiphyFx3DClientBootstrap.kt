@@ -4,6 +4,7 @@ package dev.epiphy.fx3d.client
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.logging.LogUtils
+import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
 import dev.epiphy.client.config.EpiphyConfigScreen
@@ -263,6 +264,12 @@ object EpiphyFx3DClientBootstrap {
         EpiphyConfigSectionRegistry.register(Fx3DConfigContributor)
         EpiphyRenderPerfReporter.registerSubsystem(Fx3DPerfProvider)
         EpiphyRenderPerfReporter.registerSubsystem(Fx3DWorldPerfProvider)
+
+        // 向 :epiphy-api 控制面板注册表自解释本模块名称与本模块已暴露的 3 个 @EomNode 注入点标题（可选自注册，零耦合 GUI 宿主）
+        ControlPanelRegistry.registerModuleShortLabelKey("epiphy_fx3d", "epiphy_fx3d.panel.module.short")
+        ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.render_buffer", "epiphy_fx3d.eom.hook.render_buffer")
+        ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.base_model", "epiphy_fx3d.eom.hook.base_model")
+        ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.tail_overlay", "epiphy_fx3d.eom.hook.tail_overlay")
 
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
             ConfigScreenHandler.ConfigScreenFactory { _, parent -> EpiphyConfigScreen(parent, focusSectionId = "fx3d") }

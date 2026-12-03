@@ -4,12 +4,12 @@ package dev.epiphy.surface2d.client.panel;
 import net.minecraft.client.gui.GuiGraphics;
 
 /**
- * 面向自绘控制面板嵌套视口的无装箱整型轴对齐矩形裁剪栈。
+ * 面向通用 GUI 控制面板嵌套视口的无装箱整型轴对齐矩形裁剪栈。
  *
  * <p>工作机制与已知边界：
  * <ul>
- *   <li>使用固定扩容的原始 {@code int[]} 数组维护嵌套 {@code [x0, y0, x1, y1]} 交集矩形，避免每帧创建临时矩形对象；</li>
- *   <li>每次 {@link #push} 必须与 {@code finally} 块中的 {@link #pop} 成对出现；{@link #resetAll} 用于渲染熔断捕获时的栈水位兜底清零；</li>
+ *   <li>对外统一接收无歧义的 {@code (x, y, width, height)} 矩形参数，内部转换为 {@code [x0, y0, x1, y1]} 右下边界并与父级视口求交集后调用 {@link GuiGraphics#enableScissor(int, int, int, int)}；</li>
+ *   <li>每次 {@link #pushRect} 必须与 {@code finally} 块中的 {@link #pop} 成对出现；{@link #resetAll} 用于渲染熔断捕获时的栈水位兜底清零；</li>
  *   <li>已知边界：底层委托 {@link GuiGraphics#enableScissor(int, int, int, int)} 执行屏幕轴对齐硬件裁剪，不支持旋转视口的多边形斜向裁剪。</li>
  * </ul>
  */
@@ -19,15 +19,17 @@ public final class ScissorStack {
     private int depth = 0;
 
     /**
-     * 压入一层屏幕空间裁剪框（自动与父级裁剪框求交集），并立即更新 {@link GuiGraphics} 裁剪状态。
+     * 按左上角坐标 {@code (x, y)} 与宽高 {@code (width, height)} 压入一层屏幕空间裁剪矩形（自动与父级裁剪框求交集）。
      *
      * @return 若求交后的可视宽高均大于 0 则返回 {@code true}；即便返回 {@code false}，调用方仍须在 {@code finally} 中配对调用 {@link #pop}。
      */
-    public boolean push(GuiGraphics graphics, int x0, int y0, int x1, int y1) {
-        int ix0 = x0;
-        int iy0 = y0;
-        int ix1 = x1;
-        int iy1 = y1;
+    public boolean pushRect(GuiGraphics graphics, int x, int y, int width, int height) {
+        int w = Math.max(0, width);
+        int h = Math.max(0, height);
+        int ix0 = x;
+        int iy0 = y;
+        int ix1 = x + w;
+        int iy1 = y + h;
 
         if (depth > 0) {
             int parentBase = (depth - 1) * 4;
@@ -55,7 +57,9 @@ public final class ScissorStack {
         boundsStack[base + 3] = iy1;
         depth++;
 
-        graphics.enableScissor(ix0, iy0, ix1, iy1);
+        if (graphics != null) {
+            graphics.enableScissor(ix0, iy0, ix1, iy1);
+        }
         return (ix1 > ix0) && (iy1 > iy0);
     }
 
@@ -66,7 +70,9 @@ public final class ScissorStack {
         if (depth <= 0) {
             return;
         }
-        graphics.disableScissor();
+        if (graphics != null) {
+            graphics.disableScissor();
+        }
         depth--;
     }
 
@@ -75,13 +81,26 @@ public final class ScissorStack {
     }
 
     /**
+     * 读取当前栈顶求交后的 {@code [x0, y0, x1, y1]} 边界拷贝（仅供测试断言）。
+     */
+    public int[] peekBoundsForTest() {
+        if (depth <= 0) {
+            return new int[]{0, 0, 0, 0};
+        }
+        int base = (depth - 1) * 4;
+        return new int[]{boundsStack[base], boundsStack[base + 1], boundsStack[base + 2], boundsStack[base + 3]};
+    }
+
+    /**
      * 当子视图抛出未预期异常触发熔断时，将未闭合的裁剪层逐级安全弹出。
      */
     public void resetAll(GuiGraphics graphics) {
         while (depth > 0) {
-            try {
-                graphics.disableScissor();
-            } catch (Throwable ignored) {
+            if (graphics != null) {
+                try {
+                    graphics.disableScissor();
+                } catch (Throwable ignored) {
+                }
             }
             depth--;
         }

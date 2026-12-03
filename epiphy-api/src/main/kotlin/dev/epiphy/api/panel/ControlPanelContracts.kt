@@ -2,15 +2,16 @@
 package dev.epiphy.api.panel
 
 /**
- * 跨模块横向控制面板纯数据描述符与控件密封代数模型（宿主与渲染器无关）。
+ * 跨模块横向控制面板与通用 GUI 基座纯数据契约（宿主、渲染 API 与脚本引擎无关）。
  *
  * 设计契约与已知边界：
- * - 各业务子模块仅面向本包注册纯声明元数据与回调，不引用任何游戏界面类或图形库符号；
- * - 已知边界：本契约层仅承载控件状态读写、动作意图触发与结构化指标，不包含自定义像素绘制闭包；
- *   处于 `FAULT_QUARANTINED` 故障隔离态时，宿主界面将忽略所有写回调并以只读态展示当前值。
+ * - `epiphy-surface2d` 中的 GUI 面板仅作为通用渲染与交互基座，不硬编码任何具体模块（如 `Core`、`EOM`、`Bus`、`FX3D`、`Audio`）的业务内容；
+ * - 各模块在自身内部实现本包定义的贡献器接口并向 [ControlPanelRegistry] 注册（可选依赖连接）；未安装的模块自然缺省，不产生悬空耦合；
+ * - 已知边界：本契约层仅承载结构化状态、纯数据拓扑图节点/边模型与动作回调，不包含游戏渲染类或像素绘制闭包；
+ *   处于 `FAULT_QUARANTINED` 故障隔离态时，宿主基座强制屏蔽所有写回调并以只读态展示。
  */
 enum class PanelExecutionDomain {
-    /** 客户端本机立即生效的配置或本地沙盒动作。 */
+    /** 客户端本机立即生效的配置或本地预览动作。 */
     CLIENT_LOCAL,
 
     /** 需经服务端真实权限阀核验后方可落地的受控治理动作。 */
@@ -18,7 +19,7 @@ enum class PanelExecutionDomain {
 }
 
 /**
- * 分区对底座运行模式的前置要求。
+ * 贡献项对底座运行模式的前置要求。
  */
 enum class PanelModeRequirement {
     /** 在 `GOVERNED_CORE_BUS` 与 `PASSTHROUGH_CORE_LITE` 下均展示。 */
@@ -32,21 +33,21 @@ enum class PanelModeRequirement {
  * 控制面板顶层工作区分类。
  */
 enum class PanelWorkspaceTab {
-    /** 系统总览与分步新手引导。 */
+    /** 系统总览与快捷导航。 */
     OVERVIEW_GUIDE,
 
     /** 已接入模块功能开关与参数控制。 */
     MODULE_CONTROLS,
 
-    /** EOM 注入点、整数槽与阶段 A/B 拓扑可视化。 */
+    /** 跨模块注入点与织入共存拓扑可视化。 */
     EOM_TOPOLOGY,
 
-    /** 五元组性能遥测、健康自检与 2D 动效预览调试窗。 */
+    /** 性能遥测、健康自检与模块实时预览工作台。 */
     DEBUG_WORKBENCH
 }
 
 /**
- * 指标徽章语义色调（由宿主 `PanelTheme` 映射为具体色值，此处不携带任何 RGB 魔法数）。
+ * 语义色调（由宿主 `PanelTheme` 映射为具体视觉令牌，此处不携带任何 RGB 魔法数）。
  */
 enum class PanelMetricTone {
     NEUTRAL,
@@ -66,7 +67,7 @@ data class PanelActionFeedback(
 )
 
 /**
- * 分步新手引导条目描述符。
+ * 分步引导或概览快捷跳转条目描述符。
  */
 data class PanelOnboardingStep(
     val stepId: String,
@@ -76,6 +77,29 @@ data class PanelOnboardingStep(
     val detailKey: String,
     val targetTab: PanelWorkspaceTab,
     val targetSectionId: String? = null
+)
+
+/**
+ * 各模块向概览页顶部数字仪表栏贡献的关键读数项。
+ */
+data class PanelOverviewStat(
+    val statId: String,
+    val moduleId: String,
+    val sortOrder: Int,
+    val labelKey: String,
+    val valueSupplier: () -> String,
+    val highlightWarnPredicate: () -> Boolean = { false }
+)
+
+/**
+ * 各模块向概览页「已接入模块域」清单贡献的状态行。
+ */
+data class PanelDomainStatus(
+    val domainId: String,
+    val moduleId: String,
+    val sortOrder: Int,
+    val titleKey: String,
+    val statusSupplier: () -> PanelActionFeedback
 )
 
 /**
@@ -162,7 +186,7 @@ sealed interface PanelControlItem {
 }
 
 /**
- * 单个模块向控制面板横向贡献的功能分区契约。
+ * 单个模块向控制面板横向贡献的配置分区契约。
  */
 interface PanelSectionContributor {
     val sectionId: String
@@ -174,15 +198,138 @@ interface PanelSectionContributor {
     val modeRequirement: PanelModeRequirement
         get() = PanelModeRequirement.ANY
 
-    /** 打开界面时从底层配置加载草稿状态。 */
     fun loadDrafts()
-
-    /** 将本分区草稿重置为默认值。 */
     fun resetDraftsToDefault()
-
-    /** 构建本分区的强类型控制项列表。 */
     fun buildControls(): List<PanelControlItem>
-
-    /** 提交保存草稿并即时同步运行期镜像字段。 */
     fun commitAndSave()
+}
+
+// =============================================================================
+// 通用节点连线拓扑视图契约（供 EOM 注入链、Mixin 宿主共存图及未来其他拓扑源插拔复用）
+// =============================================================================
+
+data class PanelTopologyTargetEntry(
+    val targetId: String,
+    /** 若非空则优先按该本地化键翻译目标主标题，否则回退显示 [fallbackTitle]。 */
+    val titleKey: String? = null,
+    val fallbackTitle: String,
+    val subtitle: String,
+    val badgeText: String = "",
+    val statusTone: PanelMetricTone = PanelMetricTone.HEALTHY_MINT,
+    val searchKeywords: List<String> = emptyList()
+)
+
+data class PanelTopologyNode(
+    val nodeId: String,
+    val columnIndex: Int,
+    val rowOrder: Int = 0,
+    val headerKey: String? = null,
+    val headerArgs: List<Any> = emptyList(),
+    val primaryText: String,
+    val primaryIsKey: Boolean = false,
+    val primaryArgs: List<Any> = emptyList(),
+    val secondaryText: String,
+    val secondaryIsKey: Boolean = false,
+    val secondaryArgs: List<Any> = emptyList(),
+    val tone: PanelMetricTone = PanelMetricTone.NEUTRAL,
+    val selectable: Boolean = false,
+    val selected: Boolean = false,
+    val rawTooltip: String? = null,
+    val directClickAction: (() -> PanelActionFeedback?)? = null
+)
+
+data class PanelTopologyEdge(
+    val fromNodeId: String,
+    val toNodeId: String,
+    val tone: PanelMetricTone = PanelMetricTone.NEUTRAL,
+    val dashed: Boolean = false,
+    val animatedFlow: Boolean = false,
+    val verticalChain: Boolean = false
+)
+
+data class PanelTopologyToggleControl(
+    val controlId: String,
+    val labelKey: String,
+    val active: Boolean,
+    val onToggle: () -> PanelActionFeedback
+)
+
+data class PanelTopologyActionControl(
+    val actionId: String,
+    val labelKey: String,
+    val tooltipKey: String? = null,
+    val dangerous: Boolean = false,
+    val onInvoke: () -> PanelActionFeedback
+)
+
+data class PanelTopologyGraphView(
+    val canvasHeaderKey: String,
+    val totalColumns: Int,
+    val nodes: List<PanelTopologyNode>,
+    val edges: List<PanelTopologyEdge>,
+    val inspectorPrimaryKey: String? = null,
+    val inspectorPrimaryArgs: List<Any> = emptyList(),
+    val inspectorPrimaryRaw: String = "",
+    val inspectorSecondaryRaw: String = "",
+    val inspectorToggle: PanelTopologyToggleControl? = null,
+    val inspectorAction: PanelTopologyActionControl? = null
+)
+
+/**
+ * 模块可插拔拓扑图数据源契约（例如由 `epiphy-core` 贡献 EOM 受管注入链，由 `epiphy-bus` 贡献 Mixin 宿主共存图）。
+ */
+interface PanelTopologyContributor {
+    val providerId: String
+    val moduleId: String
+    val sortOrder: Int
+    val tabLabelKey: String
+    val modeRequirement: PanelModeRequirement
+        get() = PanelModeRequirement.ANY
+
+    /** 刷新底层快照缓存。 */
+    fun refreshSnapshot()
+
+    /** 返回左侧导航列表的目标项。 */
+    fun listTargets(): List<PanelTopologyTargetEntry>
+
+    /** 构建指定目标与当前选中节点的纯数据拓扑节点连线视图。 */
+    fun buildGraphView(targetId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView?
+
+    /** 可选顶栏附加工具按钮（如导出 JSON 快照、复制剪贴板文本）。 */
+    fun toolbarActions(): List<PanelTopologyActionControl> = emptyList()
+
+    /** 可选剪贴板文本导出（供复制按钮使用）。 */
+    fun exportClipboardText(): String? = null
+}
+
+// =============================================================================
+// 通用诊断遥测与健康自检贡献契约（供 Core / Bus / 各子系统向 GUI 基座写入监控数据）
+// =============================================================================
+
+data class PanelLatencyRow(
+    val id: String,
+    val label: String,
+    val totalSamples: Long,
+    val avgMs: Double,
+    val p95Ms: Double,
+    val maxMs: Double
+)
+
+data class PanelHealthRow(
+    val id: String,
+    val groupId: String,
+    val checkName: String,
+    val passed: Boolean,
+    val detail: String
+)
+
+interface PanelDiagnosticsContributor {
+    val contributorId: String
+    val moduleId: String
+    val sortOrder: Int
+
+    fun captureLatencyRows(): List<PanelLatencyRow> = emptyList()
+    fun captureHealthRows(): List<PanelHealthRow> = emptyList()
+    fun refreshHealthChecks() {}
+    fun resetCircuitBreakers() {}
 }

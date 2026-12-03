@@ -148,7 +148,7 @@ object EpiphyClientBootstrap {
                 summaryKey = "epiphy.panel.guide.step2.summary",
                 detailKey = "epiphy.panel.guide.step2.detail",
                 targetTab = PanelWorkspaceTab.MODULE_CONTROLS,
-                targetSectionId = "surface2d"
+                targetSectionId = "core_debug"
             )
         )
         ControlPanelRegistry.registerOnboardingStep(
@@ -181,6 +181,7 @@ object EpiphyClientBootstrap {
 
         ControlPanelRegistry.registerSection(CorePanelContributor)
         EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(CorePanelContributor))
+        dev.epiphy.client.config.CoreEomPanelContributors.registerAll()
         registerDefaultOnboardingSteps()
 
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
