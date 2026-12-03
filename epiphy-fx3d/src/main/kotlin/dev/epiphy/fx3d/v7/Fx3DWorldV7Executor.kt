@@ -172,10 +172,10 @@ object Fx3DWorldV7Executor : V7CapabilityExecutor {
 object Fx3DFacade {
 
     fun sendToPlayer(player: ServerPlayer, rawEnvelope: Map<*, *>): Boolean =
-        Fx3DWorldServerDispatcher.pushMapToPlayer(player, rawEnvelope)
+        Fx3DWorldServerDispatcher.pushMapToPlayer(player, dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawEnvelope))
 
     fun sendNear(level: ServerLevel, x: Double, y: Double, z: Double, radius: Double, rawEnvelope: Map<*, *>): Int =
-        Fx3DWorldServerDispatcher.pushMapNear(level, x, y, z, radius, rawEnvelope)
+        Fx3DWorldServerDispatcher.pushMapNear(level, x, y, z, radius, dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawEnvelope))
 
     @JvmOverloads
     fun patchNear(
@@ -188,11 +188,15 @@ object Fx3DFacade {
         slotId: String,
         vars: Map<*, *>,
         activeHoldTicks: Int = 40
-    ): Int = Fx3DWorldServerDispatcher.patchMapNear(level, x, y, z, radius, namespace, slotId, vars, activeHoldTicks)
+    ): Int = Fx3DWorldServerDispatcher.patchMapNear(
+        level, x, y, z, radius, namespace, slotId,
+        dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(vars),
+        activeHoldTicks
+    )
 
     fun pushLocalClient(rawEnvelope: Map<*, *>): Boolean {
         if (!EpiphyBridgeRegistry.isClientDist()) return false
-        val env = Fx3DWorldEnvelopeParser.parsePureEnvelope(rawEnvelope)
+        val env = Fx3DWorldEnvelopeParser.parsePureEnvelope(dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawEnvelope))
         val hook = Fx3DClientBridgeHooks.enqueueLocalWorldEnvelope ?: return false
         hook.invoke(env)
         return true

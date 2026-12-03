@@ -49,12 +49,9 @@ class V7FlatSpecParserTest {
     }
 
     @Test
-    fun `PureDataGuard accepts non-String lazy CharSequence values such as Rhino ConsString`() {
-        val lazySeq: CharSequence = StringBuilder("slot_").append(42)
-        val lazyDur: CharSequence = StringBuilder("4").append(" s")
-        val lazyColor: CharSequence = StringBuilder("#66").append("EEFF")
-        PureDataGuard.assertPureDataTree(mapOf("slotId" to lazySeq, "stay" to lazyDur, "color" to lazyColor), "surface2d.envelope")
-        assertEquals(4000.0, PureDataGuard.readDurationMillis(lazyDur, V7UnitContext(), 0.0), 1e-6)
-        assertEquals(0x66EEFF, PureDataGuard.readColorRgb(lazyColor, 0))
+    fun `PureDataGuard keeps strict immutable String whitelist and rejects mutable CharSequence`() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            PureDataGuard.assertPureDataTree(mapOf("slotId" to StringBuilder("mutable")), "surface2d.envelope")
+        }
     }
 }

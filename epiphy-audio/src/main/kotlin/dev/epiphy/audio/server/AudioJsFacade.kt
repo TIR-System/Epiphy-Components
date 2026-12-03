@@ -31,7 +31,7 @@ object AudioJsFacade {
                 soundId = soundId,
                 anchor = AudioAnchor.FixedPos(dim, x, y, z),
                 audience = AudioServerScheduler.AudienceMode.NEAR,
-                rawOpts = opts
+                rawOpts = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(opts)
             )
         )
     }
@@ -45,7 +45,7 @@ object AudioJsFacade {
                 soundId = soundId,
                 anchor = AudioAnchor.EntityFollow(dim, mcEnt.stringUUID, mcEnt.id),
                 audience = AudioServerScheduler.AudienceMode.NEAR,
-                rawOpts = opts
+                rawOpts = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(opts)
             )
         )
     }
@@ -60,17 +60,18 @@ object AudioJsFacade {
                 anchor = AudioAnchor.Global2D,
                 audience = AudioServerScheduler.AudienceMode.PLAYERS,
                 targetPlayers = uuids,
-                rawOpts = opts
+                rawOpts = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(opts)
             )
         )
     }
 
     @JvmOverloads
     fun inDimension(levelOrDim: Any?, soundId: String, opts: Map<*, *>? = null): Int {
+        val matOpts = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(opts)
         val dim = resolveDimString(levelOrDim)
-        val x = (opts?.get("x") as? Number)?.toDouble()
-        val y = (opts?.get("y") as? Number)?.toDouble()
-        val z = (opts?.get("z") as? Number)?.toDouble()
+        val x = (matOpts?.get("x") as? Number)?.toDouble()
+        val y = (matOpts?.get("y") as? Number)?.toDouble()
+        val z = (matOpts?.get("z") as? Number)?.toDouble()
         val anchor = if (x != null && y != null && z != null) {
             AudioAnchor.FixedPos(dim, x, y, z)
         } else {
@@ -82,7 +83,7 @@ object AudioJsFacade {
             AudioServerScheduler.AudienceMode.DIMENSION
         }
         return AudioServerScheduler.play(
-            AudioSpecParser.parsePlayRequest(soundId = soundId, anchor = anchor, audience = audience, rawOpts = opts)
+            AudioSpecParser.parsePlayRequest(soundId = soundId, anchor = anchor, audience = audience, rawOpts = matOpts)
         )
     }
 
@@ -93,13 +94,13 @@ object AudioJsFacade {
                 soundId = soundId,
                 anchor = AudioAnchor.Global2D,
                 audience = AudioServerScheduler.AudienceMode.ALL,
-                rawOpts = opts
+                rawOpts = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(opts)
             )
         )
 
     fun play(spec: Map<*, *>): Int {
         val dim = resolveDimString(spec["level"] ?: spec["dim"] ?: spec["dimension"])
-        val pureSpec = stripLiveLevelKey(spec)
+        val pureSpec = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(stripLiveLevelKey(spec)) ?: emptyMap<Any?, Any?>()
         PureDataGuard.assertPureDataTree(pureSpec, "audio.play.spec")
         val soundId = pureSpec["sound"]?.toString()?.trim()
             ?: pureSpec["soundId"]?.toString()?.trim().orEmpty()
@@ -125,9 +126,10 @@ object AudioJsFacade {
     fun registerPreset(name: String, spec: Map<*, *>): Boolean {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return false
-        PureDataGuard.assertPureDataTree(spec, "audio.registerPreset")
+        val matSpec = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(spec) ?: emptyMap<Any?, Any?>()
+        PureDataGuard.assertPureDataTree(matSpec, "audio.registerPreset")
         val cleanMap = LinkedHashMap<String, Any?>()
-        for ((k, v) in spec) {
+        for ((k, v) in matSpec) {
             if (k != null) cleanMap[k.toString()] = v
         }
         audioPresets().register(cleanName, cleanMap)
@@ -163,11 +165,12 @@ object AudioJsFacade {
     fun removePreset(name: String): Boolean = audioPresets().unregister(name)
 
     fun bindBlock(blockId: String, spec: Map<*, *>): Boolean {
-        val soundId = spec["sound"]?.toString()?.trim()
-            ?: spec["soundId"]?.toString()?.trim().orEmpty()
+        val matSpec = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(spec) ?: emptyMap<Any?, Any?>()
+        val soundId = matSpec["sound"]?.toString()?.trim()
+            ?: matSpec["soundId"]?.toString()?.trim().orEmpty()
         if (soundId.isEmpty()) return false
         val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString() ?: return false
-        val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, "kjs:bindBlock", spec)
+        val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, "kjs:bindBlock", matSpec)
         return AudioServerScheduler.bindBlock(binding)
     }
 
@@ -176,9 +179,9 @@ object AudioJsFacade {
     @JvmOverloads
     fun stop(ref: Any?, fadeOutTicks: Int = 12): Boolean {
         val fadeMs = fadeOutTicks.coerceIn(0, 1200) * 50
-        return when (ref) {
-            is Number -> AudioServerScheduler.stopById(ref.toInt(), fadeMs)
-            is String -> AudioServerScheduler.stopByKey(ref, fadeMs)
+        return when (val mat = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeValue(ref)) {
+            is Number -> AudioServerScheduler.stopById(mat.toInt(), fadeMs)
+            is String -> AudioServerScheduler.stopByKey(mat, fadeMs)
             else -> false
         }
     }

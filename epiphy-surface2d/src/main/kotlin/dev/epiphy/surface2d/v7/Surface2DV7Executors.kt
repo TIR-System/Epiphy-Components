@@ -217,12 +217,12 @@ object Surface2DBlockV7Executor : V7CapabilityExecutor {
 object Surface2DFacade {
     fun pushToPlayer(player: ServerPlayer?, rawEnvelope: Map<*, *>): Boolean {
         if (player == null) return false
-        return Surface2DServerDispatcher.pushMapToPlayer(player, rawEnvelope)
+        return Surface2DServerDispatcher.pushMapToPlayer(player, dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawEnvelope))
     }
 
     fun pushNear(level: ServerLevel?, x: Double, y: Double, z: Double, radius: Double, rawEnvelope: Map<*, *>): Int {
         if (level == null) return 0
-        return Surface2DServerDispatcher.pushMapNear(level, x, y, z, radius, rawEnvelope)
+        return Surface2DServerDispatcher.pushMapNear(level, x, y, z, radius, dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawEnvelope))
     }
 
     @JvmOverloads
@@ -238,7 +238,11 @@ object Surface2DFacade {
         activeHoldTicks: Int = 28
     ): Int {
         if (level == null) return 0
-        return Surface2DServerDispatcher.patchMapNear(level, x, y, z, radius, namespace, slotId, vars, activeHoldTicks)
+        return Surface2DServerDispatcher.patchMapNear(
+            level, x, y, z, radius, namespace, slotId,
+            dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(vars),
+            activeHoldTicks
+        )
     }
 
     @JvmOverloads

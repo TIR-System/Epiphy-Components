@@ -1290,5 +1290,30 @@ class EngineeringCharterGuardTest {
             Regex("""sendParticlesSafe\s*\([^)]*\bObject\b""").containsMatchIn(serverQueriesSrc),
             "Charter §6.1 upstream purity violation: ServerWorldQueries.sendParticlesSafe must keep strongly-typed String particleId (fix downstream callers instead of relaxing upstream)"
         )
+
+        // 14. epiphy-api 纯契约层严禁渗透 Minecraft / Mojang / Rhino / KubeJS 宿主或脚本引擎符号
+        val apiMainDir = root.resolve("epiphy-api/src/main")
+        val apiLeakViolations = ArrayList<String>()
+        val forbiddenApiTokens = listOf("net.minecraft.", "com.mojang.", "ConsString", "latvian.mods.rhino")
+        Files.walk(apiMainDir).use { stream ->
+            for (f in stream) {
+                if (!Files.isRegularFile(f)) continue
+                val fn = f.fileName.toString()
+                if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                val text = Files.readString(f, StandardCharsets.UTF_8)
+                val rel = root.relativize(f).toString().replace('\\', '/')
+                for (tok in forbiddenApiTokens) {
+                    if (text.contains(tok)) {
+                        apiLeakViolations.add("$rel leaks host/script-engine token '$tok'")
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            apiLeakViolations,
+            "Charter §6.1 upstream purity violation: epiphy-api must remain strictly host/script-engine agnostic:\n  - " +
+                apiLeakViolations.joinToString("\n  - ")
+        )
     }
 }
