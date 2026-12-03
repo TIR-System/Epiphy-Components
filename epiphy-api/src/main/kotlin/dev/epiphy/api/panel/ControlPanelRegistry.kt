@@ -22,6 +22,25 @@ object ControlPanelRegistry {
     private val domainStatuses = CopyOnWriteArrayList<PanelDomainStatus>()
     private val topologyContributors = CopyOnWriteArrayList<PanelTopologyContributor>()
     private val diagnosticsContributors = CopyOnWriteArrayList<PanelDiagnosticsContributor>()
+
+    @Volatile
+    private var cachedSortedSections: List<PanelSectionContributor> = emptyList()
+
+    @Volatile
+    private var cachedOnboardingSteps: List<PanelOnboardingStep> = emptyList()
+
+    @Volatile
+    private var cachedSortedOverviewStats: List<PanelOverviewStat> = emptyList()
+
+    @Volatile
+    private var cachedSortedDomainStatuses: List<PanelDomainStatus> = emptyList()
+
+    @Volatile
+    private var cachedSortedTopology: List<PanelTopologyContributor> = emptyList()
+
+    @Volatile
+    private var cachedSortedDiagnostics: List<PanelDiagnosticsContributor> = emptyList()
+
     private val targetPointTitleKeys = ConcurrentHashMap<String, String>()
     private val moduleShortLabelKeys = ConcurrentHashMap<String, String>()
     private val healthGroupLabelKeys = ConcurrentHashMap<String, String>()
@@ -31,16 +50,21 @@ object ControlPanelRegistry {
         require(contributor.sectionId.isNotBlank()) { "Panel sectionId must not be blank" }
         sections.removeIf { it.sectionId.equals(contributor.sectionId, ignoreCase = true) }
         sections.add(contributor)
+        cachedSortedSections = sections.sortedWith(compareBy<PanelSectionContributor> { it.sortOrder }.thenBy { it.sectionId })
     }
 
-    fun unregisterSection(sectionId: String): Boolean =
-        sections.removeIf { it.sectionId.equals(sectionId.trim(), ignoreCase = true) }
+    fun unregisterSection(sectionId: String): Boolean {
+        val removed = sections.removeIf { it.sectionId.equals(sectionId.trim(), ignoreCase = true) }
+        if (removed) {
+            cachedSortedSections = sections.sortedWith(compareBy<PanelSectionContributor> { it.sortOrder }.thenBy { it.sectionId })
+        }
+        return removed
+    }
 
-    fun snapshotAllSectionsSorted(): List<PanelSectionContributor> =
-        sections.sortedWith(compareBy<PanelSectionContributor> { it.sortOrder }.thenBy { it.sectionId })
+    fun snapshotAllSectionsSorted(): List<PanelSectionContributor> = cachedSortedSections
 
     fun snapshotSectionsForMode(mode: BusOperatingMode): List<PanelSectionContributor> {
-        val sorted = snapshotAllSectionsSorted()
+        val sorted = cachedSortedSections
         if (mode == BusOperatingMode.GOVERNED_CORE_BUS) {
             return sorted
         }
@@ -51,42 +75,45 @@ object ControlPanelRegistry {
         require(step.stepId.isNotBlank()) { "Onboarding stepId must not be blank" }
         onboardingSteps.removeIf { it.stepId.equals(step.stepId, ignoreCase = true) }
         onboardingSteps.add(step)
+        cachedOnboardingSteps = ArrayList(onboardingSteps)
     }
 
     fun clearOnboardingSteps() {
         onboardingSteps.clear()
+        cachedOnboardingSteps = emptyList()
     }
 
-    fun snapshotOnboardingSteps(): List<PanelOnboardingStep> = ArrayList(onboardingSteps)
+    fun snapshotOnboardingSteps(): List<PanelOnboardingStep> = cachedOnboardingSteps
 
     fun registerOverviewStat(stat: PanelOverviewStat) {
         require(stat.statId.isNotBlank()) { "statId must not be blank" }
         overviewStats.removeIf { it.statId.equals(stat.statId, ignoreCase = true) }
         overviewStats.add(stat)
+        cachedSortedOverviewStats = overviewStats.sortedWith(compareBy<PanelOverviewStat> { it.sortOrder }.thenBy { it.statId })
     }
 
-    fun snapshotOverviewStatsSorted(): List<PanelOverviewStat> =
-        overviewStats.sortedWith(compareBy<PanelOverviewStat> { it.sortOrder }.thenBy { it.statId })
+    fun snapshotOverviewStatsSorted(): List<PanelOverviewStat> = cachedSortedOverviewStats
 
     fun registerDomainStatus(status: PanelDomainStatus) {
         require(status.domainId.isNotBlank()) { "domainId must not be blank" }
         domainStatuses.removeIf { it.domainId.equals(status.domainId, ignoreCase = true) }
         domainStatuses.add(status)
+        cachedSortedDomainStatuses = domainStatuses.sortedWith(compareBy<PanelDomainStatus> { it.sortOrder }.thenBy { it.domainId })
     }
 
-    fun snapshotDomainStatusesSorted(): List<PanelDomainStatus> =
-        domainStatuses.sortedWith(compareBy<PanelDomainStatus> { it.sortOrder }.thenBy { it.domainId })
+    fun snapshotDomainStatusesSorted(): List<PanelDomainStatus> = cachedSortedDomainStatuses
 
     fun registerTopologyContributor(contributor: PanelTopologyContributor) {
         require(contributor.providerId.isNotBlank()) { "Topology providerId must not be blank" }
         topologyContributors.removeIf { it.providerId.equals(contributor.providerId, ignoreCase = true) }
         topologyContributors.add(contributor)
+        cachedSortedTopology = topologyContributors.sortedWith(
+            compareBy<PanelTopologyContributor> { it.sortOrder }.thenBy { it.providerId }
+        )
     }
 
     fun snapshotTopologyContributorsForMode(mode: BusOperatingMode): List<PanelTopologyContributor> {
-        val sorted = topologyContributors.sortedWith(
-            compareBy<PanelTopologyContributor> { it.sortOrder }.thenBy { it.providerId }
-        )
+        val sorted = cachedSortedTopology
         if (mode == BusOperatingMode.GOVERNED_CORE_BUS) {
             return sorted
         }
@@ -97,12 +124,12 @@ object ControlPanelRegistry {
         require(contributor.contributorId.isNotBlank()) { "Diagnostics contributorId must not be blank" }
         diagnosticsContributors.removeIf { it.contributorId.equals(contributor.contributorId, ignoreCase = true) }
         diagnosticsContributors.add(contributor)
-    }
-
-    fun snapshotDiagnosticsContributorsSorted(): List<PanelDiagnosticsContributor> =
-        diagnosticsContributors.sortedWith(
+        cachedSortedDiagnostics = diagnosticsContributors.sortedWith(
             compareBy<PanelDiagnosticsContributor> { it.sortOrder }.thenBy { it.contributorId }
         )
+    }
+
+    fun snapshotDiagnosticsContributorsSorted(): List<PanelDiagnosticsContributor> = cachedSortedDiagnostics
 
     /**
      * 由拥有具体注入点的模块在各自模块内部登记其目标点的本地化标题键（禁止在 GUI 基座中硬编码其他模块的目标点名称）。
@@ -168,6 +195,12 @@ object ControlPanelRegistry {
         domainStatuses.clear()
         topologyContributors.clear()
         diagnosticsContributors.clear()
+        cachedSortedSections = emptyList()
+        cachedOnboardingSteps = emptyList()
+        cachedSortedOverviewStats = emptyList()
+        cachedSortedDomainStatuses = emptyList()
+        cachedSortedTopology = emptyList()
+        cachedSortedDiagnostics = emptyList()
         targetPointTitleKeys.clear()
         moduleShortLabelKeys.clear()
         healthGroupLabelKeys.clear()

@@ -4,17 +4,24 @@ package dev.epiphy.surface2d.client.panel
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
-import dev.epiphy.core.i18n.BusMessages
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.resources.language.I18n
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * 渲染热路径轻量本地化查询：直接走原版 `I18n.get` 字典查找，避免每帧构造大量 `MutableComponent` 引发周期性 Young GC。
+ */
 internal fun tr(key: String, vararg args: Any): String =
-    BusMessages.ui(key, *args).string
+    try {
+        if (args.isEmpty()) I18n.get(key) else I18n.get(key, *args)
+    } catch (_: Throwable) {
+        key
+    }
 
 /**
  * 通用纯数据节点连线拓扑图绘制器（GUI 基座原语：仅消费 `:epiphy-api` 的 [PanelTopologyGraphView]，不感知具体业务模块）。
@@ -101,36 +108,38 @@ object TopologyGraphRenderer {
             }
         }
 
-        // 1. 先绘制所有抗锯齿正交连接线、方向箭头与流动信号圆点
-        for ((eIdx, edge) in graph.edges.withIndex()) {
-            val src = placedById[edge.fromNodeId] ?: continue
-            val dst = placedById[edge.toNodeId] ?: continue
-            val lineCol = PanelTheme.toneColor(edge.tone)
+        // 1. 先绘制所有抗锯齿正交连接线、方向箭头与流动信号圆点（单批提交）
+        g.drawManaged {
+            for ((eIdx, edge) in graph.edges.withIndex()) {
+                val src = placedById[edge.fromNodeId] ?: continue
+                val dst = placedById[edge.toNodeId] ?: continue
+                val lineCol = PanelTheme.toneColor(edge.tone)
 
-            if (edge.verticalChain || src.node.columnIndex == dst.node.columnIndex) {
-                PanelTheme.drawVectorConnector(
-                    g = g,
-                    x0 = src.centerX,
-                    y0 = src.bottomY,
-                    x1 = dst.centerX,
-                    y1 = dst.topY,
-                    color = lineCol,
-                    thickness = 1.2f,
-                    dashed = edge.dashed,
-                    arrowAtEnd = true
-                )
-            } else {
-                drawOrthogonalConnectorWithPulse(
-                    g = g,
-                    x0 = src.rightPortX,
-                    y0 = src.centerPortY,
-                    x1 = dst.leftPortX,
-                    y1 = dst.centerPortY,
-                    color = lineCol,
-                    dashed = edge.dashed,
-                    animatePulse = edge.animatedFlow,
-                    ageSeconds = motion.ageSeconds + eIdx * 0.22
-                )
+                if (edge.verticalChain || src.node.columnIndex == dst.node.columnIndex) {
+                    SmoothVectorRenderer.drawSmoothConnector(
+                        g,
+                        src.centerX,
+                        src.bottomY,
+                        dst.centerX,
+                        dst.topY,
+                        lineCol,
+                        1.2f,
+                        edge.dashed,
+                        true
+                    )
+                } else {
+                    drawOrthogonalConnectorWithPulse(
+                        g = g,
+                        x0 = src.rightPortX,
+                        y0 = src.centerPortY,
+                        x1 = dst.leftPortX,
+                        y1 = dst.centerPortY,
+                        color = lineCol,
+                        dashed = edge.dashed,
+                        animatePulse = edge.animatedFlow,
+                        ageSeconds = motion.ageSeconds + eIdx * 0.22
+                    )
+                }
             }
         }
 
@@ -207,16 +216,18 @@ object TopologyGraphRenderer {
             chamferBottomRight = 6
         )
 
-        // 精密工程图纸网格点
-        val step = 18
-        var gy = y + 22
-        while (gy < y + h - 6) {
-            var gx = x + 12
-            while (gx < x + w - 6) {
-                g.fill(gx, gy, gx + 1, gy + 1, PanelTheme.LINE_TOPO_GRID)
-                gx += step
+        // 精密工程图纸网格点（单批提交）
+        g.drawManaged {
+            val step = 18
+            var gy = y + 22
+            while (gy < y + h - 6) {
+                var gx = x + 12
+                while (gx < x + w - 6) {
+                    g.fill(gx, gy, gx + 1, gy + 1, PanelTheme.LINE_TOPO_GRID)
+                    gx += step
+                }
+                gy += step
             }
-            gy += step
         }
 
         // 顶部标题与右侧缓慢平流的抗锯齿 45° 工业斜纹条
@@ -301,23 +312,23 @@ object TopologyGraphRenderer {
         animatePulse: Boolean,
         ageSeconds: Double
     ) {
-        PanelTheme.drawStatusDot(g, x0, y0, radius = 1.8f, color = color)
+        SmoothVectorRenderer.drawSmoothDisc(g, x0, y0, 1.8f, color)
 
         if (abs(y1 - y0) <= 2.5f || abs(x1 - x0) <= 8f) {
-            PanelTheme.drawVectorConnector(g, x0, y0, x1, y1, color, thickness = 1.3f, dashed = dashed, arrowAtEnd = true)
+            SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, x1, y1, color, 1.3f, dashed, true)
             if (animatePulse && !dashed) {
                 val t = ((ageSeconds * 0.70) % 1.0).toFloat()
                 val px = x0 + (x1 - x0) * t
                 val py = y0 + (y1 - y0) * t
-                PanelTheme.drawStatusDot(g, px, py, radius = 2.3f, color = PanelTheme.ACCENT_ORANGE)
+                SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.3f, PanelTheme.ACCENT_ORANGE)
             }
             return
         }
 
         val midX = (x0 + x1) * 0.5f
-        PanelTheme.drawVectorConnector(g, x0, y0, midX, y0, color, thickness = 1.3f, dashed = dashed, arrowAtEnd = false)
-        PanelTheme.drawVectorConnector(g, midX, y0, midX, y1, color, thickness = 1.3f, dashed = dashed, arrowAtEnd = false)
-        PanelTheme.drawVectorConnector(g, midX, y1, x1, y1, color, thickness = 1.3f, dashed = dashed, arrowAtEnd = true)
+        SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, midX, y0, color, 1.3f, dashed, false)
+        SmoothVectorRenderer.drawSmoothConnector(g, midX, y0, midX, y1, color, 1.3f, dashed, false)
+        SmoothVectorRenderer.drawSmoothConnector(g, midX, y1, x1, y1, color, 1.3f, dashed, true)
 
         if (animatePulse && !dashed) {
             val l1 = hypot(midX - x0, 0f)
@@ -330,7 +341,7 @@ object TopologyGraphRenderer {
                 d <= l1 + l2 -> midX to (y0 + (y1 - y0) * ((d - l1) / max(1f, l2)))
                 else -> (midX + (x1 - midX) * ((d - l1 - l2) / max(1f, l3))) to y1
             }
-            PanelTheme.drawStatusDot(g, px, py, radius = 2.3f, color = PanelTheme.ACCENT_ORANGE)
+            SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.3f, PanelTheme.ACCENT_ORANGE)
         }
     }
 

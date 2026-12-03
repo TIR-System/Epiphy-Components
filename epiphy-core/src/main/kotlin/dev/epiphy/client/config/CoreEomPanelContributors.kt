@@ -19,7 +19,6 @@ import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyToggleControl
 import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.core.EpiphyRuntime
-import dev.epiphy.core.debug.HealthCheckItem
 import dev.epiphy.core.storage.AtomicJsonStore
 import dev.epiphy.objectmodel.inspect.EomInspectionJsonExporter
 import dev.epiphy.objectmodel.inspect.EomInspectionSnapshot
@@ -81,7 +80,7 @@ object CoreEomPanelContributors {
         override val sortOrder: Int = 10
 
         @Volatile
-        private var cachedHealth: List<HealthCheckItem> = emptyList()
+        private var cachedHealthRows: List<PanelHealthRow> = emptyList()
 
         @Volatile
         private var healthInitialized: Boolean = false
@@ -106,7 +105,16 @@ object CoreEomPanelContributors {
             if (!healthInitialized) {
                 refreshHealthChecks()
             }
-            return cachedHealth.map { hc ->
+            return cachedHealthRows
+        }
+
+        override fun refreshHealthChecks() {
+            healthInitialized = true
+            val raw = runCatching {
+                EpiphyRuntime.ensureInitialized()
+                EpiphyRuntime.debugHub.collectAllHealthChecks()
+            }.getOrDefault(emptyList())
+            cachedHealthRows = raw.map { hc ->
                 PanelHealthRow(
                     id = "${hc.providerId}.${hc.checkName}",
                     groupId = hc.providerId,
@@ -115,14 +123,6 @@ object CoreEomPanelContributors {
                     detail = hc.detail
                 )
             }
-        }
-
-        override fun refreshHealthChecks() {
-            healthInitialized = true
-            cachedHealth = runCatching {
-                EpiphyRuntime.ensureInitialized()
-                EpiphyRuntime.debugHub.collectAllHealthChecks()
-            }.getOrDefault(emptyList())
         }
     }
 

@@ -1,14 +1,10 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.panel;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.Tesselator;
-import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 
 /**
@@ -16,10 +12,12 @@ import org.joml.Matrix4f;
  *
  * <p>工作机制与已知边界：
  * <ul>
- *   <li>根据当前窗口 {@code guiScale} 动态换算约 {@code 0.95} 个屏幕物理像素对应的逻辑羽化半宽，为凸多边形、斜切几何块（{@code 45°} chamfer）、
- *       圆点、同心天体刻度弧、斜纹剖面条与拓扑箭头连线生成实心核心与一圈线性 Alpha 衰减裙边，消除在高缩放倍率下的阶梯锯齿；</li>
- *   <li>全部计算直接使用原始 {@code float} 栈变量与可复用工作数组写入 {@link BufferBuilder}，零每帧包装对象分配；</li>
- *   <li>已知边界：仅限客户端渲染线程调用，调用前会自动 {@code graphics.flush()} 刷写已排队的 GUI 批次，并保持标准混合状态。</li>
+ *   <li>根据当前窗口 {@code guiScale} 动态换算约 {@code 0.92} 个屏幕物理像素对应的逻辑羽化半宽，为凸多边形、斜切几何块（{@code 45°} chamfer）、
+ *       圆点、同心天体刻度弧、斜纹剖面条与拓扑箭头连线生成实心核心与一圈线性 Alpha 衰减裙边，消除高缩放倍率下的阶梯锯齿；</li>
+ *   <li>全部顶点直接写入 {@link GuiGraphics#bufferSource()} 的 {@link RenderType#gui()} 原生批次缓冲（与 {@code GuiGraphics.fill} 共用同一
+ *       {@code POSITION_COLOR} 四边形批次），配合调用方局部 {@code drawManaged} 作用域合并为单次提交，消除独立 {@code Tesselator.end()} 与多余
+ *       {@code flush()} 引发的管线冲洗开销；</li>
+ *   <li>已知边界：仅限客户端渲染线程调用；在 {@code drawManaged} 外部单独调用时由调用方或本类按需触发单次提交，所有几何均写入 {@code z = 0} 平面。</li>
  * </ul>
  */
 public final class SmoothVectorRenderer {
@@ -69,39 +67,7 @@ public final class SmoothVectorRenderer {
         if (alpha == 0) {
             return;
         }
-        float maxC = Math.max(0f, Math.min(w, h) - 0.5f);
-        float ctl = clamp(chamferTopLeft, 0f, maxC);
-        float cbr = clamp(chamferBottomRight, 0f, maxC);
-
-        int n = 0;
-        if (ctl > 0.05f) {
-            POLY_X[n] = x + ctl;
-            POLY_Y[n++] = y;
-        } else {
-            POLY_X[n] = x;
-            POLY_Y[n++] = y;
-        }
-        POLY_X[n] = x + w;
-        POLY_Y[n++] = y;
-
-        if (cbr > 0.05f) {
-            POLY_X[n] = x + w;
-            POLY_Y[n++] = y + h - cbr;
-            POLY_X[n] = x + w - cbr;
-            POLY_Y[n++] = y + h;
-        } else {
-            POLY_X[n] = x + w;
-            POLY_Y[n++] = y + h;
-        }
-
-        POLY_X[n] = x;
-        POLY_Y[n++] = y + h;
-
-        if (ctl > 0.05f) {
-            POLY_X[n] = x;
-            POLY_Y[n++] = y + ctl;
-        }
-
+        int n = buildChamferPolygon(x, y, w, h, chamferTopLeft, chamferBottomRight);
         drawSmoothConvexPolygon(g, POLY_X, POLY_Y, n, fillArgb);
     }
 
@@ -126,53 +92,19 @@ public final class SmoothVectorRenderer {
         if (alpha == 0) {
             return;
         }
-        float maxC = Math.max(0f, Math.min(w, h) - 0.5f);
-        float ctl = clamp(chamferTopLeft, 0f, maxC);
-        float cbr = clamp(chamferBottomRight, 0f, maxC);
-
-        int n = 0;
-        if (ctl > 0.05f) {
-            POLY_X[n] = x + ctl;
-            POLY_Y[n++] = y;
-        } else {
-            POLY_X[n] = x;
-            POLY_Y[n++] = y;
-        }
-        POLY_X[n] = x + w;
-        POLY_Y[n++] = y;
-
-        if (cbr > 0.05f) {
-            POLY_X[n] = x + w;
-            POLY_Y[n++] = y + h - cbr;
-            POLY_X[n] = x + w - cbr;
-            POLY_Y[n++] = y + h;
-        } else {
-            POLY_X[n] = x + w;
-            POLY_Y[n++] = y + h;
-        }
-        POLY_X[n] = x;
-        POLY_Y[n++] = y + h;
-        if (ctl > 0.05f) {
-            POLY_X[n] = x;
-            POLY_Y[n++] = y + ctl;
-        }
-
+        int n = buildChamferPolygon(x, y, w, h, chamferTopLeft, chamferBottomRight);
         float a = alpha / 255f;
         float r = ((strokeArgb >>> 16) & 0xFF) / 255f;
         float gr = ((strokeArgb >>> 8) & 0xFF) / 255f;
         float b = (strokeArgb & 0xFF) / 255f;
         float feather = resolvePhysicalFeatherUnits();
 
-        g.flush();
         Matrix4f pose = g.pose().last().pose();
-        beginColorQuads();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
         for (int i = 0; i < n; i++) {
             int next = (i + 1) % n;
             emitFeatheredSegment(buf, pose, POLY_X[i], POLY_Y[i], POLY_X[next], POLY_Y[next], strokeWidth, feather, r, gr, b, a);
         }
-        tess.end();
     }
 
     /**
@@ -207,7 +139,7 @@ public final class SmoothVectorRenderer {
     }
 
     /**
-     * 绘制任意凸多边形并附加 1 物理像素抗锯齿羽化边缘。
+     * 绘制任意凸多边形并附加 1 物理像素抗锯齿羽化边缘（直接写入 {@link RenderType#gui()} 批次流）。
      */
     public static void drawSmoothConvexPolygon(GuiGraphics g, float[] xs, float[] ys, int count, int fillArgb) {
         if (count < 3 || count > MAX_POLY_VERTS) {
@@ -222,7 +154,6 @@ public final class SmoothVectorRenderer {
         float gr = ((fillArgb >>> 8) & 0xFF) / 255f;
         float b = (fillArgb & 0xFF) / 255f;
 
-        // 确定多边形环绕方向（屏幕坐标 Y 向下，signedArea > 0 为顺时针）
         float signedArea2 = 0f;
         float cx = 0f;
         float cy = 0f;
@@ -248,7 +179,6 @@ public final class SmoothVectorRenderer {
                 SCRATCH_NX[i] = 0f;
                 SCRATCH_NY[i] = 0f;
             } else {
-                // 屏幕坐标系顺时针边的外法线为 (dy, -dx) * orient / len
                 SCRATCH_NX[i] = (dy * orient) / len;
                 SCRATCH_NY[i] = (-dx * orient) / len;
             }
@@ -278,13 +208,10 @@ public final class SmoothVectorRenderer {
             SCRATCH_OY[i] = ys[i] + miterY * halfFeather;
         }
 
-        g.flush();
         Matrix4f pose = g.pose().last().pose();
-        beginColorQuads();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
-        // 1. 实心内核心扇（以退化四顶点填充三角扇，绕序与外围羽化裙边保持一致）
+        // 1. 实心内核心扇（绕序与羽化裙边一致）
         for (int i = 0; i < count; i++) {
             int next = (i + 1) % count;
             if (orient > 0f) {
@@ -315,8 +242,6 @@ public final class SmoothVectorRenderer {
                 buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
             }
         }
-
-        tess.end();
     }
 
     /**
@@ -346,11 +271,8 @@ public final class SmoothVectorRenderer {
         float b = (argb & 0xFF) / 255f;
         float feather = resolvePhysicalFeatherUnits();
 
-        g.flush();
         Matrix4f pose = g.pose().last().pose();
-        beginColorQuads();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
         float step = Math.max(3.5f, stepPx);
         float modPhase = ((phaseOffsetPx % step) + step) % step;
@@ -373,7 +295,6 @@ public final class SmoothVectorRenderer {
                 emitFeatheredSegment(buf, pose, px0, py0, px1, py1, strokeWidth, feather, r, gr, b, a);
             }
         }
-        tess.end();
     }
 
     /**
@@ -408,11 +329,8 @@ public final class SmoothVectorRenderer {
         float uy = (y1 - y0) / len;
         float lineEnd = (arrowAtEnd && len > 6f) ? (len - 4.2f) : len;
 
-        g.flush();
         Matrix4f pose = g.pose().last().pose();
-        beginColorQuads();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
         if (!dashed) {
             emitFeatheredSegment(buf, pose, x0, y0, x0 + ux * lineEnd, y0 + uy * lineEnd, strokeWidth, feather, r, gr, b, a);
@@ -437,7 +355,6 @@ public final class SmoothVectorRenderer {
                 );
             }
         }
-        tess.end();
 
         if (arrowAtEnd && len >= 5.8f) {
             float baseLen = 5.4f;
@@ -489,17 +406,13 @@ public final class SmoothVectorRenderer {
         float rInner = baseR * 0.64f;
         float rOuter = baseR * 1.28f;
 
-        g.flush();
         Matrix4f pose = g.pose().last().pose();
-        beginColorQuads();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
         // 1. 工业十字轴基准线与边缘游标刻度尺
         emitFeatheredSegment(buf, pose, vx + 16f, cy, vx + vw - 16f, cy, 0.75f, feather, pr, pg, pb, pa * 0.55f);
         emitFeatheredSegment(buf, pose, cx, vy + 12f, cx, vy + vh - 12f, 0.75f, feather, pr, pg, pb, pa * 0.55f);
 
-        // 底部与右侧精密工业等距短齿刻度条
         float rulerY = vy + vh - 8f;
         for (float rx = vx + 24f; rx < vx + vw - 24f; rx += 12f) {
             boolean major = (((int) ((rx - vx) / 12f)) % 5) == 0;
@@ -530,7 +443,7 @@ public final class SmoothVectorRenderer {
             );
         }
 
-        // 3. 顺时针缓慢旋转的双扇区工业追星弧（NASA 轨道倾角弧）
+        // 3. 顺时针缓慢旋转的双扇区工业追星弧
         float slowCw = (float) (ageSeconds * 0.085);
         emitArcSegments(buf, pose, cx, cy, rOuter, slowCw, slowCw + 1.35f, 24, false, 1.15f, feather, pr, pg, pb, pa * 0.95f);
         emitArcSegments(
@@ -555,9 +468,7 @@ public final class SmoothVectorRenderer {
         float slowCcw = (float) (-ageSeconds * 0.13);
         emitArcSegments(buf, pose, cx, cy, rInner, slowCcw, slowCcw + (float) (Math.PI * 2.0), 40, true, 0.9f, feather, pr, pg, pb, pa * 0.8f);
 
-        tess.end();
-
-        // 5. 沿外环与内环静谧巡航的两枚抗锯齿卫星菱形游标
+        // 5. 沿外环与内环静谧巡航的两枚抗锯齿卫星菱形游标（同批写入，零额外 flush）
         float sat1X = cx + (float) Math.cos(slowCw + 1.35f) * rOuter;
         float sat1Y = cy + (float) Math.sin(slowCw + 1.35f) * rOuter;
         drawSmoothRotatedDiamond(g, sat1X, sat1Y, 3.2f, slowCw + 0.78f, accentHintArgb);
@@ -567,8 +478,44 @@ public final class SmoothVectorRenderer {
         drawSmoothDisc(g, sat2X, sat2Y, 2.3f, primaryLineArgb);
     }
 
+    private static int buildChamferPolygon(float x, float y, float w, float h, float chamferTopLeft, float chamferBottomRight) {
+        float maxC = Math.max(0f, Math.min(w, h) - 0.5f);
+        float ctl = clamp(chamferTopLeft, 0f, maxC);
+        float cbr = clamp(chamferBottomRight, 0f, maxC);
+
+        int n = 0;
+        if (ctl > 0.05f) {
+            POLY_X[n] = x + ctl;
+            POLY_Y[n++] = y;
+        } else {
+            POLY_X[n] = x;
+            POLY_Y[n++] = y;
+        }
+        POLY_X[n] = x + w;
+        POLY_Y[n++] = y;
+
+        if (cbr > 0.05f) {
+            POLY_X[n] = x + w;
+            POLY_Y[n++] = y + h - cbr;
+            POLY_X[n] = x + w - cbr;
+            POLY_Y[n++] = y + h;
+        } else {
+            POLY_X[n] = x + w;
+            POLY_Y[n++] = y + h;
+        }
+
+        POLY_X[n] = x;
+        POLY_Y[n++] = y + h;
+
+        if (ctl > 0.05f) {
+            POLY_X[n] = x;
+            POLY_Y[n++] = y + ctl;
+        }
+        return n;
+    }
+
     private static void emitArcSegments(
-            BufferBuilder buf,
+            VertexConsumer buf,
             Matrix4f pose,
             float cx,
             float cy,
@@ -600,7 +547,7 @@ public final class SmoothVectorRenderer {
     }
 
     private static void emitFeatheredSegment(
-            BufferBuilder buf,
+            VertexConsumer buf,
             Matrix4f pose,
             float x0,
             float y0,
@@ -641,14 +588,6 @@ public final class SmoothVectorRenderer {
         buf.vertex(pose, x0 - nx * outerHalf, y0 - ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
         buf.vertex(pose, x1 - nx * outerHalf, y1 - ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
         buf.vertex(pose, x1 - nx * coreHalf, y1 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
-    }
-
-    private static void beginColorQuads() {
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableCull();
-        RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        Tesselator.getInstance().getBuilder().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
     }
 
     private static float clamp(float v, float minVal, float maxVal) {

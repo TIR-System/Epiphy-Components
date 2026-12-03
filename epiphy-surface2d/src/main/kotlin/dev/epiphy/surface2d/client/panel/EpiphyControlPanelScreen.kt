@@ -94,6 +94,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private val hitRegions = ArrayList<HitRegion>(128)
     private val sliderRegions = ArrayList<DragSliderRegion>(12)
     private val clipScratch = IntArray(4)
+    private val scratchOverviewHealth = ArrayList<PanelHealthRow>(4)
     private var activeDragSliderId: String? = null
     private var searchInputFocused: Boolean = false
 
@@ -590,10 +591,25 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         var ry = if (twoCol) y else (ly + 8)
         val healthRows = viewModel.collectAllHealthRows()
         val totalChecks = healthRows.size
-        val passedChecks = healthRows.count { it.passed }
+        var passedChecks = 0
+        scratchOverviewHealth.clear()
+        for (hc in healthRows) {
+            if (hc.passed) {
+                passedChecks++
+            } else if (scratchOverviewHealth.size < 4) {
+                scratchOverviewHealth.add(hc)
+            }
+        }
+        if (scratchOverviewHealth.size < 4) {
+            for (hc in healthRows) {
+                if (hc.passed) {
+                    scratchOverviewHealth.add(hc)
+                    if (scratchOverviewHealth.size >= 4) break
+                }
+            }
+        }
         val failedChecks = totalChecks - passedChecks
-
-        val visibleChecks = healthRows.sortedBy { it.passed }.take(4)
+        val visibleChecks = scratchOverviewHealth
         val healthCardH = 44 + max(1, visibleChecks.size) * 16
         PanelTheme.drawEditorialSheet(
             g = g,
@@ -1171,17 +1187,19 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     outTargets = graphTargets
                 )
                 if (focusTopo > 0.05f) {
-                    SmoothVectorRenderer.drawSmoothChamferedOutline(
-                        g,
-                        rightX.toFloat(),
-                        bodyY.toFloat(),
-                        rightW.toFloat(),
-                        canvasH.toFloat(),
-                        0f,
-                        6f,
-                        1.4f,
-                        PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, focusTopo)
-                    )
+                    g.drawManaged {
+                        SmoothVectorRenderer.drawSmoothChamferedOutline(
+                            g,
+                            rightX.toFloat(),
+                            bodyY.toFloat(),
+                            rightW.toFloat(),
+                            canvasH.toFloat(),
+                            0f,
+                            6f,
+                            1.4f,
+                            PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, focusTopo)
+                        )
+                    }
                 }
             } finally {
                 scissorStack.pop(g)

@@ -37,6 +37,10 @@ class PanelMotionController {
     private var sandboxImpulseSeq: Double = 0.0
     private val definedDynamicChannels = HashSet<String>(64)
     private val pressImpulseSeq = HashMap<String, Double>(32)
+    private val hoverChannelKeys = HashMap<String, String>(64)
+    private val pressChannelKeys = HashMap<String, String>(32)
+    private val toggleChannelKeys = HashMap<String, String>(32)
+    private val segChannelKeys = HashMap<String, String>(16)
     private val motionVars = HashMap<String, SceneVarValue>(8)
 
     /** 最近一次跨页引导跳转聚焦的目标键（如 sectionId 或拓扑节点 ID），供目标区域绘制聚焦高亮边。 */
@@ -131,7 +135,7 @@ class PanelMotionController {
      * 逐控件平滑悬停插值（`0f..1f`），用于按钮、列表项、页签与拓扑节点。
      */
     fun widgetHover(widgetId: String, hovered: Boolean): Float {
-        val ch = "hv:$widgetId"
+        val ch = hoverChannelKeys.computeIfAbsent(widgetId) { "hv:$it" }
         val target = if (hovered) 1.0 else 0.0
         if (definedDynamicChannels.add(ch)) {
             tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 125.0, TrackInterpolator.Easing.OUT_CUBIC, target))
@@ -145,7 +149,7 @@ class PanelMotionController {
      * 触发控件点击瞬间按压回弹脉冲（`1f -> 0f` 衰减）。
      */
     fun triggerWidgetPress(widgetId: String) {
-        val ch = "pr:$widgetId"
+        val ch = pressChannelKeys.computeIfAbsent(widgetId) { "pr:$it" }
         if (definedDynamicChannels.add(ch)) {
             tracks.defineChannel(TrackInterpolator.ChannelState.impulse(ch, 210.0, 0.0))
         }
@@ -155,8 +159,7 @@ class PanelMotionController {
     }
 
     fun widgetPress(widgetId: String): Float {
-        val ch = "pr:$widgetId"
-        if (ch !in definedDynamicChannels) return 0f
+        val ch = pressChannelKeys[widgetId] ?: return 0f
         return tracks.getValue(ch, 0.0).toFloat().coerceIn(0f, 1f)
     }
 
@@ -164,7 +167,7 @@ class PanelMotionController {
      * 矩形双色拨片开关位置插值（`0f` 关 -> `1f` 开）。
      */
     fun toggleProgress(controlId: String, active: Boolean): Float {
-        val ch = "tg:$controlId"
+        val ch = toggleChannelKeys.computeIfAbsent(controlId) { "tg:$it" }
         val target = if (active) 1.0 else 0.0
         if (definedDynamicChannels.add(ch)) {
             tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 155.0, TrackInterpolator.Easing.OUT_CUBIC, target))
@@ -178,7 +181,7 @@ class PanelMotionController {
      * 连体分段选择器选中块横向滑动坐标插值。
      */
     fun segmentedSlideX(controlId: String, targetX: Float): Float {
-        val ch = "sg:$controlId"
+        val ch = segChannelKeys.computeIfAbsent(controlId) { "sg:$it" }
         val t = targetX.toDouble()
         if (definedDynamicChannels.add(ch)) {
             tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 160.0, TrackInterpolator.Easing.OUT_CUBIC, t))

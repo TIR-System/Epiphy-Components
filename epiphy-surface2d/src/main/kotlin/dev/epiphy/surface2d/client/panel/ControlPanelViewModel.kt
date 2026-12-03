@@ -312,8 +312,18 @@ class ControlPanelViewModel(
     fun collectAllLatencyRows(): List<PanelLatencyRow> =
         diagnosticsContributors().flatMap { c -> runCatching { c.captureLatencyRows() }.getOrDefault(emptyList()) }
 
-    fun collectAllHealthRows(): List<PanelHealthRow> =
-        diagnosticsContributors().flatMap { c -> runCatching { c.captureHealthRows() }.getOrDefault(emptyList()) }
+    fun collectAllHealthRows(): List<PanelHealthRow> {
+        val contributors = diagnosticsContributors()
+        if (contributors.isEmpty()) return emptyList()
+        if (contributors.size == 1) {
+            return runCatching { contributors[0].captureHealthRows() }.getOrDefault(emptyList())
+        }
+        val out = ArrayList<PanelHealthRow>(16)
+        for (c in contributors) {
+            out.addAll(runCatching { c.captureHealthRows() }.getOrDefault(emptyList()))
+        }
+        return out
+    }
 
     fun resetAllRegisteredCircuitBreakers() {
         for (c in diagnosticsContributors()) {

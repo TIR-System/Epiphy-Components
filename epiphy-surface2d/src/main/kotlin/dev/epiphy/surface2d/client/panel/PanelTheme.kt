@@ -133,38 +133,45 @@ object PanelTheme {
 
     fun drawOutline(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int, color: Int) {
         if (w <= 1 || h <= 1) return
-        g.fill(x, y, x + w, y + 1, color)
-        g.fill(x, y + h - 1, x + w, y + h, color)
-        g.fill(x, y + 1, x + 1, y + h - 1, color)
-        g.fill(x + w - 1, y + 1, x + w, y + h - 1, color)
+        g.drawManaged {
+            g.fill(x, y, x + w, y + 1, color)
+            g.fill(x, y + h - 1, x + w, y + h, color)
+            g.fill(x, y + 1, x + 1, y + h - 1, color)
+            g.fill(x + w - 1, y + 1, x + w, y + h - 1, color)
+        }
     }
 
     /**
-     * 绘制主窗口工业双层外骨骼边框与四角精密定位卡扣（Endfield 机壳金属质感）。
+     * 绘制主窗口工业双层外骨骼边框与四角精密定位卡扣（Endfield 机壳金属质感，单批提交）。
      */
     fun drawIndustrialShellFrame(g: GuiGraphics, sx: Int, sy: Int, sw: Int, sh: Int) {
-        // 外层 1px 钨钢黑框 + 内层 1px 钛灰压线
-        drawOutline(g, sx, sy, sw, sh, LINE_SHELL_OUTER)
-        drawOutline(g, sx + 1, sy + 1, sw - 2, sh - 2, LINE_SHELL_INNER)
+        g.drawManaged {
+            // 外层 1px 钨钢黑框 + 内层 1px 钛灰压线
+            g.fill(sx, sy, sx + sw, sy + 1, LINE_SHELL_OUTER)
+            g.fill(sx, sy + sh - 1, sx + sw, sy + sh, LINE_SHELL_OUTER)
+            g.fill(sx, sy + 1, sx + 1, sy + sh - 1, LINE_SHELL_OUTER)
+            g.fill(sx + sw - 1, sy + 1, sx + sw, sy + sh - 1, LINE_SHELL_OUTER)
 
-        // 四角工业加厚 L 型金属定位夹（长 9px，厚 2px）
-        val brk = 9
-        // 左上
-        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, INK_CONSOLE)
-        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, INK_CONSOLE)
-        // 右上
-        g.fill(sx + sw - brk, sy - 1, sx + sw + 1, sy + 1, INK_CONSOLE)
-        g.fill(sx + sw - 1, sy - 1, sx + sw + 1, sy + brk, INK_CONSOLE)
-        // 左下
-        g.fill(sx - 1, sy + sh - 1, sx + brk, sy + sh + 1, INK_CONSOLE)
-        g.fill(sx - 1, sy + sh - brk, sx + 1, sy + sh + 1, INK_CONSOLE)
-        // 右下（宇航橙铆点强调）
-        g.fill(sx + sw - brk, sy + sh - 1, sx + sw + 1, sy + sh + 1, ACCENT_ORANGE)
-        g.fill(sx + sw - 1, sy + sh - brk, sx + sw + 1, sy + sh + 1, ACCENT_ORANGE)
+            g.fill(sx + 1, sy + 1, sx + sw - 1, sy + 2, LINE_SHELL_INNER)
+            g.fill(sx + 1, sy + sh - 2, sx + sw - 1, sy + sh - 1, LINE_SHELL_INNER)
+            g.fill(sx + 1, sy + 2, sx + 2, sy + sh - 2, LINE_SHELL_INNER)
+            g.fill(sx + sw - 2, sy + 2, sx + sw - 1, sy + sh - 2, LINE_SHELL_INNER)
+
+            // 四角工业加厚 L 型金属定位夹（长 9px，厚 2px）
+            val brk = 9
+            g.fill(sx - 1, sy - 1, sx + brk, sy + 1, INK_CONSOLE)
+            g.fill(sx - 1, sy - 1, sx + 1, sy + brk, INK_CONSOLE)
+            g.fill(sx + sw - brk, sy - 1, sx + sw + 1, sy + 1, INK_CONSOLE)
+            g.fill(sx + sw - 1, sy - 1, sx + sw + 1, sy + brk, INK_CONSOLE)
+            g.fill(sx - 1, sy + sh - 1, sx + brk, sy + sh + 1, INK_CONSOLE)
+            g.fill(sx - 1, sy + sh - brk, sx + 1, sy + sh + 1, INK_CONSOLE)
+            g.fill(sx + sw - brk, sy + sh - 1, sx + sw + 1, sy + sh + 1, ACCENT_ORANGE)
+            g.fill(sx + sw - 1, sy + sh - brk, sx + sw + 1, sy + sh + 1, ACCENT_ORANGE)
+        }
     }
 
     /**
-     * 绘制亚像素抗锯齿斜切实心几何块（委托 [SmoothVectorRenderer] 消除阶梯狗牙）。
+     * 绘制亚像素抗锯齿斜切实心几何块（委托 [SmoothVectorRenderer] 同批写入 `RenderType.gui()` 并在单次 `drawManaged` 内提交）。
      */
     fun drawChamferedBox(
         g: GuiGraphics,
@@ -178,18 +185,8 @@ object PanelTheme {
         outlineColor: Int = TRANSPARENT
     ) {
         if (w <= 1 || h <= 1) return
-        SmoothVectorRenderer.drawSmoothChamferedBox(
-            g,
-            x.toFloat(),
-            y.toFloat(),
-            w.toFloat(),
-            h.toFloat(),
-            chamferTopLeft.toFloat(),
-            chamferBottomRight.toFloat(),
-            fillColor
-        )
-        if ((outlineColor ushr 24) != 0) {
-            SmoothVectorRenderer.drawSmoothChamferedOutline(
+        g.drawManaged {
+            SmoothVectorRenderer.drawSmoothChamferedBox(
                 g,
                 x.toFloat(),
                 y.toFloat(),
@@ -197,14 +194,26 @@ object PanelTheme {
                 h.toFloat(),
                 chamferTopLeft.toFloat(),
                 chamferBottomRight.toFloat(),
-                1.0f,
-                outlineColor
+                fillColor
             )
+            if ((outlineColor ushr 24) != 0) {
+                SmoothVectorRenderer.drawSmoothChamferedOutline(
+                    g,
+                    x.toFloat(),
+                    y.toFloat(),
+                    w.toFloat(),
+                    h.toFloat(),
+                    chamferTopLeft.toFloat(),
+                    chamferBottomRight.toFloat(),
+                    1.0f,
+                    outlineColor
+                )
+            }
         }
     }
 
     /**
-     * 绘制融合「终末地工业铝塑模组切面」与「NASA 仪器图纸」的多层质感卡片：
+     * 绘制融合「终末地工业铝塑模组切面」与「NASA 仪器图纸」的多层质感卡片（全层合并为单次 `drawManaged` 提交）：
      * - 底部柔和接触落差阴影 + 右下 `5px` 抗锯齿 `45°` 斜切主体 + 顶侧纯白高光切面 + 双段式工业顶锚标（`━━━━━ ▪`）。
      */
     fun drawEditorialSheet(
@@ -227,28 +236,30 @@ object PanelTheme {
         val fh = h.toFloat()
         val cbr = chamferBottomRight.toFloat()
 
-        // 1. 底部落差微阴影或工业斜纹衬影
-        if (hatchOffsetShadow) {
-            SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + 4f, fy + fh, fw - 4f, 4.5f, LINE_HATCH, 5.5f, 1.0f, 0f)
-            SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + fw, fy + 4f, 4.5f, fh - 4f, LINE_HATCH, 5.5f, 1.0f, 0f)
-        } else {
-            SmoothVectorRenderer.drawSmoothChamferedBox(g, fx + 1.2f, fy + 1.8f, fw, fh, 0f, cbr, PAPER_CARD_SHADOW)
-        }
+        g.drawManaged {
+            // 1. 底部落差微阴影或工业斜纹衬影
+            if (hatchOffsetShadow) {
+                SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + 4f, fy + fh, fw - 4f, 4.5f, LINE_HATCH, 5.5f, 1.0f, 0f)
+                SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + fw, fy + 4f, 4.5f, fh - 4f, LINE_HATCH, 5.5f, 1.0f, 0f)
+            } else {
+                SmoothVectorRenderer.drawSmoothChamferedBox(g, fx + 1.2f, fy + 1.8f, fw, fh, 0f, cbr, PAPER_CARD_SHADOW)
+            }
 
-        // 2. 抗锯齿斜切面板主体与顶侧 1px 纯白金属高光倒角
-        SmoothVectorRenderer.drawSmoothChamferedBox(g, fx, fy, fw, fh, 0f, cbr, bgColor)
-        g.fill(x + 1, y + 1, x + w - 1, y + 2, PAPER_CARD_SPECULAR)
+            // 2. 抗锯齿斜切面板主体与顶侧 1px 纯白金属高光倒角
+            SmoothVectorRenderer.drawSmoothChamferedBox(g, fx, fy, fw, fh, 0f, cbr, bgColor)
+            g.fill(x + 1, y + 1, x + w - 1, y + 2, PAPER_CARD_SPECULAR)
 
-        // 3. 贴合斜切角的抗锯齿模具细边框
-        SmoothVectorRenderer.drawSmoothChamferedOutline(g, fx, fy, fw, fh, 0f, cbr, 1.0f, borderColor)
+            // 3. 贴合斜切角的抗锯齿模具细边框
+            SmoothVectorRenderer.drawSmoothChamferedOutline(g, fx, fy, fw, fh, 0f, cbr, 1.0f, borderColor)
 
-        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]
-        if (anchorWidth > 0) {
-            val aw = min(anchorWidth, w - 12)
-            if (aw > 4) {
-                g.fill(x, y, x + aw, y + 3, anchorColor)
-                if (x + aw + 7 < x + w) {
-                    g.fill(x + aw + 2, y, x + aw + 7, y + 3, ACCENT_ORANGE)
+            // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]
+            if (anchorWidth > 0) {
+                val aw = min(anchorWidth, w - 12)
+                if (aw > 4) {
+                    g.fill(x, y, x + aw, y + 3, anchorColor)
+                    if (x + aw + 7 < x + w) {
+                        g.fill(x + aw + 2, y, x + aw + 7, y + 3, ACCENT_ORANGE)
+                    }
                 }
             }
         }
@@ -258,34 +269,37 @@ object PanelTheme {
      * 绘制抗锯齿实心状态圆点（替代粗糙的 4x4 像素方块）。
      */
     fun drawStatusDot(g: GuiGraphics, centerX: Float, centerY: Float, radius: Float = 2.4f, color: Int) {
-        SmoothVectorRenderer.drawSmoothDisc(g, centerX, centerY, radius, color)
+        g.drawManaged {
+            SmoothVectorRenderer.drawSmoothDisc(g, centerX, centerY, radius, color)
+        }
     }
 
     /**
-     * 绘制顶栏正下方的《星空》群星组织 4 段遥测细色带（带周期性柔和微光扫掠）。
+     * 绘制顶栏正下方的《星空》群星组织 4 段遥测细色带（带周期性柔和微光扫掠，单批提交）。
      */
     fun drawConstellationRibbon(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int = RIBBON_HEIGHT, ageSeconds: Double = 0.0) {
         if (w <= 4 || h <= 0) return
         val s1 = w / 4
         val s2 = (w * 2) / 4
         val s3 = (w * 3) / 4
-        g.fill(x, y, x + s1, y + h, RIBBON_CRIMSON)
-        g.fill(x + s1, y, x + s2, y + h, RIBBON_OCHRE)
-        g.fill(x + s2, y, x + s3, y + h, RIBBON_SAND_GOLD)
-        g.fill(x + s3, y, x + w, y + h, RIBBON_DEEP_NAVY)
+        g.drawManaged {
+            g.fill(x, y, x + s1, y + h, RIBBON_CRIMSON)
+            g.fill(x + s1, y, x + s2, y + h, RIBBON_OCHRE)
+            g.fill(x + s2, y, x + s3, y + h, RIBBON_SAND_GOLD)
+            g.fill(x + s3, y, x + w, y + h, RIBBON_DEEP_NAVY)
 
-        // 每 6 秒柔和掠过一次的微弱高光游标
-        val cycle = (ageSeconds % 6.0) / 6.0
-        if (cycle < 0.45) {
-            val norm = (cycle / 0.45).toFloat()
-            val glintW = 36
-            val gx = x + ((w - glintW) * norm).roundToInt()
-            g.fill(gx, y, min(x + w, gx + glintW), y + h, RIBBON_SWEEP_GLINT)
+            val cycle = (ageSeconds % 6.0) / 6.0
+            if (cycle < 0.45) {
+                val norm = (cycle / 0.45).toFloat()
+                val glintW = 36
+                val gx = x + ((w - glintW) * norm).roundToInt()
+                g.fill(gx, y, min(x + w, gx + glintW), y + h, RIBBON_SWEEP_GLINT)
+            }
         }
     }
 
     /**
-     * 在顶栏空白过渡区绘制终末地工业机能风的等距遥测脉冲细竖线阵列（低调克制的仪器运转感）。
+     * 在顶栏空白过渡区绘制终末地工业机能风的等距遥测脉冲细竖线阵列（单批提交）。
      */
     fun drawConsoleTelemetryTicks(g: GuiGraphics, x: Int, y: Int, availableWidth: Int, barHeight: Int, ageSeconds: Double) {
         val barCount = 10
@@ -296,13 +310,15 @@ object PanelTheme {
         val centerY = y + barHeight / 2
         val wavePos = ((ageSeconds * 1.8) % (barCount + 4.0)) - 2.0
 
-        for (i in 0 until barCount) {
-            val dist = i.toDouble() - wavePos
-            val pulse = exp(-(dist * dist) * 0.75).toFloat().coerceIn(0f, 1f)
-            val halfH = (2.5f + pulse * 4.0f).roundToInt()
-            val col = lerpArgb(INK_CONSOLE_TICK, RIBBON_SAND_GOLD, pulse * 0.85f)
-            val bx = startX + i * step
-            g.fill(bx, centerY - halfH, bx + 2, centerY + halfH, col)
+        g.drawManaged {
+            for (i in 0 until barCount) {
+                val dist = i.toDouble() - wavePos
+                val pulse = exp(-(dist * dist) * 0.75).toFloat().coerceIn(0f, 1f)
+                val halfH = (2.5f + pulse * 4.0f).roundToInt()
+                val col = lerpArgb(INK_CONSOLE_TICK, RIBBON_SAND_GOLD, pulse * 0.85f)
+                val bx = startX + i * step
+                g.fill(bx, centerY - halfH, bx + 2, centerY + halfH, col)
+            }
         }
     }
 
@@ -340,21 +356,23 @@ object PanelTheme {
         thickness: Float = 1.0f,
         phaseOffsetPx: Float = 0f
     ) {
-        SmoothVectorRenderer.drawSmoothDiagonalHatch(
-            g,
-            x.toFloat(),
-            y.toFloat(),
-            w.toFloat(),
-            h.toFloat(),
-            color,
-            stepPx,
-            thickness,
-            phaseOffsetPx
-        )
+        g.drawManaged {
+            SmoothVectorRenderer.drawSmoothDiagonalHatch(
+                g,
+                x.toFloat(),
+                y.toFloat(),
+                w.toFloat(),
+                h.toFloat(),
+                color,
+                stepPx,
+                thickness,
+                phaseOffsetPx
+            )
+        }
     }
 
     /**
-     * 绘制视口底层「冷钛渐变底槽 + 工业十字分度点阵 + NASA×终末地动态天体测绘仪」环境衬底。
+     * 绘制视口底层「冷钛渐变底槽 + 工业十字分度点阵 + NASA×终末地动态天体测绘仪」环境衬底（纯几何合批为单次提交）。
      */
     fun drawOrbitalBackdrop(
         g: GuiGraphics,
@@ -365,35 +383,37 @@ object PanelTheme {
         h: Int,
         ageSeconds: Double
     ) {
-        // 1. 细腻的纵向冷暖钛铝底槽渐变填充（告别单薄死板的纯色块）
-        g.fillGradient(x, y, x + w, y + h, TRAY_GRADIENT_TOP, TRAY_GRADIENT_BOTTOM)
+        g.drawManaged {
+            // 1. 细腻的纵向冷暖钛铝底槽渐变填充
+            g.fillGradient(x, y, x + w, y + h, TRAY_GRADIENT_TOP, TRAY_GRADIENT_BOTTOM)
 
-        // 2. 工业工程图纸十字对位靶标点阵
-        val gridStep = 48
-        var gy = y + 24
-        while (gy < y + h - 14) {
-            var gx = x + 28
-            while (gx < x + w - 14) {
-                g.fill(gx - 2, gy, gx + 3, gy + 1, LINE_TOPO_GRID)
-                g.fill(gx, gy - 2, gx + 1, gy + 3, LINE_TOPO_GRID)
-                gx += gridStep
+            // 2. 工业工程图纸十字对位靶标点阵
+            val gridStep = 48
+            var gy = y + 24
+            while (gy < y + h - 14) {
+                var gx = x + 28
+                while (gx < x + w - 14) {
+                    g.fill(gx - 2, gy, gx + 3, gy + 1, LINE_TOPO_GRID)
+                    g.fill(gx, gy - 2, gx + 1, gy + 3, LINE_TOPO_GRID)
+                    gx += gridStep
+                }
+                gy += gridStep
             }
-            gy += gridStep
+
+            // 3. 右侧抗锯齿动态天体测绘仪与游标刻度环
+            SmoothVectorRenderer.drawIndustrialAstrolabeBackdrop(
+                g,
+                x.toFloat(),
+                y.toFloat(),
+                w.toFloat(),
+                h.toFloat(),
+                ageSeconds,
+                LINE_ASTROLABE_MAIN,
+                LINE_ASTROLABE_ACCENT
+            )
         }
 
-        // 3. 右侧抗锯齿动态天体测绘仪与游标刻度环
-        SmoothVectorRenderer.drawIndustrialAstrolabeBackdrop(
-            g,
-            x.toFloat(),
-            y.toFloat(),
-            w.toFloat(),
-            h.toFloat(),
-            ageSeconds,
-            LINE_ASTROLABE_MAIN,
-            LINE_ASTROLABE_ACCENT
-        )
-
-        // 4. 左下角克制的工业铭牌水印刻字（卡片压在上方时自然半遮掩，营造真实工业底板细节）
+        // 4. 左下角克制的工业铭牌水印刻字
         if (w >= 300 && h >= 140) {
             g.drawString(
                 font,
@@ -420,6 +440,8 @@ object PanelTheme {
         dashed: Boolean = false,
         arrowAtEnd: Boolean = false
     ) {
-        SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, x1, y1, color, thickness, dashed, arrowAtEnd)
+        g.drawManaged {
+            SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, x1, y1, color, thickness, dashed, arrowAtEnd)
+        }
     }
 }
