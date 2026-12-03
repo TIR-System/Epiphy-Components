@@ -208,6 +208,45 @@ flowchart LR
 
 ---
 
+### Stage S3.5（已规划待实施）：EOM 列表与拓扑图双模式分离 & 全模块声明式导出能力演进
+
+本阶段承接 Stage S3 纯基座 SPI 落地，专门解决两类现存结构性短板：
+
+#### A. EOM / Mixin「清单列表」与「拓扑图（整体结构全景 + 单点聚焦链）」三视图分离
+- **现状短板**：当前拓扑页将左侧目标列表与右侧单链图固定并排在同一视口中，列表挤占近 30% 横向画布宽度，且缺乏跨目标点、跨模块共享 `FastGate` 槽位与共存宿主类的宏观全局视图。
+- **目标交互与视图架构**：
+  ```mermaid
+  flowchart LR
+      subgraph BAR["顶部工作区工具栏"]
+          SRC["数据源切换<br/>EOM 受管注入 | Mixin 宿主共存"]
+          VIEW["视图模式切换<br/>[清单列表]  |  [拓扑图: 整体结构 / 单点聚焦链]"]
+      end
+
+      LIST["① 清单列表视图 (全宽表格)<br/>按目标点 / 所属模块 / 槽位 / 故障态筛选排序<br/>行内直显状态徽标 + FastGate 快捷开关<br/>每行提供 [查看单链 ▸] 跳转按钮"]
+      GLOBAL["②-A 拓扑图 · 整体结构全景 (全宽可平移/缩放画布)<br/>宏观看清：模块 ➔ 目标点簇 ➔ 共享 FastGate 槽 / 宿主类<br/>支持按模块/异常态高亮过滤<br/>点击任意目标点或节点一键下钻至单点链"]
+      CHAIN["②-B 拓扑图 · 单点聚焦链 (全宽四列原理图)<br/>左上显示面包屑：[整体结构 ▸ 当前目标点] + 快速切换下拉<br/>全宽展示：宿主锚点 ➔ 阶段 A 准入/淘汰 ➔ 阶段 B 执行链 ➔ FastGate 槽<br/>底部挂载当前选中节点详情与门禁控制条"]
+
+      LIST -- "点击 [查看单链 ▸]" --> CHAIN
+      GLOBAL -- "点击任意节点 / 目标点下钻" --> CHAIN
+      CHAIN -- "点击面包屑 [返回整体结构]" --> GLOBAL
+  ```
+- **纯基座契约演进（零反向耦合）**：
+  1. 在 `:epiphy-api` 的 `ControlPanelContracts.kt` 中新增 `PanelTopologyViewMode { LIST_LEDGER, GLOBAL_GRAPH, FOCUSED_CHAIN }`；
+  2. `PanelTopologyContributor` 保留向后兼容并扩展 `buildGlobalGraphView(selectedNodeId, writeLocked)` 与 `buildFocusedChainView(targetId, selectedNodeId, writeLocked)`，列表项支持可选 `ownerModuleId`、`slotSummaryText` 与行内快捷开关；
+  3. `TopologyGraphRenderer` 增加 `GraphCamera2D(panX, panY, zoom)`（仅在 `GLOBAL_GRAPH` 下启用拖拽平移、滚轮缩放 `0.55x ~ 1.6x`、`Fit` 复位与悬停链路高亮），并与纯 Java 17 `EomInspectionSnapshot` 导出结构保持同构，方便未来游戏外 / IDE 工具直接消费同一份 JSON 渲染三视图。
+
+#### B. 全模块能力覆盖面与声明式导出演进方向
+- **现状短板**：当前控制面板调试台内的「导出」与实时预览功能仅覆盖极少数 2D HUD 预设参数（标牌样式、缩放、倾角、震动模式），而各原生模块已实际具备的大批底层能力在 GUI 中处于未启用/被闲置状态，包括：
+  - **`epiphy-surface2d`**：完整 2D 图元树（`rect` 5 种渐变/着色器填充与 `mask`、`sprite`、`nine_slice`、`item`、`text`、`group`）、插值轨道（`lerp` / `trail` / `impulse`）、7 种淡出样式、方块静态绑定 `surface2d.block` 与世界悬浮平面 `world_plane`；
+  - **`epiphy-fx3d`**：物品自定义 GLSL 着色器覆层与三维环绕几何（`fx3d.item`）、世界空间 3D 光环/光柱/螺旋/球壳/冲击波/多边形星弦环/点云簇（`fx3d.world` / `fx3d.point_instance`）；
+  - **`epiphy-audio`**：3D 空间声场、自定义衰减曲线（`linear / smooth / cutoff / flat`）、多格式 `file:` / `server:` 音源、热更新与原版 BGM 避让（`audio.field`）；
+  - **`epiphy-core` / `epiphy-bus`**：`object_model@1` 声明式组合规则、`PresetRegistry` 预设重定向与权限作用域配置导出。
+- **后续演进方向**：
+  - 严禁在 `epiphy-surface2d` 中为其他模块硬编码导出表单；由 `:epiphy-api` 落地声明式能力描述符 `StudioTargetDescriptor` 与统一 `V7CanonicalExporter` 扩展；
+  - 各功能模块在自身内部声明其全部原生 V7 能力的参数 Schema、物理量纲、默认值表与预览特征，面板基座自动生成对应参数编排器，并支持一键导出为**标准 V7 JSON 清单**、**可复用 `define` 预设**、**`/epiphy ...` 扁平指令**与 **KubeJS 调用片段**，让已开发的原生模块能力在控制面板中得到充分释放。
+
+---
+
 ### Stage S4：高级模式 —— 2D 可视化操纵画布、双轨广播与 V7 调试导出台
 
 - **阶段目标**：在控制面板内解锁进阶「创作与调试工作台（Studio）」视图，完成屏幕直接拖拽/旋转放置、可视化调色、双轨受控派发与标准 V7 反向导出闭环。

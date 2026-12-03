@@ -267,6 +267,9 @@ object EpiphyFx3DClientBootstrap {
 
         // 向 :epiphy-api 控制面板注册表自解释本模块名称与本模块已暴露的 3 个 @EomNode 注入点标题（可选自注册，零耦合 GUI 宿主）
         ControlPanelRegistry.registerModuleShortLabelKey("epiphy_fx3d", "epiphy_fx3d.panel.moduleShort")
+        ControlPanelRegistry.registerHealthGroupLabelKey("fx3d", "epiphy_fx3d.panel.health.group.fx3d")
+        ControlPanelRegistry.registerHealthCheckLabelKey("fx3d", "v7_world_executor_registered", "epiphy_fx3d.panel.health.check.v7WorldExecutorRegistered")
+        ControlPanelRegistry.registerHealthCheckLabelKey("fx3d", "world_compositor_circuit_breaker", "epiphy_fx3d.panel.health.check.worldCircuitBreaker")
         ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.render_buffer", "epiphy_fx3d.eom.hook.render_buffer")
         ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.base_model", "epiphy_fx3d.eom.hook.base_model")
         ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.tail_overlay", "epiphy_fx3d.eom.hook.tail_overlay")

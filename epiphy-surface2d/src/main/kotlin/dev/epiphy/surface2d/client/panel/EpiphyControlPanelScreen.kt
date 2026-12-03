@@ -3,8 +3,10 @@ package dev.epiphy.surface2d.client.panel
 
 import com.mojang.blaze3d.platform.InputConstants
 import dev.epiphy.api.bus.BusOperatingMode
+import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelControlItem
+import dev.epiphy.api.panel.PanelHealthRow
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import dev.epiphy.client.util.withPose
@@ -634,9 +636,9 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         for (hc in visibleChecks) {
             val dot = if (hc.passed) PanelTheme.STATE_OK else PanelTheme.STATE_DANGER
             PanelTheme.drawStatusDot(g, (rightX + 12).toFloat(), (checkY + 4).toFloat(), radius = 2.2f, color = dot)
-            val label = ellipsize("${hc.groupId} · ${hc.checkName}", rightW - 28)
+            val label = ellipsize(formatHealthRowLabel(hc), rightW - 28)
             g.drawString(screenFont, label, rightX + 18, checkY, PanelTheme.TEXT_BODY, false)
-            registerHitRegion(HitRegion(rightX + 8, checkY - 1, rightW - 16, 13, rawTooltipText = hc.detail) {})
+            registerHitRegion(HitRegion(rightX + 8, checkY - 1, rightW - 16, 13, rawTooltipText = "${hc.groupId}.${hc.checkName}\n${hc.detail}") {})
             checkY += 15
         }
         ry += healthCardH + 10
@@ -1363,7 +1365,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         for (hc in healthRows) {
             val dotCol = if (hc.passed) PanelTheme.STATE_OK else PanelTheme.STATE_DANGER
             PanelTheme.drawStatusDot(g, (x + 12).toFloat(), (py + 4).toFloat(), radius = 2.2f, color = dotCol)
-            val txt = ellipsize(hc.id, leftW - 28)
+            val txt = ellipsize(formatHealthRowLabel(hc), leftW - 28)
             g.drawString(
                 this.font,
                 txt,
@@ -1372,7 +1374,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 if (hc.passed) PanelTheme.TEXT_BODY else PanelTheme.STATE_DANGER,
                 false
             )
-            registerHitRegion(HitRegion(x + 8, py - 1, leftW - 16, 13, rawTooltipText = hc.detail) {})
+            registerHitRegion(HitRegion(x + 8, py - 1, leftW - 16, 13, rawTooltipText = "${hc.groupId}.${hc.checkName}\n${hc.detail}") {})
             py += 16
         }
         ly += leftCardH
@@ -2151,6 +2153,24 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     }
 
     override fun isPauseScreen(): Boolean = false
+
+    private fun formatHealthRowLabel(hc: PanelHealthRow): String {
+        val groupKey = ControlPanelRegistry.resolveHealthGroupLabelKey(hc.groupId)
+        val groupText = if (groupKey != null) {
+            val resolved = tr(groupKey)
+            if (resolved == groupKey) hc.groupId else resolved
+        } else {
+            hc.groupId
+        }
+        val checkKey = ControlPanelRegistry.resolveHealthCheckLabelKey(hc.groupId, hc.checkName)
+        val checkText = if (checkKey != null) {
+            val resolved = tr(checkKey)
+            if (resolved == checkKey) hc.checkName else resolved
+        } else {
+            hc.checkName
+        }
+        return "$groupText · $checkText"
+    }
 
     private fun ellipsize(text: String, maxWidth: Int): String {
         if (maxWidth <= 8) return ""

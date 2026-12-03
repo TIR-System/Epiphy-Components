@@ -76,9 +76,29 @@ class ControlPanelViewModelTest {
         )
 
         var currentMode = BusOperatingMode.GOVERNED_CORE_BUS
+        var topoRefreshCalls = 0
+        ControlPanelRegistry.registerTopologyContributor(object : PanelTopologyContributor {
+            override val providerId: String = "lazy_check_topo"
+            override val moduleId: String = "epiphy"
+            override val sortOrder: Int = 10
+            override val tabLabelKey: String = "epiphy.panel.eom.tabTitle"
+            override fun refreshSnapshot() { topoRefreshCalls++ }
+            override fun listTargets(): List<PanelTopologyTargetEntry> = emptyList()
+            override fun buildGraphView(targetId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? = null
+        })
+        ControlPanelRegistry.registerHealthGroupLabelKey("core", "epiphy.panel.health.group.core")
+        ControlPanelRegistry.registerHealthCheckLabelKey("core", "async_log_backpressure", "epiphy.panel.health.check.asyncLogBackpressure")
+
         val vm = ControlPanelViewModel(modeProvider = { currentMode })
         vm.initializeSession()
 
+        // 打开默认 OVERVIEW_GUIDE 页时不应同步触发拓扑快照重扫描（防止 Num Lock 呼出卡顿）
+        assertEquals(0, topoRefreshCalls)
+        assertEquals("epiphy.panel.health.group.core", ControlPanelRegistry.resolveHealthGroupLabelKey("core"))
+        assertEquals(
+            "epiphy.panel.health.check.asyncLogBackpressure",
+            ControlPanelRegistry.resolveHealthCheckLabelKey("core", "async_log_backpressure")
+        )
         assertEquals(1, vm.overviewStats().size)
         assertEquals(PanelWorkspaceTab.OVERVIEW_GUIDE, vm.activeTab)
         assertEquals(0.5, vm.onboardingProgressRatio(), 1e-6)

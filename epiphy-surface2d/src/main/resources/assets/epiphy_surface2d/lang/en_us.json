@@ -125,6 +125,9 @@
   "epiphy_surface2d.panel.toast.breakersReset": "Reset registered circuit breakers.",
   "epiphy_surface2d.panel.toast.projectedHud": "Projected live preview banner to local HUD.",
   "epiphy_surface2d.panel.toast.actionFailed": "Action failed to execute; check client logs for details.",
+  "epiphy_surface2d.panel.health.group.surface2d": "Surface2D",
+  "epiphy_surface2d.panel.health.check.v7ExecutorsRegistered": "V7 Surface Executors",
+  "epiphy_surface2d.panel.health.check.compositorCircuitBreaker": "2D Compositor Breaker",
 
   "epiphy_surface2d.cmd.summary": "2D declarative overlay, control panel host, advanced V7 danmaku & world plane dispatch (alias: /epiphy danmaku)",
   "epiphy_surface2d.cmd.scope.root": "Full Surface2D overlay & danmaku command root",

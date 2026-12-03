@@ -120,8 +120,19 @@ class ControlPanelViewModel(
         val steps = onboardingSteps()
         onboardingIndex = if (steps.isEmpty()) 0 else onboardingIndex.coerceIn(0, steps.lastIndex)
 
-        refreshTopologyProviders()
+        // 按需惰性加载：仅同步提供器列表引用，打开概览/设置页时不触发全包拓扑与 Mixin 扫描，消除按键呼出卡顿
+        syncTopologyProviderListOnly()
+        if (activeTab == PanelWorkspaceTab.EOM_TOPOLOGY) {
+            refreshTopologyProviders()
+        }
         refreshDiagnostics()
+    }
+
+    private fun syncTopologyProviderListOnly() {
+        activeTopologyProviders = ControlPanelRegistry.snapshotTopologyContributorsForMode(operatingMode)
+        if (selectedTopologyProviderId == null || activeTopologyProviders.none { it.providerId == selectedTopologyProviderId }) {
+            selectedTopologyProviderId = activeTopologyProviders.firstOrNull()?.providerId
+        }
     }
 
     fun overviewStats(): List<PanelOverviewStat> =

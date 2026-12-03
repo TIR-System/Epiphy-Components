@@ -64,6 +64,8 @@ object EpiphyAudioClientBootstrap {
     fun init(forgeBus: IEventBus) {
         EpiphyConfigSectionRegistry.register(AudioConfigContributor)
         ControlPanelRegistry.registerModuleShortLabelKey("epiphy_audio", "epiphy_audio.panel.moduleShort")
+        ControlPanelRegistry.registerHealthGroupLabelKey("audio", "epiphy_audio.panel.health.group.audio")
+        ControlPanelRegistry.registerHealthCheckLabelKey("audio", "audio_handle_headroom", "epiphy_audio.panel.health.check.audioHandleHeadroom")
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
             ConfigScreenHandler.ConfigScreenFactory { _, parent ->
                 EpiphyConfigScreen(parent, focusSectionId = "epiphy_audio")

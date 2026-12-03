@@ -31,5 +31,7 @@
   "epiphy_audio.cmd.list.header": "当前活跃的空间音频句柄（共 %s 个）：",
   "epiphy_audio.cmd.info": "音频 #%s：音源=%s，衰减=%s，音量=%s，音高=%s，半径=%s，听众=%s",
   "epiphy_audio.cmd.status": "空间音频状态：活跃句柄=%s，方块绑定=%s，已发帧=%s，字节=%s",
-  "epiphy_audio.panel.moduleShort": "Audio 空间声场"
+  "epiphy_audio.panel.moduleShort": "Audio 空间声场",
+  "epiphy_audio.panel.health.group.audio": "空间音频",
+  "epiphy_audio.panel.health.check.audioHandleHeadroom": "声源句柄池余量"
 }

@@ -11,6 +11,10 @@
 
   "epiphy.panel.moduleShort": "Core",
   "epiphy.panel.hook.levelChunkBlockChange": "Chunk Block-Change Hook",
+  "epiphy.panel.health.group.core": "Core",
+  "epiphy.panel.health.check.asyncLogBackpressure": "Async Log Backpressure",
+  "epiphy.panel.health.group.blockTracker": "Block Tracker",
+  "epiphy.panel.health.check.scanQueueHeadroom": "Chunk Scan Queue Headroom",
   "epiphy.panel.stat.loadedModules": "Loaded Modules",
   "epiphy.panel.stat.eomSlots": "Active EOM Slots",
   "epiphy.panel.domain.core": "Core Infrastructure & Storage",

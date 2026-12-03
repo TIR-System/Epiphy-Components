@@ -14,6 +14,7 @@ import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * `epiphy-bus` 在自身模块内部向通用 GUI 基座（[ControlPanelRegistry]）注入的「Mixin 宿主共存与反向审计拓扑」贡献器。
@@ -46,6 +47,8 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         val hitsProtectedPkg: Boolean
     )
 
+    private val refreshInFlight = AtomicBoolean(false)
+
     @Volatile
     private var snapshotInitialized: Boolean = false
 
@@ -60,6 +63,10 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
     fun registerAll() {
         ControlPanelRegistry.registerModuleShortLabelKey("epiphy_bus", "epiphy_bus.panel.moduleShort")
+        ControlPanelRegistry.registerHealthGroupLabelKey("bus", "epiphy_bus.panel.health.group.bus")
+        ControlPanelRegistry.registerHealthCheckLabelKey("bus", "mixin_audit_probe_non_empty", "epiphy_bus.panel.health.check.mixinAuditProbeNonEmpty")
+        ControlPanelRegistry.registerHealthCheckLabelKey("bus", "foreign_mixin_targets", "epiphy_bus.panel.health.check.foreignMixinTargets")
+        ControlPanelRegistry.registerHealthCheckLabelKey("bus", "valve_declaration_stack_balanced", "epiphy_bus.panel.health.check.valveStackBalanced")
         ControlPanelRegistry.registerDomainStatus(
             PanelDomainStatus(
                 domainId = "bus.governance",
@@ -81,6 +88,29 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
     override fun refreshSnapshot() {
         snapshotInitialized = true
+        scheduleAsyncRefresh()
+    }
+
+    /**
+     * 在独立后台守护线程执行全整合包 Mixin 配置与目标类快照采集，避免在打开控制面板或切换页签时阻塞渲染主线程。
+     * 已知边界：类加载期 Mixin 织入在启动后基本保持静态，采集完成前界面保留上一份缓存快照（首次则短暂为空，完成后自动原子可见）。
+     */
+    private fun scheduleAsyncRefresh() {
+        if (!refreshInFlight.compareAndSet(false, true)) {
+            return
+        }
+        val worker = Thread({
+            try {
+                captureMixinSnapshotNow()
+            } finally {
+                refreshInFlight.set(false)
+            }
+        }, "Epiphy-MixinTopologySnapshot")
+        worker.isDaemon = true
+        worker.start()
+    }
+
+    private fun captureMixinSnapshotNow() {
         val launcherReady = runCatching {
             val cls = Class.forName("cpw.mods.modlauncher.Launcher", false, BusMixinPanelContributor::class.java.classLoader)
             cls.getField("INSTANCE").get(null) != null

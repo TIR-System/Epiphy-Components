@@ -11,6 +11,10 @@
 
   "epiphy.panel.moduleShort": "核心底座",
   "epiphy.panel.hook.levelChunkBlockChange": "区块方块变更通知钩子",
+  "epiphy.panel.health.group.core": "核心底座",
+  "epiphy.panel.health.check.asyncLogBackpressure": "异步日志队列背压",
+  "epiphy.panel.health.group.blockTracker": "方块追踪器",
+  "epiphy.panel.health.check.scanQueueHeadroom": "区块扫描队列余量",
   "epiphy.panel.stat.loadedModules": "已挂载模块",
   "epiphy.panel.stat.eomSlots": "活跃注入槽",
   "epiphy.panel.domain.core": "核心底座与存储遥测",

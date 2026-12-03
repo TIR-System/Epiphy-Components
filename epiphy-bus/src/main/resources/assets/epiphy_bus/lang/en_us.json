@@ -123,6 +123,10 @@
   "epiphy_bus.auth.players_revoked": "§a[Epiphy Valve] Revoked scope [%1$s] from %2$s player(s).",
 
   "epiphy_bus.panel.moduleShort": "ControlBus",
+  "epiphy_bus.panel.health.group.bus": "Control Bus",
+  "epiphy_bus.panel.health.check.mixinAuditProbeNonEmpty": "Mixin Audit Probe Non-Empty",
+  "epiphy_bus.panel.health.check.foreignMixinTargets": "Foreign Mixin Targets",
+  "epiphy_bus.panel.health.check.valveStackBalanced": "Valve Declaration Stack",
   "epiphy_bus.panel.domainTitle": "Governed Bus & Mixin Audit",
   "epiphy_bus.panel.domainStateOk": "Governed",
   "epiphy_bus.panel.domainStateWarn": "Check Audit",

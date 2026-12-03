@@ -38,6 +38,10 @@ object CoreEomPanelContributors {
     fun registerAll() {
         ControlPanelRegistry.registerModuleShortLabelKey("epiphy", "epiphy.panel.moduleShort")
         ControlPanelRegistry.registerTargetPointTitleKey("minecraft.level_chunk.set_block_state", "epiphy.panel.hook.levelChunkBlockChange")
+        ControlPanelRegistry.registerHealthGroupLabelKey("core", "epiphy.panel.health.group.core")
+        ControlPanelRegistry.registerHealthCheckLabelKey("core", "async_log_backpressure", "epiphy.panel.health.check.asyncLogBackpressure")
+        ControlPanelRegistry.registerHealthGroupLabelKey("block_tracker", "epiphy.panel.health.group.blockTracker")
+        ControlPanelRegistry.registerHealthCheckLabelKey("block_tracker", "scan_queue_headroom", "epiphy.panel.health.check.scanQueueHeadroom")
 
         ControlPanelRegistry.registerOverviewStat(
             PanelOverviewStat(

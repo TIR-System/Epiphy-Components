@@ -125,6 +125,9 @@
   "epiphy_surface2d.panel.toast.breakersReset": "已复位已注册熔断器。",
   "epiphy_surface2d.panel.toast.projectedHud": "已向屏幕投射本地 HUD 试播图层。",
   "epiphy_surface2d.panel.toast.actionFailed": "操作执行失败，请查看客户端日志了解详情。",
+  "epiphy_surface2d.panel.health.group.surface2d": "2D 平面引擎",
+  "epiphy_surface2d.panel.health.check.v7ExecutorsRegistered": "V7 平面执行器就绪",
+  "epiphy_surface2d.panel.health.check.compositorCircuitBreaker": "2D 合成器熔断状态",
 
   "epiphy_surface2d.cmd.summary": "2D 声明式覆盖层、控制面板呼出、高级 V7 弹幕与世界平面下发管理（别名：/epiphy danmaku）",
   "epiphy_surface2d.cmd.scope.root": "Surface2D 2D 平面与弹幕指令根作用域（包含全部子权限）",

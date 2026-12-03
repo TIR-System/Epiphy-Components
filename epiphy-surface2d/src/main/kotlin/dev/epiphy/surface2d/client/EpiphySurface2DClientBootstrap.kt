@@ -340,6 +340,9 @@ object EpiphySurface2DClientBootstrap {
 
     private fun registerSurface2DPanelContributions() {
         ControlPanelRegistry.registerModuleShortLabelKey(EpiphySurface2DMod.ID, "epiphy_surface2d.panel.moduleShort")
+        ControlPanelRegistry.registerHealthGroupLabelKey("surface2d", "epiphy_surface2d.panel.health.group.surface2d")
+        ControlPanelRegistry.registerHealthCheckLabelKey("surface2d", "v7_executors_registered", "epiphy_surface2d.panel.health.check.v7ExecutorsRegistered")
+        ControlPanelRegistry.registerHealthCheckLabelKey("surface2d", "compositor_circuit_breaker", "epiphy_surface2d.panel.health.check.compositorCircuitBreaker")
         ControlPanelRegistry.registerTargetPointTitleKey(
             "minecraft.container_screen.render_slot_head",
             "epiphy_surface2d.hook.slotHead"

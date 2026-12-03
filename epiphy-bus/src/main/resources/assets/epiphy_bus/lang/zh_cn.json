@@ -123,6 +123,10 @@
   "epiphy_bus.auth.players_revoked": "§a[Epiphy 权限阀] 已撤销 %2$s 名玩家的 [%1$s] 权限。",
 
   "epiphy_bus.panel.moduleShort": "控制总线",
+  "epiphy_bus.panel.health.group.bus": "控制总线",
+  "epiphy_bus.panel.health.check.mixinAuditProbeNonEmpty": "Mixin 审计探针非空",
+  "epiphy_bus.panel.health.check.foreignMixinTargets": "外部 Mixin 目标合规",
+  "epiphy_bus.panel.health.check.valveStackBalanced": "权限阀声明栈平衡",
   "epiphy_bus.panel.domainTitle": "受控治理总线与 Mixin 审计",
   "epiphy_bus.panel.domainStateOk": "治理正常",
   "epiphy_bus.panel.domainStateWarn": "待查告警",

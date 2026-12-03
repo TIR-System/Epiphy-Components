@@ -24,6 +24,8 @@ object ControlPanelRegistry {
     private val diagnosticsContributors = CopyOnWriteArrayList<PanelDiagnosticsContributor>()
     private val targetPointTitleKeys = ConcurrentHashMap<String, String>()
     private val moduleShortLabelKeys = ConcurrentHashMap<String, String>()
+    private val healthGroupLabelKeys = ConcurrentHashMap<String, String>()
+    private val healthCheckLabelKeys = ConcurrentHashMap<String, String>()
 
     fun registerSection(contributor: PanelSectionContributor) {
         require(contributor.sectionId.isNotBlank()) { "Panel sectionId must not be blank" }
@@ -130,6 +132,32 @@ object ControlPanelRegistry {
     fun resolveModuleShortLabelKey(moduleId: String): String? =
         moduleShortLabelKeys[moduleId.trim()]
 
+    /**
+     * 由各模块自身登记其健康自检分组（`providerId`）与检查项（`groupId.checkName`）的本地化显示键。
+     */
+    fun registerHealthGroupLabelKey(groupId: String, labelKey: String) {
+        val cleanGroup = groupId.trim()
+        val cleanKey = labelKey.trim()
+        if (cleanGroup.isNotEmpty() && cleanKey.isNotEmpty()) {
+            healthGroupLabelKeys[cleanGroup] = cleanKey
+        }
+    }
+
+    fun resolveHealthGroupLabelKey(groupId: String): String? =
+        healthGroupLabelKeys[groupId.trim()]
+
+    fun registerHealthCheckLabelKey(groupId: String, checkName: String, labelKey: String) {
+        val cleanGroup = groupId.trim()
+        val cleanCheck = checkName.trim()
+        val cleanKey = labelKey.trim()
+        if (cleanGroup.isNotEmpty() && cleanCheck.isNotEmpty() && cleanKey.isNotEmpty()) {
+            healthCheckLabelKeys["$cleanGroup.$cleanCheck"] = cleanKey
+        }
+    }
+
+    fun resolveHealthCheckLabelKey(groupId: String, checkName: String): String? =
+        healthCheckLabelKeys["${groupId.trim()}.${checkName.trim()}"]
+
     fun isWriteLocked(mode: BusOperatingMode): Boolean =
         mode == BusOperatingMode.FAULT_QUARANTINED
 
@@ -142,5 +170,7 @@ object ControlPanelRegistry {
         diagnosticsContributors.clear()
         targetPointTitleKeys.clear()
         moduleShortLabelKeys.clear()
+        healthGroupLabelKeys.clear()
+        healthCheckLabelKeys.clear()
     }
 }
