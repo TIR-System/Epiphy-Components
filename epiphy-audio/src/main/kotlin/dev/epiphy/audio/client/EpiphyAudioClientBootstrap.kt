@@ -4,14 +4,17 @@ package dev.epiphy.audio.client
 import dev.epiphy.api.bridge.AcceleratorDomain
 import dev.epiphy.audio.common.AudioConstants
 import dev.epiphy.audio.config.EpiphyAudioConfig
+import dev.epiphy.client.config.EpiphyConfigScreen
 import dev.epiphy.client.config.EpiphyConfigSectionBuilder
 import dev.epiphy.client.config.EpiphyConfigSectionContributor
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.network.EpiphyNetwork
+import net.minecraftforge.client.ConfigScreenHandler
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
 import net.minecraftforge.event.TickEvent
 import net.minecraftforge.eventbus.api.IEventBus
+import net.minecraftforge.fml.ModLoadingContext
 
 /**
  * `epiphy-audio` 客户端安全跳板（方法签名不含任何 `@OnlyIn(Dist.CLIENT)` 类型，供 `runForDist` 安全调用）。
@@ -59,6 +62,11 @@ object EpiphyAudioClientBootstrap {
 
     fun init(forgeBus: IEventBus) {
         EpiphyConfigSectionRegistry.register(AudioConfigContributor)
+        ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
+            ConfigScreenHandler.ConfigScreenFactory { _, parent ->
+                EpiphyConfigScreen(parent, focusSectionId = "epiphy_audio")
+            }
+        }
         EpiphyBridgeRegistry.registerAccelerator(AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess.INSTANCE)
         EpiphyNetwork.registerS2CHandler(AudioConstants.SUBCHANNEL_S2C_FRAME) { _, payload ->
             AudioClientPlayerEngine.INSTANCE.onNetworkFrame(payload)

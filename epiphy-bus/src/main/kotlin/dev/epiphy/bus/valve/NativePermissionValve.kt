@@ -168,6 +168,7 @@ class NativePermissionValve(
         val policy: PermissionPolicy,
         val scopes: List<Pair<String, String>> = emptyList(),
         val helpLinesProvider: () -> List<String> = { emptyList() },
+        val helpItems: List<dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem> = emptyList(),
         val nodeFactory: SubcommandNodeFactory? = null
     )
 
@@ -664,6 +665,131 @@ class NativePermissionValve(
         return false
     }
 
+    private fun resolveLocalizedOrRaw(source: CommandSourceStack, keyOrLiteral: String): String {
+        val raw = keyOrLiteral.trim()
+        if (raw.isEmpty()) return ""
+        return BusMessages.textForSource(source, raw)
+    }
+
+    private fun buildInteractiveModuleRow(
+        source: CommandSourceStack,
+        moduleName: String,
+        prefixLine: String,
+        summaryText: String,
+        policy: PermissionPolicy,
+        scopeCount: Int
+    ): Component {
+        val hoverText = buildString {
+            append(BusMessages.textForSource(source, "epiphy_bus.help.hover.module_title", moduleName))
+            append('\n')
+            append(BusMessages.textForSource(source, "epiphy_bus.help.hover.module_summary", summaryText))
+            append('\n')
+            append(BusMessages.textForSource(source, "epiphy_bus.help.hover.module_policy", policy.localizedLabel(source)))
+            append('\n')
+            append(BusMessages.textForSource(source, "epiphy_bus.help.hover.module_scopes", scopeCount))
+            append('\n')
+            append(BusMessages.textForSource(source, "epiphy_bus.help.hover.click_open"))
+        }
+        val style = net.minecraft.network.chat.Style.EMPTY
+            .withClickEvent(
+                net.minecraft.network.chat.ClickEvent(
+                    net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND,
+                    "/$ROOT_LITERAL help $moduleName"
+                )
+            )
+            .withHoverEvent(
+                net.minecraft.network.chat.HoverEvent(
+                    net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                    Component.literal(hoverText)
+                )
+            )
+        val badge = BusMessages.textForSource(source, "epiphy_bus.help.click_detail_badge")
+        return Component.literal(prefixLine)
+            .append(Component.literal(badge))
+            .withStyle(style)
+    }
+
+    private fun buildInteractiveHelpCommandRow(
+        source: CommandSourceStack,
+        item: dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem
+    ): Component {
+        val descText = resolveLocalizedOrRaw(source, item.descKey)
+        val actionHint = BusMessages.textForSource(
+            source,
+            if (item.runDirectly) "epiphy_bus.help.hover.cmd_run" else "epiphy_bus.help.hover.cmd_suggest"
+        )
+        val hoverText = buildString {
+            append("§f").append(item.syntax)
+            if (descText.isNotEmpty()) {
+                append('\n').append(BusMessages.textForSource(source, "epiphy_bus.help.hover.cmd_desc", descText))
+            }
+            if (item.scope.isNotBlank()) {
+                append('\n').append(BusMessages.textForSource(source, "epiphy_bus.help.hover.cmd_scope", item.scope))
+            }
+            append('\n').append(actionHint)
+        }
+        val clickAction = if (item.runDirectly) {
+            net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND
+        } else {
+            net.minecraft.network.chat.ClickEvent.Action.SUGGEST_COMMAND
+        }
+        val style = net.minecraft.network.chat.Style.EMPTY
+            .withClickEvent(net.minecraft.network.chat.ClickEvent(clickAction, item.clickCommand))
+            .withHoverEvent(
+                net.minecraft.network.chat.HoverEvent(
+                    net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                    Component.literal(hoverText)
+                )
+            )
+        val badge = BusMessages.textForSource(
+            source,
+            if (item.runDirectly) "epiphy_bus.help.click_run_badge" else "epiphy_bus.help.click_suggest_badge"
+        )
+        val suffix = if (descText.isNotEmpty()) " §7- $descText" else ""
+        return Component.literal("§7  ▸ §f${item.syntax} ")
+            .append(Component.literal(badge))
+            .append(Component.literal(suffix))
+            .withStyle(style)
+    }
+
+    private fun sendInteractiveFooterNav(source: CommandSourceStack, moduleName: String?) {
+        val backBtn = Component.literal(BusMessages.textForSource(source, "epiphy_bus.help.back_to_root")).withStyle(
+            net.minecraft.network.chat.Style.EMPTY
+                .withClickEvent(
+                    net.minecraft.network.chat.ClickEvent(
+                        net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND,
+                        "/$ROOT_LITERAL"
+                    )
+                )
+                .withHoverEvent(
+                    net.minecraft.network.chat.HoverEvent(
+                        net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                        Component.literal(BusMessages.textForSource(source, "epiphy_bus.help.back_to_root.hover"))
+                    )
+                )
+        )
+        val line = Component.literal("  ").append(backBtn)
+        if (!moduleName.isNullOrBlank() && moduleName != "auth") {
+            val scopesBtn = Component.literal("  " + BusMessages.textForSource(source, "epiphy_bus.help.view_scopes")).withStyle(
+                net.minecraft.network.chat.Style.EMPTY
+                    .withClickEvent(
+                        net.minecraft.network.chat.ClickEvent(
+                            net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND,
+                            "/$ROOT_LITERAL auth scopes $moduleName"
+                        )
+                    )
+                    .withHoverEvent(
+                        net.minecraft.network.chat.HoverEvent(
+                            net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                            Component.literal(BusMessages.textForSource(source, "epiphy_bus.help.view_scopes.hover", moduleName))
+                        )
+                    )
+            )
+            line.append(scopesBtn)
+        }
+        source.sendSuccess({ line }, false)
+    }
+
     fun sendAggregatedHelp(source: CommandSourceStack, targetSubName: String?): Int {
         fun tellRaw(line: String) {
             source.sendSuccess({ Component.literal(line) }, false)
@@ -672,12 +798,18 @@ class NativePermissionValve(
             val key = PermissionValveStore.normalizeKey(targetSubName)
             if (key == "auth" || key == "core" || key == "valve") {
                 BusMessages.send(source, "epiphy_bus.help.auth.header")
-                BusMessages.send(source, "epiphy_bus.help.auth.line1")
-                BusMessages.send(source, "epiphy_bus.help.auth.line2")
-                BusMessages.send(source, "epiphy_bus.help.auth.line3")
-                BusMessages.send(source, "epiphy_bus.help.auth.line4")
-                BusMessages.send(source, "epiphy_bus.help.auth.line5")
-                BusMessages.send(source, "epiphy_bus.help.auth.line6")
+                val authHelpItems = listOf(
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem("/epiphy auth list", "epiphy_bus.help.auth.line1", "/epiphy auth list", runDirectly = true, scope = "auth"),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem("/epiphy auth scopes [module]", "epiphy_bus.help.auth.line1", "/epiphy auth scopes", runDirectly = true, scope = "auth"),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem("/epiphy auth where", "epiphy_bus.help.auth.line1", "/epiphy auth where", runDirectly = true, scope = "auth"),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem("/epiphy auth grant <player> [scope]", "epiphy_bus.help.auth.line3", "/epiphy auth grant ", runDirectly = false, scope = "auth"),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem("/epiphy auth revoke <player> [scope]", "epiphy_bus.help.auth.line4", "/epiphy auth revoke ", runDirectly = false, scope = "auth"),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem("/epiphy auth namegrant status", "epiphy_bus.help.auth.line5", "/epiphy auth namegrant status", runDirectly = true, scope = "auth")
+                )
+                for (item in authHelpItems) {
+                    source.sendSuccess({ buildInteractiveHelpCommandRow(source, item) }, false)
+                }
+                sendInteractiveFooterNav(source, "auth")
                 BusMessages.send(source, "epiphy_bus.help.auth.footer")
                 return 1
             }
@@ -692,6 +824,7 @@ class NativePermissionValve(
             } else {
                 BusMessages.textForSource(source, "epiphy_bus.help.status.restricted", access.localizedReason(source))
             }
+            BusMessages.send(source, "epiphy_bus.help.root.footer")
             BusMessages.send(
                 source,
                 "epiphy_bus.help.module_header",
@@ -699,9 +832,17 @@ class NativePermissionValve(
                 statusTag,
                 target.policy.localizedLabel(source)
             )
-            for (line in runCatching { target.helpLinesProvider() }.getOrDefault(emptyList())) {
-                tellRaw(line)
+            if (target.helpItems.isNotEmpty()) {
+                for (item in target.helpItems) {
+                    source.sendSuccess({ buildInteractiveHelpCommandRow(source, item) }, false)
+                }
+            } else {
+                for (line in runCatching { target.helpLinesProvider() }.getOrDefault(emptyList())) {
+                    tellRaw(line)
+                }
             }
+            sendInteractiveFooterNav(source, target.name)
+            BusMessages.send(source, "epiphy_bus.help.root.footer")
             return 1
         }
 
@@ -713,7 +854,15 @@ class NativePermissionValve(
         BusMessages.send(source, "epiphy_bus.help.root.banner")
         BusMessages.send(source, "epiphy_bus.help.root.usage")
         BusMessages.send(source, "epiphy_bus.help.root.core_section")
-        BusMessages.send(source, "epiphy_bus.help.root.auth_entry", authStatus)
+        val authRow = buildInteractiveModuleRow(
+            source = source,
+            moduleName = "auth",
+            prefixLine = BusMessages.textForSource(source, "epiphy_bus.help.root.auth_entry", authStatus),
+            summaryText = BusMessages.textForSource(source, "epiphy_bus.help.auth.summary"),
+            policy = PermissionPolicy.STRICT_OP,
+            scopeCount = 1
+        )
+        source.sendSuccess({ authRow }, false)
         BusMessages.send(source, "epiphy_bus.help.root.sub_section", subcmdOrder.size)
         if (subcmdOrder.isEmpty()) {
             BusMessages.send(source, "epiphy_bus.help.root.sub_empty")
@@ -725,7 +874,17 @@ class NativePermissionValve(
                     source,
                     if (subOk) "epiphy_bus.help.root.badge_exec" else "epiphy_bus.help.root.badge_unauth"
                 )
-                BusMessages.send(source, "epiphy_bus.help.root.sub_entry", sName, badge, entry.summary, sName)
+                val summaryText = resolveLocalizedOrRaw(source, entry.summary)
+                val prefixLine = BusMessages.textForSource(source, "epiphy_bus.help.root.sub_entry", sName, badge, summaryText)
+                val rowComp = buildInteractiveModuleRow(
+                    source = source,
+                    moduleName = sName,
+                    prefixLine = prefixLine,
+                    summaryText = summaryText,
+                    policy = entry.policy,
+                    scopeCount = entry.scopes.size
+                )
+                source.sendSuccess({ rowComp }, false)
             }
         }
         BusMessages.send(source, "epiphy_bus.help.root.footer")
@@ -762,22 +921,44 @@ class NativePermissionValve(
         registerSubcommandMeta(
             RegisteredSubcommandMeta(
                 name = "debug",
-                summary = "Diagnostics, health checks & EOM decision trees",
+                summary = "epiphy_bus.help.debug.summary",
                 policy = PermissionPolicy.ADMIN,
                 scopes = listOf(
-                    "debug" to "Full diagnostics & debug actions",
-                    "debug.status" to "View module summaries and audit report",
-                    "debug.checks" to "Run subsystem health checks",
-                    "debug.action" to "Invoke registered debug actions"
+                    "debug" to "epiphy_bus.help.debug.scope.root",
+                    "debug.status" to "epiphy_bus.help.debug.scope.status",
+                    "debug.checks" to "epiphy_bus.help.debug.scope.checks",
+                    "debug.action" to "epiphy_bus.help.debug.scope.action"
                 ),
-                helpLinesProvider = {
-                    listOf(
-                        "  /epiphy debug [status]",
-                        "  /epiphy debug checks",
-                        "  /epiphy debug module <id>",
-                        "  /epiphy debug action <provider> <action>"
+                helpItems = listOf(
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+                        syntax = "/epiphy debug status",
+                        descKey = "epiphy_bus.help.debug.cmd.status",
+                        clickCommand = "/epiphy debug status",
+                        runDirectly = true,
+                        scope = "debug.status"
+                    ),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+                        syntax = "/epiphy debug checks",
+                        descKey = "epiphy_bus.help.debug.cmd.checks",
+                        clickCommand = "/epiphy debug checks",
+                        runDirectly = true,
+                        scope = "debug.checks"
+                    ),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+                        syntax = "/epiphy debug module <id>",
+                        descKey = "epiphy_bus.help.debug.cmd.module",
+                        clickCommand = "/epiphy debug module ",
+                        runDirectly = false,
+                        scope = "debug.status"
+                    ),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+                        syntax = "/epiphy debug action <provider> <action>",
+                        descKey = "epiphy_bus.help.debug.cmd.action",
+                        clickCommand = "/epiphy debug action ",
+                        runDirectly = false,
+                        scope = "debug.action"
                     )
-                }
+                )
             )
         )
 
@@ -805,7 +986,8 @@ class NativePermissionValve(
                     summary = ext.summary,
                     policy = scopePolicy,
                     scopes = ext.scopes.ifEmpty { listOf(ext.scope to ext.summary) },
-                    helpLinesProvider = { ext.helpLines }
+                    helpLinesProvider = { ext.helpLines },
+                    helpItems = ext.helpItems
                 )
             )
             val built = ext.nodeBuilder { src, reqScope ->
@@ -1206,7 +1388,8 @@ class NativePermissionValve(
             val mSpec = registeredSubcommands[mName] ?: continue
             source.sendSuccess({ Component.literal("§6  ▸ §f$mName §8(${mSpec.policy.localizedLabel(source)})") }, false)
             for ((sc, desc) in mSpec.scopes) {
-                val suffix = if (desc.isNotBlank()) " §8: $desc" else ""
+                val localizedDesc = resolveLocalizedOrRaw(source, desc)
+                val suffix = if (localizedDesc.isNotBlank()) " §8: $localizedDesc" else ""
                 source.sendSuccess({ Component.literal("§7     - §b$sc$suffix") }, false)
             }
         }

@@ -27,12 +27,21 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object EpiphySubcommandRegistry {
 
+    data class CommandHelpItem(
+        val syntax: String,
+        val descKey: String,
+        val clickCommand: String,
+        val runDirectly: Boolean = false,
+        val scope: String = ""
+    )
+
     data class SubcommandEntry(
         val name: String,
         val scope: String,
         val summary: String,
         val scopes: List<Pair<String, String>> = emptyList(),
         val helpLines: List<String> = emptyList(),
+        val helpItems: List<CommandHelpItem> = emptyList(),
         val nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
     )
 
@@ -47,13 +56,14 @@ object EpiphySubcommandRegistry {
         summary: String,
         scopes: List<Pair<String, String>> = emptyList(),
         helpLines: List<String> = emptyList(),
+        helpItems: List<CommandHelpItem> = emptyList(),
         nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
     ) {
         val cleanName = name.trim().lowercase()
         val cleanScope = scope.trim().lowercase()
         require(cleanName.isNotEmpty() && cleanScope.isNotEmpty()) { "Subcommand name and scope must not be blank" }
         entries.removeIf { it.name == cleanName }
-        entries.add(SubcommandEntry(cleanName, cleanScope, summary, scopes, helpLines, nodeBuilder))
+        entries.add(SubcommandEntry(cleanName, cleanScope, summary, scopes, helpLines, helpItems, nodeBuilder))
     }
 
     fun snapshotEntries(): List<SubcommandEntry> = entries.toList()

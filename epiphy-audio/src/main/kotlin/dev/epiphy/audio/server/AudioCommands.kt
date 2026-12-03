@@ -31,18 +31,42 @@ object AudioCommands {
         EpiphySubcommandRegistry.register(
             name = "audio",
             scope = "audio",
-            summary = "Spatial audio playback & diagnostics",
+            summary = "epiphy_audio.cmd.summary",
             scopes = listOf(
-                "audio" to "Full spatial audio command access",
-                "audio.play" to "Play spatial audio handles",
-                "audio.stop" to "Stop active spatial audio handles",
-                "audio.status" to "Inspect active audio handles and stats"
+                "audio" to "epiphy_audio.cmd.scope.root",
+                "audio.play" to "epiphy_audio.cmd.scope.play",
+                "audio.stop" to "epiphy_audio.cmd.scope.stop",
+                "audio.status" to "epiphy_audio.cmd.scope.status"
             ),
-            helpLines = listOf(
-                "  /epiphy audio play <soundId> [range]",
-                "  /epiphy audio stop [handleId]",
-                "  /epiphy audio list",
-                "  /epiphy audio status"
+            helpItems = listOf(
+                EpiphySubcommandRegistry.CommandHelpItem(
+                    syntax = "/epiphy audio play <soundId> [range]",
+                    descKey = "epiphy_audio.cmd.help.play",
+                    clickCommand = "/epiphy audio play ",
+                    runDirectly = false,
+                    scope = "audio.play"
+                ),
+                EpiphySubcommandRegistry.CommandHelpItem(
+                    syntax = "/epiphy audio stop [handleId]",
+                    descKey = "epiphy_audio.cmd.help.stop",
+                    clickCommand = "/epiphy audio stop ",
+                    runDirectly = false,
+                    scope = "audio.stop"
+                ),
+                EpiphySubcommandRegistry.CommandHelpItem(
+                    syntax = "/epiphy audio list",
+                    descKey = "epiphy_audio.cmd.help.list",
+                    clickCommand = "/epiphy audio list",
+                    runDirectly = true,
+                    scope = "audio.status"
+                ),
+                EpiphySubcommandRegistry.CommandHelpItem(
+                    syntax = "/epiphy audio status",
+                    descKey = "epiphy_audio.cmd.help.status",
+                    clickCommand = "/epiphy audio status",
+                    runDirectly = true,
+                    scope = "audio.status"
+                )
             )
         ) { authorize ->
             buildAudioNode(authorize)

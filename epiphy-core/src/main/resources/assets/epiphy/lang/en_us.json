@@ -1,6 +1,13 @@
 {
   "epiphy.config.title": "Epiphy Configuration Center",
   "epiphy.config.subtitle": "Stored under <gameDir>/config/epiphy-*.toml (outside world saves; changes apply immediately)",
+  "epiphy.config.hub.subtitle": "Overview — Select a module section to configure (stored under <gameDir>/config/)",
+  "epiphy.config.hub.enter": "Configure ▸",
+  "epiphy.config.hub.optionCount": "%s option(s)",
+  "epiphy.config.hub.cardTooltip": "Click to open [%s] module settings",
+  "epiphy.config.sub.subtitle": "Module Subpage · %s",
+  "epiphy.config.button.backToHub": "← Overview",
+  "epiphy.config.button.resetPage": "Reset Page",
   "epiphy.config.category.audio_debug": "Core Infrastructure & Telemetry",
 
   "epiphy.config.client.debugPerfSampling": "Microsecond Render Performance Sampling",

@@ -1,6 +1,13 @@
 {
   "epiphy.config.title": "Epiphy 配置中心",
   "epiphy.config.subtitle": "配置文件位于 <游戏目录>/config/epiphy-*.toml（独立于存档，保存后即时热生效）",
+  "epiphy.config.hub.subtitle": "主界面 — 选择要配置的模块分区（独立保存于 <游戏目录>/config/）",
+  "epiphy.config.hub.enter": "进入配置 ▸",
+  "epiphy.config.hub.optionCount": "%s 项配置",
+  "epiphy.config.hub.cardTooltip": "点击进入「%s」模块子配置界面",
+  "epiphy.config.sub.subtitle": "模块子界面 · %s",
+  "epiphy.config.button.backToHub": "← 主界面",
+  "epiphy.config.button.resetPage": "重置本页",
   "epiphy.config.category.audio_debug": "核心底座与性能遥测",
 
   "epiphy.config.client.debugPerfSampling": "客户端渲染微秒级性能采样",
