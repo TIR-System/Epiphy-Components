@@ -1280,5 +1280,15 @@ class EngineeringCharterGuardTest {
             versionLiteralViolations,
             "Charter §4.1 version SSOT guard failed:\n  - " + versionLiteralViolations.joinToString("\n  - ")
         )
+
+        // 13. 上游强类型契约保护门禁：禁止为了迎合下游错误调用而将上游核心查询签名退化为弱类型 Object
+        val serverQueriesSrc = Files.readString(
+            root.resolve("epiphy-core/src/main/java/dev/epiphy/core/world/ServerWorldQueries.java"),
+            StandardCharsets.UTF_8
+        )
+        assertFalse(
+            Regex("""sendParticlesSafe\s*\([^)]*\bObject\b""").containsMatchIn(serverQueriesSrc),
+            "Charter §6.1 upstream purity violation: ServerWorldQueries.sendParticlesSafe must keep strongly-typed String particleId (fix downstream callers instead of relaxing upstream)"
+        )
     }
 }

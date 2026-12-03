@@ -359,7 +359,7 @@ object EpiphyNativeJsFacade {
 
     fun spawnParticles(
         rawLevel: Any?,
-        particleId: Any?,
+        particleId: String?,
         x: Double,
         y: Double,
         z: Double,

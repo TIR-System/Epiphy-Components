@@ -26,6 +26,7 @@
    - `epiphy-core` 的 `main` SourceSet 保持无第三方业务 Mod 编译依赖；双端公共与服务端包严禁直接引用客户端专属类（Dedicated Server 安全）；严禁将 `kotlin-stdlib` / `kotlinx-*` 打入模组 Jar。
    - 权限配置与全局设置严禁落入 `saves/<world>/` 内部。
    - **Mixin 选型四原则**：① 可用 Forge 原生钩子直接实现、性能无差异且写法同样清晰时，不使用 Mixin；② 可以使用 `MixinExtras` 语法，在其比传统 Mixin 更合适时选用；③ 尽可能保证兼容性，仅在确认目标部位极少被其他 Mod 触碰且技术上必须如此的不情愿情况下才使用排他语法；④ **功能模块若需独立 Mixin，必须使用 Java `@V7Envelope` + 方法级 `@EomNode` 接入内部 Epiphyllum oxypetalum [昙]（Epiphy Object Model / EOM，默认 `COMPOSABLE` 作用域）作准入与熔断兜底**。
+   - **严禁为了修复下游 Bug 影响或劣化上游**：除非已确证故障根因属于上游自身缺陷，否则严禁为迁就下游错误调用而修改上游（`epiphy-api` / `epiphy-object-model` / `epiphy-core` / `epiphy-bus`）公开签名、将强类型参数放宽为 `Object`/`Any?` 或追加兼容兜底；下游问题必须只在下游自身修复。
    - **破坏性改动当断则断与强制留档原则**：明确发生架构断代或破坏性变更时，禁止在上游底座或控制总线中堆砌旧兼容壳；存量调用方直接对齐 V7 新契约。凡移植或重构导致任何公开能力、指令、参数或配置被删除/更改，**必须留档**至 [`docs/migration-ledger.md`](docs/migration-ledger.md) 并接受自动化强制审查，不允许跳过。
    - **防碎片化与基座归属强制审查**：理应由基座（`epiphy-api` / `epiphy-core`）承载的通用能力（方块追踪、多路网络、权限与子指令骨架、V7 扁平词条解析、显式资产分片下放、持久化存储与日志），严禁在功能模块内独立造轮子，由 `EngineeringCharterGuardTest` 强制拦截。
 

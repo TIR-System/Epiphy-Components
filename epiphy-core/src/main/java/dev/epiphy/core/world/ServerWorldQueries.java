@@ -203,7 +203,7 @@ public final class ServerWorldQueries {
 
     public static int sendParticlesSafe(
             ServerLevel level,
-            Object particleOrId,
+            String particleId,
             double x,
             double y,
             double z,
@@ -213,7 +213,7 @@ public final class ServerWorldQueries {
             double dz,
             double speed
     ) {
-        if (level == null || particleOrId == null || count <= 0) {
+        if (level == null || particleId == null || count <= 0) {
             return 0;
         }
         if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
@@ -221,37 +221,17 @@ public final class ServerWorldQueries {
                 || !Double.isFinite(speed)) {
             return 0;
         }
-        ParticleOptions opts = resolveParticleOptions(particleOrId);
-        if (opts == null) {
+        String normId = particleId.indexOf(':') >= 0 ? particleId.trim() : ("minecraft:" + particleId.trim());
+        ResourceLocation rl = LevelLookup.parseResourceLocationCached(normId);
+        if (rl == null) {
+            return 0;
+        }
+        ParticleType<?> pt = ForgeRegistries.PARTICLE_TYPES.getValue(rl);
+        if (!(pt instanceof ParticleOptions opts)) {
             return 0;
         }
         int clampedCount = Math.min(count, 2048);
         return level.sendParticles(opts, x, y, z, clampedCount, dx, dy, dz, speed);
-    }
-
-    public static ParticleOptions resolveParticleOptions(Object particleOrId) {
-        if (particleOrId == null) {
-            return null;
-        }
-        if (particleOrId instanceof ParticleOptions opts) {
-            return opts;
-        }
-        ResourceLocation rl;
-        if (particleOrId instanceof ResourceLocation directRl) {
-            rl = directRl;
-        } else {
-            String raw = particleOrId.toString().trim();
-            if (raw.isEmpty()) {
-                return null;
-            }
-            String normId = raw.indexOf(':') >= 0 ? raw : ("minecraft:" + raw);
-            rl = LevelLookup.parseResourceLocationCached(normId);
-        }
-        if (rl == null) {
-            return null;
-        }
-        ParticleType<?> pt = ForgeRegistries.PARTICLE_TYPES.getValue(rl);
-        return (pt instanceof ParticleOptions opts) ? opts : null;
     }
 
     public static Component parseChatComponent(String message) {

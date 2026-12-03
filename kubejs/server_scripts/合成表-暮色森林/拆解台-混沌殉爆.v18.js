@@ -366,15 +366,15 @@
     CUSTOM_SND_OBJECTS[CUSTOM_SND_ATOMIC_EXP] = reg(SOUND_REG, CUSTOM_SND_ATOMIC_EXP)
 
     // 粒子类型
-    var P_SMOKE     = reg(PARTICLE_REG, 'minecraft:large_smoke')
-    var P_PORTAL    = reg(PARTICLE_REG, 'minecraft:portal')
-    var P_SPARK     = reg(PARTICLE_REG, 'minecraft:electric_spark')
-    var P_END_ROD   = reg(PARTICLE_REG, 'minecraft:end_rod')
-    var P_EXPLOSION = reg(PARTICLE_REG, 'minecraft:explosion')
-    var P_WITCH     = reg(PARTICLE_REG, 'minecraft:witch')
-    var P_DRAGON    = reg(PARTICLE_REG, 'minecraft:dragon_breath')
-    var P_FLASH     = reg(PARTICLE_REG, 'minecraft:flash')
-    var P_SOUL_FIRE = reg(PARTICLE_REG, 'minecraft:soul_fire_flame')
+    var P_SMOKE     = 'minecraft:large_smoke'
+    var P_PORTAL    = 'minecraft:portal'
+    var P_SPARK     = 'minecraft:electric_spark'
+    var P_END_ROD   = 'minecraft:end_rod'
+    var P_EXPLOSION = 'minecraft:explosion'
+    var P_WITCH     = 'minecraft:witch'
+    var P_DRAGON    = 'minecraft:dragon_breath'
+    var P_FLASH     = 'minecraft:flash'
+    var P_SOUL_FIRE = 'minecraft:soul_fire_flame'
 
     function getDimensionKey(dim, level) {
         if (level != null) {
