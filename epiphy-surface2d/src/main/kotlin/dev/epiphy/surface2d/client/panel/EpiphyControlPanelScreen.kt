@@ -91,6 +91,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
     private val hitRegions = ArrayList<HitRegion>(128)
     private val sliderRegions = ArrayList<DragSliderRegion>(12)
+    private val clipScratch = IntArray(4)
     private var activeDragSliderId: String? = null
     private var searchInputFocused: Boolean = false
 
@@ -103,6 +104,46 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private var activeTabTargetX: Double = 0.0
     private var activeTabTargetW: Double = 72.0
     private var initializedOnce: Boolean = false
+
+    private fun registerHitRegion(region: HitRegion) {
+        if (!scissorStack.clipRectToActive(region.x, region.y, region.w, region.h, clipScratch)) {
+            return
+        }
+        hitRegions.add(
+            HitRegion(
+                x = clipScratch[0],
+                y = clipScratch[1],
+                w = clipScratch[2],
+                h = clipScratch[3],
+                widgetId = region.widgetId,
+                tooltipKey = region.tooltipKey,
+                tooltipArgs = region.tooltipArgs,
+                rawTooltipText = region.rawTooltipText,
+                enabled = region.enabled,
+                onClick = region.onClick
+            )
+        )
+    }
+
+    private fun registerSliderRegion(slider: DragSliderRegion) {
+        if (!scissorStack.clipRectToActive(slider.x, slider.y, slider.w, slider.h, clipScratch)) {
+            return
+        }
+        // 保持滑块横向归一化轨道映射使用原始 (slider.x, slider.w)，仅将垂直命中范围裁剪至当前可见视口
+        val visY = clipScratch[1]
+        val visH = clipScratch[3]
+        sliderRegions.add(
+            DragSliderRegion(
+                id = slider.id,
+                x = slider.x,
+                y = visY,
+                w = slider.w,
+                h = visH,
+                enabled = slider.enabled,
+                onNormalizedChange = slider.onNormalizedChange
+            )
+        )
+    }
 
     override fun init() {
         super.init()
@@ -539,7 +580,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             val arrowCol = PanelTheme.lerpArgb(PanelTheme.TEXT_CAPTION, PanelTheme.ACCENT_ORANGE, hv)
             g.drawString(screenFont, "▸", x + leftW - 13 + arrowShift, ly + press + 12, arrowCol, false)
 
-            hitRegions.add(HitRegion(x, ly, leftW, rowH, widgetId = "ov.${entry.code}", onClick = entry.onJump))
+            registerHitRegion(HitRegion(x, ly, leftW, rowH, widgetId = "ov.${entry.code}", onClick = entry.onJump))
             ly += rowH + 6
         }
 
@@ -595,7 +636,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             PanelTheme.drawStatusDot(g, (rightX + 12).toFloat(), (checkY + 4).toFloat(), radius = 2.2f, color = dot)
             val label = ellipsize("${hc.groupId} · ${hc.checkName}", rightW - 28)
             g.drawString(screenFont, label, rightX + 18, checkY, PanelTheme.TEXT_BODY, false)
-            hitRegions.add(HitRegion(rightX + 8, checkY - 1, rightW - 16, 13, rawTooltipText = hc.detail) {})
+            registerHitRegion(HitRegion(rightX + 8, checkY - 1, rightW - 16, 13, rawTooltipText = hc.detail) {})
             checkY += 15
         }
         ry += healthCardH + 10
@@ -691,7 +732,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     outlineColor = PanelTheme.LINE_CARD_BORDER
                 )
                 g.drawString(this.font, txt, rx + 6, cy + 6, PanelTheme.TEXT_BODY, false)
-                hitRegions.add(HitRegion(rx, cy + 2, tw, 18, tooltipKey = badge.tooltipKey) {})
+                registerHitRegion(HitRegion(rx, cy + 2, tw, 18, tooltipKey = badge.tooltipKey) {})
                 rx -= 6
             }
         }
@@ -770,7 +811,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     tooltipKey = act.tooltipKey
                 ) {
                     val fb = runCatching { act.onInvoke() }.getOrElse {
-                        PanelActionFeedback(false, "epiphy.config.button.exportFailed")
+                        PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed")
                     }
                     viewModel.postFeedback(fb)
                 }
@@ -906,10 +947,9 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val activeProvider = viewModel.currentTopologyProvider() ?: providers.first()
         val topH = 22
 
-        // 1. 先从右往左精确排版工具按钮，确保绝不超出右边界
+        // 1. 先从右往左精确排版工具按钮，确保绝不超出右边界（仅按布尔标记判断是否显示复制按钮，避免每帧序列化 JSON）
         var rightCursor = x + w
-        val clipboardContent = activeProvider.exportClipboardText()
-        if (clipboardContent != null) {
+        if (activeProvider.supportsClipboardExport) {
             val copyLabel = tr("epiphy_surface2d.panel.eom.copyJsonBtn")
             val copyW = this.font.width(copyLabel) + 12
             rightCursor -= copyW
@@ -939,7 +979,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 tooltipKey = tbAct.tooltipKey
             ) {
                 val fb = runCatching { tbAct.onInvoke() }.getOrElse {
-                    PanelActionFeedback(false, "epiphy.config.button.exportFailed")
+                    PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed")
                 }
                 viewModel.postFeedback(fb)
             }
@@ -998,7 +1038,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             }
             val txtCol = if (query.isEmpty() && !searchInputFocused) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK
             g.drawString(this.font, shown, searchX + 6, y + 7, txtCol, false)
-            hitRegions.add(HitRegion(searchX, y + 1, searchW, 20) { searchInputFocused = true })
+            registerHitRegion(HitRegion(searchX, y + 1, searchW, 20) { searchInputFocused = true })
         }
 
         // 2. 主体双栏区：左列目标导航列表 + 右上抗锯齿节点拓扑图 + 右下节点检视控制条
@@ -1083,7 +1123,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         val clickTop = max(iy, bodyY + 5)
                         val clickBottom = min(iy + itemH, bodyY + bodyH - 2)
                         if (clickBottom > clickTop) {
-                            hitRegions.add(
+                            registerHitRegion(
                                 HitRegion(
                                     x = x + 2,
                                     y = clickTop,
@@ -1145,7 +1185,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 scissorStack.pop(g)
             }
             for (gt in graphTargets) {
-                hitRegions.add(HitRegion(gt.x, gt.y, gt.w, gt.h, rawTooltipText = gt.rawTooltip, onClick = gt.onClick))
+                registerHitRegion(HitRegion(gt.x, gt.y, gt.w, gt.h, rawTooltipText = gt.rawTooltip, onClick = gt.onClick))
             }
 
             // 右下：节点详情与控制条
@@ -1332,7 +1372,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 if (hc.passed) PanelTheme.TEXT_BODY else PanelTheme.STATE_DANGER,
                 false
             )
-            hitRegions.add(HitRegion(x + 8, py - 1, leftW - 16, 13, rawTooltipText = hc.detail) {})
+            registerHitRegion(HitRegion(x + 8, py - 1, leftW - 16, 13, rawTooltipText = hc.detail) {})
             py += 16
         }
         ly += leftCardH
@@ -1599,7 +1639,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val thumbCol = PanelTheme.lerpArgb(PanelTheme.PAPER_INPUT, PanelTheme.INK_CONSOLE, prog)
         PanelTheme.drawChamferedBox(g, thumbX, y + pad, thumbW, thumbH, chamferBottomRight = 2, fillColor = thumbCol)
 
-        hitRegions.add(
+        registerHitRegion(
             HitRegion(x, y, w, h, widgetId = "tg.$controlId", tooltipKey = tooltipKey, enabled = enabled, onClick = onToggle)
         )
     }
@@ -1661,7 +1701,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             }
             g.drawString(this.font, txt, tx, ty, fg, false)
 
-            hitRegions.add(
+            registerHitRegion(
                 HitRegion(cx, y, cw, h, widgetId = "seg.$controlId.$i", tooltipKey = tooltipKey, enabled = enabled) {
                     onSelect(i)
                 }
@@ -1710,9 +1750,9 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             onValueChange(snapped)
         }
 
-        sliderRegions.add(DragSliderRegion(sliderId, x, y - 5, w, trackH + 10, enabled, applyNorm))
+        registerSliderRegion(DragSliderRegion(sliderId, x, y - 5, w, trackH + 10, enabled, applyNorm))
         if (tooltipKey != null) {
-            hitRegions.add(HitRegion(x, y - 5, w + 46, trackH + 10, tooltipKey = tooltipKey, enabled = enabled) {})
+            registerHitRegion(HitRegion(x, y - 5, w + 46, trackH + 10, tooltipKey = tooltipKey, enabled = enabled) {})
         }
     }
 
@@ -1778,7 +1818,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val ty = y + pressY + max(2, (h - 8) / 2)
         g.drawString(this.font, label, tx, ty, fg, false)
 
-        hitRegions.add(
+        registerHitRegion(
             HitRegion(x, y, w, h, widgetId = "btn.$id", tooltipKey = tooltipKey, enabled = enabled, onClick = onClick)
         )
     }
@@ -1794,9 +1834,9 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val locked = viewModel.isReadOnlyLocked
         val unsaved = viewModel.hasUnsavedDrafts
 
-        val saveLabel = tr("epiphy.config.button.save")
-        val cancelLabel = tr("epiphy.config.button.cancel")
-        val resetLabel = tr("epiphy.config.button.resetPage")
+        val saveLabel = tr("epiphy_surface2d.panel.footer.saveBtn")
+        val cancelLabel = tr("epiphy_surface2d.panel.footer.cancelBtn")
+        val resetLabel = tr("epiphy_surface2d.panel.footer.resetBtn")
 
         val saveW = max(78, this.font.width(saveLabel) + 18)
         val cancelW = max(48, this.font.width(cancelLabel) + 16)
@@ -1978,8 +2018,12 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             return 100
         }
         var heightOut = 100
+        val savedDepth = scissorStack.currentDepth()
         breaker.runGuarded {
             heightOut = block()
+        }
+        while (scissorStack.currentDepth() > savedDepth) {
+            scissorStack.pop(g)
         }
         return heightOut
     }

@@ -38,7 +38,7 @@
   "epiphy_fx3d.cmd.clear.all": "Cleared all active 3DFX world spatial effects.",
   "epiphy_fx3d.cmd.clear.ns": "Cleared 3DFX namespace '%s' (notified %s client(s)).",
   "epiphy_fx3d.cmd.status": "3DFX Status: frames=%s, bytes=%s, activePersistent=%s",
-  "epiphy_fx3d.panel.module.short": "3DFX Spatial",
+  "epiphy_fx3d.panel.moduleShort": "3DFX Spatial",
   "epiphy_fx3d.eom.hook.render_buffer": "ItemRenderer · Isolated Buffer Lease",
   "epiphy_fx3d.eom.hook.base_model": "ItemRenderer · Base Model Override",
   "epiphy_fx3d.eom.hook.tail_overlay": "ItemRenderer · Tail 3D Layer Append"

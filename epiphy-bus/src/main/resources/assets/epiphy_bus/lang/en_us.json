@@ -12,7 +12,7 @@
   "epiphy_bus.valve.deny.declared_console": "Subcommand /%s %s cannot be invoked through a console carrier.",
   "epiphy_bus.valve.deny.missing_decl_stack": "Missing valid declared-caller stack context.",
   "epiphy_bus.valve.deny.caller_scope": "Caller \"%s\" is not permitted to invoke scope [%s].",
-  "epiphy_bus.valve.deny.caller_not_whitelisted": "Caller \"%s\" is not in the allowlist for /%s %s.",
+  "epiphy_bus.valve.deny.caller_not_whitelisted": "Caller \"%3$s\" is not in the allowlist for /%1$s %2$s.",
   "epiphy_bus.valve.deny.dispatch_quota": "Single-dispatch quota exhausted for declared caller \"%s\"; chained re-dispatch is blocked.",
   "epiphy_bus.valve.deny.console_forbidden": "Subcommand /%s %s cannot be invoked directly from the console.",
   "epiphy_bus.valve.deny.console_level": "Console source does not meet required permission level (%s).",
@@ -35,11 +35,9 @@
 
   "epiphy_bus.help.auth.header": "§3§l----------------------------------------------------\n§b§l  [ Epiphy Control Bus Valve // /epiphy auth Help ]\n§3§l----------------------------------------------------",
   "epiphy_bus.help.auth.line1": "§e1. Inspect status & scopes:  §f/epiphy auth list | scopes [module] | where | reload",
-  "epiphy_bus.help.auth.line2": "§e2. Grant all scopes (UUID):  §f/epiphy auth grant <players>",
   "epiphy_bus.help.auth.line3": "§e3. Grant specific scope:     §f/epiphy auth grant <players> <scope>",
   "epiphy_bus.help.auth.line4": "§e4. Revoke scope (+tombstone):§f/epiphy auth revoke <players> [scope]",
   "epiphy_bus.help.auth.line5": "§e5. Name-grant fallback mode: §f/epiphy auth namegrant <status|enable|confirm <code>|disable>",
-  "epiphy_bus.help.auth.line6": "§e6. Offline name grant/revoke:§f/epiphy auth grantname <name> [scope] | revokename <name> [scope]",
   "epiphy_bus.help.auth.footer": "§3§l----------------------------------------------------",
   "epiphy_bus.help.unknown_sub": "§c[Epiphy Command Hub] Unknown submodule [%s]. Run §f/epiphy help §cto view active modules.",
   "epiphy_bus.help.status.ready": "§a[Ready]",
@@ -123,7 +121,6 @@
   "epiphy_bus.auth.noop_failed": "§c[Epiphy Valve] Operation did not take effect; verify arguments and auth mode.",
   "epiphy_bus.auth.players_granted": "§a[Epiphy Valve] Granted scope [%1$s] to %2$s player(s).",
   "epiphy_bus.auth.players_revoked": "§a[Epiphy Valve] Revoked scope [%1$s] from %2$s player(s).",
-  "epiphy_bus.cmd.exec_failed": "§c[%1$s] Command execution error: %2$s",
 
   "epiphy_bus.panel.moduleShort": "ControlBus",
   "epiphy_bus.panel.domainTitle": "Governed Bus & Mixin Audit",

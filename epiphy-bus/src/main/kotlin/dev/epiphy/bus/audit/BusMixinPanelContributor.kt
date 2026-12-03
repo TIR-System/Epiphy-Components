@@ -47,6 +47,9 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     )
 
     @Volatile
+    private var snapshotInitialized: Boolean = false
+
+    @Volatile
     private var cachedTargets: List<HostTargetSnapshot> = emptyList()
 
     @Volatile
@@ -77,6 +80,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     }
 
     override fun refreshSnapshot() {
+        snapshotInitialized = true
         val launcherReady = runCatching {
             val cls = Class.forName("cpw.mods.modlauncher.Launcher", false, BusMixinPanelContributor::class.java.classLoader)
             cls.getField("INSTANCE").get(null) != null
@@ -155,7 +159,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     }
 
     override fun listTargets(): List<PanelTopologyTargetEntry> {
-        if (cachedTargets.isEmpty()) {
+        if (!snapshotInitialized) {
             refreshSnapshot()
         }
         return cachedTargets.take(96).map { item ->
@@ -188,7 +192,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         selectedNodeId: String?,
         writeLocked: Boolean
     ): PanelTopologyGraphView? {
-        if (cachedTargets.isEmpty()) {
+        if (!snapshotInitialized) {
             refreshSnapshot()
         }
         val target = cachedTargets.firstOrNull { it.targetClass == targetId } ?: return null

@@ -284,18 +284,18 @@ public final class SmoothVectorRenderer {
         Tesselator tess = Tesselator.getInstance();
         BufferBuilder buf = tess.getBuilder();
 
-        // 1. 实心内核心扇（以退化四顶点填充三角扇）
+        // 1. 实心内核心扇（以退化四顶点填充三角扇，绕序与外围羽化裙边保持一致）
         for (int i = 0; i < count; i++) {
             int next = (i + 1) % count;
             if (orient > 0f) {
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
-                buf.vertex(pose, SCRATCH_IX[next], SCRATCH_IY[next], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, SCRATCH_IX[next], SCRATCH_IY[next], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
             } else {
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
-                buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, SCRATCH_IX[next], SCRATCH_IY[next], 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
             }
         }
@@ -646,6 +646,7 @@ public final class SmoothVectorRenderer {
     private static void beginColorQuads() {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
+        RenderSystem.disableCull();
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
         Tesselator.getInstance().getBuilder().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
     }

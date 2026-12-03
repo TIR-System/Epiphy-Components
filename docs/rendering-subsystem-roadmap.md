@@ -213,7 +213,7 @@
 
 ### 4.1 `PROTO_VERSION = 6` 顶层包与节点 Schema 规范表
 
-> **单一事实源声明（SSOT）**：完整的机器可读线协议全量 79 字段契约以 [`docs/proto_v6_schema.json`](proto_v6_schema.json) 为**唯一权威定义**（含继承自 `v5` 的富文本排版、描边与 `charShake*` 细节参数）。下方 §4.1 表格为面向人类的**核心结构字段导览**，测试套件 Test 68 强制锁定「§4.1 导览字段 ⊆ `proto_v6_schema.json`」与官方别名 1:1 对齐。
+> **历史协议归档声明**：原 v6 线协议全量 79 字段契约已归档至 [`docs/archive/proto_v6_schema.json`](archive/proto_v6_schema.json)（现行原生协议统一以 `:epiphy-api` 的 V7 强类型契约为准）。下方 §4.1 表格作为历史参考导览保留。
 
 #### (A) 顶层信封（核心结构字段导览）
 | 主标准名 (Canonical) | 显式高频别名（至多 2 个） | 类型 | 取值范围 / 枚举 | 默认值 | 单位 | 说明 |

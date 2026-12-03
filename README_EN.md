@@ -277,15 +277,15 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 
 ```text
 .
-├── epiphy-api/            # Thin contract: V7 base & units, ControlBusSpi & BusTextCatalog, DirectCoreWindow, EomGovernanceBridge, shared tracks & primitives
-├── epiphy-object-model/   # Standalone pure Java 17 EOM library (zero subproject/Kotlin deps): EOM declarations, five-tier sovereignty arbitration, Kahn DAG topology, cold-path object model, @V7Envelope processor, weaver & Java Mixin plugin base
+├── epiphy-api/            # Thin contract: V7 base & units, V7CanonicalExporter, GUI host SPI (panel.*), ControlBusSpi & BusTextCatalog, DirectCoreWindow, EomGovernanceBridge
+├── epiphy-object-model/   # Standalone pure Java 17 EOM library (zero subproject/Kotlin deps): EOM declarations, five-tier arbitration, Kahn DAG, cross-env inspector (inspect.*), @V7Envelope processor & weaver
 ├── epiphy-core/           # Core infrastructure (modId: epiphy); merged with the object-model compiler it forms the core-lite base
-│   ├── src/main/          #   atomic storage, data manager, async logging, config, telemetry, shader registry, shared NativeBlockTrackerService, level lookup, kernel claim & handshake isolation
-│   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath
+│   ├── src/main/          #   atomic storage, data manager, async logging, config, CoreEomPanelContributors, telemetry, shaders, shared NativeBlockTrackerService, kernel claim & handshake isolation
+│   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath (with ScriptDataNormalizer)
 ├── epiphy-bus/            # Control bus; merged with core + object-model at packaging time into the core-bus base
-│   ├── src/main/          #   GovernedControlBus, tri-state permission valve & revocation tombstones, foreign Mixin audit
+│   ├── src/main/          #   GovernedControlBus, tri-state permission valve & revocation tombstones, IMixinConfig foreign Mixin audit & BusMixinPanelContributor
 │   └── src/compat/        #   KubeJS gateway EpiphyControlBus
-├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins & Java hooks, world-plane interaction
+├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins, pure-host control panel (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) & world-plane interaction
 ├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item / fx3d.world executors, procedural meshes, world batch primitives
 ├── epiphy-audio/          # Spatial audio module (modId: epiphy_audio): server sound-field scheduler & cluster merging, client 3D OpenAL accessors & music ducking, audio.field@1 executor & /epiphy audio
 ├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio), core-bus, core-lite & standalone object-model JAR
@@ -300,7 +300,7 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 
 1. **Storage, config, block tracking, logging & diagnostics (`epiphy-core`)**
    - **`AtomicJsonStore<T>`**: writes to a sibling `.tmp`, calls `FileChannel.force(true)`, then replaces; distinguishes "missing" from "corrupt"; restores from `.bak` when the primary is damaged, and if both are damaged renames to `.corrupt.<ts>.bak` and sets a write lock so defaults never overwrite evidence. Single-process writes only; no cross-process file lock.
-   - **`EpiphyDataManager` & `EpiphyConfig`**: manage `<gameDir>/epiphy-data/` and `<gameDir>/config/epiphy-*.toml` (feature modules write `epiphy_{surface2d,fx3d,audio}-client.toml`), block security config paths inside `saves/<world>/`, and fork a separate directory when `epiphy_world_id.json` reveals a copied save; `EpiphyConfigScreen` groups settings by installed module.
+   - **`EpiphyDataManager` & `EpiphyConfig`**: manage `<gameDir>/epiphy-data/` and `<gameDir>/config/epiphy-*.toml` (feature modules write `epiphy_{surface2d,fx3d,audio}-client.toml`), block security config paths inside `saves/<world>/`, and fork a separate directory when `epiphy_world_id.json` reveals a copied save; `EpiphyConfigScreen` provides the fallback screen when `epiphy-surface2d` is absent, upgrading to `EpiphyControlPanelScreen` (default `Num Lock` or `/epiphy surface2d panel`) when installed.
    - **`NativeBlockTrackerService`**: single server-wide physical block tracker and progressive chunk-section scanner (`LevelChunkBlockChangeMixin` + `NativeBlockTrackerSavedData`), shared by `epiphy-surface2d`, `epiphy-audio` and scripts to avoid duplicate chunk scans.
    - **`EpiphyLogEngine`, `EpiphyDebugHub` & `EpiphyRenderPerfReporter`**: bounded queue + daemon writer thread with time-window folding of repeated lines; per-provider exception isolation in the diagnostics hub; performance reports include the environment five-tuple and 512-frame P50/P95/Max CPU submission statistics, exportable from the in-game config screen.
    - **V7 runtime**: `V7ProgramRuntime` performs shadow dry-run and commit under the lock, then phase-split dispatch and `reloadAll` replay recovery outside it; capability IDs are normalized with `Locale.ROOT` lowercase end to end.

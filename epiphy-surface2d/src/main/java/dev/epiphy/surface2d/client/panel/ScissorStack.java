@@ -81,6 +81,35 @@ public final class ScissorStack {
     }
 
     /**
+     * 将逻辑矩形 {@code (x, y, w, h)} 与当前激活的裁剪视口求交集，结果写入 {@code outXYWH[0..3]}。
+     * 若当前无激活裁剪层则原样写入；若求交后面积为 0 则返回 {@code false}。
+     */
+    public boolean clipRectToActive(int x, int y, int w, int h, int[] outXYWH) {
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        int x0 = x;
+        int y0 = y;
+        int x1 = x + w;
+        int y1 = y + h;
+        if (depth > 0) {
+            int base = (depth - 1) * 4;
+            x0 = Math.max(x0, boundsStack[base]);
+            y0 = Math.max(y0, boundsStack[base + 1]);
+            x1 = Math.min(x1, boundsStack[base + 2]);
+            y1 = Math.min(y1, boundsStack[base + 3]);
+        }
+        if (x1 <= x0 || y1 <= y0) {
+            return false;
+        }
+        outXYWH[0] = x0;
+        outXYWH[1] = y0;
+        outXYWH[2] = x1 - x0;
+        outXYWH[3] = y1 - y0;
+        return true;
+    }
+
+    /**
      * 读取当前栈顶求交后的 {@code [x0, y0, x1, y1]} 边界拷贝（仅供测试断言）。
      */
     public int[] peekBoundsForTest() {

@@ -298,7 +298,11 @@ interface PanelTopologyContributor {
     /** 可选顶栏附加工具按钮（如导出 JSON 快照、复制剪贴板文本）。 */
     fun toolbarActions(): List<PanelTopologyActionControl> = emptyList()
 
-    /** 可选剪贴板文本导出（供复制按钮使用）。 */
+    /** 是否支持剪贴板快照导出（用于决定是否展示复制按钮，避免渲染帧每帧序列化）。 */
+    val supportsClipboardExport: Boolean
+        get() = false
+
+    /** 可选剪贴板文本导出（仅在点击复制按钮时按需调用）。 */
     fun exportClipboardText(): String? = null
 }
 

@@ -1,7 +1,7 @@
 # Surface2D 全面原生化并入与游戏内控制面板演进流程规范
 
 > **文档定位**：定义「平面渲染全量能力并入 `epiphy-surface2d`」与「由 `epiphy-surface2d` 承载的跨组件横向控制面板及高级 V7 调试工作台」的架构边界、前置机制拆解与分阶段实施门禁。  
-> **状态**：Stage S1/S2 已完成；当前推进控制面板底座里程碑（优先接入 `Core` / `EOM` / `Surface2D`，其余业务组件后续渐进接入）  
+> **状态**：Stage S0 / S1 / S2 及 Stage S3 控制面板纯基座 SPI 里程碑已完成（`Core` / `EOM` / `Bus` / `Surface2D` 均已通过 `:epiphy-api` 契约接入，`FX3D` / `Audio` 已完成目标点与模块名自注册；高级 Studio 画布与 EOM 列表/拓扑视图分离留待下一阶段）  
 > **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) · [`docs/native-mod-migration-plan.md`](native-mod-migration-plan.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
@@ -69,10 +69,9 @@ flowchart TB
 ```
 
 ### 2.1 机制一：零耦合横向面板贡献契约（`epiphy-api.panel`）
-- **底层机制**：在 `epiphy-api` 中定义不含任何 `Screen`、`GuiGraphics` 或 `AbstractWidget` 引用的纯声明数据模型与线程安全注册表：
-  - `PanelSectionDescriptor`：声明所属模块 ID、标题键、排序权重、要求的底座模式（如 `REQUIRE_GOVERNED_BUS` 或 `ANY`）及可见端要求；
-  - `PanelControlItem`（密封代数类型）：涵盖布尔开关（`Toggle`）、枚举循环（`Choice`）、带 `QuantityDimension` 的量纲数值/滑块（`QuantityRange`）、颜色值（`ColorField`）、只读指标徽章（`StatBadge`）及可触发动作（`ActionTrigger`）；每项显式标注执行域为 `CLIENT_LOCAL`（客户端即时生效）或 `SERVER_GOVERNED(requiredScope, policyHint)`（封装为 C2S 治理意图发往服务端裁决）；
-  - `StudioTargetDescriptor`（面向高级调试台的扩展槽）：声明某项 V7 能力（如 `surface2d.hud`、`surface2d.block`，后续可扩展至 `fx3d.item`、`audio.field`）的参数字段表、物理量纲、默认值字典，以及可选的空间操纵特征（如 `PLANE_2D_TRANSFORM` 支持归一化平移/旋转/缩放手柄，`VIEWPORT_3D_PREVIEW` 支持局部三维预览窗）。
+- **底层机制**：在 `epiphy-api` 中定义不含任何 `Screen`、`GuiGraphics` 或 `AbstractWidget` 引用的纯声明数据模型与线程安全注册表（[`ControlPanelContracts.kt`](../epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelContracts.kt) / [`ControlPanelRegistry.kt`](../epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelRegistry.kt)）：
+  - **已落地基础契约**：`PanelSectionContributor`（配置分区）、`PanelControlItem`（`Toggle` / `Choice` / `RangeNumber` / `ActionTrigger` / `StatBadge`）、`PanelOverviewStat`（概览数字读数）、`PanelDomainStatus`（模块域状态）、`PanelTopologyContributor`（纯数据节点/边/检视器拓扑图源）、`PanelDiagnosticsContributor`（耗时与健康行）与 `PanelOnboardingStep`，每项标注运行模式要求（`ANY` / `REQUIRE_GOVERNED_BUS`）与执行域（`CLIENT_LOCAL` / `SERVER_GOVERNED`）；
+  - **后续 Stage S4 预留扩展槽**：`StudioTargetDescriptor`（面向高级创作工作台，声明 V7 能力的参数字段表、物理量纲与可选空间操纵特征 `PLANE_2D_TRANSFORM` / `VIEWPORT_3D_PREVIEW`）。
 - **通用能力与已知边界**：
   - 任意模块只需向 `epiphy-api` 注册描述符即可出现在 `epiphy-surface2d` 的控制面板中，满足 `:epiphy-bundle:verifyModularArchitectureAndBundle` 的零横向字节码引用约束；
   - **已知边界**：`epiphy-api` 描述符仅表达结构化控件语义与纯数据载荷，不支持外部模块直接塞入自定义 OpenGL 绘制闭包（确需专用视口的模块通过标准预览特征枚举交由宿主渲染器按契约绘制）。
@@ -102,15 +101,15 @@ flowchart TB
   - 保证 `导出文本 ➔ V7 正向解析器 ➔ 内存 IR` 往返语义等价（Round-Trip Equivalence）；草稿文件仅按需保存在客户端外置 `<gameDir>/epiphy-data/studio-drafts/` 目录；
   - **已知边界**：反向导出仅针对纯数据声明参数与表达式绑定，无法反向还原外部脚本自定义的动态闭包函数逻辑。
 
-### 2.5 机制五：跨环境纯 Java 17 EOM 注入点检视快照、NASA-Punk 瑞士印刷视觉基座与拓扑链接图
-- **底层机制（EOM 跨环境检视模型 `dev.epiphy.objectmodel.inspect` + 公开 `IMixinConfig` 实时拓扑）**：
+### 2.5 机制五：跨环境纯 Java 17 EOM 注入点检视快照、纯基座 SPI 拓扑接入与终末地 × NASA-Punk 工业视觉
+- **底层机制（EOM 跨环境检视模型 `dev.epiphy.objectmodel.inspect` + 纯基座 SPI 隔离）**：
   - 在独立纯 Java 17 前置库 `:epiphy-object-model` 内建立零外部子模块依赖、零游戏类依赖的 `EomInspectionSnapshot` 与 `EomInspectionJsonExporter`，汇总所有已发现的 `@V7Envelope` / `@EomNode` 方法级织入描述符、`EomFastGate` 整数槽编号与实时开闭/异常计数、阶段 A 准入胜负与淘汰原因（`EomRejectionRecord`）、阶段 B Kahn DAG 前驱/后继边、预设与注入点重定向表及冷对象图节点；
-  - 游戏内 GUI 控制面板结合该快照与 Sponge Mixin 公开接口（`Mixins.getConfigs()` / `IMixinConfig.getTargets()` / `Mixins.getMixinsForClass(...)`），渲染交互式**可视化节点连线拓扑图**（宿主目标类与方法 ➔ 阶段 A 准入裁决 ➔ 阶段 B 拓扑执行链 ➔ `EomFastGate` 槽位及外部模组共存 Mixin 节点），并支持一键导出 JSON（落盘至 `<gameDir>/epiphy-data/diagnostics/eom-inspection-snapshot.json`），供未来游戏外 CLI 或 IDE 插件直接复用。
-- **瑞士印刷平面构成、《星空》NASA 朋克色板与交互动效（`dev.epiphy.surface2d.client.panel`）**：
-  - 吸收瑞士工程档案平面构成秩序（单一深墨控制台顶栏、右下 `45°` 斜切选中块、卡片左上 `3px` 粗黑锚点横杠、`45°` 斜向剖面纹理条、大号数字状态读数、连体分段选择条与说明文字下置），**不照抄外部作品版式，且严禁使用《明日方舟：终末地》的高饱和明黄色系（`#FFFA00` / `#FFD800`）**；
-  - 由 `PanelTheme` 集中定义《星空（Starfield）》NASA 朋克色板：月表羊皮纸暖灰白底板（`#F2F0EB`）+ 纯白模块纸页（`#FAF9F6`）+ 碳素墨黑顶栏（`#16181D`）+ 群星四色极细遥测横带 + 单一克制主强调色「国际宇航橙（`#D65A31`）」，彻底摒弃杂乱的多彩发光边框与中英缩写堆砌；
-  - 将 `TrackInterpolator` 与 `Surface2DPrimitiveRenderer` 动效绑定在真实交互动作上：界面开合与页签切换的横向滑入淡出、顶栏斜切块平滑追随、快捷入口跨页跳转后的目标项聚焦高亮、每个按钮与卡片的悬停/按压插值、连体分段滑块、矩形开关拨片位移以及拓扑连线信号流脉冲；
-  - **当前底座阶段范围**：优先搭稳控制面板底座并接入 **`Core`、`EOM`、`Surface2D`** 三大基础组件，`epiphy-fx3d` 与 `epiphy-audio` 等其余业务功能留待后续里程碑按同一契约挂载。
+  - **`epiphy-surface2d` 严格保持纯通用 GUI 宿主基座**：严禁直接引用 `EomInspectionSnapshot` 或 Sponge `Mixins.getConfigs()`；由 `epiphy-core` 内部的 [`CoreEomPanelContributors`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/CoreEomPanelContributors.kt) 与 `epiphy-bus` 内部的 [`BusMixinPanelContributor`](../epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/BusMixinPanelContributor.kt) 各自实现 `PanelTopologyContributor` 向 `ControlPanelRegistry` 注册纯数据节点与连线视图，经由宿主 [`TopologyGraphRenderer`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/TopologyGraphRenderer.kt) 渲染，并支持按需一键导出 JSON（落盘至 `<gameDir>/epiphy-data/diagnostics/eom-inspection-snapshot.json`），供未来游戏外 CLI 或 IDE 插件直接复用。
+- **终末地工业层次 × 《星空》NASA 朋克视觉、亚像素矢量抗锯齿与交互动效（`dev.epiphy.surface2d.client.panel`）**：
+  - 融合终末地精密工业模切层次与《星空》NASA 朋克材质（外层钨钢双层边框与四角扣件、单一深墨 `CONSOLE` 顶栏、右下 `45°` 斜切选中块、冷钛渐变微凹底槽 `#ECEAE2 -> #E0DDD3`、暖白工程纸分层卡片 `#FAF9F5` + 顶白高光倒角 + 底部投影 + 双段 `[━━━━━ ▪]` 顶锚条、低对比度双环旋转天体测绘仪背景弧与游标刻度），**严禁使用终末地高饱和明黄色系（`#FFFA00` / `#FFD800`）**，主强调色严格收敛为国际宇航橙（`#D65A31`）；
+  - 所有斜切几何块、描边、圆点、工业斜纹与拓扑连线均由纯 Java 17 亚像素羽化矢量渲染器 [`SmoothVectorRenderer`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/SmoothVectorRenderer.java) 绘制，所有嵌套视口与交互热区均经 [`ScissorStack.pushRect`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java) 精确裁剪配对；
+  - 将 `TrackInterpolator`、`SmoothVectorRenderer` 与 `PoseStack.withPose` 动效绑定在真实交互动作上（界面开合滑入、顶栏斜切块追随、跨页聚焦高亮、按钮悬停/按压形变、分段滑块、拨片开关与拓扑信号脉冲）；
+  - **当前底座阶段范围**：已完成控制面板纯基座并接入 **`Core`、`EOM`、`Bus`、`Surface2D`** 四大基础组件（`FX3D` / `Audio` 已完成目标点与模块名自注册），其余业务模块专属管理页留待后续里程碑按同一契约挂载。
 - **已知边界**：
   - 类加载期静态 Mixin 字节码织入结构在游戏内仅作只读拓扑检视，运行期仅对已织入的 `EomFastGate` 整数槽提供热开关或故障计数清零，不动态重转换已加载 JVM 类字节码。
 
@@ -196,7 +195,7 @@ flowchart LR
 - **阶段目标**：在 `epiphy-surface2d` 客户端落地默认打开的「常用控制面板」，并通过横向契约接入 `epiphy-bus`、`epiphy-core` 与 `epiphy-fx3d` 的治理与配置项。
 - **核心工作项**：
   1. **`epiphy-surface2d` 自绘面板容器与基础控件集（`dev.epiphy.surface2d.client.panel`）**：
-     - 实现响应式分栏容器、键盘快捷键呼出（默认可配置按键，并兼容模组列表「配置」按钮与 `/epiphy panel` 指令直达）、关键词过滤框、开关、下拉/循环选择、带单位滑块与确认弹窗；
+     - 实现响应式分栏容器、键盘快捷键呼出（默认绑定小键盘 `Num Lock` / `GLFW_KEY_NUM_LOCK`，配合 `KeyConflictContext.IN_GAME` 与 `InputEvent.Key` 直通响应，并兼容模组列表「配置」按钮与 `/epiphy surface2d panel` 指令直达）、关键词过滤框、开关、分段选择与精度滑块；
   2. **四大标准治理分区实现**：
      - **分区 A · 模块与功能开关**：自动聚合所有已安装模块的 `CLIENT_LOCAL` 与 `SERVER_GOVERNED` 开关及快捷动作（`epiphy-fx3d` 与 `epiphy-surface2d` 各自通过 `ControlPanelRegistry` 横向注册）；
      - **分区 B · 玩家权限与作用域管理（`core-bus` 专属）**：`epiphy-bus` 在服务端监听治理查询/变更包，校验真实 `STRICT_OP / ADMIN` 身份后返回在线/历史玩家授权快照、可用作用域树与 `allowNameGrant` 状态；支持勾选授予（`grant`）、单节点/子树撤销（`revoke`，同步写入外置 `revocations.json` 墓碑）及 8 位口令二次确认开启按名授权；

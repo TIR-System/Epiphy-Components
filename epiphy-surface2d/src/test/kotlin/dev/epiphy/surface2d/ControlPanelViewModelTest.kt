@@ -299,6 +299,13 @@ class ControlPanelViewModelTest {
         stack.pop(null)
         stack.pop(null)
         assertArrayEquals(intArrayOf(204, 76, 674, 286), stack.peekBoundsForTest())
+
+        // 验证滚动视口热区裁剪：滚出顶栏上方的按钮被完全丢弃，半露在顶边的控件仅保留可见交集
+        val clipped = IntArray(4)
+        assertFalse(stack.clipRectToActive(210, 20, 80, 30, clipped))
+        assertTrue(stack.clipRectToActive(210, 60, 80, 30, clipped))
+        assertArrayEquals(intArrayOf(210, 76, 80, 14), clipped)
+
         stack.resetAll(null)
         assertEquals(0, stack.currentDepth())
     }

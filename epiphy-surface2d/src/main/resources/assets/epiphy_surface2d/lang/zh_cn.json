@@ -109,6 +109,9 @@
   "epiphy_surface2d.panel.footer.quarantineReadOnly": "故障隔离只读态：当前禁止修改配置",
   "epiphy_surface2d.panel.footer.unsavedChanges": "存在未保存的修改，点击右侧「保存并立即生效」写入配置",
   "epiphy_surface2d.panel.footer.synced": "配置与运行状态已同步（外置存储于 <游戏目录>/config/）",
+  "epiphy_surface2d.panel.footer.saveBtn": "保存并立即生效",
+  "epiphy_surface2d.panel.footer.cancelBtn": "取消",
+  "epiphy_surface2d.panel.footer.resetBtn": "重置本页",
 
   "epiphy_surface2d.panel.breaker.trippedTitle": "当前子视图绘制异常，已触发局部熔断保护",
   "epiphy_surface2d.panel.breaker.resetBtn": "复位当前子视图",
@@ -121,6 +124,7 @@
   "epiphy_surface2d.panel.toast.healthChecked": "已完成已注册子系统健康自检。",
   "epiphy_surface2d.panel.toast.breakersReset": "已复位已注册熔断器。",
   "epiphy_surface2d.panel.toast.projectedHud": "已向屏幕投射本地 HUD 试播图层。",
+  "epiphy_surface2d.panel.toast.actionFailed": "操作执行失败，请查看客户端日志了解详情。",
 
   "epiphy_surface2d.cmd.summary": "2D 声明式覆盖层、控制面板呼出、高级 V7 弹幕与世界平面下发管理（别名：/epiphy danmaku）",
   "epiphy_surface2d.cmd.scope.root": "Surface2D 2D 平面与弹幕指令根作用域（包含全部子权限）",
@@ -129,7 +133,7 @@
   "epiphy_surface2d.cmd.scope.patch": "热更新活跃 Surface2D 槽位变量",
   "epiphy_surface2d.cmd.scope.clear": "渐隐停止或清空活跃 Surface2D 图层与世界平面",
   "epiphy_surface2d.cmd.scope.status": "查看 Surface2D 帧下发统计与方块绑定状态",
-  "epiphy_surface2d.cmd.help.panel": "在客户端打开 Epiphy 图形控制面板（可指定 guide / controls / eom / debug 页签）",
+  "epiphy_surface2d.cmd.help.panel": "在客户端打开 Epiphy 图形控制面板（可指定 overview / controls / eom / debug 页签，默认快捷键 Num Lock）",
   "epiphy_surface2d.cmd.help.self": "仅给自己发送高级 V7 弹幕（支持 | 分隔主副标题、& 颜色码与无包裹 key=value 参数）",
   "epiphy_surface2d.cmd.help.player": "向指定玩家选择器（@s/@a/@p）发送高级 V7 弹幕",
   "epiphy_surface2d.cmd.help.here": "向自身周围半径内的玩家广播高级 V7 弹幕",

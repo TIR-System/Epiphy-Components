@@ -237,8 +237,8 @@ sequenceDiagram
 ### 4.4 裁判自身防篡改与可观测外部 Mixin 审计
 真正防止仲裁逻辑被绕过的根基在于**「核心内部状态不提供易被注入覆盖的公开入口 + 引导期单次认领锁」**；若对一切命中 `dev.epiphy.*` 的外部 Mixin 无差别直接崩溃（Fail-Fast），会误伤整合包作者编写的良性兼容补丁或玩家开启的 `mixin.debug` 诊断工具。因此采用兼顾真实防篡改与生态兼容的分层机制：
 
-1. **准备完成后的 `Mixins.getConfigs()` 非空反向审计 + 可观测告警 + 逃生舱**：
-   - **严防「0 行空集静默通过」**：Mixin 配置的 `getTargets()` 集合仅在 `MixinConfig.prepare()` 之后才会填充；反向审计必须在 Mixin 准备阶段完成后（如 `FMLCommonSetupEvent` 或首次运行期握手时）执行，且**首先断言 Epiphy 自身已知配置（如 `epiphy.mixins.json`）的 `getTargets()` 非空**——若连自身配置都读到空集，立即上报探针时序失效错误（并在单测中强制拦截空集输入），防止守卫静默空转；
+1. **准备完成后的 `Mixins.getConfigs()` 非空反向审计 + Java 23 强封装兼容 + 逃生舱**：
+   - **严防「0 行空集静默通过」**：Mixin 配置的 `getTargets()` 集合仅在 `MixinConfig.prepare()` 之后才会填充；反向审计必须在 Mixin 准备阶段完成后（如 `FMLCommonSetupEvent` 或首次运行期握手时）执行，且须经由公开接口 `IMixinConfig.getTargets()`（或公开父接口/公开类方法分派，严禁直接对包级私有实现类做反射 `invoke` 或强开私有字段以兼容 Java 21/23 JPMS 强封装），**首先断言 Epiphy 自身已知配置（如 `epiphy.mixins.json`）的 `getTargets()` 非空**——若连自身配置都读到空集，立即上报探针时序失效错误（并在单测中强制拦截空集输入），防止守卫静默空转；
    - **默认 `WARN` + `/epiphy debug` 明细披露 + 逃生舱**：当检测到非本底座配置将 `dev.epiphy.core.*`、`dev.epiphy.bus.*` 或 `dev.epiphy.api.*` 列为注入目标时，若未列入 `allowForeignMixin` 豁免名单，默认输出 `WARN` 级审计日志并在 `/epiphy debug` 的总线诊断段完整列出 `configName + targets`（仅当显式开启严格模式 `-Depiphy.strictForeignMixin=true` 时才升级为阻断异常）。
 2. **关键仲裁类的 Mixin 织入特征自检（可观测健康检查）**：
    - 对权限阀、墓碑校验器、特权窗口签发器及 EOM 拓扑编译器执行方法表自检，扫描是否存在 Mixin 织入合成方法前缀（`handler$`、`redirect$`、`wrapOperation$`、`md$`）；检出时写入总线安全健康检查告警，供管理员通过 `/epiphy debug` 即时定位。
@@ -263,7 +263,7 @@ sequenceDiagram
 ### 5.1 物理分包粒度（维持 `epiphy-api` 薄契约纯度 + 独立 `epiphy-object-model` 内核）
 避免为尚未拆出的脚本功能提前虚设空壳工程，同时防止编译器实现撑胖公共契约包，物理子模块按职责切分如下：
 
-- **`epiphy-api`**（`[1. 通用薄契约集]` · Thin Contract）：仅包含纯 JVM 声明式数据结构、V7 IR 与 `object_model@1` 能力契约、量纲契约、`ControlBusSpi`、`DirectCoreWindow<F : CoreWindowFacet>`、六态可用性决策枚举与可选软联动桥接口 **`EomGovernanceBridge`**（**不含 `EOM` 契约模型或编译器实现**，确保只想引入 V7/总线契约的第三方无需拖入整个仲裁与 DAG 编译器）；
+- **`epiphy-api`**（`[1. 通用薄契约集]` · Thin Contract）：仅包含纯 JVM 声明式数据结构、V7 IR 与 `object_model@1` 能力契约、量纲契约、`V7CanonicalExporter`、通用 GUI 纯基座 SPI 契约（`dev.epiphy.api.panel.*`）、`ControlBusSpi`、`DirectCoreWindow<F : CoreWindowFacet>`、六态可用性决策枚举与可选软联动桥接口 **`EomGovernanceBridge`**（**不含 `EOM` 契约模型或编译器实现**，确保只想引入 V7/总线契约的第三方无需拖入整个仲裁与 DAG 编译器）；
 - **`epiphy-object-model`**（**`Epiphyllum oxypetalum` [昙] · `Epiphy Object Model` / `EOM`** 独立纯 Java 17 零前置库）：零 Minecraft/Forge 依赖、零 Kotlin 标准库依赖、零 `epiphy-api/core/bus` 子工程依赖，独立承载 **`dev.epiphy.objectmodel.api.*` 契约模型、EOM 五级准入仲裁器、Kahn DAG 非线性拓扑排序与 `mergeGroup` 归约器、跨目标冷路径多继承展平器、预设重定向与类关系图编译器、`@V7Envelope` / `@EomNode` 注解处理器与 `postApply` 方法级快速门禁织入器**；对 `epiphy-core` 与 `epiphy-bus` 保持可选软联动，既可随底座嵌合，也可直接作为通用前置库独立发布而无需附带其他前置；
 - **`epiphy-core` + `epiphy-bus`（源码双模块编译，发行提供 `core-bus` 标准底座与 `core-lite` 极简底座）**：
   - 开发期：`epiphy-core`（`[2. 核心]`，含全服唯一 `NativeBlockTrackerService`）与 `epiphy-bus`（`[3. 控制总线]`，含原生化的权限阀与控制治理行为）作为两个独立 Gradle 子模块分开编译与单测，核心对外仅留 `log / debug` 与单次认领槽；原脚本侧已实现原生化的 `Epiphy的-权限阀.js`、`Epiphy的-日志.js`、`Epiphy的-调试组件.js`、`Epiphy的-服务端核心.js`、`Epiphy的-Spec与通用工具.js`、`Epiphy的-平面渲染*.js`、`Epiphy的-空间特效*.js`、`Epiphy的-音频*.js` 均已正式退役并从 `main` 移除；
@@ -291,8 +291,8 @@ flowchart LR
    - 功能模块 Mixin 统一接入 `EomMixinPluginBase` 与 `@V7Envelope` + 方法级 `@EomNode` 受管写法。
 2. **阶段二（已完成）：全量功能模块执行器与独立音频模块落地**
    - `object_model@1`（`epiphy-core`）、`fx3d.item` 与 `fx3d.world`（`epiphy-fx3d`）、`surface2d.hud` 与 `surface2d.block`（`epiphy-surface2d`，已接通 `DirectCoreWindow` 快道）、`audio.field`（独立模块 `epiphy-audio`）均已注册生效；原 2D、3D、音频过渡脚本已全部退役删除，物理方块追踪统一收口至 `epiphy-core` 的 `NativeBlockTrackerService`。
-3. **阶段三（进行中）：收口功能模块受管子指令与底层引擎可见性**
-   - 补齐 `ControlBusSpi` 受管子指令注册通路，将 `/epiphy audio` 等功能模块子指令统一纳入 `NativePermissionValve`，并逐步收敛底层引擎类可见性。
+3. **阶段三（进行中）：底层引擎可见性收紧**
+   - 功能模块受管子指令（`/epiphy surface2d`、`/epiphy fx3d`、`/epiphy audio`）已全部经 `ControlBusSpi` 统一接入 `NativePermissionValve`（见 [`docs/migration-ledger.md`](migration-ledger.md) `MIG-CMD-001 ~ 004`）；剩余收口项为逐步收敛底层引擎类可见性。
 
 ---
 
@@ -300,7 +300,7 @@ flowchart LR
 
 ### 6.1 已确认架构决策（2026-12-01）
 1. **开发期双模块隔离、打包期嵌合发布（`core-bus`）+ 单次认领锁**：`epiphy-core` 与 `epiphy-bus` 在源码与编译期作为两个独立子模块维护边界，在打包发行时嵌合为 `core-bus` 底座并在引导期内部闭环完成 `claimKernelBridge()` 单次认领，阻断其他 Mod 冒用身份。
-2. **支持功能模块在 `core-lite` 上零分叉运行**：`core-lite` 是不外借也不包含 `epiphy-bus` 的极简底座 JAR（明确缺失权限治理、默认开放 `EpiphyNative.get*`，与 `core-bus` 同 `modId = "epiphy"` 互斥）；最小总线契约 `ControlBusSpi` 下沉至 `epiphy-api`，使 `surface2d` / `fx3d` / `audio` 在两类底座上无缝兼容。
+2. **支持功能模块在 `core-lite` 上零分叉运行**：`core-lite` 是不外借也不包含 `epiphy-bus` 的极简底座 JAR（明确缺失权限治理、默认开放 `EpiphyNative.get*`，与 `core-bus` 同 `modId = "epiphy"` 互斥）；最小总线契约 `ControlBusSpi` 下沉至 `epiphy-api`，使 `surface2d` / `fx3d` / `audio` 在两类底座上免分叉兼容。
 3. **特权直连窗口按「具体功能需求」生效并强制日志留痕**：不设按模块豁免的特权名单；仅当具体功能确实无更优替代方案、必须直连核心以规避延迟时才允许调用，且调用时必须附带显式原因（`reason`）并在日志中输出审计记录。
 4. **下游模块统一复用 V7 语法向总线上报消息**：自下而上的故障/背压/管线变更反馈（`on = "bus.signal"`）与横向协同（`on = "bus.coord"`）统一复用 V7 纯数据语法，不再另造二套协议；并在总线侧将 `bus.signal` 标记为 `INTERNAL_MODULE_ONLY`，防止外部脚本伪造系统熔断或环境信号。
 5. **旧版 `EpiphyNative.get*` 直通引用仅通过 JVM 启动参数开启**：标准受控 `core-bus` 环境下默认关闭，仅通过显式 JVM 启动参数（如 `-Depiphy.devMode=true`）在开发排错环境启用，避免随整合包配置文件误发。

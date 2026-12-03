@@ -109,6 +109,9 @@
   "epiphy_surface2d.panel.footer.quarantineReadOnly": "Quarantined Read-Only: Configuration edits are locked",
   "epiphy_surface2d.panel.footer.unsavedChanges": "Unsaved changes staged — click Save & Apply on the right",
   "epiphy_surface2d.panel.footer.synced": "Settings & runtime mirrors synchronized (<gameDir>/config/)",
+  "epiphy_surface2d.panel.footer.saveBtn": "Save & Apply",
+  "epiphy_surface2d.panel.footer.cancelBtn": "Cancel",
+  "epiphy_surface2d.panel.footer.resetBtn": "Reset Page",
 
   "epiphy_surface2d.panel.breaker.trippedTitle": "Sub-view rendering tripped local circuit breaker protection",
   "epiphy_surface2d.panel.breaker.resetBtn": "Reset Sub-View",
@@ -121,6 +124,7 @@
   "epiphy_surface2d.panel.toast.healthChecked": "Completed registered subsystem health checks.",
   "epiphy_surface2d.panel.toast.breakersReset": "Reset registered circuit breakers.",
   "epiphy_surface2d.panel.toast.projectedHud": "Projected live preview banner to local HUD.",
+  "epiphy_surface2d.panel.toast.actionFailed": "Action failed to execute; check client logs for details.",
 
   "epiphy_surface2d.cmd.summary": "2D declarative overlay, control panel host, advanced V7 danmaku & world plane dispatch (alias: /epiphy danmaku)",
   "epiphy_surface2d.cmd.scope.root": "Full Surface2D overlay & danmaku command root",
@@ -129,7 +133,7 @@
   "epiphy_surface2d.cmd.scope.patch": "Hot-patch live Surface2D slot variables",
   "epiphy_surface2d.cmd.scope.clear": "Stop or clear active Surface2D overlays and world planes",
   "epiphy_surface2d.cmd.scope.status": "Inspect Surface2D dispatch and block binding status",
-  "epiphy_surface2d.cmd.help.panel": "Open the Epiphy GUI control panel on your client (optional tab: guide / controls / eom / debug)",
+  "epiphy_surface2d.cmd.help.panel": "Open the Epiphy GUI control panel on your client (optional tab: overview / controls / eom / debug; default key: Num Lock)",
   "epiphy_surface2d.cmd.help.self": "Display an advanced V7 danmaku/banner to yourself (supports | subtitle, & colors, flat key=value)",
   "epiphy_surface2d.cmd.help.player": "Display an advanced V7 danmaku/banner to selected players (@s/@a/@p)",
   "epiphy_surface2d.cmd.help.here": "Broadcast an advanced V7 danmaku to players within radius",

@@ -277,15 +277,15 @@ flowchart TB
 
 ```text
 .
-├── epiphy-api/            # 薄契约层：V7 基座与量纲系统、ControlBusSpi 与 BusTextCatalog、DirectCoreWindow、EomGovernanceBridge、共享状态轨道与通用原语
-├── epiphy-object-model/   # 独立纯 Java 17 零前置 EOM 库：EOM 声明模型、五档主权准入仲裁、Kahn DAG 拓扑、冷路径对象模型、@V7Envelope 注解处理器、字节码织入器与 Java Mixin 插件基类
+├── epiphy-api/            # 薄契约层：V7 基座与量纲、V7CanonicalExporter、通用 GUI 纯基座 SPI (panel.*)、ControlBusSpi 与 BusTextCatalog、DirectCoreWindow、EomGovernanceBridge
+├── epiphy-object-model/   # 独立纯 Java 17 零前置 EOM 库：EOM 声明模型、五档准入仲裁、Kahn DAG 拓扑、跨环境检视快照 (inspect.*)、@V7Envelope 注解处理器与字节码织入器
 ├── epiphy-core/           # 核心基础设施（modId: epiphy）；与对象模型编译核合并即为 core-lite 底座
-│   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、遥测、着色器注册、全服唯一 NativeBlockTrackerService、世界查找、内核认领与握手隔离
-│   └── src/compat/        #   KubeJS 网关 EpiphyNative 与 EpiphyMath
+│   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、CoreEomPanelContributors、遥测、着色器、全服唯一 NativeBlockTrackerService、内核认领与握手隔离
+│   └── src/compat/        #   KubeJS 网关 EpiphyNative 与 EpiphyMath（含 ScriptDataNormalizer）
 ├── epiphy-bus/            # 控制总线；打包期与 core + object-model 合并为 core-bus 底座
-│   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、外部 Mixin 反向审计
+│   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、IMixinConfig 外部 Mixin 反向审计与 BusMixinPanelContributor
 │   └── src/compat/        #   KubeJS 网关 EpiphyControlBus
-├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin 与 Java 钩子、世界平面交互
+├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、纯基座控制面板 (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) 与世界平面交互
 ├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item / fx3d.world 执行器、程序化网格、世界批量图元
 ├── epiphy-audio/          # 空间音频模块（modId: epiphy_audio）：服务端声场调度与球簇合并、客户端 3D OpenAL 访问器与音乐避让、audio.field@1 执行器与 /epiphy audio
 ├── epiphy-bundle/         # 聚合构建：产出 bundle（含 core-bus + surface2d + fx3d + audio）、core-bus、core-lite 与独立 object-model Jar
@@ -300,7 +300,7 @@ flowchart TB
 
 1. **存储、配置、方块追踪、日志与诊断（`epiphy-core`）**
    - **`AtomicJsonStore<T>`**：先写入同目录 `.tmp` 并 `FileChannel.force(true)` 刷盘后再替换；区分“文件未创建”与“文件损坏”；正本损坏时尝试从 `.bak` 恢复，正本与备份均损坏则重命名为 `.corrupt.<ts>.bak` 并置拒写标志，防止默认状态覆盖现场。仅针对单进程写盘，不提供跨进程文件锁。
-   - **`EpiphyDataManager` 与 `EpiphyConfig`**：管理 `<gameDir>/epiphy-data/` 与 `<gameDir>/config/epiphy-*.toml`（功能模块分别落盘为 `epiphy_{surface2d,fx3d,audio}-client.toml`），拦截写入 `saves/<world>/` 的安全配置路径；比对存档内 `epiphy_world_id.json` 与外部记录，检测到复制存档时自动分叉独立目录；`EpiphyConfigScreen` 按已安装模块自动聚合设置分区。
+   - **`EpiphyDataManager` 与 `EpiphyConfig`**：管理 `<gameDir>/epiphy-data/` 与 `<gameDir>/config/epiphy-*.toml`（功能模块分别落盘为 `epiphy_{surface2d,fx3d,audio}-client.toml`），拦截写入 `saves/<world>/` 的安全配置路径；比对存档内 `epiphy_world_id.json` 与外部记录，检测到复制存档时自动分叉独立目录；未安装 `epiphy-surface2d` 时由 `EpiphyConfigScreen` 聚合设置分区，安装后自动升级为 `EpiphyControlPanelScreen`（默认 `Num Lock` 或 `/epiphy surface2d panel` 呼出）。
    - **`NativeBlockTrackerService`**：全服唯一的物理方块追踪与渐进式区块段扫描底座，统一承接 `LevelChunkBlockChangeMixin` 实时变更与 `NativeBlockTrackerSavedData` 持久化，供 `epiphy-surface2d`、`epiphy-audio` 与脚本共享消费，避免多模块重复扫描。
    - **`EpiphyLogEngine`、`EpiphyDebugHub` 与 `EpiphyRenderPerfReporter`**：有界队列 + 独立守护线程写盘，按时间窗口折叠重复日志；诊断中心对单个提供者异常隔离；性能报告附带运行环境五元组与 512 帧 P50/P95/Max CPU 提交段统计，可在游戏内配置页导出。
    - **V7 运行时**：`V7ProgramRuntime` 在锁内做影子预演与状态提交、锁外做阶段分流派发与 `reloadAll` 异常重播恢复；能力 ID 全链路统一 `Locale.ROOT` 小写规范化。

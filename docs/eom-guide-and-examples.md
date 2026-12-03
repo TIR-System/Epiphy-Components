@@ -497,7 +497,7 @@ EpiphyControlBus.submitV7({
 
 ## 6. 运行期诊断与已知边界说明
 
-- **白盒决策树查询**：游戏内可执行 `/epiphy debug module bus`，或在代码/脚本中通过 `DefaultEomEngine.exportAllDecisionTrees()` / `ControlBusHolder.currentOrNull()?.eomBridge?.exportAllDecisionTrees()` 查看每个节点的准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
+- **白盒决策树查询与跨环境检视快照**：游戏内可执行 `/epiphy debug module bus`，或按下 `Num Lock`（或 `/epiphy surface2d panel eom`）在控制面板拓扑页查看由 `CoreEomPanelContributors` 接入的交互式四列注入链拓扑与 `EomFastGate` 槽位控制；代码与未来外部工具可直接调用纯 Java 17 跨环境检视器 `dev.epiphy.objectmodel.inspect.EomInspectionSnapshot` / `EomInspectionJsonExporter` 或 `DefaultEomEngine.exportAllDecisionTrees()` 查看准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
 - **已知边界（Limitations）**：
   1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数。
   2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复）。
@@ -520,7 +520,7 @@ EpiphyControlBus.submitV7({
 
 ### 7.2 既定补齐顺序（P0 ➔ P4）
 1. **Mixin 物理注入顺序控制**：将阶段 B 的 `before / after` 拓扑序映射至真实物理注入顺序（加载期自动推导优先级或收敛至有序分发桩）。
-2. **全仓自举覆盖与可视化治理入口**：完成 `epiphy-core` 剩余 Mixin 的非硬依赖迁移，并在 `epiphy-surface2d` 游戏内控制面板接入 EOM 决策树只读视图、节点开关槽与熔断复位。
+2. **全仓自举覆盖与可视化治理演进**：控制面板 EOM 拓扑只读视图、槽位开关与熔断复位已通过 `CoreEomPanelContributors` 经 `:epiphy-api` SPI 落地；剩余待补齐项为 `epiphy-core` 剩余 Mixin 的非硬依赖自举迁移以及列表与全局/单链拓扑视图分离。
 3. **多继承字段升级为强类型契约与 V7 变量互通**：为 `coldFields` 补齐强类型 Schema 校验与访问器，并将 `CompiledObjectGraph` 接入 V7 清单变量解析链（`$eom.*`）。
 4. **`injectionRedirects` 打通至真实字节码层**：引入具名逻辑锚点 / 统一分发桩，使注入点重定义在物理执行层面生效。
 5. **`@WrapMethod` / `@WrapOperation` 包装体自身异常熔断**：在字节码层区分 `original.call(...)` 原版异常与包装体自身代码异常，实现不误杀原版异常的细粒度包装体熔断。

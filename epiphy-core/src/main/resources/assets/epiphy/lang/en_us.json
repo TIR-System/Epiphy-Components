@@ -1,6 +1,5 @@
 {
   "epiphy.config.title": "Epiphy Configuration Center",
-  "epiphy.config.subtitle": "Stored under <gameDir>/config/epiphy-*.toml (outside world saves; changes apply immediately)",
   "epiphy.config.hub.subtitle": "Overview — Select a module section to configure (stored under <gameDir>/config/)",
   "epiphy.config.hub.enter": "Configure ▸",
   "epiphy.config.hub.optionCount": "%s option(s)",

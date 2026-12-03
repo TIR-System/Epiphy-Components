@@ -31,5 +31,5 @@
   "epiphy_audio.cmd.list.header": "Active spatial audio handles (%s):",
   "epiphy_audio.cmd.info": "Audio #%s: sound=%s, falloff=%s, vol=%s, pitch=%s, range=%s, listeners=%s",
   "epiphy_audio.cmd.status": "Audio Status: activeHandles=%s, blockBindings=%s, framesSent=%s, bytesSent=%s",
-  "epiphy_audio.panel.module.short": "Spatial Audio"
+  "epiphy_audio.panel.moduleShort": "Spatial Audio"
 }

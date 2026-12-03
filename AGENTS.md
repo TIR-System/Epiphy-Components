@@ -29,7 +29,7 @@
    - **严禁为了修复下游 Bug 影响或劣化上游**：除非已确证故障根因属于上游自身缺陷，否则严禁为迁就下游错误调用而修改上游（`epiphy-api` / `epiphy-object-model` / `epiphy-core` / `epiphy-bus`）公开签名、将强类型参数放宽为 `Object`/`Any?` 或追加兼容兜底；下游问题必须只在下游自身修复。
    - **破坏性改动当断则断与强制留档原则**：明确发生架构断代或破坏性变更时，禁止在上游底座或控制总线中堆砌旧兼容壳；存量调用方直接对齐 V7 新契约。凡移植或重构导致任何公开能力、指令、参数或配置被删除/更改，**必须留档**至 [`docs/migration-ledger.md`](docs/migration-ledger.md) 并接受自动化强制审查，不允许跳过。
    - **防碎片化与基座归属强制审查**：理应由基座（`epiphy-api` / `epiphy-core`）承载的通用能力（方块追踪、多路网络、权限与子指令骨架、V7 扁平词条解析、显式资产分片下放、持久化存储与日志），严禁在功能模块内独立造轮子，由 `EngineeringCharterGuardTest` 强制拦截。
-   - **GUI 控制面板与跨环境 EOM 可视化红线（宪章 §7）**：`dev.epiphy.api.panel.*` 严禁混入游戏/GL 渲染类；`dev.epiphy.objectmodel.inspect.*` 必须保持纯 Java 17 零外部工程依赖以便未来游戏外/IDE 工具直接复用；GUI 视图统一使用 `PanelTheme` 语义令牌（严禁使用终末地高饱和明黄色系或散落硬编码 ARGB 魔法色值），复用 `epiphy-surface2d` 既有 2D 动效管线，`render()` 严禁发包或写盘，且诚实区分加载期只读织入拓扑与运行期 `EomFastGate` 槽位控制。
+   - **GUI 控制面板纯基座 SPI 与跨环境 EOM 可视化红线（宪章 §7）**：`dev.epiphy.api.panel.*` 严禁混入游戏/GL 渲染类；`epiphy-surface2d` 的 `dev.epiphy.surface2d.client.panel.*` 严禁直接读取 `EomFastGate`/`EomInspectionSnapshot`/`Mixins.getConfigs`/`EpiphyRenderPerfReporter`/`debugHub`，各模块往 GUI 写入的内容必须写在各模块自身内部（如 `CoreEomPanelContributors`、`BusMixinPanelContributor`）通过 `ControlPanelRegistry` 可选对接；`dev.epiphy.objectmodel.inspect.*` 保持纯 Java 17 零外部工程依赖以便未来游戏外/IDE 工具复用；GUI 视图统一使用 `PanelTheme` 语义令牌、`SmoothVectorRenderer` 亚像素羽化与 `ScissorStack.pushRect` 视口/热区裁剪，严禁终末地明黄色系与散落硬编码 ARGB，`render()` 严禁发包、写盘或重编译。
 
 ## 2. 必跑验证门禁
 
@@ -40,10 +40,10 @@
 ```
 
 确保以下自动化门禁通过：
-- `epiphy-api:test`：通用薄契约层（V7 声明式基座、物理量纲、控制总线 `ControlBusSpi` 与 `BusTextCatalog` 跨模块文本拼合、确定性数学与安全二进制线原语）校验；
-- `epiphy-object-model:test` (`EomPlanCompilerTest`、`EomMixinApAndWeaverTest`)：独立纯 Java 17 零前置内核层（Epiphyllum oxypetalum [昙] / `EOM`）五档准入仲裁、Kahn DAG 拓扑、`@V7Envelope` / `@EomNode` 编译期注解处理、方法级 `slotId` 织入与故障自动熔断单测；
-- `epiphy-core:test` (`EngineeringCharterGuardTest`)：动态反向案例隔离、反自夸词表拦截、全模块关键类边界说明检查、Mixin 排他注解与 EOM 兜底守卫、**反硬编码单语提示守卫、分模块双语词表自治对齐守卫及反脚本化热路径守卫**；
+- `epiphy-api:test`：通用薄契约层（V7 声明式基座、`PureDataGuard` 严格 `String` 白名单、物理量纲、`PanelAndV7ExporterTest`、`ControlBusSpi` 与 `BusTextCatalog` 跨模块文本拼合、确定性数学与安全二进制线原语）校验；
+- `epiphy-object-model:test` (`EomPlanCompilerTest`、`EomMixinApAndWeaverTest`、`EomInspectionSnapshotTest`)：独立纯 Java 17 零前置内核层（Epiphyllum oxypetalum [昙] / `EOM`）五档准入仲裁、Kahn DAG 拓扑、跨环境检视快照 JSON 导出、`@V7Envelope` / `@EomNode` 编译期注解处理、方法级 `slotId` 织入与故障自动熔断单测；
+- `epiphy-core:test` (`EngineeringCharterGuardTest`)：动态反向案例隔离、反自夸词表拦截、全模块关键类边界说明检查、Mixin 排他注解与 EOM 兜底守卫、**GUI 纯基座零越界与 `PanelTheme` 令牌/`render()` 纯只读守卫、`PureDataGuard` 零 `ConsString` 污染守卫、`migration-ledger.md` 完整性守卫、反硬编码单语提示守卫、分模块双语词表自治对齐守卫及反脚本化热路径守卫**；
 - `epiphy-core:test` (`ClientSubsystemsRegressionTest`、`BytecodeSafetyGuardTest`、`CoreInfrastructureRobustnessTest`)：客户端着色器/栈水位回归、全服唯一 `NativeBlockTrackerService` 共享方块追踪回归、Dedicated Server 字节码隔离、`withDirectCore` 无装箱字节码校验、`core-bus` 握手故障 `FAULT_QUARANTINED` 隔离回滚与外置存储/日志故障注入测试；
-- `epiphy-bus:test`：原生权限阀（三态作用域、防回滚撤销墓碑、`namegrant` 二次确认、真实调用源甄别、双语本地化反馈）、控制总线治理与 Mixin 反向审计单测；
-- `epiphy-surface2d:test`、`epiphy-fx3d:test` & `epiphy-audio:test`：2D/3D/空间音频独立模块回归、V7 模板预编译与强类型绑定、自定义着色器填充、音频二进制帧编解码与 Dedicated Server 安全校验；
+- `epiphy-bus:test`：原生权限阀（三态作用域、防回滚撤销墓碑、`namegrant` 二次确认、真实调用源甄别、双语本地化反馈）、控制总线治理与 `IMixinConfig.getTargets()` 反向审计单测；
+- `epiphy-surface2d:test` (`ControlPanelViewModelTest` / `Surface2DModuleRegressionTest`)、`epiphy-fx3d:test` & `epiphy-audio:test`：控制面板纯基座状态机与裁剪栈回归、2D/3D/空间音频独立模块回归、V7 模板预编译与强类型绑定、自定义着色器填充、音频二进制帧编解码与 Dedicated Server 安全校验；
 - `verifyNoBundledKotlin` / `verifySurface2DJar` / `verifyFx3DJar` / `verifyAudioJar` / `verifyBusJar` / `verifyModularArchitectureAndBundle`：非空基数防空转字节码边界扫描、`epiphy-api` 薄契约纯度检查、`epiphy-object-model` 纯 Java 17 零前置独立产物校验、反碎片化模块归属检查、无 Kotlin 运行时重复打包、JPMS 零分裂包、编译依赖倒置以及 `core-bus` / `core-lite` / `bundle` 装配校验。

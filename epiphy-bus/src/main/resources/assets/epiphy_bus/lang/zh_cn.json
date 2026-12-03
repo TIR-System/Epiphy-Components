@@ -35,11 +35,9 @@
 
   "epiphy_bus.help.auth.header": "§3§l----------------------------------------------------\n§b§l  [ Epiphy 控制总线权限阀 // /epiphy auth 帮助手册 ]\n§3§l----------------------------------------------------",
   "epiphy_bus.help.auth.line1": "§e1. 查看状态与作用域：   §f/epiphy auth list | scopes [模块] | where | reload",
-  "epiphy_bus.help.auth.line2": "§e2. 授予玩家全部权限：   §f/epiphy auth grant <玩家> §7(默认按在线 UUID)",
   "epiphy_bus.help.auth.line3": "§e3. 授予模块/子命令权：  §f/epiphy auth grant <玩家> <作用域>",
   "epiphy_bus.help.auth.line4": "§e4. 撤销玩家全部/细分权： §f/epiphy auth revoke <玩家> [作用域] §7(同步写外置撤销墓碑)",
   "epiphy_bus.help.auth.line5": "§e5. 按名字授权备用模式： §f/epiphy auth namegrant <status|enable|confirm <code>|disable>",
-  "epiphy_bus.help.auth.line6": "§e6. 文本名/离线授权操作： §f/epiphy auth grantname <名> [作用域] | revokename <名> [作用域]",
   "epiphy_bus.help.auth.footer": "§3§l----------------------------------------------------",
   "epiphy_bus.help.unknown_sub": "§c[Epiphy 指令中心] 未找到名为 [%s] 的子模块。输入 §f/epiphy help §c查看已加载模块列表。",
   "epiphy_bus.help.status.ready": "§a[已就绪/可执行]",
@@ -123,7 +121,6 @@
   "epiphy_bus.auth.noop_failed": "§c[Epiphy 权限阀] 操作未生效，请检查参数或权限模式。",
   "epiphy_bus.auth.players_granted": "§a[Epiphy 权限阀] 已授予 %2$s 名玩家 [%1$s] 权限。",
   "epiphy_bus.auth.players_revoked": "§a[Epiphy 权限阀] 已撤销 %2$s 名玩家的 [%1$s] 权限。",
-  "epiphy_bus.cmd.exec_failed": "§c[%1$s] 指令执行异常: %2$s",
 
   "epiphy_bus.panel.moduleShort": "控制总线",
   "epiphy_bus.panel.domainTitle": "受控治理总线与 Mixin 审计",

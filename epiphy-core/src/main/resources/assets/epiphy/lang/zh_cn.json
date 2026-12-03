@@ -1,6 +1,5 @@
 {
   "epiphy.config.title": "Epiphy 配置中心",
-  "epiphy.config.subtitle": "配置文件位于 <游戏目录>/config/epiphy-*.toml（独立于存档，保存后即时热生效）",
   "epiphy.config.hub.subtitle": "主界面 — 选择要配置的模块分区（独立保存于 <游戏目录>/config/）",
   "epiphy.config.hub.enter": "进入配置 ▸",
   "epiphy.config.hub.optionCount": "%s 项配置",

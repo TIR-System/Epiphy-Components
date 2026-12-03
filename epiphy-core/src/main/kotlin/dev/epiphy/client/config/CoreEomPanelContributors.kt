@@ -79,6 +79,9 @@ object CoreEomPanelContributors {
         @Volatile
         private var cachedHealth: List<HealthCheckItem> = emptyList()
 
+        @Volatile
+        private var healthInitialized: Boolean = false
+
         override fun captureLatencyRows(): List<PanelLatencyRow> {
             return runCatching {
                 EpiphyRenderPerfReporter.snapshotProvidersSorted().map { provider ->
@@ -96,7 +99,7 @@ object CoreEomPanelContributors {
         }
 
         override fun captureHealthRows(): List<PanelHealthRow> {
-            if (cachedHealth.isEmpty()) {
+            if (!healthInitialized) {
                 refreshHealthChecks()
             }
             return cachedHealth.map { hc ->
@@ -111,6 +114,7 @@ object CoreEomPanelContributors {
         }
 
         override fun refreshHealthChecks() {
+            healthInitialized = true
             cachedHealth = runCatching {
                 EpiphyRuntime.ensureInitialized()
                 EpiphyRuntime.debugHub.collectAllHealthChecks()
@@ -425,28 +429,36 @@ object CoreEomPanelContributors {
                     }
                 }
 
-                // 底部检视器属性与槽位操作
-                val toggleCtrl = selNode?.takeIf { it.fastGateSlotId() > 0 }?.let { sn ->
-                    val sid = sn.fastGateSlotId()
-                    PanelTopologyToggleControl(
-                        controlId = "eom.slot.$sid",
-                        labelKey = "epiphy.panel.eom.toggleSlotLabel",
-                        active = sn.slotActive(),
-                        onToggle = { toggleSlotNow(sid, sn.slotActive()) }
-                    )
+                // 底部检视器属性与槽位操作（故障隔离态 writeLocked 下严禁暴露写回调）
+                val toggleCtrl = if (writeLocked) {
+                    null
+                } else {
+                    selNode?.takeIf { it.fastGateSlotId() > 0 }?.let { sn ->
+                        val sid = sn.fastGateSlotId()
+                        PanelTopologyToggleControl(
+                            controlId = "eom.slot.$sid",
+                            labelKey = "epiphy.panel.eom.toggleSlotLabel",
+                            active = sn.slotActive(),
+                            onToggle = { toggleSlotNow(sid, sn.slotActive()) }
+                        )
+                    }
                 }
-                val resetCtrl = selNode?.takeIf { it.fastGateSlotId() > 0 && (it.faultCount() > 0 || it.isFaultTripped) }?.let { sn ->
-                    val sid = sn.fastGateSlotId()
-                    PanelTopologyActionControl(
-                        actionId = "eom.rst.$sid",
-                        labelKey = "epiphy.panel.eom.resetFaultBtn",
-                        dangerous = true,
-                        onInvoke = {
-                            val ok = EomFastGate.resetSlotFaultAndSetActive(sid, true)
-                            refreshSnapshot()
-                            PanelActionFeedback(ok, "epiphy.panel.eom.toastSlotReset", listOf(sid))
-                        }
-                    )
+                val resetCtrl = if (writeLocked) {
+                    null
+                } else {
+                    selNode?.takeIf { it.fastGateSlotId() > 0 && (it.faultCount() > 0 || it.isFaultTripped) }?.let { sn ->
+                        val sid = sn.fastGateSlotId()
+                        PanelTopologyActionControl(
+                            actionId = "eom.rst.$sid",
+                            labelKey = "epiphy.panel.eom.resetFaultBtn",
+                            dangerous = true,
+                            onInvoke = {
+                                val ok = EomFastGate.resetSlotFaultAndSetActive(sid, true)
+                                refreshSnapshot()
+                                PanelActionFeedback(ok, "epiphy.panel.eom.toastSlotReset", listOf(sid))
+                            }
+                        )
+                    }
                 }
 
                 return PanelTopologyGraphView(
@@ -490,6 +502,8 @@ object CoreEomPanelContributors {
                     }
                 )
             )
+
+            override val supportsClipboardExport: Boolean = true
 
             override fun exportClipboardText(): String =
                 EomInspectionJsonExporter.toJson(latestSnapshot, true)
