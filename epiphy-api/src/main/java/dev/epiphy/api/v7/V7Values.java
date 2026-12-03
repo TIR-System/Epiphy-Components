@@ -152,8 +152,8 @@ public final class V7Values {
             }
             return new V7TypedValue.Scalar(d);
         }
-        if (raw instanceof String s) {
-            return parseStringLiteral(s, fieldHint);
+        if (PureDataGuard.isPureCharSequence(raw)) {
+            return parseStringLiteral(raw.toString(), fieldHint);
         }
         if (raw instanceof Map<?, ?> map) {
             Object rawVal = map.get("value");

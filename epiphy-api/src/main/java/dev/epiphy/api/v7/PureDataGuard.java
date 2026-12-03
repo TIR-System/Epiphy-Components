@@ -27,7 +27,7 @@ public final class PureDataGuard {
         if (depth > MAX_TREE_DEPTH) {
             throw new IllegalArgumentException("Pure-data nesting depth exceeded (" + MAX_TREE_DEPTH + ") at '" + fieldPath + "'");
         }
-        if (node == null || node instanceof String || node instanceof Boolean
+        if (node == null || isPureCharSequence(node) || node instanceof Boolean
             || node instanceof V7TypedValue || node instanceof Enum<?>) {
             return;
         }
@@ -87,8 +87,8 @@ public final class PureDataGuard {
             double d = n.doubleValue();
             return Double.isFinite(d) ? (float) (d / ppu) : defaultNormalized;
         }
-        if (raw instanceof String s) {
-            String trimmed = s.trim();
+        if (isPureCharSequence(raw)) {
+            String trimmed = raw.toString().trim();
             if (trimmed.isEmpty()) return defaultNormalized;
             Double bare = tryParseFiniteDouble(trimmed);
             if (bare != null) {
@@ -125,8 +125,8 @@ public final class PureDataGuard {
             double d = n.doubleValue();
             return Double.isFinite(d) ? (float) d : defaultBlocks;
         }
-        if (raw instanceof String s) {
-            String trimmed = s.trim();
+        if (isPureCharSequence(raw)) {
+            String trimmed = raw.toString().trim();
             if (trimmed.isEmpty()) return defaultBlocks;
             Double bare = tryParseFiniteDouble(trimmed);
             if (bare != null) return bare.floatValue();
@@ -163,8 +163,8 @@ public final class PureDataGuard {
             if (!Double.isFinite(d)) return defaultDegrees;
             return isRad ? (float) (d * (180.0 / Math.PI)) : (float) d;
         }
-        if (raw instanceof String s) {
-            String trimmed = s.trim();
+        if (isPureCharSequence(raw)) {
+            String trimmed = raw.toString().trim();
             if (trimmed.isEmpty()) return defaultDegrees;
             Double bare = tryParseFiniteDouble(trimmed);
             if (bare != null) {
@@ -203,8 +203,8 @@ public final class PureDataGuard {
             if (!Double.isFinite(d)) return defaultDegPerSec;
             return isRad ? (float) (d * (180.0 / Math.PI)) : (float) d;
         }
-        if (raw instanceof String s) {
-            String trimmed = s.trim();
+        if (isPureCharSequence(raw)) {
+            String trimmed = raw.toString().trim();
             if (trimmed.isEmpty()) return defaultDegPerSec;
             Double bare = tryParseFiniteDouble(trimmed);
             if (bare != null) {
@@ -241,8 +241,8 @@ public final class PureDataGuard {
             double d = n.doubleValue();
             return (Double.isFinite(d) && d >= 0.0) ? bareToMillis(d, units.getDurationUnit()) : defaultMillis;
         }
-        if (raw instanceof String s) {
-            String trimmed = s.trim();
+        if (isPureCharSequence(raw)) {
+            String trimmed = raw.toString().trim();
             if (trimmed.isEmpty()) return defaultMillis;
             Double bare = tryParseFiniteDouble(trimmed);
             if (bare != null && bare >= 0.0) {
@@ -271,8 +271,8 @@ public final class PureDataGuard {
         if (raw instanceof Number n) {
             return (int) n.longValue();
         }
-        if (raw instanceof String s) {
-            String clean = s.trim();
+        if (isPureCharSequence(raw)) {
+            String clean = raw.toString().trim();
             if (clean.isEmpty()) return defaultArgb;
             try {
                 return V7Values.color(clean).getArgb();
@@ -281,6 +281,17 @@ public final class PureDataGuard {
             }
         }
         return defaultArgb;
+    }
+
+    /**
+     * 判定对象是否为纯文本字符序列（兼容脚本引擎惰性拼接字符串如 Rhino {@code ConsString}，同时排除游戏实体/组件与可执行回调）。
+     */
+    public static boolean isPureCharSequence(Object node) {
+        if (node instanceof String) return true;
+        if (!(node instanceof CharSequence)) return false;
+        if (node instanceof Runnable || node instanceof AutoCloseable) return false;
+        String name = node.getClass().getName();
+        return !name.startsWith("net.minecraft.") && !name.startsWith("com.mojang.");
     }
 
     public static int readColorRgb(Object raw, int defaultRgb) {

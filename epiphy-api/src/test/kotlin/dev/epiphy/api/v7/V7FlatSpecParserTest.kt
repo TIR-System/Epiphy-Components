@@ -47,4 +47,14 @@ class V7FlatSpecParserTest {
         val enumSugs = V7FlatSpecParser.suggestCompletions("hello pos=e", schema, null)
         assertEquals(listOf("hello pos=edge"), enumSugs)
     }
+
+    @Test
+    fun `PureDataGuard accepts non-String lazy CharSequence values such as Rhino ConsString`() {
+        val lazySeq: CharSequence = StringBuilder("slot_").append(42)
+        val lazyDur: CharSequence = StringBuilder("4").append(" s")
+        val lazyColor: CharSequence = StringBuilder("#66").append("EEFF")
+        PureDataGuard.assertPureDataTree(mapOf("slotId" to lazySeq, "stay" to lazyDur, "color" to lazyColor), "surface2d.envelope")
+        assertEquals(4000.0, PureDataGuard.readDurationMillis(lazyDur, V7UnitContext(), 0.0), 1e-6)
+        assertEquals(0x66EEFF, PureDataGuard.readColorRgb(lazyColor, 0))
+    }
 }
