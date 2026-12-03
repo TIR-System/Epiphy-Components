@@ -89,6 +89,10 @@ minecraft {
     copyIdeResources.set(true)
 }
 
+val audioCodecLibs: Configuration by configurations.creating
+configurations.named("compileOnly").configure { extendsFrom(audioCodecLibs) }
+configurations.named("testImplementation").configure { extendsFrom(audioCodecLibs) }
+
 dependencies {
     minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
 
@@ -96,6 +100,10 @@ dependencies {
     compileOnly(apiProject)
     compileOnly(objectModelProject)
     compileOnly(coreMainOutput)
+
+    // 纯 Java 轻量 MP3 / FLAC 解码器（打包内联至 epiphy-audio 产物，不泄漏至上游模块）
+    audioCodecLibs("javazoom:jlayer:1.0.1")
+    audioCodecLibs("org.jflac:jflac-codec:1.5.2")
 
     implementation("thedarkcolour:kotlinforforge:$kffVersion")
     implementation("org.sinytra.mixinbooster:mixin-booster:$mixinBoosterVersion")
@@ -158,6 +166,9 @@ tasks.named<ProcessResources>("processResources") {
 
 tasks.named<Jar>("jar") {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(audioCodecLibs.map { if (it.isDirectory) it else zipTree(it) }) {
+        exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/module-info.class")
+    }
     manifest {
         attributes(
             "Specification-Title" to "epiphy_audio",

@@ -8,6 +8,8 @@ import dev.epiphy.audio.common.AudioConstants;
 import dev.epiphy.audio.common.AudioFalloff;
 import dev.epiphy.audio.common.AudioWireFrame;
 import dev.epiphy.audio.config.EpiphyAudioConfig;
+import dev.epiphy.core.EpiphyRuntime;
+import dev.epiphy.core.network.EpiphyAssetDistributionService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -19,6 +21,8 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -68,7 +72,9 @@ public final class AudioClientPlayerEngine {
         float pitch;
         float range;
         boolean is2D;
+        boolean isExternal;
         SoundInstance instance;
+        ExternalOpenAlPlayer.ExternalSourceHandle externalHandle;
         float smoothGain = 0.0f;
         boolean pausedByMute = false;
         long fadeOutStartMs = -1L;
@@ -254,9 +260,17 @@ public final class AudioClientPlayerEngine {
                 continue;
             }
 
-            // 跨维度暂停或等待
+            // 跨维度暂停或等待（若跨维度期间已触发淡出且声道未激活，直接清理避免滞留）
             if (!e.dimension.isEmpty() && !e.dimension.equals(currentDim)) {
-                if (e.instance != null) {
+                if (e.fadeOutStartMs >= 0L && e.instance == null && (e.externalHandle == null || !e.externalHandle.isActive())) {
+                    stopInstanceQuietly(e);
+                    it.remove();
+                    continue;
+                }
+                if (e.externalHandle != null && e.externalHandle.isActive()) {
+                    ExternalOpenAlPlayer.updateOnMainThread(e.externalHandle, e.is2D, e.x, e.y, e.z, 0.0f, e.pitch, true);
+                    e.pausedByMute = true;
+                } else if (e.instance != null) {
                     NativeAudioClientAccess.INSTANCE.setChannelPaused(e.instance, true);
                     e.pausedByMute = true;
                 }
@@ -271,6 +285,55 @@ public final class AudioClientPlayerEngine {
                     e.y = ent.getY() + ent.getBbHeight() * 0.5;
                     e.z = ent.getZ();
                 }
+            }
+
+            if (e.isExternal) {
+                ExternalOpenAlPlayer.ExternalSourceHandle eh = e.externalHandle;
+                if (eh == null || eh.decodeFailed) {
+                    stopInstanceQuietly(e);
+                    it.remove();
+                    continue;
+                }
+                double dist = e.is2D ? 0.0 : Math.sqrt(
+                    (player.getX() - e.x) * (player.getX() - e.x)
+                        + (player.getEyeY() - e.y) * (player.getEyeY() - e.y)
+                        + (player.getZ() - e.z) * (player.getZ() - e.z)
+                );
+                long fadeOutRem = e.fadeOutStartMs >= 0L
+                    ? Math.max(0L, e.fadeOutDurationMs - (nowMs - e.fadeOutStartMs))
+                    : -1L;
+                float fadeFactor = AudioAttenuationMath.computeFadeFactor(
+                    nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
+                );
+                float targetGain = AudioAttenuationMath.computeEffectiveGain(
+                    e.volume, dist, e.range, e.falloff.getCode(), fadeFactor
+                );
+                e.smoothGain = AudioAttenuationMath.smoothApproach(e.smoothGain, targetGain, 0.35f);
+                float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(e.source.name());
+                float finalAlGain = e.smoothGain * catMul;
+                boolean shouldPauseMute = finalAlGain <= 0.002f;
+
+                if (!eh.started) {
+                    if (eh.pendingPcm != null) {
+                        ExternalOpenAlPlayer.uploadAndPlayOnMainThread(
+                            eh, e.is2D, e.loop, e.x, e.y, e.z, finalAlGain, e.pitch
+                        );
+                    }
+                    continue;
+                }
+                int extState = ExternalOpenAlPlayer.updateOnMainThread(
+                    eh, e.is2D, e.x, e.y, e.z, finalAlGain, e.pitch, shouldPauseMute
+                );
+                if (extState == -1) {
+                    stopInstanceQuietly(e);
+                    it.remove();
+                    continue;
+                }
+                e.pausedByMute = (extState == 2);
+                if (e.duckVanillaMusic && !shouldPauseMute && e.smoothGain > 0.02f) {
+                    anyDuckRequested = true;
+                }
+                continue;
             }
 
             if (e.instance == null) {
@@ -355,13 +418,51 @@ public final class AudioClientPlayerEngine {
     private boolean tryStartEntry(ActiveEntry entry) {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null || mc.player == null) return false;
-        SoundManager sm = mc.getSoundManager();
-        ResourceLocation rl = ResourceLocation.tryParse(entry.soundId);
-        if (rl == null || sm.getSoundEvent(rl) == null) return false;
 
         boolean isSelfEntity = entry.anchorKind == AudioAnchorKind.ENTITY
             && entry.followEntityId == mc.player.getId();
         entry.is2D = (entry.anchorKind == AudioAnchorKind.NONE || entry.falloff == AudioFalloff.FLAT || isSelfEntity);
+
+        String sid = entry.soundId == null ? "" : entry.soundId.trim();
+        if (sid.startsWith("file:") || sid.startsWith("server:")) {
+            entry.isExternal = true;
+            ExternalOpenAlPlayer.ExternalSourceHandle handle = new ExternalOpenAlPlayer.ExternalSourceHandle();
+            entry.externalHandle = handle;
+            boolean downmixMono = !entry.is2D;
+            if (sid.startsWith("file:")) {
+                String rel = EpiphyAssetDistributionService.INSTANCE.normalizeSafeRelPath(sid.substring(5));
+                if (rel == null) {
+                    handle.decodeFailed = true;
+                    return false;
+                }
+                Path localRoot = EpiphyRuntime.INSTANCE.getDataManager().getDataRoot().resolve("local-audio").toAbsolutePath().normalize();
+                Path target = localRoot.resolve(rel).toAbsolutePath().normalize();
+                if (!target.startsWith(localRoot) || !Files.isRegularFile(target)) {
+                    handle.decodeFailed = true;
+                    return false;
+                }
+                ExternalOpenAlPlayer.startDecodeAsync(target, downmixMono, handle);
+                return true;
+            } else {
+                String rel = EpiphyAssetDistributionService.INSTANCE.normalizeSafeRelPath(sid.substring(7));
+                if (rel == null) {
+                    handle.decodeFailed = true;
+                    return false;
+                }
+                Path cached = EpiphyAssetDistributionService.INSTANCE.resolveOrAwaitClientAsset(rel, readyPath -> {
+                    ExternalOpenAlPlayer.startDecodeAsync(readyPath, downmixMono, handle);
+                    return kotlin.Unit.INSTANCE;
+                });
+                if (cached != null) {
+                    ExternalOpenAlPlayer.startDecodeAsync(cached, downmixMono, handle);
+                }
+                return true;
+            }
+        }
+
+        SoundManager sm = mc.getSoundManager();
+        ResourceLocation rl = ResourceLocation.tryParse(sid);
+        if (rl == null || sm.getSoundEvent(rl) == null) return false;
 
         double dist = entry.is2D ? 0.0 : Math.sqrt(
             (mc.player.getX() - entry.x) * (mc.player.getX() - entry.x)
@@ -394,6 +495,10 @@ public final class AudioClientPlayerEngine {
     }
 
     private void stopInstanceQuietly(ActiveEntry entry) {
+        if (entry.externalHandle != null) {
+            ExternalOpenAlPlayer.disposeOnMainThread(entry.externalHandle);
+            entry.externalHandle = null;
+        }
         SoundInstance inst = entry.instance;
         entry.instance = null;
         if (inst == null) return;

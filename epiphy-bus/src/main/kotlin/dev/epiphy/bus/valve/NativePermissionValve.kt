@@ -169,6 +169,8 @@ class NativePermissionValve(
         val scopes: List<Pair<String, String>> = emptyList(),
         val helpLinesProvider: () -> List<String> = { emptyList() },
         val helpItems: List<dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem> = emptyList(),
+        val aliases: List<String> = emptyList(),
+        val paramGuides: List<Pair<String, String>> = emptyList(),
         val nodeFactory: SubcommandNodeFactory? = null
     )
 
@@ -814,11 +816,12 @@ class NativePermissionValve(
                 return 1
             }
             val target = registeredSubcommands[key]
+                ?: registeredSubcommands.values.firstOrNull { key in it.aliases }
             if (target == null) {
                 BusMessages.send(source, "epiphy_bus.help.unknown_sub", key)
                 return 0
             }
-            val access = evaluateSourceAccess(source, key, target.policy.copy(allowSubScopes = true), consumeDispatch = false)
+            val access = evaluateSourceAccess(source, target.name, target.policy.copy(allowSubScopes = true), consumeDispatch = false)
             val statusTag = if (access.allowed) {
                 BusMessages.textForSource(source, "epiphy_bus.help.status.ready")
             } else {
@@ -839,6 +842,14 @@ class NativePermissionValve(
             } else {
                 for (line in runCatching { target.helpLinesProvider() }.getOrDefault(emptyList())) {
                     tellRaw(line)
+                }
+            }
+            if (target.paramGuides.isNotEmpty()) {
+                BusMessages.send(source, "epiphy_bus.help.param_guides_header")
+                for ((paramSyntax, descKey) in target.paramGuides) {
+                    val descText = resolveLocalizedOrRaw(source, descKey)
+                    val row = Component.literal("  §b$paramSyntax §7- §f$descText")
+                    source.sendSuccess({ row }, false)
                 }
             }
             sendInteractiveFooterNav(source, target.name)
@@ -957,6 +968,13 @@ class NativePermissionValve(
                         clickCommand = "/epiphy debug action ",
                         runDirectly = false,
                         scope = "debug.action"
+                    ),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+                        syntax = "/epiphy debug renderperf <on|off|dump|reset> [players]",
+                        descKey = "epiphy_bus.help.debug.cmd.renderperf",
+                        clickCommand = "/epiphy debug renderperf dump",
+                        runDirectly = false,
+                        scope = "debug.action"
                     )
                 )
             )
@@ -966,6 +984,15 @@ class NativePermissionValve(
             .executes { ctx -> sendAggregatedHelp(ctx.source, null) }
             .then(
                 Commands.argument("topic", StringArgumentType.word())
+                    .suggests { _, builder ->
+                        val topics = LinkedHashSet<String>()
+                        topics.add("auth")
+                        topics.addAll(subcmdOrder)
+                        for (meta in registeredSubcommands.values) {
+                            topics.addAll(meta.aliases)
+                        }
+                        net.minecraft.commands.SharedSuggestionProvider.suggest(topics, builder)
+                    }
                     .executes { ctx -> sendAggregatedHelp(ctx.source, StringArgumentType.getString(ctx, "topic")) }
             )
 
@@ -975,7 +1002,7 @@ class NativePermissionValve(
             .then(authNode)
             .then(debugNode)
 
-        // 先将独立功能模块通过 EpiphySubcommandRegistry 登记的子指令同步写入元数据表（不覆盖已有注册）
+        // 先将独立功能模块通过 EpiphySubcommandRegistry 登记的子指令同步写入元数据表（自动附加 help 子命令、裸命令自动弹帮助与别名挂载）
         val externalMounted = HashSet<String>()
         for (ext in dev.epiphy.core.command.EpiphySubcommandRegistry.snapshotEntries()) {
             if (ext.name == "debug" || ext.name == "auth" || ext.name == "help") continue
@@ -987,14 +1014,34 @@ class NativePermissionValve(
                     policy = scopePolicy,
                     scopes = ext.scopes.ifEmpty { listOf(ext.scope to ext.summary) },
                     helpLinesProvider = { ext.helpLines },
-                    helpItems = ext.helpItems
+                    helpItems = ext.helpItems,
+                    aliases = ext.aliases,
+                    paramGuides = ext.paramGuides
                 )
             )
             val built = ext.nodeBuilder { src, reqScope ->
                 checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
             }
+            if (built.command == null) {
+                built.executes { ctx -> sendAggregatedHelp(ctx.source, ext.name) }
+            }
+            built.then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, ext.name) })
             built.requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }
             root = root.then(built)
+            for (alias in ext.aliases) {
+                if (alias == "debug" || alias == "auth" || alias == "help") continue
+                val aliasBuilt = ext.nodeBuilder { src, reqScope ->
+                    checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
+                }
+                val aliasNode = Commands.literal(alias)
+                    .requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }
+                    .executes { ctx -> sendAggregatedHelp(ctx.source, ext.name) }
+                    .then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, ext.name) })
+                for (child in aliasBuilt.arguments) {
+                    aliasNode.then(child)
+                }
+                root = root.then(aliasNode)
+            }
             externalMounted.add(ext.name)
         }
 
@@ -1042,6 +1089,7 @@ class NativePermissionValve(
         return Commands.literal("debug")
             .requires { canSeeSubcommand(it, "debug", PermissionPolicy.ADMIN) }
             .executes { ctx -> sendStatus(ctx.source) }
+            .then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, "debug") })
             .then(Commands.literal("status").executes { ctx -> sendStatus(ctx.source) })
             .then(
                 Commands.literal("checks")
@@ -1055,6 +1103,12 @@ class NativePermissionValve(
                 Commands.literal("module")
                     .then(
                         Commands.argument("moduleId", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                net.minecraft.commands.SharedSuggestionProvider.suggest(
+                                    dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds(),
+                                    builder
+                                )
+                            }
                             .executes { ctx ->
                                 if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
                                 val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
@@ -1080,8 +1134,15 @@ class NativePermissionValve(
                 Commands.literal("log")
                     .then(
                         Commands.argument("target", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                val targets = listOf("*") + dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()
+                                net.minecraft.commands.SharedSuggestionProvider.suggest(targets, builder)
+                            }
                             .then(
                                 Commands.argument("state", StringArgumentType.word())
+                                    .suggests { _, builder ->
+                                        net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("on", "off"), builder)
+                                    }
                                     .executes { ctx ->
                                         if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
                                         val target = StringArgumentType.getString(ctx, "target").trim()
@@ -1102,18 +1163,59 @@ class NativePermissionValve(
                 Commands.literal("action")
                     .then(
                         Commands.argument("moduleId", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                net.minecraft.commands.SharedSuggestionProvider.suggest(
+                                    dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds(),
+                                    builder
+                                )
+                            }
                             .then(
                                 Commands.argument("actionName", StringArgumentType.word())
+                                    .suggests { _, builder ->
+                                        net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("clear", "reset", "dump"), builder)
+                                    }
                                     .executes { ctx ->
                                         if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
                                         val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
                                         val act = StringArgumentType.getString(ctx, "actionName").trim().lowercase(Locale.ROOT)
                                         val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
-                                            ?: return@executes 0
+                                        if (p == null) {
+                                            BusMessages.send(
+                                                ctx.source,
+                                                "epiphy_bus.debug.provider_not_found",
+                                                modId,
+                                                dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()
+                                            )
+                                            return@executes 0
+                                        }
                                         val reply = p.invokeAction(act)
                                             ?: BusMessages.textForSource(ctx.source, "epiphy_bus.debug.action_unregistered")
                                         ctx.source.sendSuccess({ Component.literal("§a[Epiphy Debug] $modId/$act -> $reply") }, false)
                                         1
+                                    }
+                            )
+                    )
+            )
+            .then(
+                Commands.literal("renderperf")
+                    .then(
+                        Commands.argument("op", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("on", "off", "dump", "reset"), builder)
+                            }
+                            .executes { ctx ->
+                                if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
+                                val op = StringArgumentType.getString(ctx, "op").trim().lowercase(Locale.ROOT)
+                                val sp = ctx.source.entity as? ServerPlayer
+                                val targets = if (sp != null) listOf(sp) else ctx.source.server.playerList.players
+                                dispatchRenderPerfCmd(ctx.source, op, targets)
+                            }
+                            .then(
+                                Commands.argument("targets", EntityArgument.players())
+                                    .executes { ctx ->
+                                        if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
+                                        val op = StringArgumentType.getString(ctx, "op").trim().lowercase(Locale.ROOT)
+                                        dispatchRenderPerfCmd(ctx.source, op, EntityArgument.getPlayers(ctx, "targets"))
                                     }
                             )
                     )
@@ -1131,6 +1233,26 @@ class NativePermissionValve(
         return if (failed == 0) 1 else 0
     }
 
+    private fun dispatchRenderPerfCmd(
+        source: CommandSourceStack,
+        op: String,
+        targets: Collection<ServerPlayer>
+    ): Int {
+        if (op !in setOf("on", "off", "dump", "reset")) {
+            BusMessages.send(source, "epiphy_bus.debug.renderperf_invalid", op)
+            return 0
+        }
+        val payload = op.toByteArray(Charsets.UTF_8)
+        var sent = 0
+        for (p in targets) {
+            if (dev.epiphy.core.network.EpiphyNetwork.sendToPlayer(p, "core/renderperf_cmd", payload)) {
+                sent++
+            }
+        }
+        BusMessages.send(source, "epiphy_bus.debug.renderperf_sent", op, sent)
+        return sent
+    }
+
     private fun buildFullAuthNode(): LiteralArgumentBuilder<CommandSourceStack> {
         fun resolveActorKey(source: CommandSourceStack): String {
             val cls = classifyCommandSource(source)
@@ -1144,6 +1266,8 @@ class NativePermissionValve(
 
         return Commands.literal("auth")
             .requires { canSeeSubcommand(it, "auth", PermissionPolicy.ADMIN) }
+            .executes { ctx -> sendAggregatedHelp(ctx.source, "auth") }
+            .then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, "auth") })
             .then(
                 Commands.literal("list")
                     .executes { ctx ->

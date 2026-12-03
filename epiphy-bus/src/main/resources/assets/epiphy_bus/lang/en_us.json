@@ -82,6 +82,8 @@
   "epiphy_bus.help.debug.cmd.checks": "Run subsystem health checks and report failures",
   "epiphy_bus.help.debug.cmd.module": "Inspect detailed metrics for a specific provider",
   "epiphy_bus.help.debug.cmd.action": "Invoke a debug action registered by a provider",
+  "epiphy_bus.help.debug.cmd.renderperf": "Control client render-performance profiler (on/off/dump/reset)",
+  "epiphy_bus.help.param_guides_header": "§6[V7 Flat Parameters Quick Reference] §7(unwrapped key=value, Tab-completed):",
 
   "epiphy_bus.debug.status_header": "§b[Epiphy Diagnostics] §7Bus Mode: §e%s §7| Mixin Audit Ready: §f%s §7(Foreign Hits=%s)",
   "epiphy_bus.debug.foreign_allowed": "§a[ALLOWED]",
@@ -91,6 +93,8 @@
   "epiphy_bus.debug.log_toggled": "§a[Epiphy Debug] Module '%s' debug logging set to %s.",
   "epiphy_bus.debug.action_unregistered": "Action not registered or returned no output.",
   "epiphy_bus.debug.health_header": "§b[Epiphy Health Checks] §7Total: %s, Failed: %s",
+  "epiphy_bus.debug.renderperf_invalid": "§c[Epiphy Debug] Unknown renderperf action '%s' (expected on|off|dump|reset).",
+  "epiphy_bus.debug.renderperf_sent": "§a[Epiphy Debug] Sent renderperf '%s' signal to %s client(s).",
 
   "epiphy_bus.auth.mode_name_on": "§eName-Fallback Enabled",
   "epiphy_bus.auth.mode_uuid_strict": "§aStrict UUID Only",

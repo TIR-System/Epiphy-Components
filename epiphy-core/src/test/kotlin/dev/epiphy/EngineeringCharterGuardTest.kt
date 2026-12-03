@@ -1166,5 +1166,119 @@ class EngineeringCharterGuardTest {
             missingPackMcmeta,
             "Every Forge mod subproject with META-INF/mods.toml must include pack.mcmeta: $missingPackMcmeta"
         )
+
+        // 11. 移植与重构变更留档台账强制审查（docs/migration-ledger.md 必须存在、结构完整、无空字段）
+        val ledgerPath = root.resolve("docs/migration-ledger.md")
+        assertTrue(
+            Files.isRegularFile(ledgerPath),
+            "Charter §6.4 violation: missing mandatory migration ledger at docs/migration-ledger.md"
+        )
+        val ledgerLines = Files.readAllLines(ledgerPath, StandardCharsets.UTF_8)
+        val validLedgerStatuses = setOf("VERIFIED", "APPROVED_REMOVED", "IN_PROGRESS")
+        val ledgerViolations = ArrayList<String>()
+        var ledgerEntryCount = 0
+        for ((idx, rawLine) in ledgerLines.withIndex()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("|")) continue
+            if (line.startsWith("| ID ") || line.startsWith("| :---")) continue
+            val cols = line.trim('|').split('|').map { it.trim() }
+            if (cols.size != 7) {
+                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} expected 7 columns, found ${cols.size}")
+                continue
+            }
+            ledgerEntryCount++
+            if (cols.any { it.isEmpty() }) {
+                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} contains empty column(s)")
+            }
+            if (cols[2] !in setOf("REMOVED", "CHANGED", "REPLACED")) {
+                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} invalid change type '${cols[2]}'")
+            }
+            if (cols[6] !in validLedgerStatuses) {
+                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} invalid status '${cols[6]}' (expected one of $validLedgerStatuses)")
+            }
+        }
+        assertTrue(ledgerEntryCount >= 1, "docs/migration-ledger.md must record at least one tracked entry")
+        assertEquals(
+            emptyList<String>(),
+            ledgerViolations,
+            "Charter §6.4 migration ledger format guard failed:\n  - " + ledgerViolations.joinToString("\n  - ")
+        )
+
+        // 12. 基座专属能力防碎片化强制审查：功能模块严禁私建 SimpleChannel、绕过 EpiphySubcommandRegistry 建根指令、或省略交互帮助元数据
+        val wheelReinventionViolations = ArrayList<String>()
+        val subcmdMetaViolations = ArrayList<String>()
+        val saveDirLeakViolations = ArrayList<String>()
+        val versionLiteralViolations = ArrayList<String>()
+        val gradleProps = Files.readString(root.resolve("gradle.properties"), StandardCharsets.UTF_8)
+        val ssotVersion = Regex("""(?m)^\s*mod_version\s*=\s*(\S+)""").find(gradleProps)?.groupValues?.get(1).orEmpty()
+
+        for (mod in discoverFeatureModules(root)) {
+            val mainDir = root.resolve("$mod/src/main")
+            if (!Files.isDirectory(mainDir)) continue
+            Files.walk(mainDir).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f)) continue
+                    val fn = f.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+
+                    if (text.contains("NetworkRegistry.newSimpleChannel") || text.contains("SimpleChannel")) {
+                        wheelReinventionViolations.add("$rel creates/references private SimpleChannel instead of reusing EpiphyNetwork")
+                    }
+                    if (text.contains("Commands.literal(\"epiphy\")")) {
+                        wheelReinventionViolations.add("$rel builds private /epiphy root instead of registering via EpiphySubcommandRegistry")
+                    }
+                    if (text.contains("EpiphySubcommandRegistry.register(")) {
+                        if (!text.contains("summary =") || !text.contains("scopes =") || !text.contains("helpItems =")) {
+                            subcmdMetaViolations.add("$rel registers subcommand without complete summary/scopes/helpItems metadata")
+                        }
+                    }
+                    if (ssotVersion.isNotEmpty() && !fn.endsWith("BuildConstants.kt") && text.contains("\"$ssotVersion\"")) {
+                        versionLiteralViolations.add("$rel hardcodes mod_version '$ssotVersion' instead of referencing *BuildConstants.MOD_VERSION")
+                    }
+                }
+            }
+        }
+        // 全仓生产代码（除注释外）严禁将权限或全局配置落盘到 saves/<world>/ 目录
+        val savesWriteRegex = Regex("""resolve\(\s*"saves"\s*\)""")
+        for (pRoot in discoverProdSourceRoots(root)) {
+            if (!Files.isDirectory(pRoot)) continue
+            Files.walk(pRoot).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f)) continue
+                    val fn = f.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    if (rel.endsWith("/EpiphyDataManager.kt")) continue
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    if (savesWriteRegex.containsMatchIn(text)) {
+                        saveDirLeakViolations.add("$rel resolves 'saves' directory directly (charter §4.2 storage isolation red line)")
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            wheelReinventionViolations,
+            "Charter §1.2 anti-fragmentation guard failed (feature modules must reuse core infrastructure):\n  - " +
+                wheelReinventionViolations.joinToString("\n  - ")
+        )
+        assertEquals(
+            emptyList<String>(),
+            subcmdMetaViolations,
+            "Subcommand metadata guard failed (every registered subcommand must provide summary, scopes, and helpItems):\n  - " +
+                subcmdMetaViolations.joinToString("\n  - ")
+        )
+        assertEquals(
+            emptyList<String>(),
+            saveDirLeakViolations,
+            "Charter §4.2 storage isolation guard failed:\n  - " + saveDirLeakViolations.joinToString("\n  - ")
+        )
+        assertEquals(
+            emptyList<String>(),
+            versionLiteralViolations,
+            "Charter §4.1 version SSOT guard failed:\n  - " + versionLiteralViolations.joinToString("\n  - ")
+        )
     }
 }

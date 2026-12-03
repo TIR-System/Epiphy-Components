@@ -2,8 +2,10 @@
 package dev.epiphy.core.command
 
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import com.mojang.brigadier.suggestion.SuggestionProvider
 import dev.epiphy.api.bus.BusOperatingMode
 import dev.epiphy.api.bus.ControlBusHolder
+import dev.epiphy.api.v7.V7FlatSpecParser
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.server.level.ServerPlayer
@@ -42,6 +44,8 @@ object EpiphySubcommandRegistry {
         val scopes: List<Pair<String, String>> = emptyList(),
         val helpLines: List<String> = emptyList(),
         val helpItems: List<CommandHelpItem> = emptyList(),
+        val aliases: List<String> = emptyList(),
+        val paramGuides: List<Pair<String, String>> = emptyList(),
         val nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
     )
 
@@ -57,13 +61,30 @@ object EpiphySubcommandRegistry {
         scopes: List<Pair<String, String>> = emptyList(),
         helpLines: List<String> = emptyList(),
         helpItems: List<CommandHelpItem> = emptyList(),
+        aliases: List<String> = emptyList(),
+        paramGuides: List<Pair<String, String>> = emptyList(),
         nodeBuilder: (authorize: (CommandSourceStack, String) -> Boolean) -> LiteralArgumentBuilder<CommandSourceStack>
     ) {
         val cleanName = name.trim().lowercase()
         val cleanScope = scope.trim().lowercase()
         require(cleanName.isNotEmpty() && cleanScope.isNotEmpty()) { "Subcommand name and scope must not be blank" }
+        val cleanAliases = aliases.map { it.trim().lowercase() }.filter { it.isNotEmpty() && it != cleanName }.distinct()
         entries.removeIf { it.name == cleanName }
-        entries.add(SubcommandEntry(cleanName, cleanScope, summary, scopes, helpLines, helpItems, nodeBuilder))
+        entries.add(SubcommandEntry(cleanName, cleanScope, summary, scopes, helpLines, helpItems, cleanAliases, paramGuides, nodeBuilder))
+    }
+
+    /**
+     * 基于 [V7FlatSpecParser.Schema] 的通用 Brigadier 实时上下文 Tab 补全构建器（供全仓功能模块共享，禁止各自重复造轮子）。
+     */
+    fun suggestFlatSpec(
+        schema: V7FlatSpecParser.Schema,
+        dynamicCandidates: (() -> List<String>)? = null
+    ): SuggestionProvider<CommandSourceStack> = SuggestionProvider { _, builder ->
+        val dyn = dynamicCandidates?.invoke()
+        for (cand in V7FlatSpecParser.suggestCompletions(builder.remaining, schema, dyn)) {
+            builder.suggest(cand)
+        }
+        builder.buildFuture()
     }
 
     fun snapshotEntries(): List<SubcommandEntry> = entries.toList()

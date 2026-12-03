@@ -300,6 +300,90 @@ object AudioServerScheduler {
         return count
     }
 
+    fun findHandle(idOrKey: String): AudioHandle? {
+        val clean = idOrKey.trim()
+        if (clean.isEmpty()) return null
+        val asInt = clean.toIntOrNull()
+        if (asInt != null) return handles[asInt]
+        val mapped = keyIndex[clean] ?: return null
+        return handles[mapped]
+    }
+
+    fun stopByIdOrKey(idOrKey: String, fadeOutMs: Int = 600): Boolean {
+        val h = findHandle(idOrKey) ?: return false
+        return stopById(h.id, fadeOutMs)
+    }
+
+    fun stopBySoundId(soundId: String, targetPlayerUuids: Set<UUID>? = null, fadeOutMs: Int = 600): Int {
+        val clean = soundId.trim()
+        if (clean.isEmpty()) return 0
+        var count = 0
+        for (h in handles.values.toList()) {
+            if (!h.request.soundId.equals(clean, ignoreCase = true)) continue
+            if (targetPlayerUuids == null || targetPlayerUuids.isEmpty()) {
+                if (stopById(h.id, fadeOutMs)) count++
+            } else {
+                var hit = false
+                for (u in targetPlayerUuids) {
+                    if (h.activeListeners.remove(u)) {
+                        h.request.excludedPlayerUuids.add(u)
+                        hit = true
+                        val sp = serverRef?.playerList?.getPlayer(u)
+                        if (sp != null) {
+                            sendBytesToPlayer(
+                                sp,
+                                AudioBinaryCodec.encode(
+                                    AudioWireFrame(
+                                        action = AudioAction.STOP,
+                                        sessionId = sessionId,
+                                        handleId = h.id,
+                                        fadeOutMs = fadeOutMs
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+                if (hit) count++
+            }
+        }
+        return count
+    }
+
+    fun stopForPlayers(targetPlayerUuids: Set<UUID>, soundIdFilter: String? = null, fadeOutMs: Int = 600): Int {
+        if (targetPlayerUuids.isEmpty()) return 0
+        val filter = soundIdFilter?.trim().orEmpty()
+        var count = 0
+        for (h in handles.values.toList()) {
+            if (filter.isNotEmpty() && !h.request.soundId.equals(filter, ignoreCase = true)) continue
+            var hit = false
+            for (u in targetPlayerUuids) {
+                if (h.activeListeners.remove(u)) {
+                    h.request.excludedPlayerUuids.add(u)
+                    hit = true
+                    val sp = serverRef?.playerList?.getPlayer(u)
+                    if (sp != null) {
+                        sendBytesToPlayer(
+                            sp,
+                            AudioBinaryCodec.encode(
+                                AudioWireFrame(
+                                    action = AudioAction.STOP,
+                                    sessionId = sessionId,
+                                    handleId = h.id,
+                                    fadeOutMs = fadeOutMs
+                                )
+                            )
+                        )
+                    }
+                }
+            }
+            if (hit) count++
+        }
+        return count
+    }
+
+    fun snapshotHandles(): List<AudioHandle> = handles.values.toList()
+
     fun stopAll(fadeOutMs: Int = 600, maxPriority: Int = 10): Int {
         var count = 0
         for (h in handles.values.toList()) {
@@ -576,7 +660,15 @@ object AudioServerScheduler {
                 if (!h.request.loop && h.request.durationTicks <= 0L) {
                     h.deliveredOneShotListeners.add(uid)
                 }
-                server.playerList.getPlayer(uid)?.let { sendBytesToPlayer(it, startBytes) }
+                server.playerList.getPlayer(uid)?.let { sp ->
+                    if (h.request.soundId.startsWith("server:", ignoreCase = true)) {
+                        dev.epiphy.core.network.EpiphyAssetDistributionService.offerAssetToPlayer(
+                            sp,
+                            h.request.soundId.substring(7)
+                        )
+                    }
+                    sendBytesToPlayer(sp, startBytes)
+                }
             }
         }
     }

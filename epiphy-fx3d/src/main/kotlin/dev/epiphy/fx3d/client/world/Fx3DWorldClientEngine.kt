@@ -324,7 +324,7 @@ object Fx3DWorldClientEngine {
                 val iter = activeEffects.iterator()
                 while (iter.hasNext()) {
                     val inst = iter.next()
-                    if (inst.env.namespace == env.namespace &&
+                    if ((env.namespace == "*" || env.namespace.isEmpty() || inst.env.namespace == env.namespace) &&
                         (env.group.isEmpty() || env.group == "*" || env.group == "default" || inst.env.group == env.group) &&
                         (targetSlot.isEmpty() || targetSlot == "*" || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
                         inst.env.priority <= env.priority
@@ -336,7 +336,7 @@ object Fx3DWorldClientEngine {
             }
             Fx3DWorldAction.DEACTIVATE -> {
                 for (inst in activeEffects) {
-                    if (inst.env.namespace == env.namespace &&
+                    if ((env.namespace == "*" || env.namespace.isEmpty() || inst.env.namespace == env.namespace) &&
                         (env.group.isEmpty() || env.group == "*" || inst.env.group == env.group) &&
                         (targetSlot.isEmpty() || targetSlot == "*" || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
                         inst.env.priority <= env.priority &&

@@ -32,9 +32,15 @@ flowchart LR
 - 具体视觉或玩法结果（例如“三正交面片星芒/光点”）应当作为**某项底层通用能力的预设参数（Preset / Configuration）**提供，而不应作为能力主体本身来命名和设计模块（例如底层能力是“锚点几何实例化”，三正交面片星芒只是其中的一种形态预设）。
 - 在追求更高语义密度与通用性的同时，严控抽象层级，避免过度抽象导致概念晦涩或调用成本升高；设计应保持直白可读、职责清晰。
 
-### 1.2 单职责归属与防碎片化铁律（自动化门禁保障）
-- **一个模块绝不承担不属于它的职责**：`epiphy-core` 仅承载跨模块公共底座（存储、日志、网络、着色器注册、全服唯一 `NativeBlockTrackerService`）；音频域（`epiphy-audio`）、2D 平面（`epiphy-surface2d`）、3D 特效（`epiphy-fx3d`）、控制总线（`epiphy-bus`）各自独立归属且保持零横向引用。
-- **同类基础能力全服唯一实现，禁止重复造轮子**：物理方块追踪与区块段扫描统一由 `epiphy-core` 的 `NativeBlockTrackerService` 承担，功能模块一律作为薄订阅者消费，严禁私建重复扫描队列或直接调用 `NativeSectionScanner`（由 `EngineeringCharterGuardTest` 与 `epiphy-bundle` 字节码门禁联合拦截）。
+### 1.2 单职责归属与防碎片化铁律（自动化门禁强制审查，不允许跳过）
+- **一个模块绝不承担不属于它的职责**：`epiphy-core` 仅承载跨模块公共底座（存储、日志、多路网络、着色器注册、全服唯一 `NativeBlockTrackerService`、子指令与交互式 Help/补全骨架、通用显式资产分片下放底座）；`epiphy-api` 承载纯 Java 17 通用契约、V7 量纲与扁平词条词法底座；音频域（`epiphy-audio`）、2D 平面（`epiphy-surface2d`）、3D 特效（`epiphy-fx3d`）、控制总线（`epiphy-bus`）各自独立归属且保持零横向引用。
+- **理应由基座承载的能力严禁在功能模块独立造轮子**：
+  - 物理方块追踪与区块段扫描 ➔ 统一由 `epiphy-core` 的 `NativeBlockTrackerService` 承担，功能模块严禁直接调用 `NativeSectionScanner`；
+  - 网络通信信道 ➔ 统一复用 `epiphy-core` 的 `EpiphyNetwork` 多路子通道，功能模块严禁私建 `SimpleChannel`；
+  - `/epiphy` 根指令、权限核验与交互式 `help` ➔ 统一经 `EpiphySubcommandRegistry` / `NativePermissionValve` 挂载，功能模块严禁绕过注册表或使用原生 `CommandSourceStack.hasPermission`；
+  - V7 扁平命令词法解析与 Schema 驱动补全 ➔ 统一复用 `epiphy-api` 的 `V7FlatSpecParser` 与 `epiphy-core` 补全骨架，功能模块严禁各自手写独立的 `key=value` 正则分词器；
+  - 服务端 ➔ 客户端大资产显式分片下放 ➔ 统一复用 `epiphy-core` 的 `EpiphyAssetDistributionService`，功能模块严禁私建独立分片传输协议。
+  - 上述归属红线由 `EngineeringCharterGuardTest` 与 `epiphy-bundle` 字节码门禁联合执行强制自动化审查，不允许跳过。
 - **防止语言混写回潮**：单个生产 `.kt` 文件内 `@JvmStatic` 超过 6 个时由门禁自动拦截，促使其收敛为纯 Java 17 静态工具类。
 
 ---
@@ -150,6 +156,10 @@ flowchart TD
    - 模组内部组件之间严禁把已解析的强类型参数重新装箱进 `Map<String, Any?>` 字符串字典来回二次拆包；
    - 渲染与事件热路径严禁用 `String` 充当状态机分支（须在解析入口一次性归一化为 `enum` 或密封子类型），严禁在 `withDirectCore` 无装箱作用域外包裹会导致 `Result` 装箱的 `runCatching`，严禁依赖魔法数值阈值猜测物理单位（统一走 `V7Units` 量纲系统）；
    - 上述反脚本化规则与分模块本地化检查同步写入自动化测试，不只依赖人工审查。
+4. **移植 / 重构变更强制留档与审查制度（不允许跳过）**：
+   - 凡在移植、重构、模块化拆分或协议升级过程中，对既有公开能力、指令、子命令、参数或配置项进行**删除、精简或语义更改**，**必须留档**至 [`docs/migration-ledger.md`](../../docs/migration-ledger.md)；
+   - 每条台账记录必须如实填写 7 列：`ID | 来源模块 | 变更类型(REMOVED/CHANGED/REPLACED) | 原形态 | 新形态/替代方案 | 原因 | 审查状态(VERIFIED/APPROVED_REMOVED/IN_PROGRESS)`；
+   - 未经留档与审查的静默功能删减视为工程事故；`EngineeringCharterGuardTest` 在每次 `./gradlew check` 时强制校验台账完整性与子指令元数据齐全性。
 
 ---
 
@@ -158,10 +168,11 @@ flowchart TD
 本节只是把前文规则汇总成一张可勾选的表，不新增规则。
 
 - [ ] 改动通用层前，已按 §1 写清「现象 ➔ 机制 ➔ 能力边界 ➔ 案例消费」，通用层没有出现案例词汇；
+- [ ] 功能组件严格遵守 §1.2 基座归属红线，未私建重复网络信道、词法分词器、分片资产传输或区块扫描器；
 - [ ] 新增或修改的核心及模块关键类注释包含 `已知边界` / `Limitations`，没有 §2.2 禁用措辞，没有把未完成的东西写成已完成；
 - [ ] 引用的耗时数字都带 §3 五元组，CI 只断言结构不变量；
 - [ ] 版本号只改了 `gradle.properties`，协议对齐原生 `V7` 契约，安全配置没有落进 `saves/<world>/`；
 - [ ] 游戏内提示、指令与错误反馈无硬编码单语文案，各组件语言包各自持有并注册至控制总线拼合管理，未堆放在 `epiphy-core`；
 - [ ] 已按 §5.1 判断选用 Java 17 还是 Kotlin（Mixin 及紧邻钩子整体优先使用 Java），功能模块内的 Mixin 已用 `@V7Envelope` + `@EomNode` 包裹；
-- [ ] 破坏性变更已按 §6 同步改写存量调用方，内部管线无脚本式弱类型字典倒手或热路径字符串枚举；
+- [ ] 破坏性变更与移植/重构中任何被删除或更改的能力已按 §6.4 完整留档至 `docs/migration-ledger.md` 并通过审查，内部管线无脚本式弱类型字典倒手或热路径字符串枚举；
 - [ ] `./gradlew check build` 全部通过，提交信息为双语格式。

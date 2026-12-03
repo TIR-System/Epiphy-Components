@@ -1,0 +1,13 @@
+# Epiphy 移植与重构能力变更留档台账 (Migration & Refactor Ledger)
+
+> **制度依据**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) §6.4。  
+> **强制门禁**：`EngineeringCharterGuardTest` 每次执行 `./gradlew check` 时强制校验本台账的表格结构与字段完整性。  
+> **状态取值**：`VERIFIED`（已对齐恢复或完成替代并通过测试）、`APPROVED_REMOVED`（经审查批准永久移除）、`IN_PROGRESS`（正在恢复/重构中）。
+
+| ID | 来源模块 | 变更类型 | 原形态 | 新形态/替代方案 | 原因 | 审查状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| MIG-CMD-001 | `epiphy-surface2d` | CHANGED | 旧 JS `/epiphy danmaku self/player/here/pos/stop/clear/help` 与 `DANMAKU_SPEC_SCHEMA` 扁平参数 | 迁入 `/epiphy surface2d`（保留 `/epiphy danmaku` 别名），全量接入 `V7FlatSpecParser` 无包裹 V7 扁平语法、热更新 `patch` 与 Brigadier 实时补全 | 原生移植初版仅保留简陋 `push/clear/status`，现已按 V7 扁平契约完整恢复并增强 | VERIFIED |
+| MIG-CMD-002 | `epiphy-audio` | CHANGED | 旧 JS `/epiphy audio play/follow/at/pos/dim/all/update/stop/stoptag/stopall/stopsound/stopfor/list/info/help` 与扁平参数 | 迁入原生 `AudioCommands`，统一经 `V7FlatSpecParser` 支持全部播放/锚点/热更新/停止/可点击列表/详情查询与多格式音源 | 原生移植初版丢失热更新、按 key 停止与全量声场参数，现已完整恢复并增强 | VERIFIED |
+| MIG-CMD-003 | `epiphy-fx3d` | CHANGED | 旧 JS `/epiphy fx3d here/pos/preset/presets/stop/clear/help` | 迁入原生 `Fx3DCommands`，支持 `here/pos/preset/presets/stop/clear/status/help` 与 V7 扁平参数覆写 | 原生移植初版丢失预设查询/触发、跨坐标广播与渐隐停止，现已完整恢复并增强 | VERIFIED |
+| MIG-CMD-004 | `epiphy-bus` | CHANGED | 旧 JS `/epiphy debug renderperf` 与各模块 `/epiphy <module> help` | 恢复 `debug renderperf` 并在 `EpiphySubcommandRegistry` / `NativePermissionValve` 统一挂载每模块 `help`、无参自动帮助、参数速查与 Tab 补全 | 移植时遗漏 `renderperf` 与模块子级 `help`，现已统一由基座自动装配 | VERIFIED |
+| MIG-AUD-001 | `epiphy-audio` | REPLACED | 仅支持原版资源包 `sounds.json` 中的 `.ogg` 音轨 | 扩展 `file:`（客户端本地）与 `server:`（经 `epiphy-core` 显式资产下放底座 SHA-256 分片同步），支持 `.wav`/`.ogg`/`.mp3`/`.flac` 后台解码接入 OpenAL 3D | 满足本地多格式音频与服务端显式下放需求，且资产传输归属基座防碎片化 | VERIFIED |

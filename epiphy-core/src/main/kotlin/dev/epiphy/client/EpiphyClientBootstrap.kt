@@ -107,6 +107,32 @@ object EpiphyClientBootstrap {
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SHADER_REGISTRY, EpiphyCoreShaders.INSTANCE)
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.DEBUG_RENDER_PERF, EpiphyRenderPerfReporter)
 
+        dev.epiphy.core.network.EpiphyNetwork.registerS2CHandler("core/renderperf_cmd") { _, payload ->
+            val op = String(payload, Charsets.UTF_8).trim().lowercase()
+            when (op) {
+                "on" -> {
+                    EpiphyConfig.debugPerfSamplingEnabled = true
+                    if (EpiphyConfig.CLIENT_SPEC.isLoaded) EpiphyConfig.CLIENT.debugPerfSampling.set(true)
+                }
+                "off" -> {
+                    EpiphyConfig.debugPerfSamplingEnabled = false
+                    if (EpiphyConfig.CLIENT_SPEC.isLoaded) EpiphyConfig.CLIENT.debugPerfSampling.set(false)
+                }
+                "reset" -> {
+                    for (p in EpiphyRenderPerfReporter.snapshotProvidersSorted()) {
+                        runCatching { p.resetBaseline() }
+                    }
+                }
+                "dump" -> {
+                    val path = runCatching { EpiphyRenderPerfReporter.exportMarkdownReport() }.getOrNull()
+                    val mc = net.minecraft.client.Minecraft.getInstance()
+                    if (path != null) {
+                        mc.player?.sendSystemMessage(Component.literal("§a[Epiphy RenderPerf] Exported -> $path"))
+                    }
+                }
+            }
+        }
+
         CoreKernelBridge.registerClientShaderReadView(object : CoreShaderReadView {
             override fun hasShader(shaderId: String): Boolean = EpiphyCoreShaders.getShaderByString(shaderId) != null
             override fun resolveShaderHandle(shaderId: String): Any? = EpiphyCoreShaders.getShaderByString(shaderId)

@@ -82,6 +82,8 @@
   "epiphy_bus.help.debug.cmd.checks": "运行各子系统健康自检并报告异常项",
   "epiphy_bus.help.debug.cmd.module": "查看指定诊断模块（如 core / bus / audio / surface2d）的详细指标",
   "epiphy_bus.help.debug.cmd.action": "执行指定模块暴露的诊断动作（如 clear / reset）",
+  "epiphy_bus.help.debug.cmd.renderperf": "控制客户端渲染性能统计面板（on/off/dump/reset）",
+  "epiphy_bus.help.param_guides_header": "§6【V7 扁平词条速查】§7（无需大括号包裹，输入时支持 Tab 补全）：",
 
   "epiphy_bus.debug.status_header": "§b[Epiphy 诊断中心] §7底座模式: §e%s §7| Mixin审计就绪: §f%s §7(外部命中=%s)",
   "epiphy_bus.debug.foreign_allowed": "§a[已豁免]",
@@ -91,6 +93,8 @@
   "epiphy_bus.debug.log_toggled": "§a[Epiphy Debug] 模块 '%s' 调试日志已设为 %s。",
   "epiphy_bus.debug.action_unregistered": "动作未注册或无输出。",
   "epiphy_bus.debug.health_header": "§b[Epiphy 健康自检] §7共 %s 项，异常: %s",
+  "epiphy_bus.debug.renderperf_invalid": "§c[Epiphy Debug] 未知的 renderperf 操作 '%s'（支持 on|off|dump|reset）。",
+  "epiphy_bus.debug.renderperf_sent": "§a[Epiphy Debug] 已下发 renderperf '%s' 指令至 %s 个客户端。",
 
   "epiphy_bus.auth.mode_name_on": "§e按名备用已开启",
   "epiphy_bus.auth.mode_uuid_strict": "§a严格UUID模式",

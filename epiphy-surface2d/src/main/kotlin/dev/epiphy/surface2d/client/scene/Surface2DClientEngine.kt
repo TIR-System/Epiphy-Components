@@ -373,9 +373,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 val iter = activeInstances.iterator()
                 while (iter.hasNext()) {
                     val inst = iter.next()
-                    if (inst.env.namespace == env.namespace &&
-                        (env.group.isEmpty() || env.group == "default" || inst.env.group == env.group) &&
-                        (targetSlot.isEmpty() || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
+                    if ((env.namespace == "*" || env.namespace.isEmpty() || inst.env.namespace == env.namespace) &&
+                        (env.group.isEmpty() || env.group == "*" || env.group == "default" || inst.env.group == env.group) &&
+                        (targetSlot.isEmpty() || targetSlot == "*" || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
                         inst.env.priority <= env.priority
                     ) {
                         unindexInstance(inst)
@@ -390,9 +390,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             SurfaceAction.DEACTIVATE -> {
                 val targetSlot = env.slotId.ifEmpty { env.key }
                 for (inst in activeInstances) {
-                    if (inst.env.namespace == env.namespace &&
-                        (env.group.isEmpty() || inst.env.group == env.group) &&
-                        (targetSlot.isEmpty() || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
+                    if ((env.namespace == "*" || env.namespace.isEmpty() || inst.env.namespace == env.namespace) &&
+                        (env.group.isEmpty() || env.group == "*" || env.group == "default" || inst.env.group == env.group) &&
+                        (targetSlot.isEmpty() || targetSlot == "*" || inst.resolvedKey == targetSlot || inst.env.slotId == targetSlot) &&
                         inst.env.priority <= env.priority &&
                         inst.forceDeactivatedAtMs.isNaN()
                     ) {
