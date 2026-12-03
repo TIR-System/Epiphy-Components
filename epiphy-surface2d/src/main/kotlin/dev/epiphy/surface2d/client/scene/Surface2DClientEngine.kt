@@ -877,6 +877,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
         val guiOpen = mc.screen != null
         val budgetNs = (Surface2DConfig.surface2DFrameBudgetMs * 1_000_000.0).toLong()
+        var lastRenderPriority = Int.MIN_VALUE
+        var renderedAny = false
 
         for (i in screenInstances.indices) {
             val inst = screenInstances[i]
@@ -884,6 +886,13 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             val belongsPost = env.renderPriority >= ABOVE_VANILLA_HUD_PRIORITY
             if (belongsPost != isPostPass) continue
             if (guiOpen && !env.showInGui && env.nodes.isEmpty()) continue
+
+            // 跨 renderPriority 层级边界时刷写延迟字形批次，防止低优先级弹幕文字在帧末延迟提交反压高优先级节点面板
+            if (renderedAny && env.renderPriority != lastRenderPriority) {
+                graphics.flush()
+            }
+            lastRenderPriority = env.renderPriority
+            renderedAny = true
 
             if (inst.textCompiled != null && inst.compiledForScreenW != screenW && env.wrap && env.maxWidth <= 0) {
                 inst.textCompiled = RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
@@ -898,6 +907,10 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "screen:${inst.resolvedKey}") {
                 renderSingleInstance2D(graphics, font, inst, nowMs, screenW.toFloat(), screenH.toFloat(), inWorldPlane = false)
             }
+        }
+        // 阶段尾刷写延迟缓冲，确保 Pre 阶段的 Surface2D 文本在原版 HUD / 顶部方块提示绘制前全部落地
+        if (renderedAny) {
+            graphics.flush()
         }
         recordCompositorNanos(max(0L, System.nanoTime() - nowNs0))
     }

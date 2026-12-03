@@ -1147,9 +1147,10 @@
             pos:        c.pos || [0.27, 0.14],
             scale:      c.size != null ? c.size : 0.56,
             angle:      c.tilt != null ? c.tilt : 0,
-            lifeMode:   c.lifeMode || 'active',
-            priority:   c.priority || 'active',
-            activeHold: c.activeHold != null ? c.activeHold : 22,
+            lifeMode:       c.lifeMode || 'active',
+            priority:       c.priority || 'active',
+            renderPriority: c.renderPriority != null ? c.renderPriority : 60,
+            activeHold:     c.activeHold != null ? c.activeHold : 22,
             fadeStyle:  c.fadeStyle || 'char_last',
             fadeOut:    c.fadeOut != null ? c.fadeOut : 14,
             shakeMode:  c.shakeMode || 'none',
@@ -1884,10 +1885,12 @@
     // 统一挂载到新版 global.ScreenDanmaku v5（支持独立 namespace 隔离、持续激活 HUD 遥测面板、逐字碎片崩解与优先级保护）
     var spreadCellCursor  = 0
 
-    // HUD 禁区检测：仅避让右上角小地图（rx > 0.68 且 ry < 0.36）与底部玩家快捷栏/生命饥饿盔甲栏（rx 在 0.25~0.75 且 ry > 0.80），其余全屏区域完全开放！
+    // HUD 禁区检测：避让右上角小地图、底部玩家快捷栏、顶部正中方块信息提示框（Jade/WTHIT）以及左上角倒计时进度条面板
     function isInHudForbiddenZone(rx, ry) {
         if (rx > 0.68 && ry < 0.36) return true
         if (ry > 0.80 && rx > 0.24 && rx < 0.76) return true
+        if (ry < 0.18 && rx > 0.32 && rx < 0.68) return true
+        if (ry < 0.26 && rx < 0.44) return true
         return false
     }
 
