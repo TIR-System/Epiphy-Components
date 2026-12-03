@@ -29,6 +29,7 @@
    - **严禁为了修复下游 Bug 影响或劣化上游**：除非已确证故障根因属于上游自身缺陷，否则严禁为迁就下游错误调用而修改上游（`epiphy-api` / `epiphy-object-model` / `epiphy-core` / `epiphy-bus`）公开签名、将强类型参数放宽为 `Object`/`Any?` 或追加兼容兜底；下游问题必须只在下游自身修复。
    - **破坏性改动当断则断与强制留档原则**：明确发生架构断代或破坏性变更时，禁止在上游底座或控制总线中堆砌旧兼容壳；存量调用方直接对齐 V7 新契约。凡移植或重构导致任何公开能力、指令、参数或配置被删除/更改，**必须留档**至 [`docs/migration-ledger.md`](docs/migration-ledger.md) 并接受自动化强制审查，不允许跳过。
    - **防碎片化与基座归属强制审查**：理应由基座（`epiphy-api` / `epiphy-core`）承载的通用能力（方块追踪、多路网络、权限与子指令骨架、V7 扁平词条解析、显式资产分片下放、持久化存储与日志），严禁在功能模块内独立造轮子，由 `EngineeringCharterGuardTest` 强制拦截。
+   - **GUI 控制面板与跨环境 EOM 可视化红线（宪章 §7）**：`dev.epiphy.api.panel.*` 严禁混入游戏/GL 渲染类；`dev.epiphy.objectmodel.inspect.*` 必须保持纯 Java 17 零外部工程依赖以便未来游戏外/IDE 工具直接复用；GUI 视图统一使用 `PanelTheme` 语义令牌（严禁使用终末地高饱和明黄色系或散落硬编码 ARGB 魔法色值），复用 `epiphy-surface2d` 既有 2D 动效管线，`render()` 严禁发包或写盘，且诚实区分加载期只读织入拓扑与运行期 `EomFastGate` 槽位控制。
 
 ## 2. 必跑验证门禁
 

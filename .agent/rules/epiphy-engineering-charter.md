@@ -164,7 +164,29 @@ flowchart TD
 
 ---
 
-## 7. 提交前自检清单
+## 7. GUI 控制面板与可视化平台禁令
+
+游戏内控制面板、新手引导、调试窗口及 EOM 注入点可视化平台在推进过程中必须严格遵守以下专属红线（由 `EngineeringCharterGuardTest` 自动审查）：
+
+1. **契约层宿主零渗透与 EOM 检视模型跨环境复用（面向未来游戏外 / IDE 工具）**：
+   - `:epiphy-api` 下的 `dev.epiphy.api.panel.*` 横向面板描述符与控件契约必须保持宿主、渲染 API 与脚本引擎无关，严禁引入 `net.minecraft.*`、`com.mojang.*`、`GuiGraphics`、`Screen`、`AbstractWidget`、`RenderSystem`、`GL11` 或 `GLFW`；
+   - `:epiphy-object-model` 下的 `dev.epiphy.objectmodel.inspect.*` 注入点与拓扑检视模型（含结构化 JSON 序列化器）必须维持纯 Java 17 零外部子工程与零游戏类依赖，同时向当前游戏内 GUI 与未来的游戏外 CLI / IDE 插件提供同一份快照 schema，严禁在 GUI 客户端层重复发明第二套私有的 EOM 节点数据结构。
+2. **配置与面板单一事实源及入口演进留档**：
+   - 模块配置项与控制面板控件必须维持单一事实源或经单向桥接器自动映射，严禁将同一开关在两套独立注册表中手写双份草稿与落盘逻辑；
+   - 替换或升级既有配置界面入口时，必须保留未安装 `epiphy-surface2d` 时的 `epiphy-core` 基础配置界面兜底，并按 §6.4 记入 [`docs/migration-ledger.md`](../../docs/migration-ledger.md)。
+3. **工业几何平面设计秩序、专属色系令牌与 2D 动效复用**：
+   - 界面视觉参考工业几何信息设计秩序（清晰的功能分栏、细网格分割线、切角索引铭牌、充足留白与明确的新手引导动线），**严禁照抄外部作品的具体版式，严禁直接使用《明日方舟：终末地》标志性高饱和明黄色系（如 `#FFFA00`、`#FFD800`、`#FFE600`、`#FFF200`）**；
+   - 统一采用集中式语义色板令牌（`PanelTheme`，深岩黑/板岩灰底色搭配冰青与暖珊瑚珀点缀色）；除 `PanelTheme` 令牌定义文件外，`dev.epiphy.surface2d.client.panel.*` 下其余视图与控件类**严禁散落硬编码 8 位 ARGB 十六进制魔法色值字面量**；
+   - 面板过渡、指示器与沙盒预览优先复用 `epiphy-surface2d` 既有 2D 渲染与动效基建（`TrackInterpolator`、`Surface2DPrimitiveRenderer`、`ParallaxLayer` 条纹/波纹/步进层、`PoseStack.withPose`），禁止在面板包内私造平行插值器或重复批次构建器。
+4. **渲染循环纯读取幂等、裁剪栈配对、单区熔断与治理态诚实边界**：
+   - `render()` 方法体内必须保持纯读取幂等：**严禁在 `render(` 中发起网络发包（`EpiphyNetwork.send*`）、同步写盘（`AtomicJsonStore`、`Files.write*`、`saveAndSync`、`commitAndSave`）或触发 EOM 重编译**；
+   - 嵌套视口裁剪必须经由配对裁剪栈（`ScissorStack`）在 `try / finally` 中恢复，局部矩阵变换必须包裹在 `withPose` 内，且各功能子视图挂载独立的 `RenderFaultCircuitBreaker` 故障降级提示；
+   - 顶部状态栏与引导区必须如实呈现当前 `BusOperatingMode`（`GOVERNED_CORE_BUS` / `PASSTHROUGH_CORE_LITE` / `FAULT_QUARANTINED`）；处于 `FAULT_QUARANTINED` 故障隔离态时，所有写操作控件强制进入只读锁定态；
+   - EOM 可视化严格区分「类加载期静态字节码织入结构（只读检视）」与「运行期 `EomFastGate` 整数槽热开关 / 熔断计数清零」，不在界面文案中暗示运行期动态重转换已加载类字节码。
+
+---
+
+## 8. 提交前自检清单
 
 本节只是把前文规则汇总成一张可勾选的表，不新增规则。
 
@@ -176,4 +198,5 @@ flowchart TD
 - [ ] 游戏内提示、指令与错误反馈无硬编码单语文案，各组件语言包各自持有并注册至控制总线拼合管理，未堆放在 `epiphy-core`；
 - [ ] 已按 §5.1 判断选用 Java 17 还是 Kotlin（Mixin 及紧邻钩子整体优先使用 Java），功能模块内的 Mixin 已用 `@V7Envelope` + `@EomNode` 包裹；
 - [ ] 破坏性变更与移植/重构中任何被删除或更改的能力已按 §6.4 完整留档至 `docs/migration-ledger.md` 并通过审查，内部管线无脚本式弱类型字典倒手或热路径字符串枚举；
+- [ ] 涉及 GUI 控制面板或 EOM 可视化时，已遵守 §7 专属色板令牌禁令、`render()` 零副作用、裁剪栈配对及纯 Java 17 跨环境检视模型约束；
 - [ ] `./gradlew check build` 全部通过，提交信息为双语格式。

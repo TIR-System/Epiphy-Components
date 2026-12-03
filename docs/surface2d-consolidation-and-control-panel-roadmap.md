@@ -1,7 +1,7 @@
 # Surface2D 全面原生化并入与游戏内控制面板演进流程规范
 
 > **文档定位**：定义「平面渲染全量能力并入 `epiphy-surface2d`」与「由 `epiphy-surface2d` 承载的跨组件横向控制面板及高级 V7 调试工作台」的架构边界、前置机制拆解与分阶段实施门禁。  
-> **状态**：架构与演进流程基线（草案待审）  
+> **状态**：Stage S1/S2 已完成；当前推进控制面板底座里程碑（优先接入 `Core` / `EOM` / `Surface2D`，其余业务组件后续渐进接入）  
 > **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) · [`docs/native-mod-migration-plan.md`](native-mod-migration-plan.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
@@ -101,6 +101,17 @@ flowchart TB
 - **通用能力与已知边界**：
   - 保证 `导出文本 ➔ V7 正向解析器 ➔ 内存 IR` 往返语义等价（Round-Trip Equivalence）；草稿文件仅按需保存在客户端外置 `<gameDir>/epiphy-data/studio-drafts/` 目录；
   - **已知边界**：反向导出仅针对纯数据声明参数与表达式绑定，无法反向还原外部脚本自定义的动态闭包函数逻辑。
+
+### 2.5 机制五：跨环境纯 Java 17 EOM 注入点检视快照与工业几何平面视觉基座
+- **底层机制（EOM 跨环境检视模型 `dev.epiphy.objectmodel.inspect`）**：
+  - 在独立纯 Java 17 前置库 `:epiphy-object-model` 内建立零外部子模块依赖、零游戏类依赖的 `EomInspectionSnapshot` 与 `EomInspectionJsonExporter`，汇总所有已发现的 `@V7Envelope` / `@EomNode` 方法级织入描述符、`EomFastGate` 整数槽编号与实时开闭/异常计数、阶段 A 准入胜负与淘汰原因（`EomRejectionRecord`）、阶段 B Kahn DAG 前驱/后继边、预设与注入点重定向表及冷对象图节点；
+  - 游戏内 GUI 控制面板直接读取该不可变快照渲染拓扑卡片与一键导出 JSON（落盘至 `<gameDir>/epiphy-data/diagnostics/eom-inspection-snapshot.json`），未来的游戏外 CLI 或 IDE 插件亦可直接加载 `:epiphy-object-model` 消费完全相同的模型与 JSON schema，无需二次适配。
+- **平面设计秩序、色系禁令与 2D 渲染器动效集成（`dev.epiphy.surface2d.client.panel`）**：
+  - 参考现代工业几何平面设计秩序（清晰层级、细网格分割、切角索引标签、留白呼吸感与分步引导流），但**不照抄外部作品版式，且严禁使用《明日方舟：终末地》的高饱和明黄色系（`#FFFA00` / `#FFD800`）**；
+  - 由 `PanelTheme` 集中定义 Epiphy 自有的深岩黑/板岩灰基底与冰青（Ice-Cyan）+ 暖珊瑚珀（Coral-Amber）点缀色板，广泛调用 `epiphy-surface2d` 自身的 `TrackInterpolator` 轨迹插值、`Surface2DPrimitiveRenderer` 声明式图元树与 `ParallaxLayer`（斜向细条纹、呼吸波纹、步进脉冲）驱动页签切换、状态指示器与实时动效沙盒预览；
+  - **当前底座阶段范围**：优先搭稳控制面板底座并接入 **`Core`、`EOM`、`Surface2D`** 三大基础组件（含新手引导流、单一事实源配置桥接、EOM 注入点拓扑检视与调试/遥测/2D 动效预览窗口），`epiphy-fx3d` 与 `epiphy-audio` 等其余业务功能留待后续里程碑按同一契约挂载。
+- **已知边界**：
+  - 类加载期静态 Mixin 字节码织入结构在游戏内仅作只读拓扑检视，运行期仅对已织入的 `EomFastGate` 整数槽提供热开关或故障计数清零，不动态重转换已加载 JVM 类字节码。
 
 ---
 

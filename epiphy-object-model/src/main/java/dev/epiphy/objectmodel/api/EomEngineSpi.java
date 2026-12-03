@@ -37,6 +37,10 @@ public interface EomEngineSpi {
 
     Map<String, Map<String, Object>> exportAllDecisionTrees();
 
+    default Map<String, CompiledDispatchPlan> exportAllPlans() {
+        return java.util.Collections.emptyMap();
+    }
+
     default String resolvePresetRedirect(String domain, String presetId) {
         return presetId;
     }

@@ -3,17 +3,21 @@ package dev.epiphy.client
 
 import com.mojang.logging.LogUtils
 import dev.epiphy.api.bus.CoreShaderReadView
-import dev.epiphy.client.config.EpiphyConfigScreen
-import dev.epiphy.client.config.EpiphyConfigSectionBuilder
-import dev.epiphy.client.config.EpiphyConfigSectionContributor
+import dev.epiphy.api.module.EpiphyModuleRegistry
+import dev.epiphy.api.panel.ControlPanelRegistry
+import dev.epiphy.api.panel.PanelActionFeedback
+import dev.epiphy.api.panel.PanelControlItem
+import dev.epiphy.api.panel.PanelMetricTone
+import dev.epiphy.api.panel.PanelOnboardingStep
+import dev.epiphy.api.panel.PanelSectionContributor
+import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
+import dev.epiphy.client.config.EpiphyPanelHostBridge
 import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.client.shader.EpiphyCoreShaders
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
-import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.core.kernel.CoreKernelBridge
-import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.minecraftforge.client.ConfigScreenHandler
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
@@ -27,16 +31,19 @@ import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent
  *
  * 模块边界说明：
  * - `init(IEventBus, IEventBus)` 方法签名仅使用双端共享的 `IEventBus` 接口，避免专用服务端在类验证阶段触碰客户端类；
- * - 本类仅初始化核心配置界面容器、通用着色器注册服务、五元组性能报告聚合器与当前仍在底座内的客户端音频访问器，
+ * - 本类以单一事实源向 [ControlPanelRegistry] 注册核心基础设施分区与分步引导流，并经 [EpiphyPanelHostBridge] 自动适配基础兜底界面，
  *   不直接引用 `epiphy-surface2d` 或 `epiphy-fx3d` 中的具体渲染类。
  */
 object EpiphyClientBootstrap {
     private val LOGGER = LogUtils.getLogger()
 
-    private object CoreConfigContributor : EpiphyConfigSectionContributor {
+    private object CorePanelContributor : PanelSectionContributor {
         override val sectionId: String = "core_debug"
-        override val sortOrder: Int = 300
-        override val categoryTitleKey: String = "epiphy.config.category.audio_debug"
+        override val moduleId: String = "epiphy"
+        override val indexBadge: String = "CORE-01"
+        override val sortOrder: Int = 50
+        override val titleKey: String = "epiphy.config.category.audio_debug"
+        override val subtitleKey: String = "epiphy.panel.core.subtitle"
 
         private var draftDebugPerf: Boolean = false
         private var draftAsyncLog: Boolean = true
@@ -54,20 +61,56 @@ object EpiphyClientBootstrap {
             draftDeprecationWarn = false
         }
 
-        override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy.config.client.debugPerfSampling", { draftDebugPerf }) { draftDebugPerf = it }
-            builder.addActionButton(
-                translationKey = "epiphy.config.client.exportPerfReport",
-                buttonLabel = BusMessages.ui("epiphy.config.button.exportReport").withStyle(ChatFormatting.GOLD)
-            ) { btn ->
-                val ok = runCatching { EpiphyRenderPerfReporter.exportMarkdownReport() }.isSuccess
-                btn.message = BusMessages.ui(
-                    if (ok) "epiphy.config.button.exportedOk" else "epiphy.config.button.exportFailed"
-                ).withStyle(if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
-            }
-            builder.addBoolean("epiphy.config.common.enableAsyncFileLogging", { draftAsyncLog }) { draftAsyncLog = it }
-            builder.addBoolean("epiphy.config.common.logDeprecationWarnings", { draftDeprecationWarn }) { draftDeprecationWarn = it }
-        }
+        override fun buildControls(): List<PanelControlItem> = listOf(
+            PanelControlItem.StatBadge(
+                id = "core.loaded_modules",
+                labelKey = "epiphy.panel.core.loadedModules",
+                tooltipKey = "epiphy.panel.core.loadedModules.tooltip",
+                tone = PanelMetricTone.ACCENT_CYAN,
+                valueSupplier = { "${EpiphyModuleRegistry.snapshotAll().size}" }
+            ),
+            PanelControlItem.StatBadge(
+                id = "core.registered_shaders",
+                labelKey = "epiphy.panel.core.registeredShaders",
+                tooltipKey = "epiphy.panel.core.registeredShaders.tooltip",
+                tone = PanelMetricTone.HEALTHY_MINT,
+                valueSupplier = { "${EpiphyCoreShaders.listRegisteredShaderIds().size}" }
+            ),
+            PanelControlItem.Toggle(
+                id = "core.debug_perf_sampling",
+                labelKey = "epiphy.config.client.debugPerfSampling",
+                defaultValue = false,
+                getter = { draftDebugPerf },
+                setter = { draftDebugPerf = it }
+            ),
+            PanelControlItem.Toggle(
+                id = "core.async_file_logging",
+                labelKey = "epiphy.config.common.enableAsyncFileLogging",
+                defaultValue = true,
+                getter = { draftAsyncLog },
+                setter = { draftAsyncLog = it }
+            ),
+            PanelControlItem.Toggle(
+                id = "core.log_deprecation_warnings",
+                labelKey = "epiphy.config.common.logDeprecationWarnings",
+                defaultValue = false,
+                getter = { draftDeprecationWarn },
+                setter = { draftDeprecationWarn = it }
+            ),
+            PanelControlItem.ActionTrigger(
+                id = "core.export_perf_report",
+                labelKey = "epiphy.config.client.exportPerfReport",
+                buttonLabelKey = "epiphy.config.button.exportReport",
+                onInvoke = {
+                    val ok = runCatching { EpiphyRenderPerfReporter.exportMarkdownReport() }.isSuccess
+                    if (ok) {
+                        PanelActionFeedback(true, "epiphy.config.button.exportedOk")
+                    } else {
+                        PanelActionFeedback(false, "epiphy.config.button.exportFailed")
+                    }
+                }
+            )
+        )
 
         override fun commitAndSave() {
             runCatching {
@@ -86,16 +129,64 @@ object EpiphyClientBootstrap {
         }
     }
 
+    private fun registerDefaultOnboardingSteps() {
+        ControlPanelRegistry.registerOnboardingStep(
+            PanelOnboardingStep(
+                stepId = "guide_01_mode",
+                indexCode = "01",
+                titleKey = "epiphy.panel.guide.step1.title",
+                summaryKey = "epiphy.panel.guide.step1.summary",
+                detailKey = "epiphy.panel.guide.step1.detail",
+                targetTab = PanelWorkspaceTab.OVERVIEW_GUIDE
+            )
+        )
+        ControlPanelRegistry.registerOnboardingStep(
+            PanelOnboardingStep(
+                stepId = "guide_02_controls",
+                indexCode = "02",
+                titleKey = "epiphy.panel.guide.step2.title",
+                summaryKey = "epiphy.panel.guide.step2.summary",
+                detailKey = "epiphy.panel.guide.step2.detail",
+                targetTab = PanelWorkspaceTab.MODULE_CONTROLS,
+                targetSectionId = "surface2d"
+            )
+        )
+        ControlPanelRegistry.registerOnboardingStep(
+            PanelOnboardingStep(
+                stepId = "guide_03_eom",
+                indexCode = "03",
+                titleKey = "epiphy.panel.guide.step3.title",
+                summaryKey = "epiphy.panel.guide.step3.summary",
+                detailKey = "epiphy.panel.guide.step3.detail",
+                targetTab = PanelWorkspaceTab.EOM_TOPOLOGY
+            )
+        )
+        ControlPanelRegistry.registerOnboardingStep(
+            PanelOnboardingStep(
+                stepId = "guide_04_debug",
+                indexCode = "04",
+                titleKey = "epiphy.panel.guide.step4.title",
+                summaryKey = "epiphy.panel.guide.step4.summary",
+                detailKey = "epiphy.panel.guide.step4.detail",
+                targetTab = PanelWorkspaceTab.DEBUG_WORKBENCH
+            )
+        )
+    }
+
     fun init(modBus: IEventBus, forgeBus: IEventBus) {
         modBus.addListener(::onClientSetup)
         modBus.addListener(EpiphyCoreShaders::onRegisterShaders)
         forgeBus.addListener(::onClientLoggingOut)
         forgeBus.addListener(::onRenderTick)
 
-        EpiphyConfigSectionRegistry.register(CoreConfigContributor)
+        ControlPanelRegistry.registerSection(CorePanelContributor)
+        EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(CorePanelContributor))
+        registerDefaultOnboardingSteps()
 
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
-            ConfigScreenHandler.ConfigScreenFactory { _, parent -> EpiphyConfigScreen(parent) }
+            ConfigScreenHandler.ConfigScreenFactory { _, parent ->
+                EpiphyPanelHostBridge.createBestConfigScreen(parent, focusSectionId = null)
+            }
         }
 
         EpiphyConfig.addSyncListener {

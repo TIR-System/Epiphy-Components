@@ -108,6 +108,16 @@ class EngineeringCharterGuardTest {
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/ap/EomMixinAnnotationProcessor.java",
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.java",
             "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinPluginBase.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/inspect/EomInspectionSnapshot.java",
+            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/inspect/EomInspectionJsonExporter.java",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelContracts.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelRegistry.kt",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7CanonicalExporter.kt",
+            "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/PanelTheme.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/PanelMotionController.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/ControlPanelViewModel.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/EpiphyControlPanelScreen.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/EpiphyMod.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/EpiphyRuntime.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/bridge/EpiphyBridgeRegistry.kt",
@@ -1291,20 +1301,40 @@ class EngineeringCharterGuardTest {
             "Charter §6.1 upstream purity violation: ServerWorldQueries.sendParticlesSafe must keep strongly-typed String particleId (fix downstream callers instead of relaxing upstream)"
         )
 
-        // 14. epiphy-api 纯契约层严禁渗透 Minecraft / Mojang / Rhino / KubeJS 宿主或脚本引擎符号
+        // 14. epiphy-api 纯契约层严禁渗透 Minecraft / Mojang / Rhino / KubeJS / GUI / GL 宿主或渲染符号
         val apiMainDir = root.resolve("epiphy-api/src/main")
         val apiLeakViolations = ArrayList<String>()
-        val forbiddenApiTokens = listOf("net.minecraft.", "com.mojang.", "ConsString", "latvian.mods.rhino")
+        val forbiddenApiTokens = listOf(
+            "net.minecraft.",
+            "com.mojang.",
+            "ConsString",
+            "latvian.mods.rhino",
+            "GuiGraphics",
+            "AbstractWidget",
+            "RenderSystem",
+            "GL11",
+            "GLFW"
+        )
         Files.walk(apiMainDir).use { stream ->
             for (f in stream) {
                 if (!Files.isRegularFile(f)) continue
                 val fn = f.fileName.toString()
                 if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
-                val text = Files.readString(f, StandardCharsets.UTF_8)
                 val rel = root.relativize(f).toString().replace('\\', '/')
-                for (tok in forbiddenApiTokens) {
-                    if (text.contains(tok)) {
-                        apiLeakViolations.add("$rel leaks host/script-engine token '$tok'")
+                var inComment = false
+                for ((idx, rawLine) in Files.readAllLines(f, StandardCharsets.UTF_8).withIndex()) {
+                    val trimmed = rawLine.trim()
+                    if (trimmed.startsWith("/*")) inComment = true
+                    val codePart = if (inComment || trimmed.startsWith("//") || trimmed.startsWith("*")) {
+                        ""
+                    } else {
+                        rawLine.substringBefore("//")
+                    }
+                    if (inComment && trimmed.contains("*/")) inComment = false
+                    for (tok in forbiddenApiTokens) {
+                        if (codePart.contains(tok)) {
+                            apiLeakViolations.add("$rel:${idx + 1} leaks host/render/script-engine token '$tok'")
+                        }
                     }
                 }
             }
@@ -1312,8 +1342,197 @@ class EngineeringCharterGuardTest {
         assertEquals(
             emptyList<String>(),
             apiLeakViolations,
-            "Charter §6.1 upstream purity violation: epiphy-api must remain strictly host/script-engine agnostic:\n  - " +
+            "Charter §6.1 / §7.1 upstream purity violation: epiphy-api must remain strictly host, renderer, and script-engine agnostic:\n  - " +
                 apiLeakViolations.joinToString("\n  - ")
+        )
+    }
+
+    @Test
+    fun `gui platform charter and IDE-ready EOM inspection guard`() {
+        val root = locateRepoRoot()
+
+        // 1. EOM 注入点检视模型必须位于纯 Java 17 epiphy-object-model/inspect 下，且零外部模块/游戏类/Kotlin 引用，保障未来游戏外/IDE 工具直接可用
+        val eomInspectDir = root.resolve("epiphy-object-model/src/main/java/dev/epiphy/objectmodel/inspect")
+        assertTrue(
+            Files.isDirectory(eomInspectDir),
+            "Charter §7.1 violation: missing standalone EOM inspection package at $eomInspectDir"
+        )
+        val forbiddenInspectImports = listOf(
+            "dev.epiphy.api.",
+            "dev.epiphy.core.",
+            "dev.epiphy.bus.",
+            "dev.epiphy.surface2d.",
+            "dev.epiphy.fx3d.",
+            "dev.epiphy.audio.",
+            "net.minecraft.",
+            "com.mojang.",
+            "net.minecraftforge.",
+            "kotlin."
+        )
+        val inspectViolations = ArrayList<String>()
+        var inspectJavaCount = 0
+        Files.walk(eomInspectDir).use { stream ->
+            for (f in stream) {
+                if (!Files.isRegularFile(f) || !f.fileName.toString().endsWith(".java")) continue
+                inspectJavaCount++
+                val rel = root.relativize(f).toString().replace('\\', '/')
+                val src = Files.readString(f, StandardCharsets.UTF_8)
+                for (tok in forbiddenInspectImports) {
+                    if (src.contains(tok)) {
+                        inspectViolations.add("$rel references external/game/Kotlin symbol '$tok'")
+                    }
+                }
+            }
+        }
+        assertTrue(inspectJavaCount >= 2, "Expected at least 2 pure-Java classes in dev.epiphy.objectmodel.inspect")
+        assertEquals(
+            emptyList<String>(),
+            inspectViolations,
+            "Charter §7.1 violation: dev.epiphy.objectmodel.inspect must stay standalone pure Java 17 for IDE/external tooling:\n  - " +
+                inspectViolations.joinToString("\n  - ")
+        )
+
+        // 2. Surface2D 控制面板包：集中色板令牌、终末地明黄禁令、render() 纯读取幂等、2D 动效基建复用与双语键完整性审查
+        val panelKtDir = root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel")
+        val panelJavaDir = root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel")
+        assertTrue(Files.isDirectory(panelKtDir), "Missing Surface2D control panel package: $panelKtDir")
+        assertTrue(Files.isDirectory(panelJavaDir), "Missing Surface2D Java panel utility package: $panelJavaDir")
+
+        val bannedEndfieldYellowHex = listOf("FFFA00", "FFD800", "FFE600", "FFF200")
+        val rawArgbHexRegex = Regex("""\b0x[0-9A-Fa-f]{8}\b""")
+        val renderHeaderRegex = Regex("""\b(?:fun|void)\s+render\s*\(""")
+        val forbiddenRenderSideEffects = listOf(
+            "EpiphyNetwork.send",
+            "AtomicJsonStore.",
+            "Files.write",
+            "saveAndSync(",
+            "commitAndSave("
+        )
+        val i18nLiteralRegex = Regex(""""((?:epiphy|epiphy_surface2d|epiphy_bus)\.[a-zA-Z0-9_.-]+)"""")
+
+        val coreEn = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val coreZh = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/zh_cn.json"), StandardCharsets.UTF_8)
+        )
+        val s2dEn = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-surface2d/src/main/resources/assets/epiphy_surface2d/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val s2dZh = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-surface2d/src/main/resources/assets/epiphy_surface2d/lang/zh_cn.json"), StandardCharsets.UTF_8)
+        )
+        val busEn = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val busZh = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/zh_cn.json"), StandardCharsets.UTF_8)
+        )
+
+        val panelViolations = ArrayList<String>()
+        val combinedPanelCode = StringBuilder()
+
+        for (dir in listOf(panelKtDir, panelJavaDir)) {
+            Files.walk(dir).use { stream ->
+                for (file in stream) {
+                    if (!Files.isRegularFile(file)) continue
+                    val fn = file.fileName.toString()
+                    if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
+                    val rel = root.relativize(file).toString().replace('\\', '/')
+                    val rawSrc = Files.readString(file, StandardCharsets.UTF_8)
+                    combinedPanelCode.append(rawSrc).append('\n')
+
+                    val lines = rawSrc.lines()
+                    var inBlockComment = false
+                    val strippedLines = ArrayList<String>(lines.size)
+                    for ((idx, line) in lines.withIndex()) {
+                        val trimmed = line.trim()
+                        if (trimmed.startsWith("/*")) inBlockComment = true
+                        val codeOnly = if (inBlockComment || trimmed.startsWith("//") || trimmed.startsWith("*")) {
+                            ""
+                        } else {
+                            line.substringBefore("//")
+                        }
+                        if (inBlockComment && trimmed.contains("*/")) inBlockComment = false
+                        strippedLines.add(codeOnly)
+
+                        for (yellow in bannedEndfieldYellowHex) {
+                            if (codeOnly.contains(yellow, ignoreCase = true)) {
+                                panelViolations.add("$rel:${idx + 1} uses banned Endfield bright-yellow palette '$yellow'")
+                            }
+                        }
+                        if (fn != "PanelTheme.kt") {
+                            for (m in rawArgbHexRegex.findAll(codeOnly)) {
+                                panelViolations.add("$rel:${idx + 1} hardcodes ARGB literal '${m.value}' outside PanelTheme.kt")
+                            }
+                        }
+                        for (m in i18nLiteralRegex.findAll(codeOnly)) {
+                            val key = m.groupValues[1]
+                            if (key.endsWith(".")) continue
+                            val exists = when {
+                                key.startsWith("epiphy.") -> coreEn.containsKey(key) && coreZh.containsKey(key)
+                                key.startsWith("epiphy_surface2d.") -> s2dEn.containsKey(key) && s2dZh.containsKey(key)
+                                key.startsWith("epiphy_bus.") -> busEn.containsKey(key) && busZh.containsKey(key)
+                                else -> true
+                            }
+                            if (!exists) {
+                                panelViolations.add("$rel:${idx + 1} references missing bilingual localization key '$key'")
+                            }
+                        }
+                    }
+
+                    // 扫描 render(...) 方法体，严禁在渲染帧内产生网络发包或同步磁盘写操作
+                    val cleanCode = strippedLines.joinToString("\n")
+                    for (hdr in renderHeaderRegex.findAll(cleanCode)) {
+                        val braceOpen = cleanCode.indexOf('{', hdr.range.last)
+                        if (braceOpen < 0) continue
+                        var depth = 0
+                        var cursor = braceOpen
+                        while (cursor < cleanCode.length) {
+                            when (cleanCode[cursor]) {
+                                '{' -> depth++
+                                '}' -> {
+                                    depth--
+                                    if (depth == 0) break
+                                }
+                            }
+                            cursor++
+                        }
+                        val body = cleanCode.substring(braceOpen, minOf(cursor + 1, cleanCode.length))
+                        for (forbidden in forbiddenRenderSideEffects) {
+                            if (body.contains(forbidden)) {
+                                panelViolations.add("$rel invokes side-effect '$forbidden' inside render(...)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val allPanelSrc = combinedPanelCode.toString()
+        val requiredInfraSymbols = listOf(
+            "TrackInterpolator",
+            "Surface2DPrimitiveRenderer",
+            "ScissorStack",
+            "RenderFaultCircuitBreaker",
+            "BusOperatingMode"
+        )
+        for (sym in requiredInfraSymbols) {
+            if (!allPanelSrc.contains(sym)) {
+                panelViolations.add("Surface2D panel package must integrate core/surface2d infrastructure '$sym'")
+            }
+        }
+        // 零横向业务模块硬耦合审查（面板底座不得直接引用 fx3d / audio / bus 内部包）
+        for (forbiddenSibling in listOf("dev.epiphy.fx3d.", "dev.epiphy.audio.", "dev.epiphy.bus.")) {
+            if (allPanelSrc.contains(forbiddenSibling)) {
+                panelViolations.add("Surface2D panel package horizontally couples to '$forbiddenSibling'")
+            }
+        }
+
+        assertEquals(
+            emptyList<String>(),
+            panelViolations,
+            "Charter §7 GUI platform guard failed:\n  - " + panelViolations.joinToString("\n  - ")
         )
     }
 }

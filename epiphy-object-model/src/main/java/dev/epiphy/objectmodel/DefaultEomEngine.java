@@ -187,6 +187,11 @@ public final class DefaultEomEngine implements EomEngineSpi {
     }
 
     @Override
+    public Map<String, CompiledDispatchPlan> exportAllPlans() {
+        return compiledSnapshots;
+    }
+
+    @Override
     public String resolvePresetRedirect(String domain, String presetId) {
         Map<String, String> domainMap = globalPresetRedirects.get(domain.trim().toLowerCase(Locale.ROOT));
         if (domainMap == null) {

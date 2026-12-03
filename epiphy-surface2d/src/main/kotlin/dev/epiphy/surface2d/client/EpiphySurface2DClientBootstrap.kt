@@ -1,49 +1,59 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client
 
+import com.mojang.blaze3d.platform.InputConstants
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.logging.LogUtils
+import dev.epiphy.api.panel.ControlPanelRegistry
+import dev.epiphy.api.panel.PanelActionFeedback
+import dev.epiphy.api.panel.PanelChoiceOption
+import dev.epiphy.api.panel.PanelControlItem
+import dev.epiphy.api.panel.PanelMetricTone
+import dev.epiphy.api.panel.PanelSectionContributor
+import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
-import dev.epiphy.client.config.EpiphyConfigScreen
-import dev.epiphy.client.config.EpiphyConfigSectionBuilder
-import dev.epiphy.client.config.EpiphyConfigSectionContributor
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
+import dev.epiphy.client.config.EpiphyPanelHostBridge
 import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.client.shader.EpiphyCoreShaders
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.RollingNanoSampler
-import dev.epiphy.core.i18n.BusMessages
+import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.surface2d.EpiphySurface2DMod
 import dev.epiphy.surface2d.client.compat.Surface2DCompatModule
 import dev.epiphy.surface2d.client.fbo.FboCachePool
 import dev.epiphy.surface2d.client.fbo.SurfaceFboCompositor
 import dev.epiphy.surface2d.client.hook.GuiInterceptionHooks
+import dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen
 import dev.epiphy.surface2d.client.scene.Surface2DClientEngine
 import dev.epiphy.surface2d.client.text.NativeTextBatchEngine
 import dev.epiphy.surface2d.client.world.WorldPlaneInteraction
 import dev.epiphy.surface2d.config.Surface2DConfig
 import dev.epiphy.surface2d.config.Surface2DConfig.TextOutlineQuality
 import dev.epiphy.surface2d.v7.Surface2DClientBridgeHooks
-import net.minecraft.ChatFormatting
-import net.minecraft.network.chat.Component
+import net.minecraft.client.KeyMapping
+import net.minecraft.client.Minecraft
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener
 import net.minecraftforge.client.ConfigScreenHandler
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
 import net.minecraftforge.client.event.RegisterClientReloadListenersEvent
+import net.minecraftforge.client.event.RegisterKeyMappingsEvent
 import net.minecraftforge.event.TickEvent
 import net.minecraftforge.eventbus.api.IEventBus
 import net.minecraftforge.fml.ModLoadingContext
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent
+import org.lwjgl.glfw.GLFW
 import java.util.Locale
 import java.util.ServiceLoader
 
 /**
  * `epiphy-surface2d` 客户端初始化入口。
  *
- * 负责向 `epiphy-core` 注册配置分区、五元组遥测采样源、`epiphy:ui_masked_fill` 核心着色器与客户端全载体合成引擎 [Surface2DClientEngine]，
+ * 负责以单一事实源向 [ControlPanelRegistry] 与 [EpiphyConfigSectionRegistry] 注册配置与操作分区、挂载 [EpiphyControlPanelScreen] 宿主界面、
+ * 注册快捷键与 S2C 面板打开通道、注册五元组遥测采样源、`epiphy:ui_masked_fill` 核心着色器与客户端全载体合成引擎 [Surface2DClientEngine]，
  * 并在检测到 ModernUI 安装时启用 SDF 字形捕获适配层。
  */
 object EpiphySurface2DClientBootstrap {
@@ -57,10 +67,22 @@ object EpiphySurface2DClientBootstrap {
 
     private var fboPurgeTickCounter: Int = 0
 
-    private object Surface2DConfigContributor : EpiphyConfigSectionContributor {
+    private val openPanelKeyMappingLazy = lazy {
+        KeyMapping(
+            "epiphy_surface2d.key.openPanel",
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_F8,
+            "epiphy_surface2d.key.category"
+        )
+    }
+
+    private object Surface2DPanelContributor : PanelSectionContributor {
         override val sectionId: String = "surface2d"
+        override val moduleId: String = EpiphySurface2DMod.ID
+        override val indexBadge: String = "S2D-01"
         override val sortOrder: Int = 100
-        override val categoryTitleKey: String = "epiphy_surface2d.config.category"
+        override val titleKey: String = "epiphy_surface2d.config.category"
+        override val subtitleKey: String = "epiphy_surface2d.panel.card.s2d.sub"
 
         private var draftSurface2D: Boolean = true
         private var draftNativeTextBatcher: Boolean = true
@@ -88,28 +110,87 @@ object EpiphySurface2DClientBootstrap {
             draftFrameBudgetMs = 4.0
         }
 
-        override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy_surface2d.config.enableSurface2D", { draftSurface2D }) { draftSurface2D = it }
-            builder.addBoolean("epiphy_surface2d.config.enableNativeTextBatcher", { draftNativeTextBatcher }) { draftNativeTextBatcher = it }
-            builder.addCycle(
-                translationKey = "epiphy_surface2d.config.textOutlineQuality",
-                getter = { draftOutlineQuality },
-                nextValue = { it.next() },
-                formatter = ::formatOutlineQualityLabel,
-                setter = { draftOutlineQuality = it }
-            )
-            builder.addBoolean("epiphy_surface2d.config.enableFboCache", { draftFboCache }) { draftFboCache = it }
-            builder.addBoolean("epiphy_surface2d.config.enableGuiTextureRemap", { draftGuiTextureRemap }) { draftGuiTextureRemap = it }
-            builder.addRangeSlider(
-                translationKey = "epiphy_surface2d.config.surface2DFrameBudgetMs",
-                minVal = 0.5,
-                maxVal = 16.0,
+        override fun buildControls(): List<PanelControlItem> = listOf(
+            PanelControlItem.StatBadge(
+                id = "s2d.active_overlays",
+                labelKey = "epiphy_surface2d.panel.s2d.activeOverlays",
+                tooltipKey = "epiphy_surface2d.panel.s2d.activeOverlays.tooltip",
+                tone = PanelMetricTone.ACCENT_CYAN,
+                valueSupplier = { "${Surface2DClientEngine.activeCount()}" }
+            ),
+            PanelControlItem.StatBadge(
+                id = "s2d.fbo_active",
+                labelKey = "epiphy_surface2d.panel.s2d.fboActive",
+                tooltipKey = "epiphy_surface2d.panel.s2d.fboActive.tooltip",
+                tone = PanelMetricTone.HEALTHY_MINT,
+                valueSupplier = { "${if (fboPoolLazy.isInitialized()) sharedFboPool.activeCount else 0}" }
+            ),
+            PanelControlItem.Toggle(
+                id = "s2d.enable_surface2d",
+                labelKey = "epiphy_surface2d.config.enableSurface2D",
+                defaultValue = true,
+                getter = { draftSurface2D },
+                setter = { draftSurface2D = it }
+            ),
+            PanelControlItem.Toggle(
+                id = "s2d.enable_native_text_batcher",
+                labelKey = "epiphy_surface2d.config.enableNativeTextBatcher",
+                defaultValue = true,
+                getter = { draftNativeTextBatcher },
+                setter = { draftNativeTextBatcher = it }
+            ),
+            PanelControlItem.Choice(
+                id = "s2d.text_outline_quality",
+                labelKey = "epiphy_surface2d.config.textOutlineQuality",
+                options = listOf(
+                    PanelChoiceOption(TextOutlineQuality.HIGH.name, TextOutlineQuality.HIGH.translationKey, PanelMetricTone.ACCENT_CYAN),
+                    PanelChoiceOption(TextOutlineQuality.BALANCED.name, TextOutlineQuality.BALANCED.translationKey, PanelMetricTone.HEALTHY_MINT),
+                    PanelChoiceOption(TextOutlineQuality.PERFORMANCE.name, TextOutlineQuality.PERFORMANCE.translationKey, PanelMetricTone.WARNING_AMBER),
+                    PanelChoiceOption(TextOutlineQuality.OFF.name, TextOutlineQuality.OFF.translationKey, PanelMetricTone.NEUTRAL)
+                ),
+                defaultOptionId = TextOutlineQuality.HIGH.name,
+                getter = { draftOutlineQuality.name },
+                setter = { nextId ->
+                    draftOutlineQuality = TextOutlineQuality.entries.firstOrNull { it.name.equals(nextId, ignoreCase = true) }
+                        ?: TextOutlineQuality.HIGH
+                }
+            ),
+            PanelControlItem.Toggle(
+                id = "s2d.enable_fbo_cache",
+                labelKey = "epiphy_surface2d.config.enableFboCache",
+                defaultValue = true,
+                getter = { draftFboCache },
+                setter = { draftFboCache = it }
+            ),
+            PanelControlItem.Toggle(
+                id = "s2d.enable_gui_texture_remap",
+                labelKey = "epiphy_surface2d.config.enableGuiTextureRemap",
+                defaultValue = true,
+                getter = { draftGuiTextureRemap },
+                setter = { draftGuiTextureRemap = it }
+            ),
+            PanelControlItem.RangeNumber(
+                id = "s2d.frame_budget_ms",
+                labelKey = "epiphy_surface2d.config.surface2DFrameBudgetMs",
+                min = 0.5,
+                max = 16.0,
                 step = 0.25,
-                initial = draftFrameBudgetMs,
-                formatter = { v -> String.format(Locale.ROOT, "%.2f ms", v) },
-                onChange = { draftFrameBudgetMs = it }
+                defaultValue = 4.0,
+                unitSuffix = "ms",
+                decimals = 2,
+                getter = { draftFrameBudgetMs },
+                setter = { draftFrameBudgetMs = it }
+            ),
+            PanelControlItem.ActionTrigger(
+                id = "s2d.clear_local_overlays",
+                labelKey = "epiphy_surface2d.panel.s2d.clearOverlaysAction",
+                buttonLabelKey = "epiphy_surface2d.panel.s2d.clearOverlaysBtn",
+                onInvoke = {
+                    Surface2DClientEngine.clearAll()
+                    PanelActionFeedback(true, "epiphy_surface2d.debug.cleared")
+                }
             )
-        }
+        )
 
         override fun commitAndSave() {
             runCatching {
@@ -130,16 +211,6 @@ object EpiphySurface2DClientBootstrap {
             Surface2DConfig.surface2DFrameBudgetMs = draftFrameBudgetMs.coerceIn(0.5, 16.0)
             Surface2DConfig.saveAndSync()
             EpiphyConfig.notifySyncListeners()
-        }
-
-        private fun formatOutlineQualityLabel(q: TextOutlineQuality): Component {
-            val color = when (q) {
-                TextOutlineQuality.HIGH -> ChatFormatting.AQUA
-                TextOutlineQuality.BALANCED -> ChatFormatting.GREEN
-                TextOutlineQuality.PERFORMANCE -> ChatFormatting.YELLOW
-                TextOutlineQuality.OFF -> ChatFormatting.GRAY
-            }
-            return BusMessages.ui(q.translationKey).withStyle(color)
         }
     }
 
@@ -216,17 +287,39 @@ object EpiphySurface2DClientBootstrap {
 
         modBus.addListener(::onClientSetup)
         modBus.addListener(::onRegisterReloadListeners)
+        modBus.addListener(::onRegisterKeyMappings)
         GuiInterceptionHooks.registerForgeEvents(forgeBus)
         Surface2DClientEngine.initClient(forgeBus)
         forgeBus.addListener(::onClientLoggingOut)
         forgeBus.addListener(::onClientTick)
         forgeBus.addListener(::onRenderTick)
 
-        EpiphyConfigSectionRegistry.register(Surface2DConfigContributor)
+        // 单一事实源注册至横向面板中心，并自动桥接给 epiphy-core 兜底配置注册表
+        ControlPanelRegistry.registerSection(Surface2DPanelContributor)
+        EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(Surface2DPanelContributor))
+        EpiphyPanelHostBridge.preferredPanelScreenFactory = { parent, focusSectionId ->
+            EpiphyControlPanelScreen(parent, initialFocusSectionId = focusSectionId)
+        }
         EpiphyRenderPerfReporter.registerSubsystem(Surface2DPerfProvider)
 
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
-            ConfigScreenHandler.ConfigScreenFactory { _, parent -> EpiphyConfigScreen(parent, focusSectionId = "surface2d") }
+            ConfigScreenHandler.ConfigScreenFactory { _, parent ->
+                EpiphyControlPanelScreen(parent, initialFocusSectionId = "surface2d")
+            }
+        }
+
+        EpiphyNetwork.registerS2CHandler("surface2d/open_panel") { _, payload ->
+            val rawTab = String(payload, Charsets.UTF_8).trim().lowercase(Locale.ROOT)
+            val resolvedTab = when (rawTab) {
+                "controls", "config" -> PanelWorkspaceTab.MODULE_CONTROLS
+                "eom", "topology" -> PanelWorkspaceTab.EOM_TOPOLOGY
+                "debug", "workbench" -> PanelWorkspaceTab.DEBUG_WORKBENCH
+                else -> PanelWorkspaceTab.OVERVIEW_GUIDE
+            }
+            val mc = Minecraft.getInstance()
+            mc.execute {
+                mc.setScreen(EpiphyControlPanelScreen(mc.screen, initialTab = resolvedTab))
+            }
         }
 
         Surface2DConfig.addSyncListener(::applyConfigNow)
@@ -239,9 +332,13 @@ object EpiphySurface2DClientBootstrap {
         EpiphyBridgeRegistry.registerAccelerator(dev.epiphy.api.bridge.AcceleratorDomain.SURFACE2D_WORLD_RAYCAST, WorldPlaneInteraction)
     }
 
+    private fun onRegisterKeyMappings(event: RegisterKeyMappingsEvent) {
+        event.register(openPanelKeyMappingLazy.value)
+    }
+
     private fun applyConfigNow() {
         if (!Surface2DConfig.fboCacheEnabled && fboPoolLazy.isInitialized()) {
-            val mc = runCatching { net.minecraft.client.Minecraft.getInstance() }.getOrNull()
+            val mc = runCatching { Minecraft.getInstance() }.getOrNull()
             if (mc != null && !mc.isSameThread) {
                 mc.execute { runCatching { sharedFboPool.destroyAll() } }
             } else {
@@ -270,7 +367,7 @@ object EpiphySurface2DClientBootstrap {
                 }
             }
             LOGGER.info(
-                "[EpiphySurface2D] Initialized standalone 2D surface module v{} (compat={}).",
+                "[EpiphySurface2D] Initialized standalone 2D surface module & control panel host v{} (compat={}).",
                 EpiphySurface2DMod.VERSION,
                 activeCompat
             )
@@ -296,6 +393,14 @@ object EpiphySurface2DClientBootstrap {
 
     private fun onClientTick(event: TickEvent.ClientTickEvent) {
         if (event.phase != TickEvent.Phase.END) return
+        if (openPanelKeyMappingLazy.isInitialized()) {
+            while (openPanelKeyMappingLazy.value.consumeClick()) {
+                val mc = Minecraft.getInstance()
+                if (mc.screen == null) {
+                    mc.setScreen(EpiphyControlPanelScreen(null))
+                }
+            }
+        }
         fboPurgeTickCounter++
         if (fboPurgeTickCounter >= 200) {
             fboPurgeTickCounter = 0
@@ -305,7 +410,7 @@ object EpiphySurface2DClientBootstrap {
         }
     }
 
-    private fun onClientLoggingOut(event: ClientPlayerNetworkEvent.LoggingOut) {
+    private fun onClientLoggingOut(@Suppress("UNUSED_PARAMETER") event: ClientPlayerNetworkEvent.LoggingOut) {
         Surface2DClientEngine.clearAll()
         GuiInterceptionHooks.clearAllTextureRemaps()
         NativeSurface2DAccelerator.INSTANCE.clearResourceCache()

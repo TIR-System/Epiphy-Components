@@ -13,6 +13,7 @@ import dev.epiphy.api.v7.V7FlatSpecParser
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.command.EpiphySubcommandRegistry
 import dev.epiphy.core.i18n.BusMessages
+import dev.epiphy.core.network.EpiphyNetwork
 import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
 import dev.epiphy.surface2d.common.Surface2DFrameEnvelope
 import dev.epiphy.surface2d.common.SurfaceAction
@@ -128,12 +129,20 @@ object Surface2DCommands {
             aliases = listOf("danmaku"),
             scopes = listOf(
                 "surface2d" to "epiphy_surface2d.cmd.scope.root",
+                "surface2d.panel" to "epiphy_surface2d.cmd.scope.panel",
                 "surface2d.push" to "epiphy_surface2d.cmd.scope.push",
                 "surface2d.patch" to "epiphy_surface2d.cmd.scope.patch",
                 "surface2d.clear" to "epiphy_surface2d.cmd.scope.clear",
                 "surface2d.status" to "epiphy_surface2d.cmd.scope.status"
             ),
             helpItems = listOf(
+                EpiphySubcommandRegistry.CommandHelpItem(
+                    syntax = "/epiphy surface2d panel [guide|controls|eom|debug]",
+                    descKey = "epiphy_surface2d.cmd.help.panel",
+                    clickCommand = "/epiphy surface2d panel",
+                    runDirectly = true,
+                    scope = "surface2d.panel"
+                ),
                 EpiphySubcommandRegistry.CommandHelpItem(
                     syntax = "/epiphy surface2d self <text & V7 params...>",
                     descKey = "epiphy_surface2d.cmd.help.self",
@@ -384,7 +393,24 @@ object Surface2DCommands {
                 1
             }
 
+        val panelNode = Commands.literal("panel")
+            .executes { ctx ->
+                if (!authorize(ctx.source, "surface2d.panel")) return@executes 0
+                executeOpenPanel(ctx.source, "guide")
+            }
+            .then(
+                Commands.argument("tab", StringArgumentType.word())
+                    .suggests { _, builder ->
+                        SharedSuggestionProvider.suggest(listOf("guide", "controls", "eom", "debug"), builder)
+                    }
+                    .executes { ctx ->
+                        if (!authorize(ctx.source, "surface2d.panel")) return@executes 0
+                        executeOpenPanel(ctx.source, StringArgumentType.getString(ctx, "tab"))
+                    }
+            )
+
         return Commands.literal("surface2d")
+            .then(panelNode)
             .then(sendSelfNode)
             .then(pushAliasNode)
             .then(playerNode)
@@ -394,6 +420,18 @@ object Surface2DCommands {
             .then(stopNode)
             .then(clearNode)
             .then(statusNode)
+    }
+
+    private fun executeOpenPanel(source: CommandSourceStack, tabName: String): Int {
+        val player = source.entity as? ServerPlayer
+        if (player == null) {
+            source.sendFailure(BusMessages.ui("epiphy_surface2d.cmd.panel.playerOnly"))
+            return 0
+        }
+        val cleanTab = tabName.trim().lowercase(Locale.ROOT).ifEmpty { "guide" }
+        EpiphyNetwork.sendToPlayer(player, "surface2d/open_panel", cleanTab.toByteArray(Charsets.UTF_8))
+        source.sendSuccess({ BusMessages.ui("epiphy_surface2d.cmd.panel.opened", cleanTab) }, false)
+        return 1
     }
 
     private fun buildEnvelopeFromFlatSpec(rawSpec: String): Surface2DFrameEnvelope? {

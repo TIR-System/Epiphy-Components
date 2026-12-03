@@ -249,6 +249,90 @@ public final class EomFastGate {
         return slotByUnitId.get(unitId.trim().toLowerCase(Locale.ROOT));
     }
 
+    public static int faultCountForSlot(int slotId) {
+        AtomicInteger counter = faultCounters.get(slotId);
+        return counter != null ? counter.get() : 0;
+    }
+
+    public static int faultThresholdForSlot(int slotId) {
+        Integer threshold = faultThresholds.get(slotId);
+        return threshold != null ? threshold : 3;
+    }
+
+    /**
+     * 清零指定整数槽的累计异常计数并显式设置运行期开关态（供调试面板复位熔断槽位或临时旁路非关键节点）。
+     */
+    public static boolean resetSlotFaultAndSetActive(int slotId, boolean active) {
+        if (slotId <= 0) {
+            return false;
+        }
+        synchronized (REGISTRY_LOCK) {
+            if (slotId >= activeFlags.length) {
+                return false;
+            }
+            AtomicInteger counter = faultCounters.get(slotId);
+            if (counter != null) {
+                counter.set(0);
+            }
+            CopyOnWriteArrayList<String> bound = unitIdsBySlot.get(slotId);
+            if (bound != null) {
+                for (String uid : bound) {
+                    unitActiveByUnitId.put(uid, active);
+                }
+            }
+            setSlotActiveInternalLocked(slotId, active);
+            return true;
+        }
+    }
+
+    public static EomEngineSpi primaryOrLatestEngine() {
+        int sz = boundEngines.size();
+        return sz > 0 ? boundEngines.get(sz - 1) : null;
+    }
+
+    /**
+     * 无全局副作用的离线描述符扫描器：解析给定 {@link ClassLoader} 下的全部 {@code META-INF/epiphy/eom-nodes.index}，
+     * 不修改当前 JVM 的全局 {@code activeFlags} 或已绑定引擎，供外部 CLI / IDE 检视工具直接调用。
+     */
+    public static List<EomManagedNodeDescriptor> scanDescriptorsOffline(ClassLoader classLoader) {
+        if (classLoader == null) {
+            return Collections.emptyList();
+        }
+        List<EomManagedNodeDescriptor> out = new ArrayList<>();
+        try {
+            Enumeration<URL> urls = classLoader.getResources(INDEX_RESOURCE_PATH);
+            Set<String> seenPaths = new LinkedHashSet<>();
+            while (urls.hasMoreElements()) {
+                URL url = urls.nextElement();
+                try (InputStream ins = url.openStream();
+                     BufferedReader reader = new BufferedReader(new InputStreamReader(ins, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                            seenPaths.add(trimmed);
+                        }
+                    }
+                }
+            }
+            int syntheticSlot = 1;
+            for (String resPath : seenPaths) {
+                URL resUrl = classLoader.getResource(resPath);
+                if (resUrl == null) {
+                    continue;
+                }
+                Properties props = new Properties();
+                try (InputStream ins = resUrl.openStream();
+                     InputStreamReader reader = new InputStreamReader(ins, StandardCharsets.UTF_8)) {
+                    props.load(reader);
+                }
+                out.add(parseNodeDescriptorDetached(props, syntheticSlot++));
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
     public static List<EomManagedNodeDescriptor> nodesForMixinClass(String mixinClassName) {
         CopyOnWriteArrayList<EomManagedNodeDescriptor> list =
                 nodesByMixinBinaryName.get(mixinClassName.replace('/', '.'));
@@ -462,6 +546,18 @@ public final class EomFastGate {
     }
 
     public static EomManagedNodeDescriptor parseNodeDescriptorFromProperties(Properties props) {
+        return parseNodeDescriptorInternal(props, true, -1);
+    }
+
+    public static EomManagedNodeDescriptor parseNodeDescriptorDetached(Properties props, int syntheticSlotId) {
+        return parseNodeDescriptorInternal(props, false, syntheticSlotId);
+    }
+
+    private static EomManagedNodeDescriptor parseNodeDescriptorInternal(
+            Properties props,
+            boolean allocateLiveSlot,
+            int syntheticSlotId
+    ) {
         String owner = props.getProperty("owner", "").trim().toLowerCase(Locale.ROOT);
         String programId = props.getProperty("programId", "").trim().toLowerCase(Locale.ROOT);
         String nodeId = props.getProperty("nodeId", "").trim().toLowerCase(Locale.ROOT);
@@ -542,7 +638,7 @@ public final class EomFastGate {
         );
 
         String shareKey = !faultGroup.isEmpty() ? (owner + ":" + programId + "#group:" + faultGroup) : unitId;
-        int slotId = allocateOrGetSlot(unitId, shareKey, tripThreshold, true);
+        int slotId = allocateLiveSlot ? allocateOrGetSlot(unitId, shareKey, tripThreshold, true) : syntheticSlotId;
         return new EomManagedNodeDescriptor(
                 spec,
                 programId,
