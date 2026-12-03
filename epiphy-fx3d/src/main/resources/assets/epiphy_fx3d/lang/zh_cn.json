@@ -10,5 +10,19 @@
   "epiphy_fx3d.config.item3DGuiScale.tooltip": "调整快捷栏与背包容器槽位内物品 3D 环绕几何层的整体视觉尺寸倍率（1.00x 为标准比例）。",
   "epiphy_fx3d.config.enableWorld3D": "启用世界空间 3D 特效渲染",
   "epiphy_fx3d.config.enableWorld3D.tooltip": "控制世界中光环、光柱、螺旋、球壳、半球冲击波、多边形星弦环与锚点几何簇的客户端渲染。",
-  "epiphy_fx3d.debug.cleared": "已清理全部活跃的 Fx3D 世界空间特效。"
+  "epiphy_fx3d.debug.cleared": "已清理全部活跃的 Fx3D 世界空间特效。",
+  "epiphy_fx3d.cmd.summary": "3D 世界空间几何特效发射、清理与状态诊断",
+  "epiphy_fx3d.cmd.scope.root": "3DFX 世界空间特效指令根作用域（包含全部子权限）",
+  "epiphy_fx3d.cmd.scope.emit": "在当前位置发射测试用 3D 世界空间几何特效",
+  "epiphy_fx3d.cmd.scope.clear": "清理活跃的 3DFX 世界空间特效",
+  "epiphy_fx3d.cmd.scope.status": "查看 3DFX 空间特效下发统计状态",
+  "epiphy_fx3d.cmd.help.emit": "在当前位置发射 3D 几何特效（支持 ring/beam/helix/sphere/shockwave/poly_ring/point_instance）",
+  "epiphy_fx3d.cmd.help.clear": "清理全部活跃的 3D 世界特效，或仅清理指定命名空间",
+  "epiphy_fx3d.cmd.help.status": "查看已下发 3D 帧数、字节数与常驻特效数量",
+  "epiphy_fx3d.cmd.emit.invalid_shape": "未知的 3D 几何类型 '%s'。支持的类型：%s",
+  "epiphy_fx3d.cmd.emit.ok": "已发射 3DFX '%s'（半径=%s），已同步至附近 %s 个客户端。",
+  "epiphy_fx3d.cmd.emit.failed": "附近没有客户端接收到 3DFX '%s' 特效。",
+  "epiphy_fx3d.cmd.clear.all": "已清理全部活跃的 3DFX 世界空间特效。",
+  "epiphy_fx3d.cmd.clear.ns": "已清理 3DFX 命名空间 '%s'（已通知 %s 个客户端）。",
+  "epiphy_fx3d.cmd.status": "3DFX 状态：已下发帧=%s，字节=%s，常驻特效=%s"
 }

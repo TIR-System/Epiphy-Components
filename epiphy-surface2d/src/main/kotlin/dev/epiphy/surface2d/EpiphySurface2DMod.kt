@@ -15,6 +15,7 @@ import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
 import dev.epiphy.surface2d.config.Surface2DConfig
 import dev.epiphy.surface2d.server.Surface2DBlockTracker
+import dev.epiphy.surface2d.server.Surface2DCommands
 import dev.epiphy.surface2d.server.Surface2DServerDispatcher
 import dev.epiphy.surface2d.v7.Surface2DBlockV7Executor
 import dev.epiphy.surface2d.v7.Surface2DClientBridgeHooks
@@ -69,9 +70,10 @@ object EpiphySurface2DMod {
         EpiphyRuntime.v7Runtime.registerExecutor(V7Capability.SURFACE2D_BLOCK, Surface2DBlockV7Executor)
         EpiphyBridgeRegistry.registerGlobalComponent("EpiphySurface2D", Surface2DFacade)
 
-        // 注册双端服务端空间分发与方块绑定追踪监听
+        // 注册双端服务端空间分发、方块绑定追踪与原生子指令监听
         Surface2DServerDispatcher.registerEvents(FORGE_BUS)
         Surface2DBlockTracker.registerEvents(FORGE_BUS)
+        Surface2DCommands.registerEvents(FORGE_BUS)
         registerDebugProvider()
 
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, Surface2DConfig.CLIENT_SPEC, "epiphy_surface2d-client.toml")

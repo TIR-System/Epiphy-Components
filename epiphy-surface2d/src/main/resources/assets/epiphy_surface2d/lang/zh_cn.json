@@ -16,5 +16,19 @@
   "epiphy_surface2d.config.enum.outline.balanced": "均衡 (标准 8 向)",
   "epiphy_surface2d.config.enum.outline.performance": "性能优先 (4 向)",
   "epiphy_surface2d.config.enum.outline.off": "关闭描边",
-  "epiphy_surface2d.debug.cleared": "已清理全部活跃的 Surface2D 世界平面与客户端本地图层。"
+  "epiphy_surface2d.debug.cleared": "已清理全部活跃的 Surface2D 世界平面与客户端本地图层。",
+  "epiphy_surface2d.cmd.summary": "2D 声明式覆盖层、HUD 弹幕与世界平面下发管理",
+  "epiphy_surface2d.cmd.scope.root": "Surface2D 2D 平面指令根作用域（包含全部子权限）",
+  "epiphy_surface2d.cmd.scope.push": "向玩家推送测试用 2D 覆盖层文字横幅",
+  "epiphy_surface2d.cmd.scope.clear": "清理活跃的 Surface2D 图层与世界悬浮平面",
+  "epiphy_surface2d.cmd.scope.status": "查看 Surface2D 帧下发统计与方块绑定状态",
+  "epiphy_surface2d.cmd.help.push": "向自己推送一条带外发光效果的测试 2D 文字横幅（控制台执行则向当前维度广播）",
+  "epiphy_surface2d.cmd.help.clear": "清理全部活跃图层与世界平面，或仅清理指定命名空间",
+  "epiphy_surface2d.cmd.help.status": "查看已下发帧数、字节数、活跃世界平面与已追踪方块实例数",
+  "epiphy_surface2d.cmd.push.empty": "推送的文字内容不能为空。",
+  "epiphy_surface2d.cmd.push.ok": "已向 %s 个客户端下发 Surface2D 横幅：%s",
+  "epiphy_surface2d.cmd.push.failed": "没有客户端接收到本次 Surface2D 横幅。",
+  "epiphy_surface2d.cmd.clear.all": "已清理全部活跃的 Surface2D 覆盖层与世界平面。",
+  "epiphy_surface2d.cmd.clear.ns": "已清理 Surface2D 命名空间 '%s'（已通知 %s 个客户端）。",
+  "epiphy_surface2d.cmd.status": "Surface2D 状态：已下发帧=%s，字节=%s，活跃世界平面=%s，绑定方块种类=%s，追踪实例=%s"
 }

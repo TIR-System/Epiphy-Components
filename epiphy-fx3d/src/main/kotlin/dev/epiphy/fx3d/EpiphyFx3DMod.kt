@@ -14,6 +14,7 @@ import dev.epiphy.core.debug.HealthCheckItem
 import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.fx3d.client.EpiphyFx3DClientBootstrap
 import dev.epiphy.fx3d.config.Fx3DConfig
+import dev.epiphy.fx3d.server.Fx3DCommands
 import dev.epiphy.fx3d.server.Fx3DWorldServerDispatcher
 import dev.epiphy.fx3d.v7.Fx3DClientBridgeHooks
 import dev.epiphy.fx3d.v7.Fx3DFacade
@@ -66,6 +67,7 @@ object EpiphyFx3DMod {
         EpiphyRuntime.v7Runtime.registerExecutor(V7Capability.FX3D_WORLD, Fx3DWorldV7Executor)
         EpiphyBridgeRegistry.registerGlobalComponent("EpiphyFX3D", Fx3DFacade)
         Fx3DWorldServerDispatcher.registerEvents(FORGE_BUS)
+        Fx3DCommands.registerEvents(FORGE_BUS)
         registerDebugProvider()
 
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, Fx3DConfig.CLIENT_SPEC, "epiphy_fx3d-client.toml")
