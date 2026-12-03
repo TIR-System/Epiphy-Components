@@ -10,6 +10,7 @@ import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.objectmodel.inspect.EomInspectionSnapshot
 import dev.epiphy.objectmodel.runtime.EomFastGate
 import dev.epiphy.surface2d.client.panel.ControlPanelViewModel
+import dev.epiphy.surface2d.client.panel.PanelMotionController
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -95,7 +96,36 @@ class ControlPanelViewModelTest {
 
         val vm = ControlPanelViewModel(
             modeProvider = { BusOperatingMode.GOVERNED_CORE_BUS },
-            eomSnapshotProvider = { EomInspectionSnapshot.captureLive() }
+            eomSnapshotProvider = { EomInspectionSnapshot.captureLive() },
+            mixinHostSnapshotProvider = {
+                ControlPanelViewModel.MixinLiveTopologySnapshot(
+                    totalConfigsCount = 5,
+                    epiphyTargetsCount = 4,
+                    foreignCoreHitsCount = 0,
+                    targets = listOf(
+                        ControlPanelViewModel.MixinTargetTopology(
+                            targetClassName = "net.minecraft.client.gui.GuiGraphics",
+                            shortClassName = "GuiGraphics",
+                            appliedMixins = listOf(
+                                ControlPanelViewModel.AppliedMixinEntry(
+                                    configName = "epiphy_surface2d.mixins.json",
+                                    mixinClassName = "dev.epiphy.surface2d.mixin.client.Surface2DGuiMixins\$GuiGraphicsMixin",
+                                    priority = 1000,
+                                    isEpiphyOwned = true
+                                ),
+                                ControlPanelViewModel.AppliedMixinEntry(
+                                    configName = "modernui.mixins.json",
+                                    mixinClassName = "icyllis.modernui.mc.mixin.MixinGuiGraphics",
+                                    priority = 1100,
+                                    isEpiphyOwned = false
+                                )
+                            ),
+                            touchesEpiphy = true,
+                            targetsProtectedCorePkg = false
+                        )
+                    )
+                )
+            }
         )
         vm.initializeSession(initialTab = PanelWorkspaceTab.EOM_TOPOLOGY)
 
@@ -105,6 +135,16 @@ class ControlPanelViewModelTest {
         assertTrue(vm.filteredEomTargets().isEmpty())
         vm.updateEomFilter("test.custom.target")
         assertEquals(1, vm.filteredEomTargets().size)
+        assertEquals("test.custom.target", vm.currentSelectedEomTarget()?.targetPoint())
+        assertTrue(vm.countNodesSharingSlot(desc.slotId) >= 1)
+
+        // 切换至 Mixin 宿主共存拓扑视图并验证过滤与节点选中
+        vm.updateEomFilter("")
+        vm.switchTopologySubMode(ControlPanelViewModel.TopologySubMode.MIXIN_COEXISTENCE)
+        assertEquals(1, vm.filteredMixinTargets().size)
+        assertEquals("GuiGraphics", vm.currentSelectedMixinTarget()?.shortClassName)
+        vm.selectMixinEntryIndex(1)
+        assertEquals(1, vm.selectedMixinIndex)
 
         // 验证 FastGate 整数槽热旁路与重新启用
         assertTrue(EomFastGate.isSlotActive(desc.slotId))
@@ -113,11 +153,26 @@ class ControlPanelViewModelTest {
         assertTrue(vm.toggleFastGateSlot(desc.slotId, false))
         assertTrue(EomFastGate.isSlotActive(desc.slotId))
 
+        // 验证交互级动效控制器：方向性切页、聚焦脉冲、逐控件悬停与拨片插值推进（单帧 dt 上限 100ms，分多帧推进）
+        val motion = PanelMotionController()
+        motion.triggerScreenEntrance()
+        motion.triggerTabTransition(direction = 1)
+        motion.triggerGuidedFocus("controls.card")
+        motion.stepFrame(1_000_000_000L, 120.0, 68.0, 0.0, toastVisible = true, inspectorVisible = true)
+        val initialHover = motion.widgetHover("btn.save", true)
+        val initialToggle = motion.toggleProgress("s2d.enable", true)
+        for (stepIdx in 1..4) {
+            motion.stepFrame(1_000_000_000L + stepIdx * 80_000_000L, 120.0, 68.0, 0.0, toastVisible = true, inspectorVisible = true)
+        }
+        assertTrue(motion.widgetHover("btn.save", true) >= initialHover)
+        assertTrue(motion.toggleProgress("s2d.enable", true) >= initialToggle)
+        assertTrue(motion.currentScreenOpen() > 0.9f)
+
         // 验证沙盒 V7 导出格式
         vm.updateSandboxScale(1.4)
         vm.updateSandboxAngle(-12.0)
         val cmd = vm.exportSandboxFlatCommand()
-        assertTrue(cmd.startsWith("/epiphy surface2d self &b[EPIPHY-2D]|&7TELEMETRY_SIGNAL"))
+        assertTrue(cmd.startsWith("/epiphy surface2d self &6[EPIPHY-2D]|&7ORBITAL_TELEMETRY"))
         assertTrue(cmd.contains("scale=1.4"))
         assertTrue(cmd.contains("angle=-12"))
 

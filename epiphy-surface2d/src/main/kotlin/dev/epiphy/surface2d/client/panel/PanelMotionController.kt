@@ -1,12 +1,9 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.panel
 
-import dev.epiphy.api.bus.BusOperatingMode
 import dev.epiphy.api.track.SceneVarValue
 import dev.epiphy.api.track.TrackInterpolator
-import dev.epiphy.client.util.withPose
 import dev.epiphy.surface2d.client.scene.Surface2DPrimitiveRenderer
-import dev.epiphy.surface2d.common.AffineVarBinding
 import dev.epiphy.surface2d.common.ClipDir
 import dev.epiphy.surface2d.common.ClipMode
 import dev.epiphy.surface2d.common.ClipSpec
@@ -19,15 +16,16 @@ import dev.epiphy.surface2d.common.ScalarOrVar
 import dev.epiphy.surface2d.common.SurfaceNode
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
-import kotlin.math.abs
+import kotlin.math.sin
 
 /**
- * 控制面板原生 2D 动效与声明式图元编排器。
+ * 控制面板原生交互级 2D 动效控制器（聚焦于界面切入、横向切页、引导跳转聚焦、按钮悬停/按压与拨片滑动）。
  *
  * 工作机制与已知边界：
- * 1. 直接复用 `:epiphy-api` 的 [TrackInterpolator]（`LERP` 与 `IMPULSE` 轨迹通道）驱动侧边栏游标滑动、切页渐显、阻尼滚动及按钮脉冲反馈；
- * 2. 直接调用 `epiphy-surface2d` 的 [Surface2DPrimitiveRenderer] 渲染顶部工业视差遥测饰带（条纹、波纹、步进刻度与自转菱形光标）以及调试工作台内嵌的 2D 动效沙盒视口；
- * 3. 已知边界：所有动画按渲染帧单调时钟（单步上限 `100 ms`）推进，不开启后台独立动画线程；静态声明式图元树按运行模式缓存复用，避免每帧重复构造节点列表。
+ * 1. 直接复用 `:epiphy-api` 的 [TrackInterpolator] 集中管理界面入场（`screenOpen`）、顶栏斜切页签游标位移与宽度形变（`tabX` / `tabW`）、
+ *    方向性切页滑入淡出（`pageSlideX` / `pageReveal`）、跨页跳转目标聚焦高亮（`focusFlash`）以及逐控件悬停/按压/拨片/分段滑块通道；
+ * 2. 调试视口的 2D 渲染预览台继续由 [Surface2DPrimitiveRenderer] 实时驱动 NASA 朋克遥测卡片预设；
+ * 3. 已知边界：所有插值通道均在渲染帧内按单调时钟推进（单帧 `dt` 上限钳制 `100 ms`），逐控件动态通道数量受界面固定控件集合约束（通常少于 64 条）。
  */
 class PanelMotionController {
 
@@ -35,32 +33,44 @@ class PanelMotionController {
 
     private var lastFrameNanos: Long = 0L
     private var accumulatedSeconds: Double = 0.0
-    private var tabImpulseSeq: Double = 0.0
+    private var focusImpulseSeq: Double = 0.0
     private var sandboxImpulseSeq: Double = 0.0
-    private var cachedHeaderMode: BusOperatingMode? = null
-    private var cachedHeaderNodes: List<SurfaceNode> = emptyList()
-
+    private val definedDynamicChannels = HashSet<String>(64)
+    private val pressImpulseSeq = HashMap<String, Double>(32)
     private val motionVars = HashMap<String, SceneVarValue>(8)
 
+    /** 最近一次跨页引导跳转聚焦的目标键（如 sectionId 或拓扑节点 ID），供目标区域绘制聚焦高亮边。 */
+    var focusedTargetKey: String? = null
+        private set
+
     init {
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("navCursorY", 150.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 190.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 130.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("guideProgress", 210.0, TrackInterpolator.Easing.OUT_CUBIC, 0.25))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.impulse("tabPulse", 360.0, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 220.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorX", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 72.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 195.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 210.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 135.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 165.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorReveal", 180.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.impulse("focusFlash", 680.0, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.impulse("sandboxPulse", 480.0, 0.0))
     }
 
     val ageSeconds: Double
         get() = accumulatedSeconds
 
+    fun triggerScreenEntrance() {
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 230.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.updateTarget("screenOpen", 1.0)
+    }
+
     fun stepFrame(
         nowNanos: Long,
-        targetNavCursorY: Double,
+        targetTabX: Double,
+        targetTabW: Double,
         targetScrollY: Double,
-        targetGuideProgress: Double,
-        toastVisible: Boolean
+        toastVisible: Boolean,
+        inspectorVisible: Boolean
     ) {
         val dtSec = if (lastFrameNanos == 0L) {
             0.016
@@ -70,22 +80,112 @@ class PanelMotionController {
         lastFrameNanos = nowNanos
         accumulatedSeconds += dtSec
 
-        tracks.updateTarget("navCursorY", targetNavCursorY)
+        if (targetTabW > 4.0) {
+            if ("tabCursorInit" !in definedDynamicChannels) {
+                definedDynamicChannels.add("tabCursorInit")
+                tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorX", 170.0, TrackInterpolator.Easing.OUT_CUBIC, targetTabX))
+                tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 170.0, TrackInterpolator.Easing.OUT_CUBIC, targetTabW))
+            } else {
+                tracks.updateTarget("tabCursorX", targetTabX)
+                tracks.updateTarget("tabCursorW", targetTabW)
+            }
+        }
+        tracks.updateTarget("screenOpen", 1.0)
         tracks.updateTarget("pageReveal", 1.0)
+        tracks.updateTarget("pageSlideX", 0.0)
         tracks.updateTarget("scrollY", targetScrollY)
-        tracks.updateTarget("guideProgress", targetGuideProgress.coerceIn(0.0, 1.0))
         tracks.updateTarget("toastReveal", if (toastVisible) 1.0 else 0.0)
+        tracks.updateTarget("inspectorReveal", if (inspectorVisible) 1.0 else 0.0)
         tracks.step(accumulatedSeconds * 1000.0)
     }
 
-    fun triggerTabSwitch(snapScrollZero: Boolean = true) {
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 190.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+    /**
+     * 触发方向性横向切页与淡入动效（`direction >= 0` 表示从右侧切入，`< 0` 表示从左侧切入）。
+     */
+    fun triggerTabTransition(direction: Int, snapScrollZero: Boolean = true) {
+        val startOffset = if (direction >= 0) 16.0 else -16.0
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 195.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 210.0, TrackInterpolator.Easing.OUT_CUBIC, startOffset))
         tracks.updateTarget("pageReveal", 1.0)
-        tabImpulseSeq += 1.0
-        tracks.updateTarget("tabPulse", tabImpulseSeq)
+        tracks.updateTarget("pageSlideX", 0.0)
         if (snapScrollZero) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 130.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 135.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         }
+    }
+
+    /**
+     * 触发跨页引导跳转后的目标区域聚焦脉冲（让用户视线自然落向目标配置块或拓扑节点）。
+     */
+    fun triggerGuidedFocus(targetKey: String?) {
+        focusedTargetKey = targetKey
+        focusImpulseSeq += 1.0
+        tracks.updateTarget("focusFlash", focusImpulseSeq)
+    }
+
+    fun focusHighlightAmount(targetKey: String): Float {
+        if (focusedTargetKey == null || !focusedTargetKey.equals(targetKey, ignoreCase = true)) return 0f
+        return tracks.getValue("focusFlash", 0.0).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * 逐控件平滑悬停插值（`0f..1f`），用于按钮、列表项、页签与拓扑节点。
+     */
+    fun widgetHover(widgetId: String, hovered: Boolean): Float {
+        val ch = "hv:$widgetId"
+        val target = if (hovered) 1.0 else 0.0
+        if (definedDynamicChannels.add(ch)) {
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 125.0, TrackInterpolator.Easing.OUT_CUBIC, target))
+        } else {
+            tracks.updateTarget(ch, target)
+        }
+        return tracks.getValue(ch, target).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * 触发控件点击瞬间按压回弹脉冲（`1f -> 0f` 衰减）。
+     */
+    fun triggerWidgetPress(widgetId: String) {
+        val ch = "pr:$widgetId"
+        if (definedDynamicChannels.add(ch)) {
+            tracks.defineChannel(TrackInterpolator.ChannelState.impulse(ch, 210.0, 0.0))
+        }
+        val nextSeq = (pressImpulseSeq[ch] ?: 0.0) + 1.0
+        pressImpulseSeq[ch] = nextSeq
+        tracks.updateTarget(ch, nextSeq)
+    }
+
+    fun widgetPress(widgetId: String): Float {
+        val ch = "pr:$widgetId"
+        if (ch !in definedDynamicChannels) return 0f
+        return tracks.getValue(ch, 0.0).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * 矩形双色拨片开关位置插值（`0f` 关 -> `1f` 开）。
+     */
+    fun toggleProgress(controlId: String, active: Boolean): Float {
+        val ch = "tg:$controlId"
+        val target = if (active) 1.0 else 0.0
+        if (definedDynamicChannels.add(ch)) {
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 155.0, TrackInterpolator.Easing.OUT_CUBIC, target))
+        } else {
+            tracks.updateTarget(ch, target)
+        }
+        return tracks.getValue(ch, target).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * 连体分段选择器选中块横向滑动坐标插值。
+     */
+    fun segmentedSlideX(controlId: String, targetX: Float): Float {
+        val ch = "sg:$controlId"
+        val t = targetX.toDouble()
+        if (definedDynamicChannels.add(ch)) {
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 160.0, TrackInterpolator.Easing.OUT_CUBIC, t))
+        } else {
+            tracks.updateTarget(ch, t)
+        }
+        return tracks.getValue(ch, t).toFloat()
     }
 
     fun triggerSandboxImpulse(strength: Double = 1.0) {
@@ -95,140 +195,36 @@ class PanelMotionController {
 
     fun snapScrollTo(targetY: Double) {
         tracks.defineChannel(
-            TrackInterpolator.ChannelState.lerp("scrollY", 130.0, TrackInterpolator.Easing.OUT_CUBIC, targetY.coerceAtLeast(0.0))
+            TrackInterpolator.ChannelState.lerp("scrollY", 135.0, TrackInterpolator.Easing.OUT_CUBIC, targetY.coerceAtLeast(0.0))
         )
     }
 
-    fun currentNavCursorY(fallback: Float): Float =
-        tracks.getValue("navCursorY", fallback.toDouble()).toFloat()
+    fun currentScreenOpen(): Float =
+        tracks.getValue("screenOpen", 1.0).toFloat().coerceIn(0f, 1f)
+
+    fun currentTabCursorX(fallback: Float): Float =
+        tracks.getValue("tabCursorX", fallback.toDouble()).toFloat()
+
+    fun currentTabCursorW(fallback: Float): Float =
+        tracks.getValue("tabCursorW", fallback.toDouble()).toFloat()
 
     fun currentPageReveal(): Float =
         tracks.getValue("pageReveal", 1.0).toFloat().coerceIn(0f, 1f)
 
+    fun currentPageSlideX(): Float =
+        tracks.getValue("pageSlideX", 0.0).toFloat()
+
     fun currentScrollY(): Double =
         tracks.getValue("scrollY", 0.0).coerceAtLeast(0.0)
-
-    fun currentGuideProgress(): Float =
-        tracks.getValue("guideProgress", 0.25).toFloat().coerceIn(0f, 1f)
 
     fun currentToastReveal(): Float =
         tracks.getValue("toastReveal", 0.0).toFloat().coerceIn(0f, 1f)
 
-    /**
-     * 在顶部标题栏右侧渲染由 `Surface2DPrimitiveRenderer` 驱动的工业几何动态视差饰带与旋转菱形信标。
-     */
-    fun renderHeaderMotionStrip(
-        graphics: GuiGraphics,
-        font: Font,
-        x: Int,
-        y: Int,
-        width: Int,
-        height: Int,
-        mode: BusOperatingMode
-    ) {
-        if (width < 48 || height < 12) return
-        if (cachedHeaderMode != mode || cachedHeaderNodes.isEmpty()) {
-            cachedHeaderMode = mode
-            cachedHeaderNodes = buildHeaderNodes(width.toFloat(), height.toFloat(), mode)
-        } else {
-            val firstRect = cachedHeaderNodes.firstOrNull() as? SurfaceNode.Rect
-            if (firstRect == null || abs(firstRect.w - width.toFloat()) > 1f) {
-                cachedHeaderNodes = buildHeaderNodes(width.toFloat(), height.toFloat(), mode)
-            }
-        }
-
-        motionVars["modeCode"] = SceneVarValue.Text(mode.name)
-        val ctx = Surface2DPrimitiveRenderer.EvalContext(
-            vars = motionVars,
-            tracks = tracks,
-            ageSeconds = accumulatedSeconds,
-            parentAlpha = 1.0f,
-            inWorldPlane = false,
-            hoverActive = false
-        )
-        graphics.pose().withPose {
-            translate(x.toDouble(), y.toDouble(), 0.0)
-            Surface2DPrimitiveRenderer.renderNodeList(graphics, font, cachedHeaderNodes, ctx)
-        }
-    }
-
-    private fun buildHeaderNodes(w: Float, h: Float, mode: BusOperatingMode): List<SurfaceNode> {
-        val accent = PanelTheme.modeAccent(mode)
-        val secondary = if (mode == BusOperatingMode.GOVERNED_CORE_BUS) PanelTheme.ACCENT_CORAL else PanelTheme.ACCENT_CYAN
-        val parallaxFill = FillSpec.Parallax(
-            bgArgb = PanelTheme.BG_BADGE_DARK,
-            bloomWidth = 28f,
-            bloomArgb = PanelTheme.withAlpha(accent, 0.28f),
-            layers = listOf(
-                ParallaxLayer.Stripes(
-                    color = PanelTheme.withAlpha(accent, 0.16f),
-                    alpha = 1f,
-                    stripeWidth = 3f,
-                    stepPx = 14f,
-                    speedX = 11f
-                ),
-                ParallaxLayer.Ripples(
-                    color = PanelTheme.withAlpha(accent, 0.35f),
-                    altColor = PanelTheme.withAlpha(secondary, 0.25f),
-                    alpha = 1f,
-                    rows = 2,
-                    segments = 5,
-                    speedX = 18f,
-                    baseLen = 14f,
-                    ampLen = 6f,
-                    thickness = 1f,
-                    rowGap = (h - 6f).coerceAtLeast(4f),
-                    offsetY = 3f,
-                    seed = 19
-                ),
-                ParallaxLayer.Steps(
-                    color = PanelTheme.withAlpha(accent, 0.42f),
-                    altColor = PanelTheme.withAlpha(PanelTheme.TEXT_SECONDARY, 0.24f),
-                    alpha = 1f,
-                    count = 14,
-                    stepHz = 3.5f,
-                    thickness = 1.5f,
-                    risers = true,
-                    seed = 7
-                )
-            )
-        )
-
-        val stripRect = SurfaceNode.Rect(
-            x = 0f,
-            y = 0f,
-            w = w,
-            h = h,
-            anchor = NodeAnchor.TOP_LEFT,
-            fill = parallaxFill
-        )
-        val outlineRect = SurfaceNode.Rect(
-            x = 0f,
-            y = 0f,
-            w = w,
-            h = h,
-            anchor = NodeAnchor.TOP_LEFT,
-            fill = FillSpec.Outline(PanelTheme.withAlpha(accent, 0.48f), 1f)
-        )
-        val rotatingBeacon = SurfaceNode.Rect(
-            x = w - 12f,
-            y = h * 0.5f,
-            w = 6f,
-            h = 6f,
-            anchor = NodeAnchor.CENTER,
-            angleDeg = 45f,
-            fill = FillSpec.Outline(accent, 1.2f),
-            bind = NodeBindSpec(
-                rotSpeedDegPerSec = 36f,
-                w = AffineVarBinding("tabPulse", mult = 4f, offset = 0f, min = 0f, max = 1.5f),
-                h = AffineVarBinding("tabPulse", mult = 4f, offset = 0f, min = 0f, max = 1.5f)
-            )
-        )
-        return listOf(stripRect, outlineRect, rotatingBeacon)
-    }
+    fun currentInspectorReveal(): Float =
+        tracks.getValue("inspectorReveal", 0.0).toFloat().coerceIn(0f, 1f)
 
     /**
-     * 在调试工作台右侧视口实时绘制选中的 2D 动效沙盒预设（完整驱动 `Surface2DPrimitiveRenderer` 的渐变、视差、裁剪、旋转与脉冲震动）。
+     * 在调试视口右侧实时绘制 NASA 朋克遥测标牌预设（驱动 [Surface2DPrimitiveRenderer] 的视差条纹、进度裁剪、几何旋转与脉冲震动）。
      */
     fun renderSandboxPreview(
         graphics: GuiGraphics,
@@ -242,15 +238,15 @@ class PanelMotionController {
         titleText: String,
         subText: String
     ) {
-        motionVars["previewRatio"] = SceneVarValue.Num(0.65 + 0.30 * kotlin.math.sin(accumulatedSeconds * 1.6))
+        motionVars["previewRatio"] = SceneVarValue.Num(0.62 + 0.32 * sin(accumulatedSeconds * 1.5))
         val usePulseVib = shakeMode == "pulse" || shakeMode == "constant"
         val groupBind = NodeBindSpec(
             impulseVar = "sandboxPulse",
-            shakeX = if (shakeMode == "none") 0f else 4.5f,
-            shakeY = if (shakeMode == "none") 0f else 2.5f,
+            shakeX = if (shakeMode == "none") 0f else 4.2f,
+            shakeY = if (shakeMode == "none") 0f else 2.4f,
             vibHz = if (usePulseVib) 2.2f else 0f,
-            vibX = if (usePulseVib) 1.2f else 0f,
-            vibY = if (usePulseVib) 0.8f else 0f,
+            vibX = if (usePulseVib) 1.1f else 0f,
+            vibY = if (usePulseVib) 0.7f else 0f,
             seed = 42
         )
 
@@ -259,68 +255,67 @@ class PanelMotionController {
                 SurfaceNode.Rect(
                     x = 0f,
                     y = 0f,
-                    w = 176f,
+                    w = 178f,
                     h = 44f,
                     anchor = NodeAnchor.CENTER,
                     fill = FillSpec.Parallax(
-                        bgArgb = PanelTheme.BG_CARD,
-                        bloomWidth = 24f,
-                        bloomArgb = PanelTheme.withAlpha(PanelTheme.ACCENT_CYAN, 0.35f),
+                        bgArgb = PanelTheme.INK_CONSOLE,
+                        bloomWidth = 22f,
+                        bloomArgb = PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, 0.30f),
                         layers = listOf(
                             ParallaxLayer.Stripes(
-                                color = PanelTheme.withAlpha(PanelTheme.ACCENT_CYAN, 0.18f),
-                                stripeWidth = 4f,
-                                stepPx = 16f,
-                                speedX = 16f
+                                color = PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, 0.18f),
+                                stripeWidth = 3.5f,
+                                stepPx = 14f,
+                                speedX = 14f
                             ),
-                            ParallaxLayer.Particles(
-                                color = PanelTheme.withAlpha(PanelTheme.ACCENT_CYAN_BRIGHT, 0.45f),
-                                altColor = PanelTheme.withAlpha(PanelTheme.ACCENT_CORAL, 0.38f),
-                                count = 8,
-                                speedX = 24f,
-                                minW = 4f,
-                                maxW = 12f,
-                                thickness = 1.5f
+                            ParallaxLayer.Steps(
+                                color = PanelTheme.withAlpha(PanelTheme.RIBBON_SAND_GOLD, 0.38f),
+                                altColor = PanelTheme.withAlpha(PanelTheme.RIBBON_DEEP_NAVY, 0.32f),
+                                count = 16,
+                                stepHz = 3.5f,
+                                thickness = 1.4f,
+                                risers = true
                             )
                         )
                     )
                 ),
                 SurfaceNode.Rect(
-                    x = 0f,
-                    y = 0f,
-                    w = 176f,
+                    x = -89f,
+                    y = -22f,
+                    w = 4f,
                     h = 44f,
-                    anchor = NodeAnchor.CENTER,
-                    fill = FillSpec.Outline(PanelTheme.ACCENT_CYAN, 1f)
+                    anchor = NodeAnchor.TOP_LEFT,
+                    fill = FillSpec.Solid(PanelTheme.ACCENT_ORANGE)
                 ),
                 SurfaceNode.Rect(
-                    x = -88f,
+                    x = -89f,
                     y = 19f,
-                    w = 176f,
+                    w = 178f,
                     h = 3f,
                     anchor = NodeAnchor.TOP_LEFT,
                     fill = FillSpec.Gradient(
                         dir = GradientDir.HORIZONTAL,
-                        fromArgb = PanelTheme.ACCENT_CYAN,
-                        toArgb = PanelTheme.ACCENT_CORAL
+                        fromArgb = PanelTheme.ACCENT_ORANGE,
+                        toArgb = PanelTheme.RIBBON_SAND_GOLD
                     ),
                     clip = ClipSpec(mode = ClipMode.LOCAL, dir = ClipDir.LEFT, ratio = ScalarOrVar.Var("previewRatio"))
                 ),
                 SurfaceNode.Text(
-                    x = 0f,
+                    x = -78f,
                     y = -6f,
-                    anchor = NodeAnchor.CENTER,
+                    anchor = NodeAnchor.LEFT,
                     textTemplate = titleText,
-                    colorArgb = PanelTheme.TEXT_PRIMARY,
-                    shadow = true
+                    colorArgb = PanelTheme.TEXT_ON_DARK,
+                    shadow = false
                 ),
                 SurfaceNode.Text(
-                    x = 0f,
+                    x = -78f,
                     y = 8f,
                     scale = 0.85f,
-                    anchor = NodeAnchor.CENTER,
+                    anchor = NodeAnchor.LEFT,
                     textTemplate = subText,
-                    colorArgb = PanelTheme.ACCENT_CYAN_BRIGHT,
+                    colorArgb = PanelTheme.RIBBON_SAND_GOLD,
                     shadow = false
                 )
             )
@@ -329,48 +324,52 @@ class PanelMotionController {
                 SurfaceNode.Rect(
                     x = 0f,
                     y = 0f,
-                    w = 168f,
-                    h = 42f,
+                    w = 176f,
+                    h = 44f,
                     anchor = NodeAnchor.CENTER,
-                    fill = FillSpec.Gradient(
-                        dir = GradientDir.HORIZONTAL,
-                        fromArgb = PanelTheme.withAlpha(PanelTheme.ACCENT_CORAL, 0.34f),
-                        toArgb = PanelTheme.BG_CARD_ALT
-                    )
+                    fill = FillSpec.Solid(PanelTheme.PAPER_CARD)
                 ),
                 SurfaceNode.Rect(
-                    x = -84f,
-                    y = -21f,
-                    w = 4f,
-                    h = 42f,
+                    x = 0f,
+                    y = 0f,
+                    w = 176f,
+                    h = 44f,
+                    anchor = NodeAnchor.CENTER,
+                    fill = FillSpec.Outline(PanelTheme.INK_CONSOLE, 1f)
+                ),
+                SurfaceNode.Rect(
+                    x = -88f,
+                    y = -22f,
+                    w = 36f,
+                    h = 3f,
                     anchor = NodeAnchor.TOP_LEFT,
-                    fill = FillSpec.Solid(PanelTheme.ACCENT_CORAL)
+                    fill = FillSpec.Solid(PanelTheme.INK_CONSOLE)
                 ),
                 SurfaceNode.Rect(
                     x = 70f,
                     y = 0f,
-                    w = 10f,
-                    h = 10f,
+                    w = 11f,
+                    h = 11f,
                     anchor = NodeAnchor.CENTER,
                     angleDeg = 45f,
-                    fill = FillSpec.Outline(PanelTheme.ACCENT_CORAL, 1.4f),
-                    bind = NodeBindSpec(rotSpeedDegPerSec = -48f)
+                    fill = FillSpec.Outline(PanelTheme.ACCENT_ORANGE, 1.4f),
+                    bind = NodeBindSpec(rotSpeedDegPerSec = -42f)
                 ),
                 SurfaceNode.Text(
-                    x = -72f,
-                    y = -5f,
+                    x = -76f,
+                    y = -6f,
                     anchor = NodeAnchor.LEFT,
                     textTemplate = titleText,
-                    colorArgb = PanelTheme.TEXT_PRIMARY,
-                    shadow = true
+                    colorArgb = PanelTheme.TEXT_INK,
+                    shadow = false
                 ),
                 SurfaceNode.Text(
-                    x = -72f,
+                    x = -76f,
                     y = 8f,
                     scale = 0.85f,
                     anchor = NodeAnchor.LEFT,
                     textTemplate = subText,
-                    colorArgb = PanelTheme.ACCENT_CORAL,
+                    colorArgb = PanelTheme.ACCENT_ORANGE,
                     shadow = false
                 )
             )
@@ -379,40 +378,48 @@ class PanelMotionController {
                 SurfaceNode.Rect(
                     x = 0f,
                     y = 0f,
-                    w = 172f,
-                    h = 40f,
+                    w = 176f,
+                    h = 42f,
                     anchor = NodeAnchor.CENTER,
                     fill = FillSpec.Parallax(
-                        bgArgb = PanelTheme.BG_BADGE_DARK,
+                        bgArgb = PanelTheme.INK_CONSOLE_HOVER,
                         bloomWidth = 18f,
-                        bloomArgb = PanelTheme.withAlpha(PanelTheme.STATE_MINT, 0.30f),
+                        bloomArgb = PanelTheme.withAlpha(PanelTheme.TECH_NAVY, 0.35f),
                         layers = listOf(
-                            ParallaxLayer.Steps(
-                                color = PanelTheme.withAlpha(PanelTheme.STATE_MINT, 0.45f),
-                                altColor = PanelTheme.withAlpha(PanelTheme.ACCENT_CYAN, 0.30f),
-                                count = 18,
-                                stepHz = 5f,
-                                thickness = 1.5f,
-                                risers = true
+                            ParallaxLayer.Ripples(
+                                color = PanelTheme.withAlpha(PanelTheme.TECH_NAVY, 0.45f),
+                                altColor = PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, 0.35f),
+                                rows = 2,
+                                segments = 6,
+                                speedX = 20f,
+                                baseLen = 16f,
+                                ampLen = 6f,
+                                thickness = 1.2f,
+                                rowGap = 24f,
+                                offsetY = 9f
                             )
                         )
                     )
                 ),
                 SurfaceNode.Rect(
-                    x = 0f,
-                    y = 0f,
-                    w = 172f,
-                    h = 40f,
-                    anchor = NodeAnchor.CENTER,
-                    fill = FillSpec.Outline(PanelTheme.STATE_MINT, 1f)
+                    x = -88f,
+                    y = -21f,
+                    w = 176f,
+                    h = 2f,
+                    anchor = NodeAnchor.TOP_LEFT,
+                    fill = FillSpec.Gradient(
+                        dir = GradientDir.HORIZONTAL,
+                        fromArgb = PanelTheme.RIBBON_CRIMSON,
+                        toArgb = PanelTheme.RIBBON_DEEP_NAVY
+                    )
                 ),
                 SurfaceNode.Text(
                     x = 0f,
                     y = -5f,
                     anchor = NodeAnchor.CENTER,
                     textTemplate = titleText,
-                    colorArgb = PanelTheme.STATE_MINT,
-                    shadow = true
+                    colorArgb = PanelTheme.TEXT_ON_DARK,
+                    shadow = false
                 ),
                 SurfaceNode.Text(
                     x = 0f,
@@ -420,7 +427,7 @@ class PanelMotionController {
                     scale = 0.85f,
                     anchor = NodeAnchor.CENTER,
                     textTemplate = subText,
-                    colorArgb = PanelTheme.TEXT_SECONDARY,
+                    colorArgb = PanelTheme.TEXT_ON_DARK_DIM,
                     shadow = false
                 )
             )

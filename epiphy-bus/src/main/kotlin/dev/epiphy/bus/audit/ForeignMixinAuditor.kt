@@ -2,7 +2,9 @@
 package dev.epiphy.bus.audit
 
 import org.spongepowered.asm.mixin.Mixins
+import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.transformer.Config
+import java.lang.reflect.Modifier
 import java.util.Locale
 
 /**
@@ -140,7 +142,51 @@ object ForeignMixinAuditor {
     }
 
     /**
-     * 在 Mixin `prepare()` 完成后采集当前运行时的 `Mixins.getConfigs()` 与活跃 `MixinProcessor` 已准备配置并运行审计。
+     * 通过公开导出的 [IMixinConfig] 接口（或公开接口方法）提取目标类集合，避免在 Java 17/21/23 JPMS 命名模块下
+     * 对包级私有实现类 `org.spongepowered.asm.mixin.transformer.MixinConfig` 发起反射调用触发 `IllegalAccessException` / `InaccessibleObjectException`。
+     */
+    internal fun extractTargetsFromMixinConfig(inner: Any?): Collection<String> {
+        if (inner == null) return emptyList()
+        val out = LinkedHashSet<String>()
+        if (inner is IMixinConfig) {
+            runCatching {
+                inner.targets?.forEach { t ->
+                    if (!t.isNullOrBlank()) out.add(t)
+                }
+            }
+            if (out.isNotEmpty()) return out
+        }
+
+        // 若运行环境包装了非 IMixinConfig 代理对象，优先沿公开类或公开父接口分派 getTargets()，不对包级私有实现类直接反射 invoke
+        runCatching {
+            val candidateTypes = ArrayList<Class<*>>(4)
+            var cur: Class<*>? = inner.javaClass
+            while (cur != null) {
+                if (Modifier.isPublic(cur.modifiers)) {
+                    candidateTypes.add(cur)
+                }
+                for (itf in cur.interfaces) {
+                    if (Modifier.isPublic(itf.modifiers)) {
+                        candidateTypes.add(itf)
+                    }
+                }
+                cur = cur.superclass
+            }
+            for (pubType in candidateTypes) {
+                val m = runCatching { pubType.getMethod("getTargets") }.getOrNull() ?: continue
+                val col = m.invoke(inner) as? Collection<*>
+                col?.forEach { item ->
+                    val s = item?.toString()
+                    if (!s.isNullOrBlank()) out.add(s)
+                }
+                if (out.isNotEmpty()) break
+            }
+        }
+        return out
+    }
+
+    /**
+     * 在 Mixin `prepare()` 完成后采集当前运行时的 `Mixins.getConfigs()`（经公开 [IMixinConfig] 接口读取目标类集合）并运行审计。
      */
     fun runLiveMixinAudit(guardedClasses: List<Class<*>>): MixinAuditReport {
         val snapshot = LinkedHashMap<String, MutableSet<String>>()
@@ -154,41 +200,15 @@ object ForeignMixinAuditor {
                 }
             }
 
-            fun extractTargetsFromMixinConfig(inner: Any?): Collection<String> {
-                if (inner == null) return emptyList()
-                val out = LinkedHashSet<String>()
-                runCatching {
-                    val m = inner.javaClass.getMethod("getTargets")
-                    @Suppress("UNCHECKED_CAST")
-                    val col = m.invoke(inner) as? Collection<*>
-                    col?.forEach { it?.toString()?.let(out::add) }
-                }
-                if (out.isEmpty()) {
-                    // MixinBooster / Fabric Mixin 下部分配置在目标应用后需直接读取 mixinMapping 键集
-                    runCatching {
-                        var cls: Class<*>? = inner.javaClass
-                        while (cls != null) {
-                            val f = runCatching { cls.getDeclaredField("mixinMapping") }.getOrNull()
-                            if (f != null) {
-                                f.isAccessible = true
-                                val map = f.get(inner) as? Map<*, *>
-                                map?.keys?.forEach { it?.toString()?.let(out::add) }
-                                break
-                            }
-                            cls = cls.superclass
-                        }
-                    }
-                }
-                return out
-            }
-
-            // 1. 标准 Mixins.getConfigs()
+            // 1. 标准公开入口：Mixins.getConfigs() -> Config.getConfig() (IMixinConfig) -> IMixinConfig.getTargets()
             val configs: Set<Config> = Mixins.getConfigs()
             for (cfg in configs) {
-                recordTargets(cfg.name, extractTargetsFromMixinConfig(cfg.config))
+                val imCfg: IMixinConfig? = runCatching { cfg.config }.getOrNull()
+                val cfgName = cfg.name ?: imCfg?.name
+                recordTargets(cfgName, extractTargetsFromMixinConfig(imCfg))
             }
 
-            // 2. 补充从活跃 MixinTransformer -> processor -> configs 读取已由 MANIFEST.MF MixinConfigs 加载并 prepare 完成的配置
+            // 2. 补充公开 GlobalProperties / MixinProcessor 兜底（若存在未登记进 Mixins.getConfigs() 队列的扩展配置，同样经 IMixinConfig 公开接口读取）
             runCatching {
                 val env = org.spongepowered.asm.mixin.MixinEnvironment.getCurrentEnvironment()
                 val transformer = env?.activeTransformer
@@ -216,7 +236,8 @@ object ForeignMixinAuditor {
                         }
                         preparedList?.forEach { rawCfg ->
                             if (rawCfg != null) {
-                                val name = runCatching { rawCfg.javaClass.getMethod("getName").invoke(rawCfg)?.toString() }.getOrNull()
+                                val name = (rawCfg as? IMixinConfig)?.name
+                                    ?: runCatching { rawCfg.javaClass.getMethod("getName").invoke(rawCfg)?.toString() }.getOrNull()
                                 recordTargets(name, extractTargetsFromMixinConfig(rawCfg))
                             }
                         }

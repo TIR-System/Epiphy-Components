@@ -309,6 +309,20 @@ class ControlBusGovernanceAndValveTest {
                 strictFailFast = true
             )
         }
+
+        // 5. 回归验证（Java 17/23 JPMS 命名模块场景）：包级私有 MixinConfig 实现类通过公开 IMixinConfig 接口读取目标集，不触发 IllegalAccessException
+        val hiddenCfg = dev.epiphy.bus.testpkg.PackagePrivateMixinConfigStub.createHiddenImpl(
+            "epiphy.mixins.json",
+            setOf("net.minecraft.world.level.chunk.LevelChunk", "com.mojang.blaze3d.vertex.PoseStack")
+        )
+        assertThrows(IllegalAccessException::class.java) {
+            hiddenCfg.javaClass.getMethod("getTargets").invoke(hiddenCfg)
+        }
+        val extracted = ForeignMixinAuditor.extractTargetsFromMixinConfig(hiddenCfg)
+        assertEquals(
+            setOf("net.minecraft.world.level.chunk.LevelChunk", "com.mojang.blaze3d.vertex.PoseStack"),
+            extracted.toSet()
+        )
     }
 
     @Test

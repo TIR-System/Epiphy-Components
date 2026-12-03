@@ -1515,11 +1515,14 @@ class EngineeringCharterGuardTest {
             "Surface2DPrimitiveRenderer",
             "ScissorStack",
             "RenderFaultCircuitBreaker",
-            "BusOperatingMode"
+            "BusOperatingMode",
+            "TopologyGraphRenderer",
+            "drawChamferedBox",
+            "drawDiagonalHatch"
         )
         for (sym in requiredInfraSymbols) {
             if (!allPanelSrc.contains(sym)) {
-                panelViolations.add("Surface2D panel package must integrate core/surface2d infrastructure '$sym'")
+                panelViolations.add("Surface2D panel package must integrate required NASA-Punk / topology / motion symbol '$sym'")
             }
         }
         // 零横向业务模块硬耦合审查（面板底座不得直接引用 fx3d / audio / bus 内部包）
