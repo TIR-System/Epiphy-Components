@@ -298,9 +298,10 @@ object EpiphyNativeJsFacade {
         is Block -> ServerWorldQueries.extractBlockId(raw)
         is BlockState -> ServerWorldQueries.extractBlockId(raw)
         is BlockContainerJS -> raw.id
-        is String -> LevelLookup.parseResourceLocationCached(
-            if (':' in raw) raw.trim() else "minecraft:${raw.trim()}"
-        )?.toString()
+        is CharSequence -> {
+            val s = raw.toString().trim()
+            LevelLookup.parseResourceLocationCached(if (':' in s) s else "minecraft:$s")?.toString()
+        }
         else -> null
     }
 
@@ -358,7 +359,7 @@ object EpiphyNativeJsFacade {
 
     fun spawnParticles(
         rawLevel: Any?,
-        particleId: String?,
+        particleId: Any?,
         x: Double,
         y: Double,
         z: Double,

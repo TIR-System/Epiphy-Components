@@ -300,7 +300,9 @@
     if (!NATIVE || !WORLD_OPS || !SURFACE2D) {
         throw new Error('[拆解台-混沌殉爆] 缺少必需前置组件（EpiphyNative / EpiphyWorldOps / epiphy-surface2d）')
     }
-    var AUDIO         = (typeof global !== 'undefined' && global.EpiphyAudio != null) ? global.EpiphyAudio : null
+    var AUDIO         = (typeof EpiphyAudio !== 'undefined' && EpiphyAudio != null)
+        ? EpiphyAudio
+        : ((typeof global !== 'undefined' && global != null) ? global.EpiphyAudio : null)
     var LOGGER        = NATIVE.createLogger('UncraftingChaos', 5000)
     var safeLoadClass = function (cls) {
         try { return Java.loadClass(cls) } catch (e) { return null }
@@ -732,7 +734,7 @@
     }
     var hasPlayerNear     = (level, x, y, z, radius) => Boolean(NATIVE.hasPlayerNear(level, Number(x), Number(y), Number(z), Number(radius)))
     var particleAt        = (level, pid, x, y, z, dx, dy, dz, count, speed) =>
-        NATIVE.spawnParticles(level, String(pid), Number(x), Number(y), Number(z), Math.max(1, Math.floor(Number(count) || 1)), Number(dx) || 0, Number(dy) || 0, Number(dz) || 0, Number(speed) || 0)
+        NATIVE.spawnParticles(level, pid, Number(x), Number(y), Number(z), Math.max(1, Math.floor(Number(count) || 1)), Number(dx) || 0, Number(dy) || 0, Number(dz) || 0, Number(speed) || 0)
     var sendActionBarNear = (level, x, y, z, radius, msg) => NATIVE.actionBarNear(level, Number(x), Number(y), Number(z), Number(radius), String(msg))
     var sendChatNear      = (level, dim, x, y, z, radius, rawJson) => {
         if (level != null && isAllowedDim(dim) && rawJson != null) {
@@ -2191,6 +2193,14 @@
             level, dim, x, y, z, SCREEN_ALERT_RADIUS,
             '{"text":"[AVARITIA_BIOS] ' + (sourceTag || '拆解台外壳破损') + ' —— 当前阶段 - ' + meta.tag + '（第 ' + (startStage + 1) + '/5 阶段），预计 ' + remainSec + ' 秒后彻底熔毁引爆！唯一停机方式：投掷【终望珍珠】吞噬核心！","color":"gold"}'
         )
+        if (sourceTag != null && String(sourceTag).indexOf('直接放置') >= 0) {
+            sendScreenAlert(
+                level, dim, x, y, z, SCREEN_ALERT_RADIUS,
+                JSON.stringify({ text: '⚠ ' + meta.name + ' ⚠', color: meta.alertColor || 'gold', bold: true }),
+                JSON.stringify({ text: '已进入第 ' + (startStage + 1) + '/5 失稳阶段（剩余 ' + remainSec + 's · 仅【终望珍珠】吞噬可强制停机）', color: meta.subColor || 'yellow' }),
+                4, 60, 10
+            )
+        }
 
         unstableJobs.push({
             level: level,
