@@ -208,34 +208,53 @@ flowchart LR
 
 ---
 
-### Stage S3.5（已规划待实施）：EOM 列表与拓扑图双模式分离 & 全模块声明式导出能力演进
+### Stage S3.5（A/B 项已落地，C 项待实施）：EOM / Mixin 四视图分离、来源 Mod 追溯与四维交叉导航、全模块能力导出
 
-本阶段承接 Stage S3 纯基座 SPI 落地，专门解决两类现存结构性短板：
+本阶段承接 Stage S3 纯基座 SPI 落地，专门解决三类结构性短板：
 
-#### A. EOM / Mixin「清单列表」与「拓扑图（整体结构全景 + 单点聚焦链）」三视图分离
+#### A. EOM / Mixin「清单列表」与「拓扑图（整体结构全景 + 单点聚焦链）」四视图分离（已完成）
 - **现状短板**：当前拓扑页将左侧目标列表与右侧单链图固定并排在同一视口中，列表挤占近 30% 横向画布宽度，且缺乏跨目标点、跨模块共享 `FastGate` 槽位与共存宿主类的宏观全局视图。
 - **目标交互与视图架构**：
   ```mermaid
   flowchart LR
-      subgraph BAR["顶部工作区工具栏"]
-          SRC["数据源切换<br/>EOM 受管注入 | Mixin 宿主共存"]
+      subgraph BAR["顶部工作区工具栏 & 导航面包屑"]
+          SRC["数据源切换<br/>EOM 受管注入 | Mixin 宿主共存 | 按 Mod 足迹"]
           VIEW["视图模式切换<br/>[清单列表]  |  [拓扑图: 整体结构 / 单点聚焦链]"]
+          BREAD["历史导航栈<br/>[← 返回] 整体结构 ▸ 目标类 ▸ 来源 Mod"]
       end
 
-      LIST["① 清单列表视图 (全宽表格)<br/>按目标点 / 所属模块 / 槽位 / 故障态筛选排序<br/>行内直显状态徽标 + FastGate 快捷开关<br/>每行提供 [查看单链 ▸] 跳转按钮"]
-      GLOBAL["②-A 拓扑图 · 整体结构全景 (全宽可平移/缩放画布)<br/>宏观看清：模块 ➔ 目标点簇 ➔ 共享 FastGate 槽 / 宿主类<br/>支持按模块/异常态高亮过滤<br/>点击任意目标点或节点一键下钻至单点链"]
-      CHAIN["②-B 拓扑图 · 单点聚焦链 (全宽四列原理图)<br/>左上显示面包屑：[整体结构 ▸ 当前目标点] + 快速切换下拉<br/>全宽展示：宿主锚点 ➔ 阶段 A 准入/淘汰 ➔ 阶段 B 执行链 ➔ FastGate 槽<br/>底部挂载当前选中节点详情与门禁控制条"]
+      LIST["① 清单列表视图 (全宽表格)<br/>按目标点 / 来源 Mod / 槽位 / 故障态筛选排序<br/>行内直显来源 Mod 标签 + FastGate 快捷开关<br/>每行提供 [查看单链 ▸] 与 [查看此 Mod ▸]"]
+      GLOBAL["②-A 拓扑图 · 整体结构全景 (全宽可平移/缩放画布)<br/>宏观看清：来源 Mod ➔ 宿主目标类/注入点簇 ➔ 共享 FastGate 槽<br/>支持按 Mod / 异常态高亮过滤<br/>点击任意目标点或 Mod 一键下钻"]
+      CHAIN["②-B 拓扑图 · 单点聚焦链 (全宽四列原理图)<br/>全宽展示：宿主锚点 ➔ 阶段 A 准入/淘汰 ➔ 阶段 B 织入节点 ➔ FastGate 槽/联动组<br/>任意卡片支持枢轴交叉跳转（穿透同宿主外部 Mixin / 来源 Mod 足迹 / 联动槽位）"]
+      MODFP["③ 来源 Mod 改动足迹视图 (Mod Footprint)<br/>集中列出单个 Mod（含未走 EOM 的外部 Mixin）的全部改动：<br/>物理 .jar 来源 + Mixin 配置 + 目标类清单 + 共存冲突标记"]
 
       LIST -- "点击 [查看单链 ▸]" --> CHAIN
-      GLOBAL -- "点击任意节点 / 目标点下钻" --> CHAIN
-      CHAIN -- "点击面包屑 [返回整体结构]" --> GLOBAL
+      GLOBAL -- "点击目标点下钻" --> CHAIN
+      GLOBAL -- "点击 Mod 节点" --> MODFP
+      CHAIN -- "点击织入节点 [查看此 Mod 全部改动]" --> MODFP
+      CHAIN -- "点击宿主注入点 [同宿主外部 Mixin]" --> GLOBAL
+      MODFP -- "点击某条改动记录" --> CHAIN
   ```
-- **纯基座契约演进（零反向耦合）**：
-  1. 在 `:epiphy-api` 的 `ControlPanelContracts.kt` 中新增 `PanelTopologyViewMode { LIST_LEDGER, GLOBAL_GRAPH, FOCUSED_CHAIN }`；
-  2. `PanelTopologyContributor` 保留向后兼容并扩展 `buildGlobalGraphView(selectedNodeId, writeLocked)` 与 `buildFocusedChainView(targetId, selectedNodeId, writeLocked)`，列表项支持可选 `ownerModuleId`、`slotSummaryText` 与行内快捷开关；
-  3. `TopologyGraphRenderer` 增加 `GraphCamera2D(panX, panY, zoom)`（仅在 `GLOBAL_GRAPH` 下启用拖拽平移、滚轮缩放 `0.55x ~ 1.6x`、`Fit` 复位与悬停链路高亮），并与纯 Java 17 `EomInspectionSnapshot` 导出结构保持同构，方便未来游戏外 / IDE 工具直接消费同一份 JSON 渲染三视图。
 
-#### B. 全模块能力覆盖面与声明式导出演进方向
+#### B. 外部 Mixin 来源 Mod 归源与「四维枢轴（Pivot）」交叉追溯逻辑（已完成）
+- **现状反直觉痛点**：目前仅支持单向「按目标点 ➔ 看谁改了它」，画布上各节点属于交互死胡同——点击「宿主注入点」无法穿透查看同宿主类的外部 Mixin 共存；点击「阶段 B 织入节点」无法跳转到「这个 Mod 到底一共改了游戏里哪些地方」；点击「联动 N 处钩子」无法查看共用同一门禁槽的全部受影响点位。
+- **未走 EOM 的外部 Mixin 来源 Mod 反查机制（落于 `epiphy-bus`，零非法反射）**：
+  1. **主归源路径**：结合 `Mixins.getConfigs()` 与 `ModList.get().modFiles`，通过 `Files.exists(modFile.findResource(configName))` 及 JAR Manifest `MixinConfigs` 精确映射出每个外部 Mixin 所属的 **`modId`、模组显示名、版本号与 `.jar` 文件名**；
+  2. **兜底归源路径**：对动态 `Mixins.addConfiguration(...)` 配置，按 `imCfg.mixinPackage` 匹配 `IModFile.scanResult` 包索引或 `imCfg.plugin` 类的 `CodeSource` 路径；
+  3. **已加载类实锤取证**：必要时检查目标类方法上的运行期 `@MixinMerged(mixin = ...)` 注解；对绕过 Mixin 的规范 Forge JS CoreMod，通过 `IModFile.findResource("META-INF/coremods.json")` 补充归源（已知边界：纯底层无声明 ASM / Java Agent 改写无法仅凭方法字节码自动反推来源）。
+- **四维实体枢轴交叉跳转（Pivot Navigation）**：
+  - 将排查域抽象为四类可互相跳转的一等实体：**`来源 Mod (modId/.jar)` ◀──▶ `宿主目标类 / 注入点` ◀──▶ `织入节点 / Mixin 方法` ◀──▶ `共享 FastGate 槽位 / 熔断组`**；
+  - 任意视图中选中上述任一节点，检视栏与双击动作均提供语境化直达跳转：
+    1. 点击 **织入节点 / 外部 Mixin** ➔ 一键进入 **「该 Mod 改动足迹（Mod Footprint）」**，完整查看此 Mod 修改了哪些目标类、哪些受 EOM 管控、哪些与 Epiphy 或第三方存在同目标类共存；
+    2. 点击 **宿主注入点** ➔ 一键穿透查看 **同宿主类的全部外部 Mixin 共存关系**（反之亦可从 Mixin 共存图穿透回 EOM 单点链）；
+    3. 点击 **联动 N 处钩子（共享槽位/熔断组）** ➔ 直接展开该槽位影响的全部点位列表，辅助评估旁路/复位的爆炸半径；
+  - 顶栏维护轻量 **IDE 式导航历史栈与面包屑（`[← 返回]`）**，跨维度跳转后可一步步原路退回，不丢失上下文。
+- **纯基座契约演进（零反向耦合）**：
+  1. 在 `:epiphy-api` 的 `ControlPanelContracts.kt` 中新增 `PanelTopologyViewMode { LIST_LEDGER, GLOBAL_GRAPH, FOCUSED_CHAIN, MOD_FOOTPRINT }` 与抽象枢轴跳转描述符 `PanelTopologyPivotLink(targetProviderId, targetViewMode, targetEntityId, labelKey)`；
+  2. `PanelTopologyContributor` 保留向后兼容并扩展 `buildGlobalGraphView(...)`、`buildFocusedChainView(...)` 与 `buildModFootprintView(modId, ...)`，节点可携带 `pivotLinks: List<PanelTopologyPivotLink>`；
+  3. `TopologyGraphRenderer` 增加 `GraphCamera2D(panX, panY, zoom)`（仅在 `GLOBAL_GRAPH` 下启用拖拽平移、滚轮缩放 `0.55x ~ 1.6x`、`Fit` 复位与悬停链路高亮），并与纯 Java 17 `EomInspectionSnapshot` 导出结构保持同构，方便未来游戏外 / IDE 工具直接消费同一份 JSON 渲染全部视图。
+
+#### C. 全模块能力覆盖面与声明式导出演进方向
 - **现状短板**：当前控制面板调试台内的「导出」与实时预览功能仅覆盖极少数 2D HUD 预设参数（标牌样式、缩放、倾角、震动模式），而各原生模块已实际具备的大批底层能力在 GUI 中处于未启用/被闲置状态，包括：
   - **`epiphy-surface2d`**：完整 2D 图元树（`rect` 5 种渐变/着色器填充与 `mask`、`sprite`、`nine_slice`、`item`、`text`、`group`）、插值轨道（`lerp` / `trail` / `impulse`）、7 种淡出样式、方块静态绑定 `surface2d.block` 与世界悬浮平面 `world_plane`；
   - **`epiphy-fx3d`**：物品自定义 GLSL 着色器覆层与三维环绕几何（`fx3d.item`）、世界空间 3D 光环/光柱/螺旋/球壳/冲击波/多边形星弦环/点云簇（`fx3d.world` / `fx3d.point_instance`）；

@@ -47,25 +47,55 @@ class PanelMotionController {
     var focusedTargetKey: String? = null
         private set
 
+    /** 是否已进入关闭淡出过渡阶段（避免瞬间硬切销毁）。 */
+    var isClosing: Boolean = false
+        private set
+
+    var lastFrameDtSeconds: Float = 0.016f
+        private set
+
     init {
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 220.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorX", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 72.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 195.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 210.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 135.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 165.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorReveal", 180.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.impulse("focusFlash", 680.0, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.impulse("sandboxPulse", 480.0, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 340.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorX", 270.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 270.0, TrackInterpolator.Easing.OUT_CUBIC, 72.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 320.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 320.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorReveal", 260.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.impulse("focusFlash", 820.0, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.impulse("sandboxPulse", 560.0, 0.0))
     }
 
     val ageSeconds: Double
         get() = accumulatedSeconds
 
     fun triggerScreenEntrance() {
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 230.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        isClosing = false
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 340.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.updateTarget("screenOpen", 1.0)
+    }
+
+    fun triggerScreenExit() {
+        if (isClosing) return
+        isClosing = true
+        val cur = currentScreenOpen().toDouble()
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("screenOpen", 220.0, TrackInterpolator.Easing.OUT_CUBIC, cur))
+        tracks.updateTarget("screenOpen", 0.0)
+    }
+
+    fun isExitFinished(): Boolean = isClosing && currentScreenOpen() <= 0.03f
+
+    /**
+     * 计算列表项或卡片在切页时的错峰落位垂直微偏移（像素，纯浮点零分配）。
+     */
+    fun cardStaggerOffsetY(index: Int): Float {
+        val rev = currentPageReveal()
+        if (rev >= 0.995f) return 0f
+        val delay = (index.coerceIn(0, 6) * 0.075f)
+        val localProgress = ((rev - delay) / (1f - delay)).coerceIn(0f, 1f)
+        val inv = 1f - localProgress
+        return inv * inv * (8f + index.coerceIn(0, 6) * 2.2f)
     }
 
     fun stepFrame(
@@ -82,38 +112,39 @@ class PanelMotionController {
             ((nowNanos - lastFrameNanos).coerceAtLeast(0L).toDouble() / 1_000_000_000.0).coerceAtMost(0.10)
         }
         lastFrameNanos = nowNanos
+        lastFrameDtSeconds = dtSec.toFloat()
         accumulatedSeconds += dtSec
 
         if (targetTabW > 4.0) {
             if ("tabCursorInit" !in definedDynamicChannels) {
                 definedDynamicChannels.add("tabCursorInit")
-                tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorX", 170.0, TrackInterpolator.Easing.OUT_CUBIC, targetTabX))
-                tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 170.0, TrackInterpolator.Easing.OUT_CUBIC, targetTabW))
+                tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorX", 270.0, TrackInterpolator.Easing.OUT_CUBIC, targetTabX))
+                tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 270.0, TrackInterpolator.Easing.OUT_CUBIC, targetTabW))
             } else {
                 tracks.updateTarget("tabCursorX", targetTabX)
                 tracks.updateTarget("tabCursorW", targetTabW)
             }
         }
-        tracks.updateTarget("screenOpen", 1.0)
+        tracks.updateTarget("screenOpen", if (isClosing) 0.0 else 1.0)
         tracks.updateTarget("pageReveal", 1.0)
         tracks.updateTarget("pageSlideX", 0.0)
         tracks.updateTarget("scrollY", targetScrollY)
-        tracks.updateTarget("toastReveal", if (toastVisible) 1.0 else 0.0)
-        tracks.updateTarget("inspectorReveal", if (inspectorVisible) 1.0 else 0.0)
+        tracks.updateTarget("toastReveal", if (toastVisible && !isClosing) 1.0 else 0.0)
+        tracks.updateTarget("inspectorReveal", if (inspectorVisible && !isClosing) 1.0 else 0.0)
         tracks.step(accumulatedSeconds * 1000.0)
     }
 
     /**
-     * 触发方向性横向切页与淡入动效（`direction >= 0` 表示从右侧切入，`< 0` 表示从左侧切入）。
+     * 触发方向性横向切页与错峰淡入动效（`direction >= 0` 表示从右侧切入，`< 0` 表示从左侧切入）。
      */
     fun triggerTabTransition(direction: Int, snapScrollZero: Boolean = true) {
-        val startOffset = if (direction >= 0) 16.0 else -16.0
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 195.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 210.0, TrackInterpolator.Easing.OUT_CUBIC, startOffset))
+        val startOffset = if (direction >= 0) 26.0 else -26.0
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 320.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 320.0, TrackInterpolator.Easing.OUT_CUBIC, startOffset))
         tracks.updateTarget("pageReveal", 1.0)
         tracks.updateTarget("pageSlideX", 0.0)
         if (snapScrollZero) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 135.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         }
     }
 

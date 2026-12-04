@@ -83,5 +83,17 @@
   "epiphy.config.button.exportedOk": "Saved to logs/",
   "epiphy.config.button.exportFailed": "Export Failed",
 
-  "epiphy.core.error.missing_mixin_booster": "[Epiphy] Missing required dependency Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)! Install MixinBooster for Forge 1.20.1."
+  "epiphy.core.error.missing_mixin_booster": "[Epiphy] Missing required dependency Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)! Install MixinBooster for Forge 1.20.1.",
+
+  "epiphy.panel.eom.globalColMod": "Source Module",
+  "epiphy.panel.eom.modTargetCount": "%s · %s target(s)",
+  "epiphy.panel.eom.globalCanvasHeader": "Global Structure: Source Modules ➔ Host Targets ➔ Shared FastGate Slots (Drag to Pan / Wheel Zoom / Double-Click Drill)",
+  "epiphy.panel.eom.globalInspectorSummary": "Global: %s module(s)  |  %s target(s)  |  %s shared slot(s)",
+  "epiphy.panel.eom.footprintModHeader": "Module Footprint",
+  "epiphy.panel.eom.footprintCanvasHeader": "Module Footprint: All EOM Targets & FastGate Slots Owned by Module",
+  "epiphy.panel.eom.footprintInspector": "Footprint: %s  |  %s target(s)  |  %s gate slot(s)",
+  "epiphy.panel.eom.pivotModFootprint": "Mod Footprint ▸",
+  "epiphy.panel.eom.pivotFocusedChain": "Focused Chain ▸",
+  "epiphy.panel.eom.pivotHostCoexistence": "Host Mixin Coexist ▸",
+  "epiphy.panel.eom.pivotOpenTarget": "Open: %s ▸"
 }

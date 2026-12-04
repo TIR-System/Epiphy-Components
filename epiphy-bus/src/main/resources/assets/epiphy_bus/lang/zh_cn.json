@@ -136,5 +136,12 @@
   "epiphy_bus.panel.mixin.mergeHeader": "共存合入摘要",
   "epiphy_bus.panel.mixin.coexistRatio": "本模组 %s · 外部 %s",
   "epiphy_bus.panel.mixin.selectedPrio": "当前选中优先级 %s",
-  "epiphy_bus.panel.mixin.inspectorMeta": "配置：%s  |  优先级：%s  |  扫描配置 %s 个（本模组目标 %s 处 · 外部触碰核心 %s 处）"
+  "epiphy_bus.panel.mixin.inspectorMeta": "来源：%s  |  优先级：%s  |  扫描配置 %s 个（本模组目标 %s 处 · 外部触碰核心 %s 处）",
+  "epiphy_bus.panel.mixin.globalCanvasHeader": "宿主共存全景：各来源 Mod ➔ 被织入宿主目标类（拖拽平移 / 滚轮缩放 / 双击查看 Mod 足迹或目标详情）",
+  "epiphy_bus.panel.mixin.globalSummary": "共存全景：涉及来源 Mod %s 个  |  高关注宿主类 %s 个  |  全包 Mixin 配置 %s 个",
+  "epiphy_bus.panel.mixin.footprintModHeader": "来源 Mod 物理档案",
+  "epiphy_bus.panel.mixin.footprintCanvasHeader": "Mod 改动足迹：来源 Mod ➔ 持有 Mixin 配置 ➔ 全部修改目标类",
+  "epiphy_bus.panel.mixin.footprintSummary": "来源 Mod：%s（%s）  |  共织入宿主类 %s 个",
+  "epiphy_bus.panel.mixin.pivotModFootprint": "查看 %s 全部改动 ▸",
+  "epiphy_bus.panel.mixin.pivotHostDetail": "查看此宿主共存链 ▸"
 }

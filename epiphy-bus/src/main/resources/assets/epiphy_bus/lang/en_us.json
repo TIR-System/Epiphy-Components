@@ -136,5 +136,12 @@
   "epiphy_bus.panel.mixin.mergeHeader": "Merge Summary",
   "epiphy_bus.panel.mixin.coexistRatio": "Own %s · Ext %s",
   "epiphy_bus.panel.mixin.selectedPrio": "Selected Prio %s",
-  "epiphy_bus.panel.mixin.inspectorMeta": "Config: %s  |  Priority: %s  |  Scanned %s cfgs (Own %s · Foreign on core %s)"
+  "epiphy_bus.panel.mixin.inspectorMeta": "Source: %s  |  Priority: %s  |  Scanned %s cfgs (Own %s · Foreign on core %s)",
+  "epiphy_bus.panel.mixin.globalCanvasHeader": "Coexistence Global: Source Mods ➔ Target Classes (Drag to Pan / Wheel Zoom / Double-Click to Drill Down)",
+  "epiphy_bus.panel.mixin.globalSummary": "Global: %s mod(s)  |  %s focus class(es)  |  %s total Mixin config(s)",
+  "epiphy_bus.panel.mixin.footprintModHeader": "Source Mod Profile",
+  "epiphy_bus.panel.mixin.footprintCanvasHeader": "Mod Footprint: Source Mod ➔ Mixin Configs ➔ All Targeted Host Classes",
+  "epiphy_bus.panel.mixin.footprintSummary": "Mod: %s (%s)  |  Targets %s host class(es)",
+  "epiphy_bus.panel.mixin.pivotModFootprint": "Mod Footprint: %s ▸",
+  "epiphy_bus.panel.mixin.pivotHostDetail": "Host Coexistence ▸"
 }

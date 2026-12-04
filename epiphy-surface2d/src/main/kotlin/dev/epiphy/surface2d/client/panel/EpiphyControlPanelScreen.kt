@@ -2,11 +2,14 @@
 package dev.epiphy.surface2d.client.panel
 
 import com.mojang.blaze3d.platform.InputConstants
+import com.mojang.blaze3d.systems.RenderSystem
 import dev.epiphy.api.bus.BusOperatingMode
 import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelControlItem
 import dev.epiphy.api.panel.PanelHealthRow
+import dev.epiphy.api.panel.PanelTopologyPivotLink
+import dev.epiphy.api.panel.PanelTopologyViewMode
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.client.util.RenderFaultCircuitBreaker
 import dev.epiphy.client.util.withPose
@@ -85,6 +88,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private val viewModel = ControlPanelViewModel()
     private val motion = PanelMotionController()
     private val scissorStack = ScissorStack()
+    private val graphCamera = GraphCamera2D()
 
     private val overviewBreaker = RenderFaultCircuitBreaker("EpiphySurface2D", "Panel.Overview", 3)
     private val controlsBreaker = RenderFaultCircuitBreaker("EpiphySurface2D", "Panel.Controls", 3)
@@ -96,6 +100,11 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private val clipScratch = IntArray(4)
     private val scratchOverviewHealth = ArrayList<PanelHealthRow>(4)
     private var activeDragSliderId: String? = null
+    private var draggingGraphCanvas: Boolean = false
+    private var cachedGraphCanvasBounds: IntArray = intArrayOf(0, 0, 0, 0)
+    private var activeGraphSupportsCamera: Boolean = false
+    private var lastClickedNodeId: String? = null
+    private var lastClickedNodeMs: Long = 0L
     private var searchInputFocused: Boolean = false
 
     private var targetScrollY: Double = 0.0
@@ -192,6 +201,8 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         hitRegions.clear()
         sliderRegions.clear()
         cachedTopologyListBounds = intArrayOf(0, 0, 0, 0)
+        cachedGraphCanvasBounds = intArrayOf(0, 0, 0, 0)
+        activeGraphSupportsCamera = false
 
         val sx = shellX()
         val syBase = shellY()
@@ -207,87 +218,117 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             toastVisible = viewModel.activeToast != null,
             inspectorVisible = viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY
         )
+        graphCamera.step(motion.lastFrameDtSeconds)
+
+        if (motion.isExitFinished()) {
+            finishCloseNow()
+            return
+        }
 
         val openProgress = motion.currentScreenOpen()
-        val enterOffsetY = ((1f - openProgress) * 7f).roundToInt()
+        val enterOffsetY = ((1f - openProgress) * 11f).roundToInt()
         val sy = syBase + enterOffsetY
         val vx = sx + 2
         val vy = sy + PanelTheme.TOP_BAR_HEIGHT + PanelTheme.RIBBON_HEIGHT
         val vw = max(160, sw - 4)
         val vh = max(90, sh - PanelTheme.TOP_BAR_HEIGHT - PanelTheme.RIBBON_HEIGHT - PanelTheme.FOOTER_HEIGHT - 2)
 
-        // 1. 全屏遮罩 + 工业双层外骨骼金属外框与四角定位卡扣
+        // 1. 全屏遮罩（随开合进度完整淡入淡出）
         guiGraphics.fill(0, 0, this.width, this.height, PanelTheme.withAlpha(PanelTheme.BG_SCREEN_SCRIM, openProgress))
-        guiGraphics.fill(sx + 1, sy + 1, sx + sw - 1, sy + sh - 1, PanelTheme.PAPER_CANVAS)
-        PanelTheme.drawIndustrialShellFrame(guiGraphics, sx, sy, sw, sh)
 
-        // 2. 顶部深钨钢 CONSOLE 导航栏（含等距遥测脉冲刻度）+ 群星四色扫掠细横带
-        renderTopConsoleBar(guiGraphics, sx, sy, sw, mouseX, mouseY)
-        PanelTheme.drawConstellationRibbon(
-            guiGraphics,
-            sx + 2,
-            sy + PanelTheme.TOP_BAR_HEIGHT,
-            sw - 4,
-            PanelTheme.RIBBON_HEIGHT,
-            motion.ageSeconds
-        )
+        val shellAlpha = openProgress.coerceIn(0.02f, 1f)
+        val scaleAnim = 0.962f + 0.038f * openProgress
+        val pivotX = sx + sw * 0.5
+        val pivotY = sy + sh * 0.5
 
-        // 3. 主工作区视口（精确 pushRect 裁剪 + 冷钛渐变托盘 & 动态天体测绘仪背景 + 方向性切页滑入）
-        scissorStack.pushRect(guiGraphics, vx, vy, vw, vh)
+        RenderSystem.setShaderColor(1f, 1f, 1f, shellAlpha)
         try {
-            PanelTheme.drawOrbitalBackdrop(guiGraphics, this.font, vx, vy, vw, vh, motion.ageSeconds)
-
-            val scrollInt = motion.currentScrollY().roundToInt()
-            val slideX = motion.currentPageSlideX().roundToInt()
-            val contentStartX = vx + PanelTheme.OUTER_PAD + slideX
-            val contentStartY = vy + 11 - scrollInt
-            val contentW = max(120, vw - PanelTheme.OUTER_PAD * 2)
-
-            measuredContentHeight = when (viewModel.activeTab) {
-                PanelWorkspaceTab.OVERVIEW_GUIDE -> renderSubViewGuarded(
-                    guiGraphics, overviewBreaker, vx, vy, vw, mouseX, mouseY
-                ) {
-                    renderOverviewPage(guiGraphics, contentStartX, contentStartY, contentW, vh, mouseX, mouseY)
+            guiGraphics.pose().withPose {
+                if (scaleAnim < 0.999f) {
+                    translate(pivotX, pivotY, 0.0)
+                    scale(scaleAnim, scaleAnim, 1f)
+                    translate(-pivotX, -pivotY, 0.0)
                 }
 
-                PanelWorkspaceTab.MODULE_CONTROLS -> renderSubViewGuarded(
-                    guiGraphics, controlsBreaker, vx, vy, vw, mouseX, mouseY
-                ) {
-                    renderModuleSettingsPage(guiGraphics, contentStartX, contentStartY, contentW, mouseX, mouseY)
+                guiGraphics.fill(sx + 1, sy + 1, sx + sw - 1, sy + sh - 1, PanelTheme.PAPER_CANVAS)
+                PanelTheme.drawIndustrialShellFrame(guiGraphics, sx, sy, sw, sh)
+
+                // 2. 顶部深钨钢 CONSOLE 导航栏（含等距遥测脉冲刻度）+ 群星四色扫掠细横带
+                renderTopConsoleBar(guiGraphics, sx, sy, sw, mouseX, mouseY)
+                PanelTheme.drawConstellationRibbon(
+                    guiGraphics,
+                    sx + 2,
+                    sy + PanelTheme.TOP_BAR_HEIGHT,
+                    sw - 4,
+                    PanelTheme.RIBBON_HEIGHT,
+                    motion.ageSeconds
+                )
+
+                // 3. 主工作区视口（精确 pushRect 裁剪 + 冷钛渐变托盘 & 动态天体测绘仪背景 + 方向性切页滑入）
+                scissorStack.pushRect(guiGraphics, vx, vy, vw, vh)
+                try {
+                    PanelTheme.drawOrbitalBackdrop(guiGraphics, this@EpiphyControlPanelScreen.font, vx, vy, vw, vh, motion.ageSeconds)
+
+                    val scrollInt = motion.currentScrollY().roundToInt()
+                    val slideX = motion.currentPageSlideX().roundToInt()
+                    val contentStartX = vx + PanelTheme.OUTER_PAD + slideX
+                    val contentStartY = vy + 11 - scrollInt
+                    val contentW = max(120, vw - PanelTheme.OUTER_PAD * 2)
+
+                    measuredContentHeight = when (viewModel.activeTab) {
+                        PanelWorkspaceTab.OVERVIEW_GUIDE -> renderSubViewGuarded(
+                            guiGraphics, overviewBreaker, vx, vy, vw, mouseX, mouseY
+                        ) {
+                            renderOverviewPage(guiGraphics, contentStartX, contentStartY, contentW, vh, mouseX, mouseY)
+                        }
+
+                        PanelWorkspaceTab.MODULE_CONTROLS -> renderSubViewGuarded(
+                            guiGraphics, controlsBreaker, vx, vy, vw, mouseX, mouseY
+                        ) {
+                            renderModuleSettingsPage(guiGraphics, contentStartX, contentStartY, contentW, mouseX, mouseY)
+                        }
+
+                        PanelWorkspaceTab.EOM_TOPOLOGY -> renderSubViewGuarded(
+                            guiGraphics, topologyBreaker, vx, vy, vw, mouseX, mouseY
+                        ) {
+                            renderTopologyPage(guiGraphics, vx + 10 + slideX, vy + 8, vw - 20, vh - 14, mouseX, mouseY)
+                        }
+
+                        PanelWorkspaceTab.DEBUG_WORKBENCH -> renderSubViewGuarded(
+                            guiGraphics, debugBreaker, vx, vy, vw, mouseX, mouseY
+                        ) {
+                            renderTelemetryAndStagePage(guiGraphics, contentStartX, contentStartY, contentW, mouseX, mouseY)
+                        }
+                    }
+
+                    val maxScr = maxScrollY()
+                    if (maxScr > 2.0 && viewModel.activeTab != PanelWorkspaceTab.EOM_TOPOLOGY) {
+                        val trackX = vx + vw - 4
+                        val trackY = vy + 6
+                        val trackH = vh - 12
+                        guiGraphics.fill(trackX, trackY, trackX + 2, trackY + trackH, PanelTheme.LINE_CARD_BORDER)
+                        val thumbH = max(18, (trackH * (vh.toDouble() / max(1, measuredContentHeight))).roundToInt()).coerceAtMost(trackH)
+                        val ratio = (motion.currentScrollY() / maxScr).coerceIn(0.0, 1.0)
+                        val thumbY = trackY + ((trackH - thumbH) * ratio).roundToInt()
+                        guiGraphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, PanelTheme.INK_CONSOLE)
+                    }
+                } finally {
+                    scissorStack.pop(guiGraphics)
                 }
 
-                PanelWorkspaceTab.EOM_TOPOLOGY -> renderSubViewGuarded(
-                    guiGraphics, topologyBreaker, vx, vy, vw, mouseX, mouseY
-                ) {
-                    renderTopologyPage(guiGraphics, vx + 10 + slideX, vy + 8, vw - 20, vh - 14, mouseX, mouseY)
-                }
-
-                PanelWorkspaceTab.DEBUG_WORKBENCH -> renderSubViewGuarded(
-                    guiGraphics, debugBreaker, vx, vy, vw, mouseX, mouseY
-                ) {
-                    renderTelemetryAndStagePage(guiGraphics, contentStartX, contentStartY, contentW, mouseX, mouseY)
-                }
+                // 4. 底部操作状态栏 + 浮动操作反馈横幅
+                renderFooterBar(guiGraphics, sx + 2, sy + sh - PanelTheme.FOOTER_HEIGHT - 2, sw - 4, PanelTheme.FOOTER_HEIGHT, mouseX, mouseY)
+                renderToastBannerIfActive(guiGraphics, sx, sy + sh - PanelTheme.FOOTER_HEIGHT - 28, sw)
             }
-
-            val maxScr = maxScrollY()
-            if (maxScr > 2.0 && viewModel.activeTab != PanelWorkspaceTab.EOM_TOPOLOGY) {
-                val trackX = vx + vw - 4
-                val trackY = vy + 6
-                val trackH = vh - 12
-                guiGraphics.fill(trackX, trackY, trackX + 2, trackY + trackH, PanelTheme.LINE_CARD_BORDER)
-                val thumbH = max(18, (trackH * (vh.toDouble() / max(1, measuredContentHeight))).roundToInt()).coerceAtMost(trackH)
-                val ratio = (motion.currentScrollY() / maxScr).coerceIn(0.0, 1.0)
-                val thumbY = trackY + ((trackH - thumbH) * ratio).roundToInt()
-                guiGraphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, PanelTheme.INK_CONSOLE)
-            }
+            // 确保批次在恢复 ShaderColor 前完全提交，防止淡出通道色污染其他 HUD
+            guiGraphics.flush()
         } finally {
-            scissorStack.pop(guiGraphics)
+            RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
         }
 
-        // 4. 底部操作状态栏 + 浮动操作反馈横幅 + 悬停补充说明浮窗
-        renderFooterBar(guiGraphics, sx + 2, sy + sh - PanelTheme.FOOTER_HEIGHT - 2, sw - 4, PanelTheme.FOOTER_HEIGHT, mouseX, mouseY)
-        renderToastBannerIfActive(guiGraphics, sx, sy + sh - PanelTheme.FOOTER_HEIGHT - 28, sw)
-        renderHoveredTooltip(guiGraphics, mouseX, mouseY)
+        if (!motion.isClosing && openProgress > 0.85f) {
+            renderHoveredTooltip(guiGraphics, mouseX, mouseY)
+        }
     }
 
     private fun renderTopConsoleBar(
@@ -554,8 +595,10 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         )
 
         val rowH = 34
-        for (entry in entries) {
-            val hovered = mouseX >= x && mouseX < x + leftW && mouseY >= ly && mouseY < ly + rowH
+        for ((eIdx, entry) in entries.withIndex()) {
+            val stagY = motion.cardStaggerOffsetY(eIdx + 1).roundToInt()
+            val drawLy = ly + stagY
+            val hovered = mouseX >= x && mouseX < x + leftW && mouseY >= drawLy && mouseY < drawLy + rowH
             val hv = motion.widgetHover("ov.${entry.code}", hovered)
             val press = (motion.widgetPress("ov.${entry.code}") * 1f).roundToInt()
 
@@ -564,7 +607,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             PanelTheme.drawChamferedBox(
                 g = g,
                 x = x,
-                y = ly + press,
+                y = drawLy + press,
                 w = leftW,
                 h = rowH,
                 chamferBottomRight = 4,
@@ -573,17 +616,17 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             )
 
             val tagBg = PanelTheme.lerpArgb(PanelTheme.INK_CONSOLE, PanelTheme.ACCENT_ORANGE, hv)
-            val tagW = PanelTheme.drawNumberTag(g, screenFont, entry.code, x + 7, ly + press + 5, bgColor = tagBg)
+            val tagW = PanelTheme.drawNumberTag(g, screenFont, entry.code, x + 7, drawLy + press + 5, bgColor = tagBg)
             val textX = x + 7 + tagW + 7
             val maxTextW = leftW - (tagW + 30)
-            g.drawString(screenFont, ellipsize(tr(entry.titleKey), maxTextW), textX, ly + press + 5, PanelTheme.TEXT_INK, false)
-            g.drawString(screenFont, ellipsize(tr(entry.subKey), maxTextW + 8), textX, ly + press + 19, PanelTheme.TEXT_CAPTION, false)
+            g.drawString(screenFont, ellipsize(tr(entry.titleKey), maxTextW), textX, drawLy + press + 5, PanelTheme.TEXT_INK, false)
+            g.drawString(screenFont, ellipsize(tr(entry.subKey), maxTextW + 8), textX, drawLy + press + 19, PanelTheme.TEXT_CAPTION, false)
 
             val arrowShift = (hv * 3f).roundToInt()
             val arrowCol = PanelTheme.lerpArgb(PanelTheme.TEXT_CAPTION, PanelTheme.ACCENT_ORANGE, hv)
-            g.drawString(screenFont, "▸", x + leftW - 13 + arrowShift, ly + press + 12, arrowCol, false)
+            g.drawString(screenFont, "▸", x + leftW - 13 + arrowShift, drawLy + press + 12, arrowCol, false)
 
-            registerHitRegion(HitRegion(x, ly, leftW, rowH, widgetId = "ov.${entry.code}", onClick = entry.onJump))
+            registerHitRegion(HitRegion(x, drawLy, leftW, rowH, widgetId = "ov.${entry.code}", onClick = entry.onJump))
             ly += rowH + 6
         }
 
@@ -944,8 +987,15 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     }
 
     // =========================================================================
-    // 页签 3：注入拓扑（纯基座：动态挂载各模块注册的 PanelTopologyContributor）
+    // 页签 3：注入与织入拓扑（四视图分离：清单列表 | 整体结构全景 | 单点聚焦链 | 来源 Mod 足迹 + 导航面包屑）
     // =========================================================================
+
+    private fun navigateToTopologyPivot(link: PanelTopologyPivotLink) {
+        if (viewModel.navigateToPivot(link)) {
+            graphCamera.snapReset()
+            motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+        }
+    }
 
     private fun renderTopologyPage(
         g: GuiGraphics,
@@ -965,7 +1015,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val activeProvider = viewModel.currentTopologyProvider() ?: providers.first()
         val topH = 22
 
-        // 1. 先从右往左精确排版工具按钮，确保绝不超出右边界（仅按布尔标记判断是否显示复制按钮，避免每帧序列化 JSON）
+        // 1. 顶部工具栏：右侧工具按钮 -> 左侧数据源分段器 -> 视图模式分段器（清单 | 整体结构 | 单点链）
         var rightCursor = x + w
         if (activeProvider.supportsClipboardExport) {
             val copyLabel = tr("epiphy_surface2d.panel.eom.copyJsonBtn")
@@ -1013,15 +1063,15 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         }
         rightCursor -= 6
 
-        // 左侧已挂载拓扑源分段切换器
+        // 左侧数据源分段器
         val selProvIdx = providers.indexOfFirst { it.providerId == activeProvider.providerId }.coerceAtLeast(0)
-        val modeSegW = min(max(110, providers.size * 102), max(110, (rightCursor - x) / 2))
+        val provSegW = min(max(96, providers.size * 86), max(96, (rightCursor - x) / 2))
         renderSegmentedSelector(
             g = g,
             controlId = "topo.providers",
             x = x,
             y = y,
-            w = modeSegW,
+            w = provSegW,
             h = topH,
             labels = providers.map { tr(it.tabLabelKey) },
             selectedIndex = selProvIdx,
@@ -1031,18 +1081,88 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         ) { idx ->
             viewModel.selectTopologyProviderByIndex(idx)
             topologyListScrollY = 0.0
+            graphCamera.snapReset()
+            motion.triggerTabTransition(direction = 1, snapScrollZero = false)
         }
 
-        // 中间自适应搜索框
-        val searchX = x + modeSegW + 6
-        val searchW = rightCursor - searchX
-        if (searchW >= 60) {
+        // 一级视图模式分段器：[清单列表] | [整体结构] | [单点聚焦链]
+        val viewSegX = x + provSegW + 6
+        val viewSegW = min(max(138, rightCursor - viewSegX), 216)
+        val modeIdx = when (viewModel.topologyViewMode) {
+            PanelTopologyViewMode.LIST_LEDGER -> 0
+            PanelTopologyViewMode.GLOBAL_GRAPH -> 1
+            PanelTopologyViewMode.FOCUSED_CHAIN, PanelTopologyViewMode.MOD_FOOTPRINT -> 2
+        }
+        if (rightCursor - viewSegX >= 96) {
+            renderSegmentedSelector(
+                g = g,
+                controlId = "topo.viewMode",
+                x = viewSegX,
+                y = y,
+                w = viewSegW,
+                h = topH,
+                labels = listOf(
+                    tr("epiphy_surface2d.panel.topo.mode.list"),
+                    tr("epiphy_surface2d.panel.topo.mode.global"),
+                    tr("epiphy_surface2d.panel.topo.mode.chain")
+                ),
+                selectedIndex = modeIdx,
+                enabled = true,
+                mouseX = mouseX,
+                mouseY = mouseY
+            ) { idx ->
+                val targetMode = when (idx) {
+                    0 -> PanelTopologyViewMode.LIST_LEDGER
+                    1 -> PanelTopologyViewMode.GLOBAL_GRAPH
+                    else -> PanelTopologyViewMode.FOCUSED_CHAIN
+                }
+                if (viewModel.topologyViewMode != targetMode) {
+                    viewModel.setTopologyViewMode(targetMode)
+                    graphCamera.snapReset()
+                    motion.triggerTabTransition(direction = if (idx >= modeIdx) 1 else -1, snapScrollZero = false)
+                }
+            }
+        }
+
+        // 2. 次级面包屑与上下文工具条（[← 返回] + 路径指示 + 搜索框 / 相邻目标切换 / 适应画布）
+        val breadY = y + topH + 5
+        val breadH = 20
+        var breadLeft = x
+        val canBack = viewModel.canNavigateBack()
+        val backLabel = tr("epiphy_surface2d.panel.topo.backBtn")
+        val backW = this.font.width(backLabel) + 12
+        drawInteractiveChamferButton(
+            g = g,
+            id = "topo.back",
+            label = backLabel,
+            x = breadLeft,
+            y = breadY,
+            w = backW,
+            h = breadH,
+            mouseX = mouseX,
+            mouseY = mouseY,
+            primary = false,
+            accentHighlight = canBack,
+            enabled = canBack
+        ) {
+            if (viewModel.navigateBack()) {
+                graphCamera.snapReset()
+                motion.triggerTabTransition(direction = -1, snapScrollZero = false)
+            }
+        }
+        breadLeft += backW + 6
+
+        var breadRight = x + w
+        val curViewMode = viewModel.topologyViewMode
+        if (curViewMode == PanelTopologyViewMode.LIST_LEDGER) {
+            val searchW = min(230, max(96, breadRight - breadLeft - 60))
+            val searchX = breadRight - searchW
             PanelTheme.drawChamferedBox(
                 g = g,
                 x = searchX,
-                y = y + 1,
+                y = breadY,
                 w = searchW,
-                h = 20,
+                h = breadH,
                 chamferBottomRight = 4,
                 fillColor = PanelTheme.PAPER_INPUT,
                 outlineColor = if (searchInputFocused) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER
@@ -1055,130 +1175,83 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 ellipsize(query + cursor, searchW - 12)
             }
             val txtCol = if (query.isEmpty() && !searchInputFocused) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK
-            g.drawString(this.font, shown, searchX + 6, y + 7, txtCol, false)
-            registerHitRegion(HitRegion(searchX, y + 1, searchW, 20) { searchInputFocused = true })
-        }
-
-        // 2. 主体双栏区：左列目标导航列表 + 右上抗锯齿节点拓扑图 + 右下节点检视控制条
-        val bodyY = y + topH + 6
-        val bodyH = max(84, h - topH - 6)
-        val listW = min(182, max(124, (w * 0.29f).roundToInt()))
-        val rightX = x + listW + 8
-        val rightW = max(140, w - listW - 8)
-        val inspectorH = 48
-        val canvasH = max(72, bodyH - inspectorH - 6)
-
-        cachedTopologyListBounds = intArrayOf(x, bodyY, listW, bodyH)
-        PanelTheme.drawEditorialSheet(g, x, bodyY, listW, bodyH, anchorWidth = 28)
-
-        val targets = viewModel.filteredTopologyTargets()
-        val selectedTargetId = viewModel.selectedTopologyTargetId
-        val itemH = 30
-        topologyListMaxScroll = max(0, targets.size * itemH - (bodyH - 10)).toDouble()
-        clampScroll()
-        val listScrollInt = topologyListScrollY.roundToInt()
-
-        scissorStack.pushRect(g, x + 2, bodyY + 5, listW - 4, bodyH - 7)
-        try {
-            if (targets.isEmpty()) {
-                g.drawString(
-                    this.font,
-                    ellipsize(tr("epiphy_surface2d.panel.eom.emptyTargets"), listW - 14),
-                    x + 7,
-                    bodyY + 12,
-                    PanelTheme.TEXT_CAPTION,
-                    false
-                )
-            } else {
-                var iy = bodyY + 5 - listScrollInt
-                for (entry in targets) {
-                    if (iy + itemH >= bodyY && iy <= bodyY + bodyH) {
-                        val isSel = entry.targetId == selectedTargetId
-                        val inClipY = mouseY >= max(iy, bodyY + 5) && mouseY < min(iy + itemH, bodyY + bodyH - 2)
-                        val hovered = mouseX >= x && mouseX < x + listW && inClipY
-                        val hv = motion.widgetHover("topo.item.${entry.targetId}", hovered)
-
-                        val bg = when {
-                            isSel -> PanelTheme.PAPER_SUBPANEL
-                            hv > 0.02f -> PanelTheme.lerpArgb(PanelTheme.PAPER_CARD, PanelTheme.PAPER_SUBPANEL, hv * 0.6f)
-                            else -> PanelTheme.PAPER_CARD
-                        }
-                        g.fill(x + 2, iy, x + listW - 2, iy + itemH - 1, bg)
-                        g.fill(x + 6, iy + itemH - 1, x + listW - 6, iy + itemH, PanelTheme.LINE_HAIRLINE)
-                        if (isSel) {
-                            g.fill(x + 2, iy + 2, x + 5, iy + itemH - 2, PanelTheme.ACCENT_ORANGE)
-                        }
-
-                        PanelTheme.drawStatusDot(
-                            g,
-                            (x + 10).toFloat(),
-                            (iy + 9).toFloat(),
-                            radius = 2.2f,
-                            color = PanelTheme.toneColor(entry.statusTone)
-                        )
-                        val rawTitle = if (entry.titleKey != null) tr(entry.titleKey!!) else entry.fallbackTitle
-                        val badgeW = if (entry.badgeText.isNotEmpty()) this.font.width(entry.badgeText) + 6 else 0
-                        g.drawString(
-                            this.font,
-                            ellipsize(rawTitle, listW - 24 - badgeW),
-                            x + 16,
-                            iy + 4,
-                            PanelTheme.TEXT_INK,
-                            false
-                        )
-                        if (entry.badgeText.isNotEmpty()) {
-                            g.drawString(this.font, entry.badgeText, x + listW - badgeW - 3, iy + 4, PanelTheme.TEXT_CAPTION, false)
-                        }
-                        g.drawString(
-                            this.font,
-                            ellipsize(entry.subtitle, listW - 22),
-                            x + 16,
-                            iy + 16,
-                            PanelTheme.TEXT_CAPTION,
-                            false
-                        )
-
-                        val clickTop = max(iy, bodyY + 5)
-                        val clickBottom = min(iy + itemH, bodyY + bodyH - 2)
-                        if (clickBottom > clickTop) {
-                            registerHitRegion(
-                                HitRegion(
-                                    x = x + 2,
-                                    y = clickTop,
-                                    w = listW - 4,
-                                    h = clickBottom - clickTop,
-                                    rawTooltipText = entry.targetId
-                                ) {
-                                    viewModel.selectTopologyTarget(entry.targetId)
-                                }
-                            )
-                        }
-                    }
-                    iy += itemH
-                }
+            g.drawString(this.font, shown, searchX + 6, breadY + 6, txtCol, false)
+            registerHitRegion(HitRegion(searchX, breadY, searchW, breadH) { searchInputFocused = true })
+            breadRight = searchX - 8
+        } else if (curViewMode == PanelTopologyViewMode.FOCUSED_CHAIN) {
+            val btnW = 20
+            breadRight -= btnW
+            drawInteractiveChamferButton(g, "topo.nextTgt", "▸", breadRight, breadY, btnW, breadH, mouseX, mouseY, primary = false) {
+                viewModel.selectAdjacentTarget(1)
+                motion.triggerTabTransition(direction = 1, snapScrollZero = false)
             }
-        } finally {
-            scissorStack.pop(g)
+            breadRight -= (btnW + 3)
+            drawInteractiveChamferButton(g, "topo.prevTgt", "◂", breadRight, breadY, btnW, breadH, mouseX, mouseY, primary = false) {
+                viewModel.selectAdjacentTarget(-1)
+                motion.triggerTabTransition(direction = -1, snapScrollZero = false)
+            }
+            breadRight -= 8
         }
 
-        // 右上：精确 pushRect 裁剪的可视化拓扑画布
-        val graphView = viewModel.buildActiveTopologyGraph()
-        if (graphView != null) {
-            val graphTargets = ArrayList<TopologyGraphRenderer.GraphClickTarget>(10)
+        val activeGraphPreview = if (curViewMode != PanelTopologyViewMode.LIST_LEDGER) viewModel.buildActiveTopologyGraph() else null
+        if (activeGraphPreview != null && activeGraphPreview.interactiveCamera) {
+            val fitLabel = "${tr("epiphy_surface2d.panel.topo.fitBtn")} ${(graphCamera.zoom * 100f).roundToInt()}%"
+            val fitW = this.font.width(fitLabel) + 12
+            breadRight -= fitW
+            drawInteractiveChamferButton(g, "topo.fitCam", fitLabel, breadRight, breadY, fitW, breadH, mouseX, mouseY, primary = false) {
+                graphCamera.reset()
+            }
+            breadRight -= 8
+        }
+
+        // 面包屑定位文本
+        val modeTitle = when (curViewMode) {
+            PanelTopologyViewMode.LIST_LEDGER -> tr("epiphy_surface2d.panel.topo.mode.list")
+            PanelTopologyViewMode.GLOBAL_GRAPH -> tr("epiphy_surface2d.panel.topo.mode.global")
+            PanelTopologyViewMode.FOCUSED_CHAIN -> tr("epiphy_surface2d.panel.topo.mode.chain")
+            PanelTopologyViewMode.MOD_FOOTPRINT -> tr("epiphy_surface2d.panel.topo.mode.footprint")
+        }
+        val detailEntity = when (curViewMode) {
+            PanelTopologyViewMode.FOCUSED_CHAIN -> viewModel.selectedTopologyTargetId?.removePrefix("minecraft.").orEmpty()
+            PanelTopologyViewMode.MOD_FOOTPRINT -> viewModel.selectedTopologyModId.orEmpty()
+            else -> ""
+        }
+        val breadText = if (detailEntity.isNotEmpty()) "$modeTitle  ▸  $detailEntity" else modeTitle
+        if (breadRight > breadLeft + 24) {
+            g.drawString(this.font, ellipsize(breadText, breadRight - breadLeft), breadLeft, breadY + 6, PanelTheme.TEXT_BODY, false)
+        }
+
+        // 3. 主体区：彻底分离为「全宽清单表」或「全宽拓扑画布 + 底部检视器」
+        val bodyY = breadY + breadH + 5
+        val bodyH = max(84, h - (bodyY - y))
+
+        if (curViewMode == PanelTopologyViewMode.LIST_LEDGER) {
+            renderTopologyLedgerTable(g, x, bodyY, w, bodyH, mouseX, mouseY)
+            return h
+        }
+
+        val inspectorH = 50
+        val canvasH = max(72, bodyH - inspectorH - 6)
+        if (activeGraphPreview != null) {
+            cachedGraphCanvasBounds = intArrayOf(x, bodyY, w, canvasH)
+            activeGraphSupportsCamera = activeGraphPreview.interactiveCamera
+
+            val graphTargets = ArrayList<TopologyGraphRenderer.GraphClickTarget>(16)
             val focusTopo = motion.focusHighlightAmount("topology.canvas")
-            scissorStack.pushRect(g, rightX, bodyY, rightW, canvasH)
+            scissorStack.pushRect(g, x, bodyY, w, canvasH)
             try {
                 TopologyGraphRenderer.renderGraphView(
                     g = g,
                     font = this.font,
-                    x = rightX,
+                    x = x,
                     y = bodyY,
-                    w = rightW,
+                    w = w,
                     h = canvasH,
                     mouseX = mouseX,
                     mouseY = mouseY,
-                    graph = graphView,
+                    graph = activeGraphPreview,
                     motion = motion,
+                    camera = if (activeGraphPreview.interactiveCamera) graphCamera else null,
                     onSelectNode = { nodeId -> viewModel.selectTopologyNode(nodeId) },
                     onActionFeedback = { fb ->
                         viewModel.refreshTopologyProviders()
@@ -1190,9 +1263,9 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     g.drawManaged {
                         SmoothVectorRenderer.drawSmoothChamferedOutline(
                             g,
-                            rightX.toFloat(),
+                            x.toFloat(),
                             bodyY.toFloat(),
-                            rightW.toFloat(),
+                            w.toFloat(),
                             canvasH.toFloat(),
                             0f,
                             6f,
@@ -1205,34 +1278,30 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 scissorStack.pop(g)
             }
             for (gt in graphTargets) {
-                registerHitRegion(HitRegion(gt.x, gt.y, gt.w, gt.h, rawTooltipText = gt.rawTooltip, onClick = gt.onClick))
+                registerHitRegion(
+                    HitRegion(gt.x, gt.y, gt.w, gt.h, rawTooltipText = gt.rawTooltip) {
+                        val nowMs = System.currentTimeMillis()
+                        if (gt.doubleClickPivot != null && lastClickedNodeId == gt.nodeId && (nowMs - lastClickedNodeMs) <= 380L) {
+                            lastClickedNodeId = null
+                            navigateToTopologyPivot(gt.doubleClickPivot)
+                        } else {
+                            lastClickedNodeId = gt.nodeId
+                            lastClickedNodeMs = nowMs
+                            gt.onClick()
+                        }
+                    }
+                )
             }
 
-            // 右下：节点详情与控制条
+            // 底部全宽检视控制条（左侧属性 + 右侧四维枢轴跳转按钮 + 门禁槽开关/复位）
             val inspY = bodyY + canvasH + 6
-            PanelTheme.drawEditorialSheet(g, rightX, inspY, rightW, inspectorH, anchorColor = PanelTheme.ACCENT_ORANGE)
+            PanelTheme.drawEditorialSheet(g, x, inspY, w, inspectorH, anchorColor = PanelTheme.ACCENT_ORANGE)
 
-            val toggleCtrl = graphView.inspectorToggle
-            val actCtrl = graphView.inspectorAction
-            val rightCtrlReserve = (if (toggleCtrl != null) 96 else 0) + (if (actCtrl != null) 64 else 0)
-            val maxTextW = max(80, rightW - rightCtrlReserve - 18)
+            val toggleCtrl = activeGraphPreview.inspectorToggle
+            val actCtrl = activeGraphPreview.inspectorAction
+            val pivots = activeGraphPreview.inspectorPivots
 
-            val line1 = if (graphView.inspectorPrimaryKey != null) {
-                tr(graphView.inspectorPrimaryKey!!, *graphView.inspectorPrimaryArgs.toTypedArray())
-            } else {
-                graphView.inspectorPrimaryRaw
-            }
-            g.drawString(this.font, ellipsize(line1, maxTextW), rightX + 10, inspY + 9, PanelTheme.TEXT_INK, false)
-            g.drawString(
-                this.font,
-                ellipsize(graphView.inspectorSecondaryRaw, maxTextW),
-                rightX + 10,
-                inspY + 25,
-                PanelTheme.TEXT_CAPTION,
-                false
-            )
-
-            var ctrlRightEdge = rightX + rightW - 10
+            var ctrlRightEdge = x + w - 10
             if (toggleCtrl != null) {
                 val swW = 36
                 val swX = ctrlRightEdge - swW
@@ -1256,7 +1325,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     viewModel.refreshTopologyProviders()
                     viewModel.postFeedback(fb)
                 }
-                ctrlRightEdge = swX - swLabelW - 14
+                ctrlRightEdge = swX - swLabelW - 12
             }
 
             if (actCtrl != null) {
@@ -1280,13 +1349,53 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     viewModel.refreshTopologyProviders()
                     viewModel.postFeedback(fb)
                 }
+                ctrlRightEdge -= (rstW + 6)
             }
+
+            // 四维枢轴跳转按钮（如「此模块全部改动 ▸」「外部 Mixin 共存 ▸」「跳转：xxx ▸」）
+            for ((pIdx, pv) in pivots.take(2).withIndex()) {
+                val pLabel = tr(pv.labelKey, *pv.labelArgs.toTypedArray())
+                val pW = min(132, this.font.width(pLabel) + 14)
+                if (ctrlRightEdge - pW < x + 130) break
+                drawInteractiveChamferButton(
+                    g = g,
+                    id = "insp.pv.$pIdx.${pv.targetEntityId}",
+                    label = ellipsize(pLabel, pW - 8),
+                    x = ctrlRightEdge - pW,
+                    y = inspY + (inspectorH - 18) / 2,
+                    w = pW,
+                    h = 18,
+                    mouseX = mouseX,
+                    mouseY = mouseY,
+                    primary = pIdx == 0,
+                    accentHighlight = pIdx == 0
+                ) {
+                    navigateToTopologyPivot(pv)
+                }
+                ctrlRightEdge -= (pW + 5)
+            }
+
+            val maxTextW = max(80, ctrlRightEdge - (x + 14))
+            val line1 = if (activeGraphPreview.inspectorPrimaryKey != null) {
+                tr(activeGraphPreview.inspectorPrimaryKey!!, *activeGraphPreview.inspectorPrimaryArgs.toTypedArray())
+            } else {
+                activeGraphPreview.inspectorPrimaryRaw
+            }
+            g.drawString(this.font, ellipsize(line1, maxTextW), x + 10, inspY + 9, PanelTheme.TEXT_INK, false)
+            g.drawString(
+                this.font,
+                ellipsize(activeGraphPreview.inspectorSecondaryRaw, maxTextW),
+                x + 10,
+                inspY + 26,
+                PanelTheme.TEXT_CAPTION,
+                false
+            )
         } else {
-            PanelTheme.drawEditorialSheet(g, rightX, bodyY, rightW, canvasH + inspectorH + 6)
+            PanelTheme.drawEditorialSheet(g, x, bodyY, w, bodyH)
             g.drawString(
                 this.font,
                 tr("epiphy_surface2d.panel.eom.emptyTargets"),
-                rightX + 14,
+                x + 14,
                 bodyY + 20,
                 PanelTheme.TEXT_CAPTION,
                 false
@@ -1294,6 +1403,154 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         }
 
         return h
+    }
+
+    private fun renderTopologyLedgerTable(
+        g: GuiGraphics,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        mouseX: Int,
+        mouseY: Int
+    ) {
+        cachedTopologyListBounds = intArrayOf(x, y, w, h)
+        PanelTheme.drawEditorialSheet(g, x, y, w, h, anchorWidth = 36)
+
+        // 全宽表头栏
+        val headerH = 18
+        val colTargetX = x + 16
+        val colSourceX = x + (w * 0.44f).roundToInt()
+        val colSlotX = x + (w * 0.64f).roundToInt()
+        val colActX = x + w - 108
+
+        g.fill(x + 2, y + 4, x + w - 2, y + 4 + headerH, PanelTheme.PAPER_SUBPANEL)
+        g.drawString(this.font, tr("epiphy_surface2d.panel.topo.colTarget"), colTargetX, y + 9, PanelTheme.TEXT_CAPTION, false)
+        g.drawString(this.font, tr("epiphy_surface2d.panel.topo.colSource"), colSourceX, y + 9, PanelTheme.TEXT_CAPTION, false)
+        g.drawString(this.font, tr("epiphy_surface2d.panel.topo.colSlot"), colSlotX, y + 9, PanelTheme.TEXT_CAPTION, false)
+        g.drawString(this.font, tr("epiphy_surface2d.panel.topo.colAction"), colActX, y + 9, PanelTheme.TEXT_CAPTION, false)
+
+        val targets = viewModel.filteredTopologyTargets()
+        val listTop = y + 4 + headerH + 1
+        val listH = max(24, h - headerH - 8)
+        val rowH = 30
+        topologyListMaxScroll = max(0, targets.size * rowH - listH).toDouble()
+        clampScroll()
+        val scrollInt = topologyListScrollY.roundToInt()
+
+        scissorStack.pushRect(g, x + 2, listTop, w - 4, listH)
+        try {
+            if (targets.isEmpty()) {
+                g.drawString(this.font, tr("epiphy_surface2d.panel.eom.emptyTargets"), x + 14, listTop + 12, PanelTheme.TEXT_CAPTION, false)
+                return
+            }
+            var ry = listTop - scrollInt
+            for ((idx, entry) in targets.withIndex()) {
+                val drawRy = ry + motion.cardStaggerOffsetY(idx.coerceAtMost(5)).roundToInt()
+                if (drawRy + rowH >= listTop && drawRy <= listTop + listH) {
+                    val isSel = entry.targetId == viewModel.selectedTopologyTargetId
+                    val inClipY = mouseY >= max(drawRy, listTop) && mouseY < min(drawRy + rowH, listTop + listH)
+                    val hovered = mouseX >= x && mouseX < x + w && inClipY
+                    val hv = motion.widgetHover("ledger.${entry.targetId}", hovered)
+
+                    val bg = when {
+                        isSel -> PanelTheme.PAPER_SUBPANEL
+                        hv > 0.02f -> PanelTheme.lerpArgb(PanelTheme.PAPER_CARD, PanelTheme.PAPER_SUBPANEL, hv * 0.55f)
+                        else -> PanelTheme.PAPER_CARD
+                    }
+                    g.fill(x + 2, drawRy, x + w - 2, drawRy + rowH - 1, bg)
+                    g.fill(x + 6, drawRy + rowH - 1, x + w - 6, drawRy + rowH, PanelTheme.LINE_HAIRLINE)
+                    if (isSel) {
+                        g.fill(x + 2, drawRy + 2, x + 5, drawRy + rowH - 2, PanelTheme.ACCENT_ORANGE)
+                    }
+
+                    PanelTheme.drawStatusDot(g, (x + 10).toFloat(), (drawRy + 10).toFloat(), radius = 2.2f, color = PanelTheme.toneColor(entry.statusTone))
+                    val titleStr = if (entry.titleKey != null) tr(entry.titleKey!!) else entry.fallbackTitle
+                    g.drawString(this.font, ellipsize(titleStr, colSourceX - colTargetX - 8), colTargetX, drawRy + 5, PanelTheme.TEXT_INK, false)
+                    g.drawString(this.font, ellipsize(entry.subtitle, colSourceX - colTargetX - 8), colTargetX, drawRy + 17, PanelTheme.TEXT_CAPTION, false)
+
+                    // 来源模组列（可点击一键跳入 Mod 改动足迹）
+                    val modText = entry.ownerModLabel.ifBlank { entry.ownerModId }
+                    if (modText.isNotEmpty()) {
+                        val modMaxW = colSlotX - colSourceX - 8
+                        val modBtnW = min(modMaxW, this.font.width(modText) + 10)
+                        drawInteractiveChamferButton(
+                            g = g,
+                            id = "ledger.mod.${entry.targetId}",
+                            label = ellipsize(modText, modBtnW - 6),
+                            x = colSourceX,
+                            y = drawRy + 6,
+                            w = modBtnW,
+                            h = 17,
+                            mouseX = mouseX,
+                            mouseY = mouseY,
+                            primary = false,
+                            tooltipKey = "epiphy_surface2d.panel.topo.openModBtn"
+                        ) {
+                            viewModel.openModFootprint(entry.ownerModId.ifBlank { modText })
+                            graphCamera.snapReset()
+                            motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+                        }
+                    }
+
+                    // 槽位 / 共存摘要列
+                    g.drawString(this.font, ellipsize(entry.slotSummary.ifBlank { entry.badgeText }, colActX - colSlotX - 8), colSlotX, drawRy + 10, PanelTheme.TEXT_BODY, false)
+
+                    // 右侧快捷操作：可选行内 FastGate 开关 + [查看单链 ▸]
+                    var ax = x + w - 8
+                    val chainLabel = tr("epiphy_surface2d.panel.topo.openChainBtn")
+                    val chainW = this.font.width(chainLabel) + 10
+                    ax -= chainW
+                    drawInteractiveChamferButton(
+                        g = g,
+                        id = "ledger.chain.${entry.targetId}",
+                        label = chainLabel,
+                        x = ax,
+                        y = drawRy + 6,
+                        w = chainW,
+                        h = 17,
+                        mouseX = mouseX,
+                        mouseY = mouseY,
+                        primary = true
+                    ) {
+                        viewModel.openFocusedTarget(entry.targetId)
+                        graphCamera.snapReset()
+                        motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+                    }
+
+                    val qt = entry.quickToggle
+                    if (qt != null) {
+                        ax -= 42
+                        renderAnimatedRectToggle(
+                            g = g,
+                            controlId = qt.controlId,
+                            x = ax,
+                            y = drawRy + 7,
+                            w = 36,
+                            h = 15,
+                            value = qt.active,
+                            enabled = !viewModel.isReadOnlyLocked,
+                            mouseX = mouseX,
+                            mouseY = mouseY
+                        ) {
+                            val fb = qt.onToggle()
+                            viewModel.refreshTopologyProviders()
+                            viewModel.postFeedback(fb)
+                        }
+                    }
+
+                    // 整行空白区域点击也可选中目标
+                    registerHitRegion(
+                        HitRegion(x + 2, drawRy, colSourceX - x - 4, rowH, rawTooltipText = entry.targetId) {
+                            viewModel.selectTopologyTarget(entry.targetId)
+                        }
+                    )
+                }
+                ry += rowH
+            }
+        } finally {
+            scissorStack.pop(g)
+        }
     }
 
     // =========================================================================
@@ -2075,8 +2332,10 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     // =========================================================================
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (motion.isClosing) return true
         if (button == 0) {
             searchInputFocused = false
+            draggingGraphCanvas = false
             for (sl in sliderRegions.asReversed()) {
                 if (sl.enabled && sl.contains(mouseX, mouseY)) {
                     activeDragSliderId = sl.id
@@ -2094,6 +2353,13 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 }
                 return true
             }
+            if (viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY && activeGraphSupportsCamera) {
+                val cb = cachedGraphCanvasBounds
+                if (cb[2] > 0 && mouseX >= cb[0] && mouseX < cb[0] + cb[2] && mouseY >= cb[1] && mouseY < cb[1] + cb[3]) {
+                    draggingGraphCanvas = true
+                    return true
+                }
+            }
         }
         return super.mouseClicked(mouseX, mouseY, button)
     }
@@ -2107,19 +2373,38 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 return true
             }
         }
+        if (button == 0 && draggingGraphCanvas && activeGraphSupportsCamera) {
+            graphCamera.panBy(dragX.toFloat(), dragY.toFloat())
+            return true
+        }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY)
     }
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
-        if (button == 0 && activeDragSliderId != null) {
-            activeDragSliderId = null
-            return true
+        if (button == 0) {
+            if (activeDragSliderId != null) {
+                activeDragSliderId = null
+                return true
+            }
+            if (draggingGraphCanvas) {
+                draggingGraphCanvas = false
+                return true
+            }
         }
         return super.mouseReleased(mouseX, mouseY, button)
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, delta: Double): Boolean {
+        if (motion.isClosing) return true
         if (viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY) {
+            if (activeGraphSupportsCamera) {
+                val cb = cachedGraphCanvasBounds
+                if (cb[2] > 0 && mouseX >= cb[0] && mouseX < cb[0] + cb[2] && mouseY >= cb[1] && mouseY < cb[1] + cb[3]) {
+                    val factor = if (delta > 0.0) 1.14f else (1f / 1.14f)
+                    graphCamera.zoomAt(factor, (mouseX - cb[0]).toFloat(), (mouseY - cb[1]).toFloat())
+                    return true
+                }
+            }
             val b = cachedTopologyListBounds
             if (b[2] > 0 && mouseX >= b[0] && mouseX < b[0] + b[2] && mouseY >= b[1] && mouseY < b[1] + b[3]) {
                 topologyListScrollY = (topologyListScrollY - delta * 22.0).coerceIn(0.0, topologyListMaxScroll)
@@ -2166,6 +2451,17 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     }
 
     override fun onClose() {
+        if (motion.isClosing) {
+            finishCloseNow()
+        } else {
+            searchInputFocused = false
+            draggingGraphCanvas = false
+            activeDragSliderId = null
+            motion.triggerScreenExit()
+        }
+    }
+
+    private fun finishCloseNow() {
         Surface2DClientEngine.clearByOwnerNamespace(PREVIEW_NAMESPACE)
         this.minecraft?.setScreen(parent)
     }

@@ -15,8 +15,10 @@ import dev.epiphy.api.panel.PanelTopologyContributor
 import dev.epiphy.api.panel.PanelTopologyEdge
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
+import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyToggleControl
+import dev.epiphy.api.panel.PanelTopologyViewMode
 import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.storage.AtomicJsonStore
@@ -25,7 +27,7 @@ import dev.epiphy.objectmodel.inspect.EomInspectionSnapshot
 import dev.epiphy.objectmodel.runtime.EomFastGate
 
 /**
- * `epiphy-core` 自身向通用 GUI 基座（[ControlPanelRegistry]）注入的概览指标、EOM 受管注入链拓扑与五元组健康诊断贡献器。
+ * `epiphy-core` 自身向通用 GUI 基座（[ControlPanelRegistry]）注入的概览指标、EOM 受管注入链（清单/整体全景/单链/Mod足迹）与五元组健康诊断贡献器。
  *
  * 职责边界与已知边界：
  * - 严格在 `epiphy-core` 内部封装 `EpiphyRuntime.debugHub`、[EpiphyRenderPerfReporter] 与可选在场的 `:epiphy-object-model` 检视模型，
@@ -180,20 +182,43 @@ object CoreEomPanelContributors {
                 latestSnapshot = runCatching { EomInspectionSnapshot.captureLive() }.getOrDefault(latestSnapshot)
             }
 
-            override fun listTargets(): List<PanelTopologyTargetEntry> {
+            override fun listTargets(): List<PanelTopologyTargetEntry> = listTargets(writeLocked = false)
+
+            override fun listTargets(writeLocked: Boolean): List<PanelTopologyTargetEntry> {
                 return latestSnapshot.targetPoints().map { tp ->
                     val rawTp = tp.targetPoint()
                     val registeredKey = ControlPanelRegistry.resolveTargetPointTitleKey(rawTp)
-                    val anyTripped = tp.admittedNodes().any { it.isFaultTripped }
-                    val anyActive = tp.admittedNodes().any { it.slotActive() }
+                    val admitted = tp.admittedNodes()
+                    val anyTripped = admitted.any { it.isFaultTripped }
+                    val anyActive = admitted.any { it.slotActive() }
                     val tone = when {
                         anyTripped -> PanelMetricTone.FAULT_CRIMSON
                         anyActive -> PanelMetricTone.HEALTHY_MINT
                         else -> PanelMetricTone.NEUTRAL
                     }
+                    val primaryNode = admitted.firstOrNull()
+                    val ownerMod = primaryNode?.owner().orEmpty()
+                    val slotId = primaryNode?.fastGateSlotId() ?: -1
+                    val slotSummary = if (slotId > 0) {
+                        val faults = primaryNode?.faultCount() ?: 0
+                        val thresh = primaryNode?.faultThreshold() ?: 3
+                        "#$slotId · $faults/$thresh"
+                    } else {
+                        "${admitted.size}"
+                    }
+                    val quickToggle = if (!writeLocked && slotId > 0 && primaryNode != null) {
+                        PanelTopologyToggleControl(
+                            controlId = "eom.list.slot.$slotId.$rawTp",
+                            labelKey = "epiphy.panel.eom.toggleSlotLabel",
+                            active = primaryNode.slotActive(),
+                            onToggle = { toggleSlotNow(slotId, primaryNode.slotActive()) }
+                        )
+                    } else {
+                        null
+                    }
                     val keywords = ArrayList<String>(8)
                     keywords.add(rawTp)
-                    tp.admittedNodes().forEach { n ->
+                    admitted.forEach { n ->
                         keywords.add(n.unitId())
                         keywords.add(n.owner())
                         keywords.add(n.mixinClassName())
@@ -204,11 +229,336 @@ object CoreEomPanelContributors {
                         titleKey = registeredKey,
                         fallbackTitle = formatCleanTargetFallback(rawTp),
                         subtitle = rawTp.removePrefix("minecraft."),
-                        badgeText = "${tp.admittedNodes().size}",
+                        badgeText = "${admitted.size}",
                         statusTone = tone,
-                        searchKeywords = keywords
+                        searchKeywords = keywords,
+                        ownerModId = ownerMod,
+                        ownerModLabel = ownerMod,
+                        slotSummary = slotSummary,
+                        quickToggle = quickToggle
                     )
                 }
+            }
+
+            /**
+             * 构建 EOM 三列整体结构全景图（Col 0 贡献模块 ➔ Col 1 宿主目标点簇 ➔ Col 2 共享 FastGate 门禁槽）。
+             */
+            override fun buildGlobalGraphView(selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? {
+                val reports = latestSnapshot.targetPoints()
+                if (reports.isEmpty()) return null
+
+                val nodes = ArrayList<PanelTopologyNode>(reports.size * 2 + 8)
+                val edges = ArrayList<PanelTopologyEdge>(reports.size * 3 + 8)
+
+                val allOwners = LinkedHashSet<String>()
+                val allSlots = LinkedHashMap<Int, EomInspectionSnapshot.NodeReport>()
+                for (tp in reports) {
+                    for (n in tp.admittedNodes()) {
+                        allOwners.add(n.owner())
+                        if (n.fastGateSlotId() > 0 && !allSlots.containsKey(n.fastGateSlotId())) {
+                            allSlots[n.fastGateSlotId()] = n
+                        }
+                    }
+                }
+
+                // Col 0: 贡献模块节点（支持双击或检视栏直达该 Mod 的改动足迹视图）
+                var ownerRow = 0
+                for (owner in allOwners) {
+                    val ownNodeId = "gmod:$owner"
+                    val isSel = selectedNodeId == ownNodeId
+                    val countTargets = reports.count { tp -> tp.admittedNodes().any { it.owner() == owner } }
+                    val pivotMod = PanelTopologyPivotLink(
+                        targetProviderId = providerId,
+                        targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                        targetEntityId = owner,
+                        labelKey = "epiphy.panel.eom.pivotModFootprint",
+                        labelArgs = listOf(owner)
+                    )
+                    val labelKey = ControlPanelRegistry.resolveModuleShortLabelKey(owner)
+                    nodes.add(
+                        PanelTopologyNode(
+                            nodeId = ownNodeId,
+                            columnIndex = 0,
+                            rowOrder = ownerRow++,
+                            headerKey = "epiphy.panel.eom.globalColMod",
+                            primaryText = labelKey ?: owner,
+                            primaryIsKey = labelKey != null,
+                            secondaryText = "epiphy.panel.eom.modTargetCount",
+                            secondaryIsKey = true,
+                            secondaryArgs = listOf(owner, countTargets),
+                            tone = PanelMetricTone.ACCENT_CYAN,
+                            selectable = true,
+                            selected = isSel,
+                            rawTooltip = owner,
+                            pivotLinks = listOf(pivotMod),
+                            doubleClickPivot = pivotMod
+                        )
+                    )
+                }
+
+                // Col 1: 宿主目标点簇（支持双击一键下钻单点聚焦链）
+                for ((tIdx, tp) in reports.withIndex()) {
+                    val rawTp = tp.targetPoint()
+                    val tpNodeId = "gtp:$rawTp"
+                    val isSel = selectedNodeId == tpNodeId
+                    val regKey = ControlPanelRegistry.resolveTargetPointTitleKey(rawTp)
+                    val anyTripped = tp.admittedNodes().any { it.isFaultTripped }
+                    val anyActive = tp.admittedNodes().any { it.slotActive() }
+                    val tone = when {
+                        anyTripped -> PanelMetricTone.FAULT_CRIMSON
+                        anyActive -> PanelMetricTone.HEALTHY_MINT
+                        else -> PanelMetricTone.NEUTRAL
+                    }
+                    val pivotChain = PanelTopologyPivotLink(
+                        targetProviderId = providerId,
+                        targetViewMode = PanelTopologyViewMode.FOCUSED_CHAIN,
+                        targetEntityId = rawTp,
+                        labelKey = "epiphy.panel.eom.pivotFocusedChain"
+                    )
+                    nodes.add(
+                        PanelTopologyNode(
+                            nodeId = tpNodeId,
+                            columnIndex = 1,
+                            rowOrder = tIdx,
+                            headerKey = null,
+                            primaryText = regKey ?: formatCleanTargetFallback(rawTp),
+                            primaryIsKey = regKey != null,
+                            secondaryText = rawTp.removePrefix("minecraft."),
+                            tone = tone,
+                            selectable = true,
+                            selected = isSel,
+                            rawTooltip = rawTp,
+                            pivotLinks = listOf(pivotChain),
+                            doubleClickPivot = pivotChain
+                        )
+                    )
+
+                    val ownersForTp = tp.admittedNodes().map { it.owner() }.distinct()
+                    for (ow in ownersForTp) {
+                        edges.add(
+                            PanelTopologyEdge(
+                                fromNodeId = "gmod:$ow",
+                                toNodeId = tpNodeId,
+                                tone = if (anyActive) PanelMetricTone.ACCENT_CYAN else PanelMetricTone.NEUTRAL,
+                                dashed = !anyActive,
+                                animatedFlow = anyActive
+                            )
+                        )
+                    }
+                    val slotsForTp = tp.admittedNodes().map { it.fastGateSlotId() }.filter { it > 0 }.distinct()
+                    for (sid in slotsForTp) {
+                        edges.add(
+                            PanelTopologyEdge(
+                                fromNodeId = tpNodeId,
+                                toNodeId = "gslot:$sid",
+                                tone = tone,
+                                dashed = !anyActive,
+                                animatedFlow = anyActive
+                            )
+                        )
+                    }
+                }
+
+                // Col 2: 共享 FastGate 整数槽
+                var slotRow = 0
+                for ((slotId, rep) in allSlots) {
+                    val slotNodeId = "gslot:$slotId"
+                    val isSel = selectedNodeId == slotNodeId
+                    val active = rep.slotActive()
+                    val tripped = rep.isFaultTripped
+                    val sharedCount = countSharingSlot(slotId)
+                    val tone = when {
+                        tripped -> PanelMetricTone.FAULT_CRIMSON
+                        active -> PanelMetricTone.HEALTHY_MINT
+                        else -> PanelMetricTone.NEUTRAL
+                    }
+                    val stateKey = when {
+                        tripped -> "epiphy.panel.eom.slotState.tripped"
+                        active -> "epiphy.panel.eom.slotState.active"
+                        else -> "epiphy.panel.eom.slotState.bypassed"
+                    }
+                    val sharingTargets = findTargetsSharingSlot(slotId)
+                    val pivots = sharingTargets.take(3).map { stp ->
+                        PanelTopologyPivotLink(
+                            targetProviderId = providerId,
+                            targetViewMode = PanelTopologyViewMode.FOCUSED_CHAIN,
+                            targetEntityId = stp,
+                            labelKey = "epiphy.panel.eom.pivotOpenTarget",
+                            labelArgs = listOf(formatCleanTargetFallback(stp))
+                        )
+                    }
+                    nodes.add(
+                        PanelTopologyNode(
+                            nodeId = slotNodeId,
+                            columnIndex = 2,
+                            rowOrder = slotRow++,
+                            headerKey = "epiphy.panel.eom.gateSlotHeader",
+                            headerArgs = listOf(slotId),
+                            primaryText = stateKey,
+                            primaryIsKey = true,
+                            secondaryText = "epiphy.panel.eom.sharedHooks",
+                            secondaryIsKey = true,
+                            secondaryArgs = listOf(sharedCount),
+                            tone = tone,
+                            selectable = true,
+                            selected = isSel,
+                            pivotLinks = pivots,
+                            doubleClickPivot = pivots.firstOrNull()
+                        )
+                    )
+                }
+
+                val sel = nodes.firstOrNull { it.selected } ?: nodes.firstOrNull()
+                return PanelTopologyGraphView(
+                    canvasHeaderKey = "epiphy.panel.eom.globalCanvasHeader",
+                    totalColumns = 3,
+                    nodes = nodes,
+                    edges = edges,
+                    inspectorPrimaryKey = "epiphy.panel.eom.globalInspectorSummary",
+                    inspectorPrimaryArgs = listOf(allOwners.size, reports.size, allSlots.size),
+                    inspectorSecondaryRaw = sel?.rawTooltip ?: sel?.nodeId.orEmpty(),
+                    inspectorPivots = sel?.pivotLinks.orEmpty(),
+                    interactiveCamera = true
+                )
+            }
+
+            /**
+             * 构建以指定来源 Mod (`modId`) 为中心的改动足迹视图（Col 0 来源 Mod ➔ Col 1 该 Mod 挂载的全部目标点 ➔ Col 2 关联门禁槽）。
+             */
+            override fun buildModFootprintView(modId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? {
+                val reports = latestSnapshot.targetPoints().filter { tp ->
+                    tp.admittedNodes().any { it.owner().equals(modId, ignoreCase = true) }
+                }
+                if (reports.isEmpty()) return null
+
+                val nodes = ArrayList<PanelTopologyNode>(reports.size * 2 + 2)
+                val edges = ArrayList<PanelTopologyEdge>(reports.size * 3)
+
+                val rootId = "fpmod:$modId"
+                val modLabelKey = ControlPanelRegistry.resolveModuleShortLabelKey(modId)
+                nodes.add(
+                    PanelTopologyNode(
+                        nodeId = rootId,
+                        columnIndex = 0,
+                        rowOrder = 0,
+                        headerKey = "epiphy.panel.eom.footprintModHeader",
+                        primaryText = modLabelKey ?: modId,
+                        primaryIsKey = modLabelKey != null,
+                        secondaryText = "epiphy.panel.eom.modTargetCount",
+                        secondaryIsKey = true,
+                        secondaryArgs = listOf(modId, reports.size),
+                        tone = PanelMetricTone.ACCENT_CYAN,
+                        selectable = true,
+                        selected = selectedNodeId == rootId,
+                        rawTooltip = modId
+                    )
+                )
+
+                val seenSlots = LinkedHashMap<Int, EomInspectionSnapshot.NodeReport>()
+                for ((idx, tp) in reports.withIndex()) {
+                    val rawTp = tp.targetPoint()
+                    val tpId = "fptp:$rawTp"
+                    val regKey = ControlPanelRegistry.resolveTargetPointTitleKey(rawTp)
+                    val ownNodes = tp.admittedNodes().filter { it.owner().equals(modId, ignoreCase = true) }
+                    val anyActive = ownNodes.any { it.slotActive() && !it.isFaultTripped }
+                    val anyTripped = ownNodes.any { it.isFaultTripped }
+                    val tone = when {
+                        anyTripped -> PanelMetricTone.FAULT_CRIMSON
+                        anyActive -> PanelMetricTone.HEALTHY_MINT
+                        else -> PanelMetricTone.NEUTRAL
+                    }
+                    val pivotChain = PanelTopologyPivotLink(
+                        targetProviderId = providerId,
+                        targetViewMode = PanelTopologyViewMode.FOCUSED_CHAIN,
+                        targetEntityId = rawTp,
+                        labelKey = "epiphy.panel.eom.pivotFocusedChain"
+                    )
+                    nodes.add(
+                        PanelTopologyNode(
+                            nodeId = tpId,
+                            columnIndex = 1,
+                            rowOrder = idx,
+                            primaryText = regKey ?: formatCleanTargetFallback(rawTp),
+                            primaryIsKey = regKey != null,
+                            secondaryText = ownNodes.joinToString(", ") { it.intrusiveness() },
+                            tone = tone,
+                            selectable = true,
+                            selected = selectedNodeId == tpId || (selectedNodeId == null && idx == 0),
+                            rawTooltip = rawTp,
+                            pivotLinks = listOf(pivotChain),
+                            doubleClickPivot = pivotChain
+                        )
+                    )
+                    edges.add(
+                        PanelTopologyEdge(
+                            fromNodeId = rootId,
+                            toNodeId = tpId,
+                            tone = tone,
+                            dashed = !anyActive,
+                            animatedFlow = anyActive
+                        )
+                    )
+                    for (n in ownNodes) {
+                        val sid = n.fastGateSlotId()
+                        if (sid > 0) {
+                            seenSlots.putIfAbsent(sid, n)
+                            edges.add(
+                                PanelTopologyEdge(
+                                    fromNodeId = tpId,
+                                    toNodeId = "fpslot:$sid",
+                                    tone = tone,
+                                    dashed = !n.slotActive(),
+                                    animatedFlow = n.slotActive() && !n.isFaultTripped
+                                )
+                            )
+                        }
+                    }
+                }
+
+                var slotRow = 0
+                for ((sid, rep) in seenSlots) {
+                    val active = rep.slotActive()
+                    val tripped = rep.isFaultTripped
+                    val gateTone = when {
+                        tripped -> PanelMetricTone.FAULT_CRIMSON
+                        active -> PanelMetricTone.HEALTHY_MINT
+                        else -> PanelMetricTone.NEUTRAL
+                    }
+                    val stateKey = when {
+                        tripped -> "epiphy.panel.eom.slotState.tripped"
+                        active -> "epiphy.panel.eom.slotState.active"
+                        else -> "epiphy.panel.eom.slotState.bypassed"
+                    }
+                    nodes.add(
+                        PanelTopologyNode(
+                            nodeId = "fpslot:$sid",
+                            columnIndex = 2,
+                            rowOrder = slotRow++,
+                            headerKey = "epiphy.panel.eom.gateSlotHeader",
+                            headerArgs = listOf(sid),
+                            primaryText = stateKey,
+                            primaryIsKey = true,
+                            secondaryText = "epiphy.panel.eom.slotFaults",
+                            secondaryIsKey = true,
+                            secondaryArgs = listOf(rep.faultCount(), rep.faultThreshold()),
+                            tone = gateTone,
+                            directClickAction = if (writeLocked) null else ({ toggleSlotNow(sid, active) })
+                        )
+                    )
+                }
+
+                val sel = nodes.firstOrNull { it.selected } ?: nodes.firstOrNull()
+                return PanelTopologyGraphView(
+                    canvasHeaderKey = "epiphy.panel.eom.footprintCanvasHeader",
+                    totalColumns = 3,
+                    nodes = nodes,
+                    edges = edges,
+                    inspectorPrimaryKey = "epiphy.panel.eom.footprintInspector",
+                    inspectorPrimaryArgs = listOf(modId, reports.size, seenSlots.size),
+                    inspectorSecondaryRaw = sel?.rawTooltip ?: modId,
+                    inspectorPivots = sel?.pivotLinks.orEmpty(),
+                    interactiveCamera = false
+                )
             }
 
             override fun buildGraphView(
@@ -219,18 +569,26 @@ object CoreEomPanelContributors {
                 val report = latestSnapshot.targetPoints().firstOrNull { it.targetPoint() == targetId } ?: return null
                 val admitted = report.admittedNodes()
                 val rejected = report.rejectedNodes()
-                val selNode = admitted.firstOrNull { it.unitId() == selectedNodeId } ?: admitted.firstOrNull()
+                val selAdmitted = admitted.firstOrNull { it.unitId() == selectedNodeId } ?: admitted.firstOrNull()
 
                 val nodes = ArrayList<PanelTopologyNode>(10)
                 val edges = ArrayList<PanelTopologyEdge>(12)
 
-                // Col 0: 宿主注入锚点
+                // Col 0: 宿主注入锚点（支持一键穿透至外部 Mixin 宿主共存图）
                 val hostId = "host:${report.targetPoint()}"
                 val regKey = ControlPanelRegistry.resolveTargetPointTitleKey(report.targetPoint())
-                val hostSub = selNode?.let {
+                val hostSub = selAdmitted?.let {
                     val shortCls = it.mixinClassName().substringAfterLast('.').substringAfterLast('$')
                     "$shortCls#${it.methodName()}"
                 } ?: report.targetPoint().removePrefix("minecraft.")
+                val hostPivots = listOf(
+                    PanelTopologyPivotLink(
+                        targetProviderId = "bus.mixin_coexistence",
+                        targetViewMode = PanelTopologyViewMode.GLOBAL_GRAPH,
+                        targetEntityId = report.targetPoint(),
+                        labelKey = "epiphy.panel.eom.pivotHostCoexistence"
+                    )
+                )
 
                 nodes.add(
                     PanelTopologyNode(
@@ -242,7 +600,11 @@ object CoreEomPanelContributors {
                         primaryIsKey = regKey != null,
                         secondaryText = hostSub,
                         tone = PanelMetricTone.NEUTRAL,
-                        rawTooltip = report.targetPoint()
+                        selectable = true,
+                        selected = selectedNodeId == hostId,
+                        rawTooltip = report.targetPoint(),
+                        pivotLinks = hostPivots,
+                        doubleClickPivot = hostPivots.first()
                     )
                 )
 
@@ -303,11 +665,11 @@ object CoreEomPanelContributors {
                     )
                 }
 
-                // Col 2: 阶段 B 拓扑执行链节点
+                // Col 2: 阶段 B 拓扑执行链节点（支持一键跳转「查看此 Mod 全部改动」）
                 val visibleNodes = admitted.take(3)
                 var prevChainNodeId: String? = null
                 for ((idx, n) in visibleNodes.withIndex()) {
-                    val isSelected = n.unitId() == selNode?.unitId()
+                    val isSelected = selectedNodeId == n.unitId() || (selectedNodeId == null && n.unitId() == selAdmitted?.unitId())
                     val tripped = n.isFaultTripped
                     val active = n.slotActive() && !tripped
                     val shortUnit = n.unitId().substringAfterLast('/').substringAfterLast(':')
@@ -317,6 +679,13 @@ object CoreEomPanelContributors {
                         active -> PanelMetricTone.HEALTHY_MINT
                         else -> PanelMetricTone.NEUTRAL
                     }
+                    val pivotMod = PanelTopologyPivotLink(
+                        targetProviderId = providerId,
+                        targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                        targetEntityId = n.owner(),
+                        labelKey = "epiphy.panel.eom.pivotModFootprint",
+                        labelArgs = listOf(n.owner())
+                    )
                     nodes.add(
                         PanelTopologyNode(
                             nodeId = n.unitId(),
@@ -328,7 +697,9 @@ object CoreEomPanelContributors {
                             tone = nodeTone,
                             selectable = true,
                             selected = isSelected,
-                            rawTooltip = "${n.unitId()}\nMixin: ${n.mixinClassName()}#${n.methodName()}"
+                            rawTooltip = "${n.unitId()}\nMixin: ${n.mixinClassName()}#${n.methodName()}",
+                            pivotLinks = listOf(pivotMod),
+                            doubleClickPivot = pivotMod
                         )
                     )
                     edges.add(
@@ -355,7 +726,7 @@ object CoreEomPanelContributors {
                     prevChainNodeId = n.unitId()
                 }
 
-                // Col 3: FastGate 硬件整数槽 + 共享门禁槽联动节点
+                // Col 3: FastGate 硬件整数槽 + 共享门禁槽联动节点（支持点击穿透至联动目标点）
                 val distinctSlots = visibleNodes.map { it.fastGateSlotId() }.filter { it > 0 }.distinct()
                 for ((sIdx, slotId) in distinctSlots.withIndex()) {
                     val rep = visibleNodes.first { it.fastGateSlotId() == slotId }
@@ -385,7 +756,7 @@ object CoreEomPanelContributors {
                             secondaryIsKey = true,
                             secondaryArgs = listOf(rep.faultCount(), rep.faultThreshold()),
                             tone = gateTone,
-                            selected = rep.unitId() == selNode?.unitId(),
+                            selected = rep.unitId() == selAdmitted?.unitId(),
                             directClickAction = if (writeLocked) null else ({
                                 toggleSlotNow(slotId, slotActive)
                             })
@@ -404,9 +775,18 @@ object CoreEomPanelContributors {
                         )
                     }
 
-                    val sharedCount = countSharingSlot(slotId)
-                    if (sharedCount > 1) {
+                    val sharingTargets = findTargetsSharingSlot(slotId)
+                    if (sharingTargets.size > 1) {
                         val shareId = "shared:$slotId"
+                        val peerPivots = sharingTargets.filter { it != report.targetPoint() }.take(3).map { peerTp ->
+                            PanelTopologyPivotLink(
+                                targetProviderId = providerId,
+                                targetViewMode = PanelTopologyViewMode.FOCUSED_CHAIN,
+                                targetEntityId = peerTp,
+                                labelKey = "epiphy.panel.eom.pivotOpenTarget",
+                                labelArgs = listOf(formatCleanTargetFallback(peerTp))
+                            )
+                        }
                         nodes.add(
                             PanelTopologyNode(
                                 nodeId = shareId,
@@ -415,9 +795,14 @@ object CoreEomPanelContributors {
                                 headerKey = null,
                                 primaryText = "epiphy.panel.eom.sharedHooks",
                                 primaryIsKey = true,
-                                primaryArgs = listOf(sharedCount),
+                                primaryArgs = listOf(sharingTargets.size),
                                 secondaryText = rep.faultGroup().ifEmpty { "slot#$slotId" },
-                                tone = PanelMetricTone.ACCENT_CYAN
+                                tone = PanelMetricTone.ACCENT_CYAN,
+                                selectable = true,
+                                selected = selectedNodeId == shareId,
+                                rawTooltip = sharingTargets.joinToString("\n"),
+                                pivotLinks = peerPivots,
+                                doubleClickPivot = peerPivots.firstOrNull()
                             )
                         )
                         edges.add(
@@ -433,11 +818,13 @@ object CoreEomPanelContributors {
                     }
                 }
 
-                // 底部检视器属性与槽位操作（故障隔离态 writeLocked 下严禁暴露写回调）
+                // 底部检视器属性、交叉枢轴按钮与槽位操作（writeLocked 下严禁暴露写回调）
+                val activeSelectedVisual = nodes.firstOrNull { it.selected }
+                val inspectorPivots = activeSelectedVisual?.pivotLinks.orEmpty()
                 val toggleCtrl = if (writeLocked) {
                     null
                 } else {
-                    selNode?.takeIf { it.fastGateSlotId() > 0 }?.let { sn ->
+                    selAdmitted?.takeIf { it.fastGateSlotId() > 0 }?.let { sn ->
                         val sid = sn.fastGateSlotId()
                         PanelTopologyToggleControl(
                             controlId = "eom.slot.$sid",
@@ -450,7 +837,7 @@ object CoreEomPanelContributors {
                 val resetCtrl = if (writeLocked) {
                     null
                 } else {
-                    selNode?.takeIf { it.fastGateSlotId() > 0 && (it.faultCount() > 0 || it.isFaultTripped) }?.let { sn ->
+                    selAdmitted?.takeIf { it.fastGateSlotId() > 0 && (it.faultCount() > 0 || it.isFaultTripped) }?.let { sn ->
                         val sid = sn.fastGateSlotId()
                         PanelTopologyActionControl(
                             actionId = "eom.rst.$sid",
@@ -470,24 +857,26 @@ object CoreEomPanelContributors {
                     totalColumns = 4,
                     nodes = nodes,
                     edges = edges,
-                    inspectorPrimaryKey = if (selNode != null) "epiphy.panel.eom.inspectorMeta" else null,
-                    inspectorPrimaryArgs = if (selNode != null) {
+                    inspectorPrimaryKey = if (selAdmitted != null) "epiphy.panel.eom.inspectorMeta" else null,
+                    inspectorPrimaryArgs = if (selAdmitted != null) {
                         listOf(
-                            selNode.owner(),
-                            intrusivenessKeyOrRaw(selNode.intrusiveness()),
-                            selNode.scope(),
-                            selNode.fastGateSlotId(),
-                            selNode.faultCount(),
-                            selNode.faultThreshold()
+                            selAdmitted.owner(),
+                            intrusivenessKeyOrRaw(selAdmitted.intrusiveness()),
+                            selAdmitted.scope(),
+                            selAdmitted.fastGateSlotId(),
+                            selAdmitted.faultCount(),
+                            selAdmitted.faultThreshold()
                         )
                     } else {
                         emptyList()
                     },
-                    inspectorSecondaryRaw = selNode?.let {
+                    inspectorSecondaryRaw = selAdmitted?.let {
                         "${it.mixinClassName().substringAfterLast('.')}#${it.methodName()}  (${it.unitId()})"
                     }.orEmpty(),
                     inspectorToggle = toggleCtrl,
-                    inspectorAction = resetCtrl
+                    inspectorAction = resetCtrl,
+                    inspectorPivots = inspectorPivots,
+                    interactiveCamera = false
                 )
             }
 
@@ -528,6 +917,16 @@ object CoreEomPanelContributors {
                     }
                 }
                 return c
+            }
+
+            private fun findTargetsSharingSlot(slotId: Int): List<String> {
+                val out = ArrayList<String>(4)
+                for (tp in latestSnapshot.targetPoints()) {
+                    if (tp.admittedNodes().any { it.fastGateSlotId() == slotId }) {
+                        out.add(tp.targetPoint())
+                    }
+                }
+                return out
             }
 
             private fun formatCleanTargetFallback(rawTp: String): String {

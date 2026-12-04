@@ -4,10 +4,12 @@ package dev.epiphy.surface2d.client.panel
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
+import dev.epiphy.api.panel.PanelTopologyPivotLink
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.resources.language.I18n
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -24,13 +26,69 @@ internal fun tr(key: String, vararg args: Any): String =
     }
 
 /**
+ * 面向整体结构全景图的平滑二维相机（支持左键拖拽平移、以光标为中心的滚轮缩放及阻尼复位）。
+ *
+ * 已知边界：
+ * - 仅在 [PanelTopologyGraphView.interactiveCamera] 为 `true` 时生效；缩放范围限制在 `[0.55f, 1.65f]`。
+ */
+class GraphCamera2D {
+    var panX: Float = 0f
+        private set
+    var panY: Float = 0f
+        private set
+    var zoom: Float = 1f
+        private set
+
+    private var targetPanX: Float = 0f
+    private var targetPanY: Float = 0f
+    private var targetZoom: Float = 1f
+
+    fun step(dtSec: Float) {
+        val alpha = (1.0 - exp((-dtSec * 14.0).toDouble())).toFloat().coerceIn(0.05f, 1f)
+        panX += (targetPanX - panX) * alpha
+        panY += (targetPanY - panY) * alpha
+        zoom += (targetZoom - zoom) * alpha
+    }
+
+    fun panBy(dx: Float, dy: Float) {
+        targetPanX = (targetPanX + dx).coerceIn(-620f, 620f)
+        targetPanY = (targetPanY + dy).coerceIn(-520f, 520f)
+    }
+
+    fun zoomAt(factor: Float, cursorLocalX: Float, cursorLocalY: Float) {
+        val prevZoom = targetZoom
+        val nextZoom = (prevZoom * factor).coerceIn(0.55f, 1.65f)
+        if (abs(nextZoom - prevZoom) < 1e-4f) return
+        val ratio = nextZoom / prevZoom
+        targetPanX = (cursorLocalX - (cursorLocalX - targetPanX) * ratio).coerceIn(-620f, 620f)
+        targetPanY = (cursorLocalY - (cursorLocalY - targetPanY) * ratio).coerceIn(-520f, 520f)
+        targetZoom = nextZoom
+    }
+
+    fun reset() {
+        targetPanX = 0f
+        targetPanY = 0f
+        targetZoom = 1f
+    }
+
+    fun snapReset() {
+        panX = 0f
+        panY = 0f
+        zoom = 1f
+        targetPanX = 0f
+        targetPanY = 0f
+        targetZoom = 1f
+    }
+}
+
+/**
  * 通用纯数据节点连线拓扑图绘制器（GUI 基座原语：仅消费 `:epiphy-api` 的 [PanelTopologyGraphView]，不感知具体业务模块）。
  *
  * 工作机制与已知边界：
- * 1. 按 `columnIndex` 与 `rowOrder` 自动计算自适应多列节点布局，委托 [SmoothVectorRenderer] 绘制抗锯齿正交折线、
- *    方向箭头、沿激活路径流动的平滑圆点脉冲以及斜切铝塑节点卡片；
- * 2. 支持点击任意可选节点聚焦详情或直接触发节点绑定的门禁动作回调；
- * 3. 已知边界：单列同屏建议承载不超过 4 个纵向节点，以维持清晰的工程连线走廊与留白秩序。
+ * 1. 按 `columnIndex` 与 `rowOrder` 自动计算自适应多列节点布局，支持 [GraphCamera2D] 平移缩放、悬停链路高亮、
+ *    双点渐隐尾迹信号流脉冲以及双击枢轴下钻；
+ * 2. 全部几何图元经 [SmoothVectorRenderer] 同批写入 `RenderType.gui()` 并在局部 `drawManaged` 内提交；
+ * 3. 已知边界：单点聚焦链禁用手动缩放以维持全宽舒展阅读；整体全景图支持拖拽平移与滚轮缩放。
  */
 object TopologyGraphRenderer {
 
@@ -39,7 +97,9 @@ object TopologyGraphRenderer {
         val y: Int,
         val w: Int,
         val h: Int,
+        val nodeId: String,
         val rawTooltip: String?,
+        val doubleClickPivot: PanelTopologyPivotLink?,
         val onClick: () -> Unit
     )
 
@@ -69,6 +129,7 @@ object TopologyGraphRenderer {
         mouseY: Int,
         graph: PanelTopologyGraphView,
         motion: PanelMotionController,
+        camera: GraphCamera2D?,
         onSelectNode: (String) -> Unit,
         onActionFeedback: (PanelActionFeedback) -> Unit,
         outTargets: MutableList<GraphClickTarget>
@@ -76,14 +137,19 @@ object TopologyGraphRenderer {
         drawBlueprintCanvas(g, font, x, y, w, h, tr(graph.canvasHeaderKey), motion.ageSeconds)
         if (w < 160 || h < 76 || graph.nodes.isEmpty()) return
 
-        val innerX = x + 10
+        val useCam = graph.interactiveCamera && camera != null
+        val camZoom = if (useCam) camera!!.zoom else 1f
+        val camPanX = if (useCam) camera!!.panX else 0f
+        val camPanY = if (useCam) camera!!.panY else 0f
+
+        val innerX = x + 12
         val innerY = y + 22
-        val innerW = w - 20
+        val innerW = w - 24
         val innerH = h - 28
 
         val numCols = graph.totalColumns.coerceIn(2, 5)
-        val gapX = max(14, min(28, (innerW - numCols * 64) / max(1, numCols - 1)))
-        val colW = ((innerW - gapX * (numCols - 1)) / numCols).coerceAtLeast(48)
+        val gapX = max(18, min(34, (innerW - numCols * 88) / max(1, numCols - 1)))
+        val colW = ((innerW - gapX * (numCols - 1)) / numCols).coerceAtLeast(62)
         val centerY = innerY + innerH / 2
 
         val placedById = LinkedHashMap<String, PlacedNodeBox>(graph.nodes.size * 2)
@@ -92,28 +158,52 @@ object TopologyGraphRenderer {
         for (colIdx in 0 until numCols) {
             val colNodes = byCol[colIdx].orEmpty().sortedBy { it.rowOrder }
             if (colNodes.isEmpty()) continue
-            val colX = innerX + colIdx * (colW + gapX)
+            val worldColX = innerX + colIdx * (colW + gapX)
             val boxH = when {
-                colNodes.size == 1 -> 44
-                colNodes.size == 2 -> 38
-                else -> 30
+                colNodes.size == 1 -> 46
+                colNodes.size == 2 -> 40
+                colNodes.size <= 4 -> 34
+                else -> 28
             }
-            val gapY = if (colNodes.size <= 2) 8 else 6
+            val gapY = if (colNodes.size <= 3) 8 else 6
             val totalColH = colNodes.size * boxH + (colNodes.size - 1) * gapY
-            val startY = (centerY - totalColH / 2).coerceIn(innerY + 2, max(innerY + 2, y + h - totalColH - 4))
+            val startY = if (useCam) {
+                (centerY - totalColH / 2)
+            } else {
+                (centerY - totalColH / 2).coerceIn(innerY + 2, max(innerY + 2, y + h - totalColH - 4))
+            }
 
             for ((rIdx, node) in colNodes.withIndex()) {
-                val ny = startY + rIdx * (boxH + gapY)
-                placedById[node.nodeId] = PlacedNodeBox(node, colX, ny, colW, boxH)
+                val wy = startY + rIdx * (boxH + gapY)
+                val sx = if (useCam) (x + ((worldColX - x) * camZoom + camPanX)).roundToInt() else worldColX
+                val sy = if (useCam) (y + ((wy - y) * camZoom + camPanY)).roundToInt() else wy
+                val sw = if (useCam) max(42, (colW * camZoom).roundToInt()) else colW
+                val sh = if (useCam) max(22, (boxH * camZoom).roundToInt()) else boxH
+                placedById[node.nodeId] = PlacedNodeBox(node, sx, sy, sw, sh)
             }
         }
 
-        // 1. 先绘制所有抗锯齿正交连接线、方向箭头与流动信号圆点（单批提交）
+        // 确定当前悬停节点，用于悬停链路高亮（无关边柔和降权，相关边全亮加粗）
+        var hoveredNodeId: String? = null
+        for (placed in placedById.values) {
+            if (mouseX >= placed.x && mouseX < placed.x + placed.w && mouseY >= placed.y && mouseY < placed.y + placed.h) {
+                hoveredNodeId = placed.node.nodeId
+                break
+            }
+        }
+        val focusHighlightNodeId = hoveredNodeId ?: graph.nodes.firstOrNull { it.selected }?.nodeId
+
+        // 1. 单批绘制所有抗锯齿正交连接线、方向箭头与双点渐隐尾迹信号流
         g.drawManaged {
             for ((eIdx, edge) in graph.edges.withIndex()) {
                 val src = placedById[edge.fromNodeId] ?: continue
                 val dst = placedById[edge.toNodeId] ?: continue
-                val lineCol = PanelTheme.toneColor(edge.tone)
+                val related = focusHighlightNodeId == null ||
+                    edge.fromNodeId == focusHighlightNodeId ||
+                    edge.toNodeId == focusHighlightNodeId
+                val baseCol = PanelTheme.toneColor(edge.tone)
+                val lineCol = if (related) baseCol else PanelTheme.withAlpha(baseCol, 0.30f)
+                val thick = if (related && focusHighlightNodeId != null) 1.55f else 1.20f
 
                 if (edge.verticalChain || src.node.columnIndex == dst.node.columnIndex) {
                     SmoothVectorRenderer.drawSmoothConnector(
@@ -123,7 +213,7 @@ object TopologyGraphRenderer {
                         dst.centerX,
                         dst.topY,
                         lineCol,
-                        1.2f,
+                        thick,
                         edge.dashed,
                         true
                     )
@@ -135,21 +225,28 @@ object TopologyGraphRenderer {
                         x1 = dst.leftPortX,
                         y1 = dst.centerPortY,
                         color = lineCol,
+                        thickness = thick,
                         dashed = edge.dashed,
-                        animatePulse = edge.animatedFlow,
-                        ageSeconds = motion.ageSeconds + eIdx * 0.22
+                        animatePulse = edge.animatedFlow && related,
+                        ageSeconds = motion.ageSeconds + eIdx * 0.24
                     )
                 }
             }
         }
 
-        // 2. 绘制所有抗锯齿斜切节点卡片与交互热区
+        // 2. 绘制所有抗锯齿斜切节点卡片与交互热区（带错峰入场微位移）
+        var idxCounter = 0
         for (placed in placedById.values) {
             val n = placed.node
-            val interactive = n.selectable || n.directClickAction != null
+            val staggerY = motion.cardStaggerOffsetY(idxCounter++).roundToInt()
+            val py = placed.y + staggerY
+            if (py + placed.h < y || py > y + h || placed.x + placed.w < x || placed.x > x + w) {
+                continue
+            }
+            val interactive = n.selectable || n.directClickAction != null || n.doubleClickPivot != null
             val hovered = interactive &&
                 mouseX >= placed.x && mouseX < placed.x + placed.w &&
-                mouseY >= placed.y && mouseY < placed.y + placed.h
+                mouseY >= py && mouseY < py + placed.h
             val hv = motion.widgetHover("topo.n.${n.nodeId}", hovered)
 
             val headerStr = n.headerKey?.let { tr(it, *n.headerArgs.toTypedArray()) }
@@ -163,7 +260,7 @@ object TopologyGraphRenderer {
                 g = g,
                 font = font,
                 x = placed.x,
-                y = placed.y,
+                y = py,
                 w = placed.w,
                 h = placed.h,
                 headerTag = headerStr,
@@ -177,7 +274,15 @@ object TopologyGraphRenderer {
 
             if (interactive || n.rawTooltip != null) {
                 outTargets.add(
-                    GraphClickTarget(placed.x, placed.y, placed.w, placed.h, n.rawTooltip) {
+                    GraphClickTarget(
+                        x = placed.x,
+                        y = py,
+                        w = placed.w,
+                        h = placed.h,
+                        nodeId = n.nodeId,
+                        rawTooltip = n.rawTooltip,
+                        doubleClickPivot = n.doubleClickPivot
+                    ) {
                         if (interactive) {
                             motion.triggerWidgetPress("topo.n.${n.nodeId}")
                         }
@@ -216,7 +321,6 @@ object TopologyGraphRenderer {
             chamferBottomRight = 6
         )
 
-        // 精密工程图纸网格点（单批提交）
         g.drawManaged {
             val step = 18
             var gy = y + 22
@@ -230,7 +334,6 @@ object TopologyGraphRenderer {
             }
         }
 
-        // 顶部标题与右侧缓慢平流的抗锯齿 45° 工业斜纹条
         val clippedCap = ellipsize(font, headerCaption, w - 20)
         g.drawString(font, clippedCap, x + 8, y + 6, PanelTheme.TEXT_CAPTION, false)
         val textW = font.width(clippedCap)
@@ -246,7 +349,7 @@ object TopologyGraphRenderer {
                 color = PanelTheme.LINE_HATCH,
                 stepPx = 6f,
                 thickness = 0.95f,
-                phaseOffsetPx = (ageSeconds * 4.5).toFloat()
+                phaseOffsetPx = (ageSeconds * 5.2).toFloat()
             )
         }
     }
@@ -266,6 +369,8 @@ object TopologyGraphRenderer {
         hoverAmount: Float,
         statusDotColor: Int
     ) {
+        val liftY = if (hoverAmount > 0.05f) (-hoverAmount * 1.2f).roundToInt() else 0
+        val dy = y + liftY
         val bg = PanelTheme.lerpArgb(PanelTheme.PAPER_CARD, PanelTheme.PAPER_CARD_HOVER, hoverAmount)
         val border = when {
             selected -> PanelTheme.ACCENT_ORANGE
@@ -275,28 +380,28 @@ object TopologyGraphRenderer {
         PanelTheme.drawEditorialSheet(
             g = g,
             x = x,
-            y = y,
+            y = dy,
             w = w,
             h = h,
             bgColor = bg,
             borderColor = border,
             anchorColor = anchorColor,
-            anchorWidth = min(22, w - 10),
+            anchorWidth = min(24, w - 10),
             chamferBottomRight = 4,
-            hatchOffsetShadow = selected
+            hatchOffsetShadow = selected || hoverAmount > 0.55f
         )
 
-        PanelTheme.drawStatusDot(g, (x + w - 6).toFloat(), (y + 7).toFloat(), radius = 2.2f, color = statusDotColor)
+        PanelTheme.drawStatusDot(g, (x + w - 6).toFloat(), (dy + 7).toFloat(), radius = 2.2f, color = statusDotColor)
 
         if (headerTag != null && h >= 38) {
-            g.drawString(font, ellipsize(font, headerTag, w - 14), x + 5, y + 5, PanelTheme.TEXT_MUTED, false)
-            g.drawString(font, line1, x + 5, y + 16, PanelTheme.TEXT_INK, false)
-            g.drawString(font, line2, x + 5, y + 28, PanelTheme.TEXT_CAPTION, false)
+            g.drawString(font, ellipsize(font, headerTag, w - 14), x + 5, dy + 5, PanelTheme.TEXT_MUTED, false)
+            g.drawString(font, line1, x + 5, dy + 16, PanelTheme.TEXT_INK, false)
+            g.drawString(font, line2, x + 5, dy + 28, PanelTheme.TEXT_CAPTION, false)
         } else {
             val topPad = max(4, (h - 19) / 2)
-            g.drawString(font, line1, x + 5, y + topPad, PanelTheme.TEXT_INK, false)
+            g.drawString(font, line1, x + 5, dy + topPad, PanelTheme.TEXT_INK, false)
             if (h >= 24) {
-                g.drawString(font, line2, x + 5, y + topPad + 11, PanelTheme.TEXT_CAPTION, false)
+                g.drawString(font, line2, x + 5, dy + topPad + 11, PanelTheme.TEXT_CAPTION, false)
             }
         }
     }
@@ -308,6 +413,7 @@ object TopologyGraphRenderer {
         x1: Float,
         y1: Float,
         color: Int,
+        thickness: Float,
         dashed: Boolean,
         animatePulse: Boolean,
         ageSeconds: Double
@@ -315,33 +421,63 @@ object TopologyGraphRenderer {
         SmoothVectorRenderer.drawSmoothDisc(g, x0, y0, 1.8f, color)
 
         if (abs(y1 - y0) <= 2.5f || abs(x1 - x0) <= 8f) {
-            SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, x1, y1, color, 1.3f, dashed, true)
+            SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, x1, y1, color, thickness, dashed, true)
             if (animatePulse && !dashed) {
-                val t = ((ageSeconds * 0.70) % 1.0).toFloat()
-                val px = x0 + (x1 - x0) * t
-                val py = y0 + (y1 - y0) * t
-                SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.3f, PanelTheme.ACCENT_ORANGE)
+                emitTrailPulseOnStraight(g, x0, y0, x1, y1, ageSeconds)
             }
             return
         }
 
         val midX = (x0 + x1) * 0.5f
-        SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, midX, y0, color, 1.3f, dashed, false)
-        SmoothVectorRenderer.drawSmoothConnector(g, midX, y0, midX, y1, color, 1.3f, dashed, false)
-        SmoothVectorRenderer.drawSmoothConnector(g, midX, y1, x1, y1, color, 1.3f, dashed, true)
+        SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, midX, y0, color, thickness, dashed, false)
+        SmoothVectorRenderer.drawSmoothConnector(g, midX, y0, midX, y1, color, thickness, dashed, false)
+        SmoothVectorRenderer.drawSmoothConnector(g, midX, y1, x1, y1, color, thickness, dashed, true)
 
         if (animatePulse && !dashed) {
             val l1 = hypot(midX - x0, 0f)
             val l2 = abs(y1 - y0)
             val l3 = hypot(x1 - midX, 0f)
             val total = (l1 + l2 + l3).coerceAtLeast(1f)
-            val d = (((ageSeconds * 0.68) % 1.0).toFloat()) * total
-            val (px, py) = when {
-                d <= l1 -> (x0 + (midX - x0) * (d / max(1f, l1))) to y0
-                d <= l1 + l2 -> midX to (y0 + (y1 - y0) * ((d - l1) / max(1f, l2)))
-                else -> (midX + (x1 - midX) * ((d - l1 - l2) / max(1f, l3))) to y1
+            for (trailIdx in 0..2) {
+                val phase = (((ageSeconds * 0.56 - trailIdx * 0.045) % 1.0) + 1.0) % 1.0
+                val d = phase.toFloat() * total
+                val (px, py) = when {
+                    d <= l1 -> (x0 + (midX - x0) * (d / max(1f, l1))) to y0
+                    d <= l1 + l2 -> midX to (y0 + (y1 - y0) * ((d - l1) / max(1f, l2)))
+                    else -> (midX + (x1 - midX) * ((d - l1 - l2) / max(1f, l3))) to y1
+                }
+                val radius = when (trailIdx) {
+                    0 -> 2.4f
+                    1 -> 1.7f
+                    else -> 1.15f
+                }
+                val alpha = when (trailIdx) {
+                    0 -> 1.0f
+                    1 -> 0.55f
+                    else -> 0.26f
+                }
+                SmoothVectorRenderer.drawSmoothDisc(g, px, py, radius, PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, alpha))
             }
-            SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.3f, PanelTheme.ACCENT_ORANGE)
+        }
+    }
+
+    private fun emitTrailPulseOnStraight(g: GuiGraphics, x0: Float, y0: Float, x1: Float, y1: Float, ageSeconds: Double) {
+        for (trailIdx in 0..2) {
+            val phase = (((ageSeconds * 0.58 - trailIdx * 0.045) % 1.0) + 1.0) % 1.0
+            val t = phase.toFloat()
+            val px = x0 + (x1 - x0) * t
+            val py = y0 + (y1 - y0) * t
+            val radius = when (trailIdx) {
+                0 -> 2.4f
+                1 -> 1.7f
+                else -> 1.15f
+            }
+            val alpha = when (trailIdx) {
+                0 -> 1.0f
+                1 -> 0.55f
+                else -> 0.26f
+            }
+            SmoothVectorRenderer.drawSmoothDisc(g, px, py, radius, PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, alpha))
         }
     }
 

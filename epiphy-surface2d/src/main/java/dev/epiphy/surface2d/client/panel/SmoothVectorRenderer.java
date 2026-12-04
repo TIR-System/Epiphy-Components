@@ -464,9 +464,18 @@ public final class SmoothVectorRenderer {
                 aa * 0.85f
         );
 
-        // 4. 逆时针差速旋转的内层测距虚线环
+        // 4. 逆时针差速旋转的内层测距虚线环 + 柔和呼吸的次级扫描扇区弧
         float slowCcw = (float) (-ageSeconds * 0.13);
-        emitArcSegments(buf, pose, cx, cy, rInner, slowCcw, slowCcw + (float) (Math.PI * 2.0), 40, true, 0.9f, feather, pr, pg, pb, pa * 0.8f);
+        float breathe = 0.72f + 0.28f * (float) Math.sin(ageSeconds * 1.15);
+        emitArcSegments(buf, pose, cx, cy, rInner, slowCcw, slowCcw + (float) (Math.PI * 2.0), 40, true, 0.9f, feather, pr, pg, pb, pa * 0.78f * breathe);
+
+        float scanAng = (float) (ageSeconds * 0.34);
+        for (int s = 0; s < 5; s++) {
+            float a0 = scanAng - s * 0.11f;
+            float a1 = a0 - 0.11f;
+            float fade = (1.0f - s * 0.19f) * 0.42f;
+            emitArcSegments(buf, pose, cx, cy, baseR * 0.84f, a1, a0, 4, false, 1.35f, feather, ar, ag, ab, aa * fade);
+        }
 
         // 5. 沿外环与内环静谧巡航的两枚抗锯齿卫星菱形游标（同批写入，零额外 flush）
         float sat1X = cx + (float) Math.cos(slowCw + 1.35f) * rOuter;

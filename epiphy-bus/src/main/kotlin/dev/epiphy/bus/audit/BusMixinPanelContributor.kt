@@ -10,18 +10,23 @@ import dev.epiphy.api.panel.PanelTopologyContributor
 import dev.epiphy.api.panel.PanelTopologyEdge
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
+import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
+import dev.epiphy.api.panel.PanelTopologyViewMode
+import net.minecraftforge.fml.ModList
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * `epiphy-bus` 在自身模块内部向通用 GUI 基座（[ControlPanelRegistry]）注入的「Mixin 宿主共存与反向审计拓扑」贡献器。
+ * `epiphy-bus` 在自身模块内部向通用 GUI 基座（[ControlPanelRegistry]）注入的「Mixin 宿主共存、来源 Mod 归源与足迹拓扑」贡献器。
  *
  * 职责边界与已知边界：
  * - 本类双端运行安全（零 `net.minecraft.client.*` 或渲染类引用），仅面向 `:epiphy-api` 纯数据拓扑契约提供节点与连线描述；
- * - 标记 `modeRequirement = REQUIRE_GOVERNED_BUS`：当仅安装 `core-lite` 时自动缺省，安装 `core-bus` / `bundle` 时无缝挂载进控制台拓扑页。
+ * - 通过公开 `ModList.get().modFiles` 资源反查与 Manifest `MixinConfigs` 精确归源未走 EOM 的外部 Mixin 所属 `modId`、显示名与物理 `.jar`；
+ * - 已知边界：纯绕过 Mixin 的底层 ASM / Java Agent 改写不会出现在 `Mixins.getConfigs()` 中；标记 `modeRequirement = REQUIRE_GOVERNED_BUS`，`core-lite` 下自动隐藏。
  */
 object BusMixinPanelContributor : PanelTopologyContributor {
 
@@ -31,12 +36,20 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     override val tabLabelKey: String = "epiphy_bus.panel.mixin.tabTitle"
     override val modeRequirement: PanelModeRequirement = PanelModeRequirement.REQUIRE_GOVERNED_BUS
 
+    private data class ModAttribution(
+        val modId: String,
+        val displayName: String,
+        val version: String,
+        val jarName: String
+    )
+
     private data class AppliedMixinItem(
         val nodeId: String,
         val configName: String,
         val mixinClassName: String,
         val priority: Int,
-        val ownedByEpiphy: Boolean
+        val ownedByEpiphy: Boolean,
+        val sourceMod: ModAttribution
     )
 
     private data class HostTargetSnapshot(
@@ -92,8 +105,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     }
 
     /**
-     * 在独立后台守护线程执行全整合包 Mixin 配置与目标类快照采集，避免在打开控制面板或切换页签时阻塞渲染主线程。
-     * 已知边界：类加载期 Mixin 织入在启动后基本保持静态，采集完成前界面保留上一份缓存快照（首次则短暂为空，完成后自动原子可见）。
+     * 在独立后台守护线程执行全整合包 Mixin 配置、目标类与 `ModList` 物理归源快照采集，避免阻塞渲染主线程。
      */
     private fun scheduleAsyncRefresh() {
         if (!refreshInFlight.compareAndSet(false, true)) {
@@ -123,6 +135,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         }
 
         runCatching {
+            val modLookup = buildModAttributionIndex()
             val map = LinkedHashMap<String, MutableList<AppliedMixinItem>>()
             var cfgTotal = 0
             var ownCount = 0
@@ -134,6 +147,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 cfgTotal++
                 val pkg = runCatching { imCfg.mixinPackage }.getOrDefault("")
                 val owned = cfgName in ForeignMixinAuditor.OWN_MIXIN_CONFIGS || pkg.startsWith("dev.epiphy.")
+                val sourceMod = resolveAttribution(cfgName, pkg, modLookup)
                 val rawTargets = ForeignMixinAuditor.extractTargetsFromMixinConfig(imCfg)
                 if (owned) {
                     ownCount += rawTargets.size
@@ -152,7 +166,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                             val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
                             val nid = "$cfgName::$mCls"
                             if (bucket.none { it.nodeId == nid }) {
-                                bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned))
+                                bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned, sourceMod))
                             }
                         }
                     } else {
@@ -160,7 +174,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                         val nid = "$cfgName::$fallbackCls"
                         if (bucket.none { it.nodeId == nid }) {
                             val prio = runCatching { imCfg.priority }.getOrDefault(1000)
-                            bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned))
+                            bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
                         }
                     }
                 }
@@ -188,7 +202,78 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         }
     }
 
-    override fun listTargets(): List<PanelTopologyTargetEntry> {
+    private data class ModIndexData(
+        val byConfigName: Map<String, ModAttribution>,
+        val byPackagePrefix: List<Pair<String, ModAttribution>>,
+        val modFileInfos: List<Pair<net.minecraftforge.forgespi.locating.IModFile, ModAttribution>>
+    )
+
+    private fun buildModAttributionIndex(): ModIndexData {
+        val byCfg = HashMap<String, ModAttribution>()
+        val byPkg = ArrayList<Pair<String, ModAttribution>>()
+        val files = ArrayList<Pair<net.minecraftforge.forgespi.locating.IModFile, ModAttribution>>()
+        runCatching {
+            val modList = ModList.get() ?: return@runCatching
+            for (fileInfo in modList.modFiles) {
+                val modFile = fileInfo.file ?: continue
+                val firstMod = fileInfo.mods.firstOrNull() ?: continue
+                val jarName = runCatching { modFile.filePath?.fileName?.toString() }.getOrNull().orEmpty()
+                val attr = ModAttribution(
+                    modId = firstMod.modId,
+                    displayName = firstMod.displayName.ifBlank { firstMod.modId },
+                    version = firstMod.version.toString(),
+                    jarName = jarName.ifBlank { "${firstMod.modId}.jar" }
+                )
+                files.add(modFile to attr)
+
+                val manifestCfgs = runCatching {
+                    val mfPath = modFile.findResource("META-INF", "MANIFEST.MF")
+                    if (mfPath != null && Files.exists(mfPath)) {
+                        Files.newInputStream(mfPath).use { stream ->
+                            java.util.jar.Manifest(stream).mainAttributes?.getValue("MixinConfigs")
+                        }
+                    } else {
+                        null
+                    }
+                }.getOrNull().orEmpty()
+                if (manifestCfgs.isNotBlank()) {
+                    for (token in manifestCfgs.split(',', ';')) {
+                        val clean = token.trim()
+                        if (clean.isNotEmpty()) {
+                            byCfg.putIfAbsent(clean, attr)
+                        }
+                    }
+                }
+                byPkg.add(firstMod.modId.replace('_', '.') to attr)
+            }
+        }
+        return ModIndexData(byCfg, byPkg, files)
+    }
+
+    private fun resolveAttribution(cfgName: String, mixinPkg: String, index: ModIndexData): ModAttribution {
+        index.byConfigName[cfgName]?.let { return it }
+        for ((modFile, attr) in index.modFileInfos) {
+            val hit = runCatching {
+                val res = modFile.findResource(cfgName)
+                res != null && Files.exists(res)
+            }.getOrDefault(false)
+            if (hit) {
+                return attr
+            }
+        }
+        val lowerPkg = mixinPkg.lowercase()
+        for ((prefix, attr) in index.byPackagePrefix) {
+            if (prefix.length >= 3 && lowerPkg.contains(prefix.lowercase())) {
+                return attr
+            }
+        }
+        val inferredId = cfgName.removeSuffix(".mixins.json").removeSuffix(".mixin.json").removeSuffix(".json")
+        return ModAttribution(inferredId, inferredId, "?", cfgName)
+    }
+
+    override fun listTargets(): List<PanelTopologyTargetEntry> = listTargets(writeLocked = false)
+
+    override fun listTargets(writeLocked: Boolean): List<PanelTopologyTargetEntry> {
         if (!snapshotInitialized) {
             refreshSnapshot()
         }
@@ -199,11 +284,16 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 item.touchesEpiphy -> PanelMetricTone.WARNING_AMBER
                 else -> PanelMetricTone.ACCENT_CYAN
             }
-            val keywords = ArrayList<String>(item.items.size * 2 + 2)
+            val firstMod = item.items.firstOrNull()?.sourceMod
+            val distinctMods = item.items.map { it.sourceMod.displayName }.distinct()
+            val modSummary = distinctMods.take(2).joinToString(", ") + if (distinctMods.size > 2) " +${distinctMods.size - 2}" else ""
+            val keywords = ArrayList<String>(item.items.size * 3 + 2)
             keywords.add(item.targetClass)
             item.items.forEach { m ->
                 keywords.add(m.configName)
                 keywords.add(m.mixinClassName)
+                keywords.add(m.sourceMod.modId)
+                keywords.add(m.sourceMod.displayName)
             }
             PanelTopologyTargetEntry(
                 targetId = item.targetClass,
@@ -212,9 +302,224 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 subtitle = item.targetClass.substringBeforeLast('.', ""),
                 badgeText = "${item.items.size}",
                 statusTone = tone,
-                searchKeywords = keywords
+                searchKeywords = keywords,
+                ownerModId = firstMod?.modId.orEmpty(),
+                ownerModLabel = modSummary,
+                slotSummary = "${distinctMods.size} Mod · ${item.items.size} Mixin"
             )
         }
+    }
+
+    /**
+     * 构建 Mixin 宿主共存整体结构全景图（Col 0 来源 Mod ➔ Col 1 共存宿主目标类），支持平移缩放与双击下钻。
+     */
+    override fun buildGlobalGraphView(selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? {
+        if (!snapshotInitialized) {
+            refreshSnapshot()
+        }
+        val focusTargets = cachedTargets.filter { it.touchesEpiphy || it.hitsProtectedPkg || it.items.size > 1 }.take(12)
+            .ifEmpty { cachedTargets.take(10) }
+        if (focusTargets.isEmpty()) return null
+
+        val nodes = ArrayList<PanelTopologyNode>(focusTargets.size * 2 + 6)
+        val edges = ArrayList<PanelTopologyEdge>(focusTargets.size * 3)
+        val seenMods = LinkedHashMap<String, ModAttribution>()
+
+        for (t in focusTargets) {
+            for (m in t.items) {
+                seenMods.putIfAbsent(m.sourceMod.modId, m.sourceMod)
+            }
+        }
+
+        // Col 0: 来源 Mod 节点（含未走 EOM 的外部 Mod，双击直达其改动足迹）
+        var modRow = 0
+        for ((modId, attr) in seenMods) {
+            val nid = "mxmod:$modId"
+            val ownEpiphy = modId.startsWith("epiphy")
+            val pivotFp = PanelTopologyPivotLink(
+                targetProviderId = providerId,
+                targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                targetEntityId = modId,
+                labelKey = "epiphy_bus.panel.mixin.pivotModFootprint",
+                labelArgs = listOf(attr.displayName)
+            )
+            nodes.add(
+                PanelTopologyNode(
+                    nodeId = nid,
+                    columnIndex = 0,
+                    rowOrder = modRow++,
+                    headerKey = null,
+                    primaryText = attr.displayName,
+                    secondaryText = "${attr.modId} · ${attr.jarName}",
+                    tone = if (ownEpiphy) PanelMetricTone.WARNING_AMBER else PanelMetricTone.ACCENT_CYAN,
+                    selectable = true,
+                    selected = selectedNodeId == nid,
+                    rawTooltip = "${attr.displayName} (${attr.modId} v${attr.version})\nJAR: ${attr.jarName}",
+                    pivotLinks = listOf(pivotFp),
+                    doubleClickPivot = pivotFp
+                )
+            )
+        }
+
+        // Col 1: 宿主目标类（双击下钻单宿主类共存链）
+        for ((tIdx, t) in focusTargets.withIndex()) {
+            val tid = "mxtgt:${t.targetClass}"
+            val foreignOnProtected = t.hitsProtectedPkg && t.items.any { !it.ownedByEpiphy }
+            val tone = when {
+                foreignOnProtected -> PanelMetricTone.FAULT_CRIMSON
+                t.touchesEpiphy -> PanelMetricTone.WARNING_AMBER
+                else -> PanelMetricTone.HEALTHY_MINT
+            }
+            val pivotFocus = PanelTopologyPivotLink(
+                targetProviderId = providerId,
+                targetViewMode = PanelTopologyViewMode.FOCUSED_CHAIN,
+                targetEntityId = t.targetClass,
+                labelKey = "epiphy_bus.panel.mixin.pivotHostDetail"
+            )
+            nodes.add(
+                PanelTopologyNode(
+                    nodeId = tid,
+                    columnIndex = 1,
+                    rowOrder = tIdx,
+                    primaryText = t.shortClass,
+                    secondaryText = "${t.items.size} Mixin · ${t.targetClass.substringBeforeLast('.', "")}",
+                    tone = tone,
+                    selectable = true,
+                    selected = selectedNodeId == tid || (selectedNodeId == null && tIdx == 0),
+                    rawTooltip = t.targetClass,
+                    pivotLinks = listOf(pivotFocus),
+                    doubleClickPivot = pivotFocus
+                )
+            )
+            val distinctModIds = t.items.map { it.sourceMod.modId }.distinct()
+            for (mid in distinctModIds) {
+                val isOwn = mid.startsWith("epiphy")
+                edges.add(
+                    PanelTopologyEdge(
+                        fromNodeId = "mxmod:$mid",
+                        toNodeId = tid,
+                        tone = if (foreignOnProtected && !isOwn) PanelMetricTone.FAULT_CRIMSON else if (isOwn) PanelMetricTone.WARNING_AMBER else PanelMetricTone.ACCENT_CYAN,
+                        dashed = false,
+                        animatedFlow = isOwn || foreignOnProtected
+                    )
+                )
+            }
+        }
+
+        val sel = nodes.firstOrNull { it.selected } ?: nodes.firstOrNull()
+        return PanelTopologyGraphView(
+            canvasHeaderKey = "epiphy_bus.panel.mixin.globalCanvasHeader",
+            totalColumns = 2,
+            nodes = nodes,
+            edges = edges,
+            inspectorPrimaryKey = "epiphy_bus.panel.mixin.globalSummary",
+            inspectorPrimaryArgs = listOf(seenMods.size, focusTargets.size, totalConfigsCount),
+            inspectorSecondaryRaw = sel?.rawTooltip.orEmpty(),
+            inspectorPivots = sel?.pivotLinks.orEmpty(),
+            interactiveCamera = true
+        )
+    }
+
+    /**
+     * 构建以指定来源 Mod (`modId`) 为中心的改动足迹视图（Col 0 来源 Mod 档案 ➔ Col 1 配置文件 ➔ Col 2 修改的宿主目标类）。
+     */
+    override fun buildModFootprintView(modId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? {
+        if (!snapshotInitialized) {
+            refreshSnapshot()
+        }
+        val matchedTargets = cachedTargets.filter { t ->
+            t.items.any { it.sourceMod.modId.equals(modId, ignoreCase = true) }
+        }
+        if (matchedTargets.isEmpty()) return null
+
+        val attr = matchedTargets.first().items.first { it.sourceMod.modId.equals(modId, ignoreCase = true) }.sourceMod
+        val configs = matchedTargets.flatMap { t -> t.items.filter { it.sourceMod.modId.equals(modId, ignoreCase = true) }.map { it.configName } }.distinct()
+        val visibleTargets = matchedTargets.take(10)
+
+        val nodes = ArrayList<PanelTopologyNode>(configs.size + visibleTargets.size + 2)
+        val edges = ArrayList<PanelTopologyEdge>(configs.size + visibleTargets.size * 2)
+
+        val modRootId = "mxfp:$modId"
+        nodes.add(
+            PanelTopologyNode(
+                nodeId = modRootId,
+                columnIndex = 0,
+                rowOrder = 0,
+                headerKey = "epiphy_bus.panel.mixin.footprintModHeader",
+                primaryText = attr.displayName,
+                secondaryText = "${attr.modId} · ${attr.jarName}",
+                tone = if (modId.startsWith("epiphy")) PanelMetricTone.WARNING_AMBER else PanelMetricTone.ACCENT_CYAN,
+                selectable = true,
+                selected = selectedNodeId == modRootId,
+                rawTooltip = "${attr.displayName} (${attr.modId} v${attr.version})\nJAR: ${attr.jarName}"
+            )
+        )
+
+        for ((cIdx, cfg) in configs.withIndex()) {
+            val cid = "mxfpcfg:$cfg"
+            nodes.add(
+                PanelTopologyNode(
+                    nodeId = cid,
+                    columnIndex = 1,
+                    rowOrder = cIdx,
+                    primaryText = cfg.removeSuffix(".json"),
+                    secondaryText = cfg,
+                    tone = PanelMetricTone.NEUTRAL,
+                    selectable = true,
+                    selected = selectedNodeId == cid,
+                    rawTooltip = cfg
+                )
+            )
+            edges.add(PanelTopologyEdge(modRootId, cid, PanelMetricTone.ACCENT_CYAN, dashed = false, animatedFlow = true))
+        }
+
+        for ((tIdx, t) in visibleTargets.withIndex()) {
+            val tid = "mxfptgt:${t.targetClass}"
+            val foreignOnProtected = t.hitsProtectedPkg && t.items.any { !it.ownedByEpiphy }
+            val tone = when {
+                foreignOnProtected -> PanelMetricTone.FAULT_CRIMSON
+                t.items.size > 1 -> PanelMetricTone.WARNING_AMBER
+                else -> PanelMetricTone.HEALTHY_MINT
+            }
+            val pivotTarget = PanelTopologyPivotLink(
+                targetProviderId = providerId,
+                targetViewMode = PanelTopologyViewMode.FOCUSED_CHAIN,
+                targetEntityId = t.targetClass,
+                labelKey = "epiphy_bus.panel.mixin.pivotHostDetail"
+            )
+            nodes.add(
+                PanelTopologyNode(
+                    nodeId = tid,
+                    columnIndex = 2,
+                    rowOrder = tIdx,
+                    primaryText = t.shortClass,
+                    secondaryText = "${t.items.size} Mixin",
+                    tone = tone,
+                    selectable = true,
+                    selected = selectedNodeId == tid || (selectedNodeId == null && tIdx == 0),
+                    rawTooltip = t.targetClass,
+                    pivotLinks = listOf(pivotTarget),
+                    doubleClickPivot = pivotTarget
+                )
+            )
+            val ownCfgsOnTarget = t.items.filter { it.sourceMod.modId.equals(modId, ignoreCase = true) }.map { it.configName }.distinct()
+            for (cfg in ownCfgsOnTarget) {
+                edges.add(PanelTopologyEdge("mxfpcfg:$cfg", tid, tone, dashed = false, animatedFlow = t.items.size > 1))
+            }
+        }
+
+        val sel = nodes.firstOrNull { it.selected } ?: nodes.firstOrNull()
+        return PanelTopologyGraphView(
+            canvasHeaderKey = "epiphy_bus.panel.mixin.footprintCanvasHeader",
+            totalColumns = 3,
+            nodes = nodes,
+            edges = edges,
+            inspectorPrimaryKey = "epiphy_bus.panel.mixin.footprintSummary",
+            inspectorPrimaryArgs = listOf(attr.displayName, attr.jarName, matchedTargets.size),
+            inspectorSecondaryRaw = sel?.rawTooltip ?: attr.jarName,
+            inspectorPivots = sel?.pivotLinks.orEmpty(),
+            interactiveCamera = visibleTargets.size > 5
+        )
     }
 
     override fun buildGraphView(
@@ -237,7 +542,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         val hostNodeId = "mxhost:${target.targetClass}"
         val summaryNodeId = "mxsum:${target.targetClass}"
 
-        // Col 0: 来源 Mixin 配置框
+        // Col 0: 来源 Mixin 配置框（直接标注来源 Mod 显示名，支持一键跳「查看此 Mod 全部改动」）
         for ((idx, entry) in visible.withIndex()) {
             val isSel = entry.nodeId == selItem?.nodeId
             val tone = when {
@@ -245,17 +550,26 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 entry.ownedByEpiphy -> PanelMetricTone.WARNING_AMBER
                 else -> PanelMetricTone.ACCENT_CYAN
             }
+            val pivotMod = PanelTopologyPivotLink(
+                targetProviderId = providerId,
+                targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                targetEntityId = entry.sourceMod.modId,
+                labelKey = "epiphy_bus.panel.mixin.pivotModFootprint",
+                labelArgs = listOf(entry.sourceMod.displayName)
+            )
             nodes.add(
                 PanelTopologyNode(
                     nodeId = entry.nodeId,
                     columnIndex = 0,
                     rowOrder = idx,
-                    primaryText = entry.configName.removeSuffix(".json"),
+                    primaryText = "${entry.sourceMod.displayName} · ${entry.configName.removeSuffix(".json")}",
                     secondaryText = entry.mixinClassName.substringAfterLast('.'),
                     tone = tone,
                     selectable = true,
                     selected = isSel,
-                    rawTooltip = "${entry.configName}\n${entry.mixinClassName}\nPriority: ${entry.priority}"
+                    rawTooltip = "Mod: ${entry.sourceMod.displayName} (${entry.sourceMod.modId})\nJAR: ${entry.sourceMod.jarName}\nConfig: ${entry.configName}\n${entry.mixinClassName}\nPriority: ${entry.priority}",
+                    pivotLinks = listOf(pivotMod),
+                    doubleClickPivot = pivotMod
                 )
             )
             edges.add(
@@ -312,6 +626,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         )
 
         val auditRep = ForeignMixinAuditor.latestReport
+        val activePivots = nodes.firstOrNull { it.selected }?.pivotLinks.orEmpty()
         return PanelTopologyGraphView(
             canvasHeaderKey = "epiphy_bus.panel.mixin.canvasHeader",
             totalColumns = 3,
@@ -320,7 +635,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             inspectorPrimaryKey = if (selItem != null) "epiphy_bus.panel.mixin.inspectorMeta" else null,
             inspectorPrimaryArgs = if (selItem != null) {
                 listOf(
-                    selItem.configName,
+                    "${selItem.sourceMod.displayName} (${selItem.sourceMod.jarName})",
                     selItem.priority,
                     totalConfigsCount,
                     ownTargetsCount,
@@ -329,7 +644,9 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             } else {
                 emptyList()
             },
-            inspectorSecondaryRaw = selItem?.mixinClassName.orEmpty()
+            inspectorSecondaryRaw = selItem?.mixinClassName.orEmpty(),
+            inspectorPivots = activePivots,
+            interactiveCamera = false
         )
     }
 

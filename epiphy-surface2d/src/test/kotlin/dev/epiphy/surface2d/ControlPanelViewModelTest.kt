@@ -17,10 +17,13 @@ import dev.epiphy.api.panel.PanelTopologyContributor
 import dev.epiphy.api.panel.PanelTopologyEdge
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
+import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyToggleControl
+import dev.epiphy.api.panel.PanelTopologyViewMode
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.surface2d.client.panel.ControlPanelViewModel
+import dev.epiphy.surface2d.client.panel.GraphCamera2D
 import dev.epiphy.surface2d.client.panel.PanelMotionController
 import dev.epiphy.surface2d.client.panel.ScissorStack
 import org.junit.jupiter.api.AfterEach
@@ -328,5 +331,196 @@ class ControlPanelViewModelTest {
 
         stack.resetAll(null)
         assertEquals(0, stack.currentDepth())
+    }
+
+    @Test
+    fun `four-view topology switching, pivot cross-navigation, history stack and camera work end-to-end`() {
+        ControlPanelRegistry.registerTopologyContributor(object : PanelTopologyContributor {
+            override val providerId: String = "mock_eom_chain"
+            override val moduleId: String = "epiphy"
+            override val sortOrder: Int = 10
+            override val tabLabelKey: String = "epiphy.panel.topo.tab.eom"
+            override fun refreshSnapshot() {}
+            override fun listTargets(): List<PanelTopologyTargetEntry> = listOf(
+                PanelTopologyTargetEntry(
+                    targetId = "minecraft.gui_graphics.inner_blit_plain",
+                    titleKey = null,
+                    fallbackTitle = "inner_blit_plain",
+                    subtitle = "gui_graphics",
+                    statusTone = PanelMetricTone.HEALTHY_MINT,
+                    ownerModId = "epiphy_surface2d",
+                    ownerModLabel = "epiphy_surface2d",
+                    slotSummary = "SLOT #1 · ACTIVE"
+                ),
+                PanelTopologyTargetEntry(
+                    targetId = "minecraft.item_renderer.base_model",
+                    titleKey = null,
+                    fallbackTitle = "base_model",
+                    subtitle = "item_renderer",
+                    statusTone = PanelMetricTone.HEALTHY_MINT,
+                    ownerModId = "epiphy_fx3d",
+                    ownerModLabel = "epiphy_fx3d",
+                    slotSummary = "SLOT #3 · ACTIVE"
+                )
+            )
+
+            override fun buildGlobalGraphView(selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView =
+                PanelTopologyGraphView(
+                    canvasHeaderKey = "epiphy.panel.eom.globalHeader",
+                    totalColumns = 3,
+                    nodes = listOf(
+                        PanelTopologyNode(
+                            nodeId = "mod:epiphy_surface2d",
+                            columnIndex = 0,
+                            primaryText = "epiphy_surface2d",
+                            secondaryText = "",
+                            tone = PanelMetricTone.ACCENT_CYAN,
+                            doubleClickPivot = PanelTopologyPivotLink(
+                                targetProviderId = "mock_eom_chain",
+                                targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                                targetEntityId = "epiphy_surface2d",
+                                labelKey = "epiphy.panel.eom.pivotModFootprint"
+                            )
+                        )
+                    ),
+                    edges = emptyList(),
+                    interactiveCamera = true
+                )
+
+            override fun buildGraphView(targetId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView =
+                PanelTopologyGraphView(
+                    canvasHeaderKey = "epiphy.panel.eom.chainHeader",
+                    totalColumns = 4,
+                    nodes = listOf(
+                        PanelTopologyNode(
+                            nodeId = "host:$targetId",
+                            columnIndex = 0,
+                            primaryText = targetId,
+                            secondaryText = "",
+                            tone = PanelMetricTone.NEUTRAL
+                        )
+                    ),
+                    edges = emptyList(),
+                    inspectorPivots = listOf(
+                        PanelTopologyPivotLink(
+                            targetProviderId = "mock_bus_coex",
+                            targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                            targetEntityId = "modernui",
+                            labelKey = "epiphy_bus.panel.mixin.pivotModFootprint"
+                        )
+                    )
+                )
+
+            override fun buildModFootprintView(modId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView =
+                PanelTopologyGraphView(
+                    canvasHeaderKey = "epiphy.panel.eom.modFootprintHeader",
+                    totalColumns = 3,
+                    nodes = listOf(
+                        PanelTopologyNode(
+                            nodeId = "mod_profile:$modId",
+                            columnIndex = 0,
+                            primaryText = modId,
+                            secondaryText = "",
+                            tone = PanelMetricTone.ACCENT_CYAN
+                        )
+                    ),
+                    edges = emptyList()
+                )
+        })
+
+        ControlPanelRegistry.registerTopologyContributor(object : PanelTopologyContributor {
+            override val providerId: String = "mock_bus_coex"
+            override val moduleId: String = "epiphy_bus"
+            override val sortOrder: Int = 20
+            override val tabLabelKey: String = "epiphy_bus.panel.mixin.tabTitle"
+            override fun refreshSnapshot() {}
+            override fun listTargets(): List<PanelTopologyTargetEntry> = emptyList()
+            override fun buildGraphView(targetId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? = null
+            override fun buildModFootprintView(modId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView =
+                PanelTopologyGraphView(
+                    canvasHeaderKey = "epiphy_bus.panel.mixin.modFootprintHeader",
+                    totalColumns = 3,
+                    nodes = listOf(
+                        PanelTopologyNode(
+                            nodeId = "bus_mod:$modId",
+                            columnIndex = 0,
+                            primaryText = modId,
+                            secondaryText = "",
+                            tone = PanelMetricTone.WARNING_AMBER
+                        )
+                    ),
+                    edges = emptyList()
+                )
+        })
+
+        val vm = ControlPanelViewModel(modeProvider = { BusOperatingMode.GOVERNED_CORE_BUS })
+        vm.initializeSession(initialTab = PanelWorkspaceTab.EOM_TOPOLOGY)
+
+        assertEquals(PanelTopologyViewMode.GLOBAL_GRAPH, vm.topologyViewMode)
+        val globalGraph = vm.buildActiveTopologyGraph()
+        assertNotNull(globalGraph)
+        assertTrue(globalGraph!!.interactiveCamera)
+        assertEquals("epiphy.panel.eom.globalHeader", globalGraph.canvasHeaderKey)
+
+        // 切至清单列表 -> 下钻单点聚焦链 -> 跨提供器跳至外部 Mod 足迹 -> 逐级回退历史栈
+        vm.setTopologyViewMode(PanelTopologyViewMode.LIST_LEDGER)
+        assertEquals(PanelTopologyViewMode.LIST_LEDGER, vm.topologyViewMode)
+        assertTrue(vm.canNavigateBack())
+
+        vm.openFocusedTarget("minecraft.item_renderer.base_model")
+        assertEquals(PanelTopologyViewMode.FOCUSED_CHAIN, vm.topologyViewMode)
+        assertEquals("minecraft.item_renderer.base_model", vm.selectedTopologyTargetId)
+
+        val chainGraph = vm.buildActiveTopologyGraph()
+        assertNotNull(chainGraph)
+        val crossPivot = chainGraph!!.inspectorPivots.first()
+        vm.navigateToPivot(crossPivot)
+        assertEquals("mock_bus_coex", vm.selectedTopologyProviderId)
+        assertEquals(PanelTopologyViewMode.MOD_FOOTPRINT, vm.topologyViewMode)
+        assertEquals("modernui", vm.selectedTopologyModId)
+        assertEquals("epiphy_bus.panel.mixin.modFootprintHeader", vm.buildActiveTopologyGraph()?.canvasHeaderKey)
+
+        assertTrue(vm.navigateBack())
+        assertEquals("mock_eom_chain", vm.selectedTopologyProviderId)
+        assertEquals(PanelTopologyViewMode.FOCUSED_CHAIN, vm.topologyViewMode)
+        assertEquals("minecraft.item_renderer.base_model", vm.selectedTopologyTargetId)
+
+        assertTrue(vm.navigateBack())
+        assertEquals(PanelTopologyViewMode.LIST_LEDGER, vm.topologyViewMode)
+
+        // 验证 GraphCamera2D 平移、缩放钳制与阻尼推进
+        val camera = GraphCamera2D()
+        camera.panBy(40f, -20f)
+        camera.zoomAt(100f, 80f, +10f)
+        for (i in 0 until 20) {
+            camera.step(0.05f)
+        }
+        assertTrue(camera.zoom in 0.55f..1.65f)
+        assertTrue(camera.zoom > 1.0f)
+        camera.reset()
+        for (i in 0 until 25) {
+            camera.step(0.05f)
+        }
+        assertEquals(1.0f, camera.zoom, 0.02f)
+
+        // 验证完整淡入/淡出关闭动效与交错位移
+        val motion = PanelMotionController()
+        motion.triggerScreenEntrance()
+        assertTrue(motion.cardStaggerOffsetY(2) >= motion.cardStaggerOffsetY(0))
+        motion.stepFrame(1_000_000_000L, 0.0, 0.0, 0.0, toastVisible = false, inspectorVisible = false)
+        for (stepIdx in 1..8) {
+            motion.stepFrame(1_000_000_000L + stepIdx * 60_000_000L, 0.0, 0.0, 0.0, toastVisible = false, inspectorVisible = false)
+        }
+        assertTrue(motion.currentScreenOpen() > 0.95f)
+        assertFalse(motion.isClosing)
+
+        motion.triggerScreenExit()
+        assertTrue(motion.isClosing)
+        assertFalse(motion.isExitFinished())
+        for (stepIdx in 1..8) {
+            motion.stepFrame(1_480_000_000L + stepIdx * 60_000_000L, 0.0, 0.0, 0.0, toastVisible = false, inspectorVisible = false)
+        }
+        assertTrue(motion.isExitFinished())
+        assertTrue(motion.currentScreenOpen() <= 0.03f)
     }
 }

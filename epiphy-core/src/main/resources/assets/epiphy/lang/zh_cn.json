@@ -83,5 +83,17 @@
   "epiphy.config.button.exportedOk": "已导出至 logs/",
   "epiphy.config.button.exportFailed": "导出失败",
 
-  "epiphy.core.error.missing_mixin_booster": "[Epiphy] 缺少必需的前置模组 Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)，请安装适用于 Forge 1.20.1 的 MixinBooster。"
+  "epiphy.core.error.missing_mixin_booster": "[Epiphy] 缺少必需的前置模组 Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)，请安装适用于 Forge 1.20.1 的 MixinBooster。",
+
+  "epiphy.panel.eom.globalColMod": "贡献模块",
+  "epiphy.panel.eom.modTargetCount": "%s · %s 处目标点",
+  "epiphy.panel.eom.globalCanvasHeader": "整体结构全景：贡献模块 ➔ 宿主目标点簇 ➔ 共享 FastGate 门禁槽（拖拽平移 / 滚轮缩放 / 双击下钻）",
+  "epiphy.panel.eom.globalInspectorSummary": "全景统计：贡献模块 %s 个  |  受管目标点 %s 处  |  共享门禁槽 %s 个",
+  "epiphy.panel.eom.footprintModHeader": "来源模块档案",
+  "epiphy.panel.eom.footprintCanvasHeader": "来源模块足迹：该模块挂载的全部 EOM 目标点与门禁槽",
+  "epiphy.panel.eom.footprintInspector": "模块足迹：%s  |  涉及目标点 %s 处  |  关联门禁槽 %s 个",
+  "epiphy.panel.eom.pivotModFootprint": "此模块全部改动 ▸",
+  "epiphy.panel.eom.pivotFocusedChain": "查看单点执行链 ▸",
+  "epiphy.panel.eom.pivotHostCoexistence": "外部 Mixin 共存 ▸",
+  "epiphy.panel.eom.pivotOpenTarget": "跳转：%s ▸"
 }

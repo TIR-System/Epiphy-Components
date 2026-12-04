@@ -205,8 +205,37 @@ interface PanelSectionContributor {
 }
 
 // =============================================================================
-// 通用节点连线拓扑视图契约（供 EOM 注入链、Mixin 宿主共存图及未来其他拓扑源插拔复用）
+// 通用节点连线拓扑视图契约（供 EOM 注入链、Mixin 宿主共存图、来源 Mod 足迹与四维枢轴跳转复用）
 // =============================================================================
+
+/**
+ * 拓扑工作区支持的一级视图形态（清单列表、整体结构全景、单点聚焦链、来源 Mod 改动足迹）。
+ */
+enum class PanelTopologyViewMode {
+    /** 全宽清单表格：按目标点/模块/状态检索并支持行内门禁快捷开关与直达单链。 */
+    LIST_LEDGER,
+
+    /** 整体结构全景画布：跨模块、跨目标类与共享槽位的宏观连线图（支持平移缩放与下钻）。 */
+    GLOBAL_GRAPH,
+
+    /** 单点聚焦链画布：以单个宿主目标点为中心的完整多列原理图与底部检视器。 */
+    FOCUSED_CHAIN,
+
+    /** 来源 Mod 改动足迹视图：集中呈现单个 Mod（含未走 EOM 的外部 Mixin）修改的全部宿主目标类与配置。 */
+    MOD_FOOTPRINT
+}
+
+/**
+ * 四维实体枢轴跳转描述符（支持在 Mod、宿主目标类、织入节点与共享门禁槽之间一键交叉定位）。
+ */
+data class PanelTopologyPivotLink(
+    /** 目标提供器 ID；为 `null` 时保持在当前提供器内部跳转。 */
+    val targetProviderId: String? = null,
+    val targetViewMode: PanelTopologyViewMode,
+    val targetEntityId: String,
+    val labelKey: String,
+    val labelArgs: List<Any> = emptyList()
+)
 
 data class PanelTopologyTargetEntry(
     val targetId: String,
@@ -216,7 +245,15 @@ data class PanelTopologyTargetEntry(
     val subtitle: String,
     val badgeText: String = "",
     val statusTone: PanelMetricTone = PanelMetricTone.HEALTHY_MINT,
-    val searchKeywords: List<String> = emptyList()
+    val searchKeywords: List<String> = emptyList(),
+    /** 可选来源模组 ID（用于在清单视图中标注归属并一键跳转至 Mod 足迹视图）。 */
+    val ownerModId: String = "",
+    /** 可选来源模组可读显示名或 `.jar` 归属摘要。 */
+    val ownerModLabel: String = "",
+    /** 可选门禁槽或共存摘要短文本（如 `Slot #2 · Active` 或 `Epiphy 1 · Ext 2`）。 */
+    val slotSummary: String = "",
+    /** 可选清单行内快捷开关（故障隔离只读态下应为 `null`）。 */
+    val quickToggle: PanelTopologyToggleControl? = null
 )
 
 data class PanelTopologyNode(
@@ -235,7 +272,11 @@ data class PanelTopologyNode(
     val selectable: Boolean = false,
     val selected: Boolean = false,
     val rawTooltip: String? = null,
-    val directClickAction: (() -> PanelActionFeedback?)? = null
+    val directClickAction: (() -> PanelActionFeedback?)? = null,
+    /** 选中该节点后底部检视器可呈现的交叉枢轴跳转动作列表。 */
+    val pivotLinks: List<PanelTopologyPivotLink> = emptyList(),
+    /** 双击该节点时优先触发的一键下钻/枢轴跳转目标。 */
+    val doubleClickPivot: PanelTopologyPivotLink? = null
 )
 
 data class PanelTopologyEdge(
@@ -272,11 +313,15 @@ data class PanelTopologyGraphView(
     val inspectorPrimaryRaw: String = "",
     val inspectorSecondaryRaw: String = "",
     val inspectorToggle: PanelTopologyToggleControl? = null,
-    val inspectorAction: PanelTopologyActionControl? = null
+    val inspectorAction: PanelTopologyActionControl? = null,
+    /** 底部检视器右侧可一键点击的交叉枢轴跳转按钮集合（如「查看此 Mod 全部改动」「穿透外部 Mixin 共存」）。 */
+    val inspectorPivots: List<PanelTopologyPivotLink> = emptyList(),
+    /** 是否在画布上启用交互式平移与缩放相机（整体全景图默认开启，单点聚焦链自适应铺满关闭）。 */
+    val interactiveCamera: Boolean = false
 )
 
 /**
- * 模块可插拔拓扑图数据源契约（例如由 `epiphy-core` 贡献 EOM 受管注入链，由 `epiphy-bus` 贡献 Mixin 宿主共存图）。
+ * 模块可插拔拓扑图数据源契约（例如由 `epiphy-core` 贡献 EOM 受管注入链，由 `epiphy-bus` 贡献 Mixin 宿主共存与 Mod 归源图）。
  */
 interface PanelTopologyContributor {
     val providerId: String
@@ -289,13 +334,22 @@ interface PanelTopologyContributor {
     /** 刷新底层快照缓存。 */
     fun refreshSnapshot()
 
-    /** 返回左侧导航列表的目标项。 */
+    /** 返回清单列表与目标导航条目（可按需附带来源模组与行内开关）。 */
+    fun listTargets(writeLocked: Boolean): List<PanelTopologyTargetEntry> = listTargets()
+
+    /** 返回目标项列表（无参兼容重载）。 */
     fun listTargets(): List<PanelTopologyTargetEntry>
 
-    /** 构建指定目标与当前选中节点的纯数据拓扑节点连线视图。 */
+    /** 构建指定目标与当前选中节点的单点聚焦链纯数据视图。 */
     fun buildGraphView(targetId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView?
 
-    /** 可选顶栏附加工具按钮（如导出 JSON 快照、复制剪贴板文本）。 */
+    /** 可选：构建跨模块、跨目标点的整体结构全景视图（支持平移缩放与下钻单链）。 */
+    fun buildGlobalGraphView(selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? = null
+
+    /** 可选：构建以指定来源 Mod (`modId`) 为中心的改动足迹视图（列出该 Mod 的全部目标类/节点/共存关系）。 */
+    fun buildModFootprintView(modId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? = null
+
+    /** 可选顶栏附加工具按钮（如导出 JSON 快照）。 */
     fun toolbarActions(): List<PanelTopologyActionControl> = emptyList()
 
     /** 是否支持剪贴板快照导出（用于决定是否展示复制按钮，避免渲染帧每帧序列化）。 */

@@ -14,11 +14,14 @@ import dev.epiphy.api.panel.PanelOverviewStat
 import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.PanelTopologyContributor
 import dev.epiphy.api.panel.PanelTopologyGraphView
+import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
+import dev.epiphy.api.panel.PanelTopologyViewMode
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.api.v7.V7CanonicalExporter
 import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.v7.V7UnitContext
+import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.math.PI
 
@@ -27,16 +30,24 @@ import kotlin.math.PI
  * 零直接耦合 EOM、Mixin 或其他业务模块内部类，支持纯 JUnit 环境无头验证）。
  *
  * 工作机制与已知边界：
- * 1. 统一协调四大工作区（[PanelWorkspaceTab]）、已注册概览统计、模块配置分区草稿脏状态、可插拔 [PanelTopologyContributor] 节点拓扑选区、
- *    可插拔 [PanelDiagnosticsContributor] 遥测/健康快照及 Surface2D 本模块的实时动效试播台；
+ * 1. 统一协调四大工作区（[PanelWorkspaceTab]）、已注册概览统计、模块配置分区草稿脏状态、可插拔 [PanelTopologyContributor]
+ *    四视图模式（清单列表 / 整体结构全景 / 单点聚焦链 / Mod 改动足迹）与 IDE 式面包屑导航历史栈；
  * 2. 严格执行 [BusOperatingMode.FAULT_QUARANTINED] 故障只读锁：当底座处于隔离态时，拒绝一切草稿写回与拓扑开关变更；
- * 3. 已知边界：本状态机仅管理当前打开会话内的草稿与选区状态，未安装某可选模块（如 `core-lite` 下缺省 `epiphy-bus`）时自动按注册表实际在场贡献项渲染。
+ * 3. 已知边界：本状态机仅管理当前打开会话内的草稿与选区状态，导航历史栈上限保留最近 24 条记录。
  */
 class ControlPanelViewModel(
     private val modeProvider: () -> BusOperatingMode = {
         ControlBusHolder.currentOrNull()?.mode ?: BusOperatingMode.PASSTHROUGH_CORE_LITE
     }
 ) {
+
+    data class TopologyNavFrame(
+        val providerId: String,
+        val viewMode: PanelTopologyViewMode,
+        val targetId: String?,
+        val modId: String?,
+        val nodeId: String?
+    )
 
     var activeTab: PanelWorkspaceTab = PanelWorkspaceTab.OVERVIEW_GUIDE
         private set
@@ -59,14 +70,22 @@ class ControlPanelViewModel(
     var selectedTopologyProviderId: String? = null
         private set
 
+    var topologyViewMode: PanelTopologyViewMode = PanelTopologyViewMode.GLOBAL_GRAPH
+        private set
+
     var topologyFilterQuery: String = ""
         private set
 
     var selectedTopologyTargetId: String? = null
         private set
 
+    var selectedTopologyModId: String? = null
+        private set
+
     var selectedTopologyNodeId: String? = null
         private set
+
+    private val topologyHistory = ArrayDeque<TopologyNavFrame>(24)
 
     // --- Surface2D 模块实时动效预览台参数 ---
     var sandboxPresetIndex: Int = 0
@@ -120,7 +139,7 @@ class ControlPanelViewModel(
         val steps = onboardingSteps()
         onboardingIndex = if (steps.isEmpty()) 0 else onboardingIndex.coerceIn(0, steps.lastIndex)
 
-        // 按需惰性加载：仅同步提供器列表引用，打开概览/设置页时不触发全包拓扑与 Mixin 扫描，消除按键呼出卡顿
+        // 按需惰性加载：仅同步提供器列表引用，打开概览/设置页时不触发全包拓扑与 Mixin 扫描
         syncTopologyProviderListOnly()
         if (activeTab == PanelWorkspaceTab.EOM_TOPOLOGY) {
             refreshTopologyProviders()
@@ -225,7 +244,7 @@ class ControlPanelViewModel(
         return true
     }
 
-    // --- 可插拔拓扑提供器调度 ---
+    // --- 可插拔拓扑提供器调度、四视图切换与导航历史栈 ---
 
     fun refreshTopologyProviders() {
         activeTopologyProviders = ControlPanelRegistry.snapshotTopologyContributorsForMode(operatingMode)
@@ -240,10 +259,118 @@ class ControlPanelViewModel(
 
     fun selectTopologyProviderByIndex(index: Int) {
         val chosen = activeTopologyProviders.getOrNull(index) ?: return
+        if (chosen.providerId == selectedTopologyProviderId) return
+        pushCurrentNavFrame()
         selectedTopologyProviderId = chosen.providerId
         selectedTopologyTargetId = null
+        selectedTopologyModId = null
+        selectedTopologyNodeId = null
+        if (topologyViewMode == PanelTopologyViewMode.MOD_FOOTPRINT) {
+            topologyViewMode = PanelTopologyViewMode.GLOBAL_GRAPH
+        }
+        ensureTopologySelectionValid()
+    }
+
+    fun setTopologyViewMode(mode: PanelTopologyViewMode, recordHistory: Boolean = true) {
+        if (topologyViewMode == mode) return
+        if (recordHistory) {
+            pushCurrentNavFrame()
+        }
+        topologyViewMode = mode
         selectedTopologyNodeId = null
         ensureTopologySelectionValid()
+    }
+
+    fun openFocusedTarget(targetId: String) {
+        pushCurrentNavFrame()
+        selectedTopologyTargetId = targetId
+        selectedTopologyNodeId = null
+        topologyViewMode = PanelTopologyViewMode.FOCUSED_CHAIN
+        ensureTopologySelectionValid()
+    }
+
+    fun openModFootprint(modId: String, providerIdOverride: String? = null) {
+        if (modId.isBlank()) return
+        pushCurrentNavFrame()
+        if (providerIdOverride != null && activeTopologyProviders.any { it.providerId == providerIdOverride }) {
+            selectedTopologyProviderId = providerIdOverride
+        }
+        selectedTopologyModId = modId
+        selectedTopologyNodeId = null
+        topologyViewMode = PanelTopologyViewMode.MOD_FOOTPRINT
+    }
+
+    /**
+     * 执行四维枢轴交叉跳转（支持跨提供器在 Mod 足迹 / 整体结构 / 单点聚焦链之间跳转并记录返回历史）。
+     */
+    fun navigateToPivot(link: PanelTopologyPivotLink): Boolean {
+        val targetProvId = link.targetProviderId ?: selectedTopologyProviderId
+        val resolvedProv = activeTopologyProviders.firstOrNull { it.providerId == targetProvId }
+            ?: currentTopologyProvider()
+            ?: return false
+
+        pushCurrentNavFrame()
+        selectedTopologyProviderId = resolvedProv.providerId
+        selectedTopologyNodeId = null
+
+        when (link.targetViewMode) {
+            PanelTopologyViewMode.MOD_FOOTPRINT -> {
+                selectedTopologyModId = link.targetEntityId
+                topologyViewMode = PanelTopologyViewMode.MOD_FOOTPRINT
+            }
+            PanelTopologyViewMode.FOCUSED_CHAIN -> {
+                selectedTopologyTargetId = link.targetEntityId
+                topologyViewMode = PanelTopologyViewMode.FOCUSED_CHAIN
+                ensureTopologySelectionValid()
+            }
+            PanelTopologyViewMode.GLOBAL_GRAPH -> {
+                topologyViewMode = PanelTopologyViewMode.GLOBAL_GRAPH
+            }
+            PanelTopologyViewMode.LIST_LEDGER -> {
+                topologyViewMode = PanelTopologyViewMode.LIST_LEDGER
+            }
+        }
+        return true
+    }
+
+    fun canNavigateBack(): Boolean = topologyHistory.isNotEmpty()
+
+    fun navigateBack(): Boolean {
+        val prev = topologyHistory.pollLast() ?: return false
+        if (activeTopologyProviders.any { it.providerId == prev.providerId }) {
+            selectedTopologyProviderId = prev.providerId
+        }
+        topologyViewMode = prev.viewMode
+        selectedTopologyTargetId = prev.targetId
+        selectedTopologyModId = prev.modId
+        selectedTopologyNodeId = prev.nodeId
+        ensureTopologySelectionValid()
+        return true
+    }
+
+    fun selectAdjacentTarget(delta: Int) {
+        val targets = filteredTopologyTargets()
+        if (targets.isEmpty()) return
+        val curIdx = targets.indexOfFirst { it.targetId == selectedTopologyTargetId }.coerceAtLeast(0)
+        val nextIdx = (curIdx + delta).mod(targets.size)
+        selectedTopologyTargetId = targets[nextIdx].targetId
+        selectedTopologyNodeId = null
+    }
+
+    private fun pushCurrentNavFrame() {
+        val provId = selectedTopologyProviderId ?: activeTopologyProviders.firstOrNull()?.providerId ?: return
+        val frame = TopologyNavFrame(
+            providerId = provId,
+            viewMode = topologyViewMode,
+            targetId = selectedTopologyTargetId,
+            modId = selectedTopologyModId,
+            nodeId = selectedTopologyNodeId
+        )
+        if (topologyHistory.peekLast() == frame) return
+        if (topologyHistory.size >= 24) {
+            topologyHistory.pollFirst()
+        }
+        topologyHistory.addLast(frame)
     }
 
     fun currentTopologyProvider(): PanelTopologyContributor? {
@@ -258,13 +385,15 @@ class ControlPanelViewModel(
 
     fun filteredTopologyTargets(): List<PanelTopologyTargetEntry> {
         val provider = currentTopologyProvider() ?: return emptyList()
-        val all = runCatching { provider.listTargets() }.getOrDefault(emptyList())
+        val all = runCatching { provider.listTargets(isReadOnlyLocked) }.getOrDefault(emptyList())
         val q = topologyFilterQuery.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) return all
         return all.filter { entry ->
             entry.targetId.lowercase(Locale.ROOT).contains(q) ||
                 entry.fallbackTitle.lowercase(Locale.ROOT).contains(q) ||
                 entry.subtitle.lowercase(Locale.ROOT).contains(q) ||
+                entry.ownerModId.lowercase(Locale.ROOT).contains(q) ||
+                entry.ownerModLabel.lowercase(Locale.ROOT).contains(q) ||
                 entry.searchKeywords.any { kw -> kw.lowercase(Locale.ROOT).contains(q) }
         }
     }
@@ -292,6 +421,26 @@ class ControlPanelViewModel(
 
     fun buildActiveTopologyGraph(): PanelTopologyGraphView? {
         val provider = currentTopologyProvider() ?: return null
+        return when (topologyViewMode) {
+            PanelTopologyViewMode.GLOBAL_GRAPH -> {
+                runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                    ?: buildFocusedGraphFallback(provider)
+            }
+            PanelTopologyViewMode.MOD_FOOTPRINT -> {
+                val mid = selectedTopologyModId ?: filteredTopologyTargets().firstOrNull()?.ownerModId.orEmpty()
+                if (mid.isEmpty()) {
+                    runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                } else {
+                    runCatching { provider.buildModFootprintView(mid, selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                        ?: runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                }
+            }
+            PanelTopologyViewMode.FOCUSED_CHAIN -> buildFocusedGraphFallback(provider)
+            PanelTopologyViewMode.LIST_LEDGER -> null
+        }
+    }
+
+    private fun buildFocusedGraphFallback(provider: PanelTopologyContributor): PanelTopologyGraphView? {
         val targetId = selectedTopologyTargetId ?: filteredTopologyTargets().firstOrNull()?.targetId ?: return null
         return runCatching {
             provider.buildGraphView(targetId, selectedTopologyNodeId, isReadOnlyLocked)
