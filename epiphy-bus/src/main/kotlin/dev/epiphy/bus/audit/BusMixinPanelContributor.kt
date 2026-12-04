@@ -153,43 +153,50 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 val rawTargets = ForeignMixinAuditor.extractTargetsFromMixinConfig(imCfg)
 
                 if (rawTargets.isNotEmpty()) {
-                    if (owned) ownCount += rawTargets.size
-                    for (rawT in rawTargets) {
-                        if (rawT.isBlank()) continue
-                        val dotTarget = rawT.replace('/', '.')
-                        val bucket = map.computeIfAbsent(dotTarget) { ArrayList() }
-                        val infos: Set<IMixinInfo> = runCatching { Mixins.getMixinsForClass(dotTarget) }.getOrDefault(emptySet())
-                        val matched = infos.filter { info ->
-                            runCatching { info.config?.name == cfgName }.getOrDefault(false)
-                        }
-                        if (matched.isNotEmpty()) {
-                            for (info in matched) {
-                                val mCls = runCatching { info.className }.getOrDefault(info.name)
-                                val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
-                                val nid = "$cfgName::$mCls"
-                                if (bucket.none { it.nodeId == nid }) {
-                                    bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned, sourceMod))
-                                }
+                    // 优先用物理 .mixins.json + ASM 零反射解析真实 Mixin 类名，避免 MixinBooster 下退化为 pkg..* 通配符
+                    val (asmTotal, asmOwn) = parseMixinConfigViaAsm(cfgName, sourceMod, modLookup, map)
+                    if (asmTotal > 0) {
+                        ownCount += asmOwn
+                    } else {
+                        if (owned) ownCount += rawTargets.size
+                        val cleanPkg = pkg.trim().trimEnd('.')
+                        for (rawT in rawTargets) {
+                            if (rawT.isBlank()) continue
+                            val dotTarget = rawT.replace('/', '.')
+                            val bucket = map.computeIfAbsent(dotTarget) { ArrayList() }
+                            val infos: Set<IMixinInfo> = runCatching { Mixins.getMixinsForClass(dotTarget) }.getOrDefault(emptySet())
+                            val matched = infos.filter { info ->
+                                runCatching { info.config?.name == cfgName }.getOrDefault(false)
                             }
-                        } else {
-                            val fallbackCls = if (pkg.isNotEmpty()) "$pkg.*" else cfgName
-                            val nid = "$cfgName::$fallbackCls"
-                            if (bucket.none { it.nodeId == nid }) {
-                                val prio = runCatching { imCfg.priority }.getOrDefault(1000)
-                                bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
+                            if (matched.isNotEmpty()) {
+                                for (info in matched) {
+                                    val mCls = runCatching { info.className }.getOrDefault(info.name)
+                                    val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
+                                    val nid = "$cfgName::$mCls"
+                                    if (bucket.none { it.nodeId == nid }) {
+                                        bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned, sourceMod))
+                                    }
+                                }
+                            } else {
+                                val fallbackCls = if (cleanPkg.isNotEmpty()) "$cleanPkg.*" else cfgName
+                                val nid = "$cfgName::$fallbackCls"
+                                if (bucket.none { it.nodeId == nid }) {
+                                    val prio = runCatching { imCfg.priority }.getOrDefault(1000)
+                                    bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
+                                }
                             }
                         }
                     }
                 } else {
                     // MixinBooster / 队列已清空导致 Config.create 未 prepare() 时，直接通过 Mod 文件 JSON + ASM 零反射解析真实 @Mixin 目标
-                    ownCount += parseMixinConfigViaAsm(cfgName, sourceMod, modLookup, map)
+                    ownCount += parseMixinConfigViaAsm(cfgName, sourceMod, modLookup, map).second
                 }
             }
 
             // 2. 补充扫描 ModList 中通过 MANIFEST.MF MixinConfigs 声明但未出现在运行时待处理队列中的配置（零反射、兼容一切 Mixin 运行时）
             for ((cfgName, attr) in modLookup.byConfigName) {
                 if (seenConfigNames.add(cfgName)) {
-                    ownCount += parseMixinConfigViaAsm(cfgName, attr, modLookup, map)
+                    ownCount += parseMixinConfigViaAsm(cfgName, attr, modLookup, map).second
                 }
             }
 
@@ -226,7 +233,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         sourceMod: ModAttribution,
         modLookup: ModIndexData,
         outMap: MutableMap<String, MutableList<AppliedMixinItem>>
-    ): Int {
+    ): Pair<Int, Int> {
         val ownerFile = modLookup.byConfigFile[cfgName]
             ?: modLookup.modFileInfos.firstOrNull { (mf, _) ->
                 runCatching {
@@ -244,10 +251,10 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     ?.getResourceAsStream(cfgName)
                     ?.use { it.readBytes().toString(StandardCharsets.UTF_8) }
             }
-        }.getOrNull() ?: return 0
+        }.getOrNull() ?: return 0 to 0
 
-        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return 0
-        val pkg = root.get("package")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return 0 to 0
+        val pkg = root.get("package")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.trimEnd('.').orEmpty()
         val owned = cfgName in ForeignMixinAuditor.OWN_MIXIN_CONFIGS || pkg.startsWith("dev.epiphy.")
         val resolvedMod = if (sourceMod.version == "?" && pkg.isNotBlank()) {
             resolveAttributionByPackageOnly(cfgName, pkg, modLookup)
@@ -262,9 +269,10 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 if (rel.isNotEmpty()) mixinEntries.add(rel)
             }
         }
-        if (mixinEntries.isEmpty()) return 0
+        if (mixinEntries.isEmpty()) return 0 to 0
 
         val cl = BusMixinPanelContributor::class.java.classLoader
+        var totalAdded = 0
         var ownAdded = 0
         for (relCls in mixinEntries) {
             val fullCls = if (pkg.isNotEmpty()) "$pkg.$relCls" else relCls
@@ -280,6 +288,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
             val parsed = extractMixinAnnotationTargets(bytes)
             if (parsed.targets.isEmpty()) continue
+            totalAdded += parsed.targets.size
             if (owned) ownAdded += parsed.targets.size
             for (dotTarget in parsed.targets) {
                 val bucket = outMap.computeIfAbsent(dotTarget) { ArrayList() }
@@ -289,7 +298,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 }
             }
         }
-        return ownAdded
+        return totalAdded to ownAdded
     }
 
     internal data class ParsedMixinHeader(val targets: List<String>, val priority: Int)
@@ -652,7 +661,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
         val attr = matchedTargets.first().items.first { it.sourceMod.modId.equals(modId, ignoreCase = true) }.sourceMod
         val configs = matchedTargets.flatMap { t -> t.items.filter { it.sourceMod.modId.equals(modId, ignoreCase = true) }.map { it.configName } }.distinct()
-        val visibleTargets = matchedTargets.take(10)
+        val visibleTargets = matchedTargets.take(24)
 
         val nodes = ArrayList<PanelTopologyNode>(configs.size + visibleTargets.size + 2)
         val edges = ArrayList<PanelTopologyEdge>(configs.size + visibleTargets.size * 2)
@@ -736,7 +745,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             inspectorPrimaryArgs = listOf(attr.displayName, attr.jarName, matchedTargets.size),
             inspectorSecondaryRaw = sel?.rawTooltip ?: attr.jarName,
             inspectorPivots = sel?.pivotLinks.orEmpty(),
-            interactiveCamera = visibleTargets.size > 5
+            interactiveCamera = true
         )
     }
 
@@ -749,7 +758,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             refreshSnapshot()
         }
         val target = cachedTargets.firstOrNull { it.targetClass == targetId } ?: return null
-        val visible = target.items.take(4)
+        val visible = target.items.take(24)
         val selItem = visible.firstOrNull { it.nodeId == selectedNodeId }
             ?: target.items.firstOrNull { it.nodeId == selectedNodeId }
             ?: target.items.firstOrNull()
@@ -864,7 +873,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             },
             inspectorSecondaryRaw = selItem?.mixinClassName.orEmpty(),
             inspectorPivots = activePivots,
-            interactiveCamera = false
+            interactiveCamera = visible.size > 4
         )
     }
 

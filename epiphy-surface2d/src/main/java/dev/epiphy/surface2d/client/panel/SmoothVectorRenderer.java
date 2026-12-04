@@ -81,6 +81,211 @@ public final class SmoothVectorRenderer {
     }
 
     /**
+     * 纯几何抗锯齿机械横向擦入填充（无需硬件 `enableScissor`，避免打断 `RenderType.gui()` 缓冲导致回弹闪白），
+     * 并叠加 45° 斜角高光扫光带（Diagonal Specular Sweep）。
+     */
+    public static void drawSmoothChamferedWipe(
+            GuiGraphics g,
+            float x,
+            float y,
+            float w,
+            float h,
+            float chamferBottomRight,
+            float progress,
+            int fillArgb,
+            int sheenArgb
+    ) {
+        if (w <= 1f || h <= 1f || progress <= 0.01f) {
+            return;
+        }
+        float p = clamp(progress, 0f, 1f);
+        float cbr = clamp(chamferBottomRight, 0f, Math.min(w, h) - 0.5f);
+        float wipeRight = x + w * p;
+        if (wipeRight - x < 0.8f) {
+            return;
+        }
+
+        // 1. 精确求 [x, wipeRight] 与右下 45° 斜切矩形的交集凸多边形（零裁剪状态切换）
+        int n = 0;
+        POLY_X[n] = x;
+        POLY_Y[n++] = y;
+        POLY_X[n] = wipeRight;
+        POLY_Y[n++] = y;
+
+        float chamferStartX = x + w - cbr;
+        if (cbr > 0.05f && wipeRight > chamferStartX) {
+            float cutDelta = wipeRight - chamferStartX;
+            float rightBottomY = y + h - cutDelta;
+            POLY_X[n] = wipeRight;
+            POLY_Y[n++] = rightBottomY;
+            POLY_X[n] = chamferStartX;
+            POLY_Y[n++] = y + h;
+        } else {
+            POLY_X[n] = wipeRight;
+            POLY_Y[n++] = y + h;
+        }
+        POLY_X[n] = x;
+        POLY_Y[n++] = y + h;
+
+        drawSmoothConvexPolygon(g, POLY_X, POLY_Y, n, fillArgb);
+
+        // 2. 斜角工业高光扫光带（随 progress 从左向右划过按钮并自然消散）
+        if (p > 0.04f && p < 0.98f && ((sheenArgb >>> 24) & 0xFF) > 0) {
+            float sheenW = Math.min(18f, w * 0.28f);
+            float leadX = wipeRight;
+            float tailX = Math.max(x, leadX - sheenW);
+            float skew = Math.min(h * 0.45f, 9f);
+            float topRight = Math.min(wipeRight, leadX);
+            float topLeft = Math.max(x, tailX);
+            float botRight = Math.max(x, Math.min(wipeRight, leadX - skew));
+            float botLeft = Math.max(x, tailX - skew);
+
+            // 衰减系数：中段最亮，首尾柔淡
+            float bell = (float) Math.sin(p * Math.PI);
+            int baseA = (sheenArgb >>> 24) & 0xFF;
+            int outA = clampInt(Math.round(baseA * bell), 0, 255);
+            if (outA > 2 && topRight - topLeft > 0.8f) {
+                int dynSheen = (outA << 24) | (sheenArgb & 0xFFFFFF);
+                POLY_X[0] = topLeft;
+                POLY_Y[0] = y + 0.6f;
+                POLY_X[1] = topRight;
+                POLY_Y[1] = y + 0.6f;
+                POLY_X[2] = botRight;
+                POLY_Y[2] = y + h - 0.6f;
+                POLY_X[3] = botLeft;
+                POLY_Y[3] = y + h - 0.6f;
+                drawSmoothConvexPolygon(g, POLY_X, POLY_Y, 4, dynSheen);
+            }
+        }
+    }
+
+    /**
+     * 绘制柔和抗锯齿三次贝塞尔曲线连接线（含末端切向实心箭头与可选沿曲线定向能量流束），避免多节点连线堆叠成垂直实心柱。
+     */
+    public static void drawSmoothCubicBezier(
+            GuiGraphics g,
+            float x0,
+            float y0,
+            float cx0,
+            float cy0,
+            float cx1,
+            float cy1,
+            float x1,
+            float y1,
+            int argb,
+            float strokeWidth,
+            boolean dashed,
+            boolean arrowAtEnd,
+            boolean animatePulse,
+            float pulsePhase,
+            int beamCoreArgb,
+            int beamGlowArgb
+    ) {
+        int alphaInt = (argb >>> 24) & 0xFF;
+        if (alphaInt == 0) {
+            return;
+        }
+        float a = alphaInt / 255f;
+        float r = ((argb >>> 16) & 0xFF) / 255f;
+        float gr = ((argb >>> 8) & 0xFF) / 255f;
+        float b = (argb & 0xFF) / 255f;
+        float feather = resolvePhysicalFeatherUnits();
+
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+
+        int steps = 14;
+        float endT = arrowAtEnd ? 0.965f : 1.0f;
+        float prevX = x0;
+        float prevY = y0;
+        float lastDx = x1 - cx1;
+        float lastDy = y1 - cy1;
+
+        for (int i = 1; i <= steps; i++) {
+            float t = (endT * i) / steps;
+            float inv = 1f - t;
+            float inv2 = inv * inv;
+            float t2 = t * t;
+            float px = inv2 * inv * x0 + 3f * inv2 * t * cx0 + 3f * inv * t2 * cx1 + t2 * t * x1;
+            float py = inv2 * inv * y0 + 3f * inv2 * t * cy0 + 3f * inv * t2 * cy1 + t2 * t * y1;
+            if (!dashed || (i % 2 == 1)) {
+                emitFeatheredSegment(buf, pose, prevX, prevY, px, py, strokeWidth, feather, r, gr, b, a);
+            }
+            if (i == steps) {
+                lastDx = px - prevX;
+                lastDy = py - prevY;
+            }
+            prevX = px;
+            prevY = py;
+        }
+
+        // 沿贝塞尔曲线切向流动的定向微光流束
+        if (animatePulse && !dashed) {
+            float headT = clamp(pulsePhase, 0.04f, 0.96f);
+            float ga = ((beamGlowArgb >>> 24) & 0xFF) / 255f;
+            float gR = ((beamGlowArgb >>> 16) & 0xFF) / 255f;
+            float gG = ((beamGlowArgb >>> 8) & 0xFF) / 255f;
+            float gB = (beamGlowArgb & 0xFF) / 255f;
+
+            float ca = ((beamCoreArgb >>> 24) & 0xFF) / 255f;
+            float cR = ((beamCoreArgb >>> 16) & 0xFF) / 255f;
+            float cG = ((beamCoreArgb >>> 8) & 0xFF) / 255f;
+            float cB = (beamCoreArgb & 0xFF) / 255f;
+
+            for (int seg = 0; seg < 3; seg++) {
+                float tEnd = headT - seg * 0.055f;
+                float tStart = Math.max(0f, tEnd - 0.068f);
+                if (tEnd <= 0.02f || tEnd - tStart < 0.005f) continue;
+                float sx = evalCubic(x0, cx0, cx1, x1, tStart);
+                float sy = evalCubic(y0, cy0, cy1, y1, tStart);
+                float ex = evalCubic(x0, cx0, cx1, x1, tEnd);
+                float ey = evalCubic(y0, cy0, cy1, y1, tEnd);
+                float fade = 1f - seg * 0.30f;
+                emitFeatheredSegment(buf, pose, sx, sy, ex, ey, strokeWidth * (1.75f - seg * 0.2f), feather, gR, gG, gB, ga * fade * 0.55f);
+                emitFeatheredSegment(buf, pose, sx, sy, ex, ey, strokeWidth * (1.05f - seg * 0.15f), feather, cR, cG, cB, ca * fade * 0.92f);
+            }
+            float hx = evalCubic(x0, cx0, cx1, x1, headT);
+            float hy = evalCubic(y0, cy0, cy1, y1, headT);
+            float tx = evalCubic(x0, cx0, cx1, x1, Math.min(1f, headT + 0.02f)) - hx;
+            float ty = evalCubic(y0, cy0, cy1, y1, Math.min(1f, headT + 0.02f)) - hy;
+            drawSmoothRotatedDiamond(g, hx, hy, strokeWidth * 1.45f, (float) Math.atan2(ty, tx), beamCoreArgb);
+        }
+
+        // 末端切向实心抗锯齿三角箭头
+        if (arrowAtEnd) {
+            float dLen = (float) Math.hypot(lastDx, lastDy);
+            if (dLen > 0.05f) {
+                float ux = lastDx / dLen;
+                float uy = lastDy / dLen;
+                float baseLen = 5.2f;
+                float halfWing = 2.7f;
+                float bx = x1 - ux * baseLen;
+                float by = y1 - uy * baseLen;
+                float nx = -uy;
+                float ny = ux;
+                POLY_X[0] = x1;
+                POLY_Y[0] = y1;
+                POLY_X[1] = bx - nx * halfWing;
+                POLY_Y[1] = by - ny * halfWing;
+                POLY_X[2] = bx + nx * halfWing;
+                POLY_Y[2] = by + ny * halfWing;
+                drawSmoothConvexPolygon(g, POLY_X, POLY_Y, 3, argb);
+            }
+        }
+    }
+
+    private static float evalCubic(float p0, float p1, float p2, float p3, float t) {
+        float inv = 1f - t;
+        float inv2 = inv * inv;
+        float t2 = t * t;
+        return inv2 * inv * p0 + 3f * inv2 * t * p1 + 3f * inv * t2 * p2 + t2 * t * p3;
+    }
+
+    private static int clampInt(int v, int minVal, int maxVal) {
+        return Math.max(minVal, Math.min(maxVal, v));
+    }
+
+    /**
      * 绘制贴合斜切几何块外轮廓的抗锯齿细描边。
      */
     public static void drawSmoothChamferedOutline(

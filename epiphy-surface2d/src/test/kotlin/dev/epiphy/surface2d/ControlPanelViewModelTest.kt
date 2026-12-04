@@ -554,9 +554,16 @@ class ControlPanelViewModelTest {
         for (i in 0 until 20) {
             camera.step(0.05f)
         }
-        assertTrue(camera.zoom in 0.55f..1.65f)
+        assertTrue(camera.zoom in 0.30f..2.60f)
         assertTrue(camera.zoom > 1.0f)
+        camera.dragNodeBy("mod:epiphy_surface2d", 36f, -18f)
+        assertTrue(camera.hasCustomNodeOffsets())
+        camera.hideNode("mod:epiphy_surface2d")
+        assertTrue(camera.isNodeHidden("mod:epiphy_surface2d"))
+        assertEquals(1, camera.hiddenCount())
         camera.reset()
+        assertFalse(camera.hasCustomNodeOffsets())
+        assertEquals(0, camera.hiddenCount())
         for (i in 0 until 25) {
             camera.step(0.05f)
         }

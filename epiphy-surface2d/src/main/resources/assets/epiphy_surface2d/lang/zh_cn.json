@@ -144,6 +144,8 @@
   "epiphy_surface2d.panel.topo.expandDetail": "展开全文 ▾",
   "epiphy_surface2d.panel.topo.collapseDetail": "收起 ▴",
   "epiphy_surface2d.panel.topo.copySignature": "复制签名",
+  "epiphy_surface2d.panel.topo.detailHeader": "节点完整详情（可复制）",
+  "epiphy_surface2d.panel.topo.restoreHiddenBtn": "恢复隐藏 (%s)",
   "epiphy_surface2d.panel.studio.title": "跨模块声明式能力编排与导出台 (Studio)",
   "epiphy_surface2d.panel.studio.copyV7Btn": "复制 V7 JSON",
   "epiphy_surface2d.panel.studio.copyCmdBtn": "复制扁平命令",

@@ -144,6 +144,8 @@
   "epiphy_surface2d.panel.topo.expandDetail": "Expand ▾",
   "epiphy_surface2d.panel.topo.collapseDetail": "Collapse ▴",
   "epiphy_surface2d.panel.topo.copySignature": "Copy",
+  "epiphy_surface2d.panel.topo.detailHeader": "Full Node Detail",
+  "epiphy_surface2d.panel.topo.restoreHiddenBtn": "Restore (%s)",
   "epiphy_surface2d.panel.studio.title": "Cross-Module Declarative Studio Exporter",
   "epiphy_surface2d.panel.studio.copyV7Btn": "Copy V7 JSON",
   "epiphy_surface2d.panel.studio.copyCmdBtn": "Copy Command",

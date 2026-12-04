@@ -101,6 +101,12 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private val scratchOverviewHealth = ArrayList<PanelHealthRow>(4)
     private var activeDragSliderId: String? = null
     private var draggingGraphCanvas: Boolean = false
+    private var pendingDragNode: TopologyGraphRenderer.GraphClickTarget? = null
+    private var draggingNodeId: String? = null
+    private var nodeDragStartX: Double = 0.0
+    private var nodeDragStartY: Double = 0.0
+    private var nodeDragMoved: Boolean = false
+    private val cachedGraphTargets = ArrayList<TopologyGraphRenderer.GraphClickTarget>(32)
     private var cachedGraphCanvasBounds: IntArray = intArrayOf(0, 0, 0, 0)
     private var activeGraphSupportsCamera: Boolean = false
     private var lastClickedNodeId: String? = null
@@ -1228,7 +1234,17 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             drawInteractiveChamferButton(g, "topo.fitCam", fitLabel, breadRight, breadY, fitW, breadH, mouseX, mouseY, primary = false) {
                 graphCamera.reset()
             }
-            breadRight -= 8
+            breadRight -= 6
+            val hiddenCnt = graphCamera.hiddenCount()
+            if (hiddenCnt > 0) {
+                val resLabel = tr("epiphy_surface2d.panel.topo.restoreHiddenBtn", hiddenCnt)
+                val resW = this.font.width(resLabel) + 12
+                breadRight -= resW
+                drawInteractiveChamferButton(g, "topo.restoreHidden", resLabel, breadRight, breadY, resW, breadH, mouseX, mouseY, primary = true) {
+                    graphCamera.restoreHiddenNodes()
+                }
+                breadRight -= 6
+            }
         }
 
         // 面包屑定位文本
@@ -1279,7 +1295,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             }
         }
 
-        // 抽屉边缘垂直把手标签（浅钛金属机身 + 悬停宇航橙机械擦入）
+        // 抽屉边缘垂直把手标签（纯几何擦入，零 enableScissor 避免回弹闪白）
         val handleHovered = mouseX >= handleX && mouseX < handleX + handleW && mouseY >= handleY && mouseY < handleY + handleH
         val handleHv = motion.widgetHover("topo.edgeHandle", handleHovered)
         PanelTheme.drawChamferedBox(
@@ -1292,22 +1308,18 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             fillColor = PanelTheme.PAPER_SUBPANEL,
             outlineColor = PanelTheme.LINE_CARD_BORDER
         )
-        if (handleHv > 0.02f) {
-            val wipeH = max(2, (handleH * handleHv).roundToInt())
-            scissorStack.pushRect(g, handleX, handleY, handleW, wipeH)
-            try {
-                PanelTheme.drawChamferedBox(
-                    g = g,
-                    x = handleX,
-                    y = handleY,
-                    w = handleW,
-                    h = handleH,
-                    chamferBottomRight = 3,
-                    fillColor = PanelTheme.ACCENT_ORANGE
-                )
-            } finally {
-                scissorStack.pop(g)
-            }
+        if (handleHv > 0.015f) {
+            SmoothVectorRenderer.drawSmoothChamferedWipe(
+                g,
+                handleX.toFloat(),
+                handleY.toFloat(),
+                handleW.toFloat(),
+                handleH.toFloat(),
+                3f,
+                handleHv,
+                PanelTheme.ACCENT_ORANGE,
+                PanelTheme.withAlpha(PanelTheme.PAPER_CARD_SPECULAR, 0.45f)
+            )
         }
         val arrowGlyph = if (topologyDrawerExpanded) "◂" else "▸"
         val arrowCol = PanelTheme.lerpArgb(PanelTheme.TEXT_BODY, PanelTheme.TEXT_ON_DARK, handleHv)
@@ -1371,12 +1383,13 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             } else {
                 emptyList()
             }
+            val maxAllowedInspH = max(50, bodyH - 68)
             val inspectorH = if (inspectorDetailExpanded && anyNeedsExpand) {
-                min(138, 32 + expandedPrimaryLines.size * 11 + expandedSecondaryLines.size * 11 + 12)
+                min(maxAllowedInspH, 32 + expandedPrimaryLines.size * 11 + expandedSecondaryLines.size * 11 + 8)
             } else {
                 50
             }
-            val canvasH = max(72, bodyH - inspectorH - 6)
+            val canvasH = max(58, bodyH - inspectorH - 6)
 
             cachedGraphCanvasBounds[0] = graphAreaX
             cachedGraphCanvasBounds[1] = bodyY
@@ -1384,7 +1397,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             cachedGraphCanvasBounds[3] = canvasH
             activeGraphSupportsCamera = activeGraphPreview.interactiveCamera
 
-            val graphTargets = ArrayList<TopologyGraphRenderer.GraphClickTarget>(16)
+            cachedGraphTargets.clear()
             val focusTopo = motion.focusHighlightAmount("topology.canvas")
             val subSlideX = motion.currentSubViewSlideX().roundToInt()
             val subReveal = motion.currentSubViewReveal().coerceIn(0.22f, 1f)
@@ -1412,7 +1425,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         viewModel.refreshTopologyProviders()
                         viewModel.postFeedback(fb)
                     },
-                    outTargets = graphTargets
+                    outTargets = cachedGraphTargets
                 )
                 if (focusTopo > 0.05f) {
                     SmoothVectorRenderer.drawSmoothChamferedOutline(
@@ -1427,7 +1440,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, focusTopo)
                     )
                 }
-                for (gt in graphTargets) {
+                for (gt in cachedGraphTargets) {
                     registerHitRegion(
                         HitRegion(gt.x, gt.y, gt.w, gt.h, rawTooltipText = gt.rawTooltip) {
                             val nowMs = System.currentTimeMillis()
@@ -1450,7 +1463,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 scissorStack.pop(g)
             }
 
-            // 底部统一规格检视面板（所有操作按钮统一 h=18px 与工业机械擦入风格，首行与次行均可展开完整查看）
+            // 底部统一规格检视面板（展开/收起统一固定于顶栏安全行，绝不溢出裁剪区导致无法收回）
             val inspY = bodyY + canvasH + 6
             PanelTheme.drawEditorialSheet(
                 g = g,
@@ -1463,6 +1476,49 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
             val ctrlRowY = inspY + 7
             var ctrlRightEdge = graphAreaX + graphAreaW - 10
+
+            // 若展开态激活，最右侧固定放置 [收起 ▴] 与 [复制签名]，位置永远处于安全视口内部
+            if (inspectorDetailExpanded && anyNeedsExpand) {
+                val collapseLabel = tr("epiphy_surface2d.panel.topo.collapseDetail")
+                val collapseW = this.font.width(collapseLabel) + 12
+                ctrlRightEdge -= collapseW
+                drawInteractiveChamferButton(
+                    g = g,
+                    id = "insp.collapseSig",
+                    label = collapseLabel,
+                    x = ctrlRightEdge,
+                    y = ctrlRowY,
+                    w = collapseW,
+                    h = 18,
+                    mouseX = mouseX,
+                    mouseY = mouseY,
+                    primary = true
+                ) {
+                    inspectorDetailExpanded = false
+                }
+                ctrlRightEdge -= 6
+
+                val copyLabel = tr("epiphy_surface2d.panel.topo.copySignature")
+                val copyW = this.font.width(copyLabel) + 12
+                ctrlRightEdge -= copyW
+                drawInteractiveChamferButton(
+                    g = g,
+                    id = "insp.copySig",
+                    label = copyLabel,
+                    x = ctrlRightEdge,
+                    y = ctrlRowY,
+                    w = copyW,
+                    h = 18,
+                    mouseX = mouseX,
+                    mouseY = mouseY,
+                    primary = false
+                ) {
+                    Minecraft.getInstance().keyboardHandler.clipboard = if (secondaryRaw.isNotBlank()) "$line1\n$secondaryRaw" else line1
+                    viewModel.postToast(true, "epiphy_surface2d.panel.toast.signatureCopied")
+                }
+                ctrlRightEdge -= 6
+            }
+
             if (toggleCtrl != null) {
                 val swW = 36
                 val swX = ctrlRightEdge - swW
@@ -1517,7 +1573,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             for ((pIdx, pv) in pivots.take(2).withIndex()) {
                 val pLabel = tr(pv.labelKey, *pv.labelArgs.toTypedArray())
                 val pW = min(124, this.font.width(pLabel) + 14)
-                if (ctrlRightEdge - pW < graphAreaX + 110) break
+                if (ctrlRightEdge - pW < graphAreaX + 100) break
                 drawInteractiveChamferButton(
                     g = g,
                     id = "insp.pv.$pIdx.${pv.targetEntityId}",
@@ -1537,64 +1593,30 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             }
 
             if (inspectorDetailExpanded && anyNeedsExpand) {
-                // 展开态：顶栏展示统一规格 [复制] / [收起 ▴]，下方完整逐行展示首行元信息 + 次行完整注入点签名
-                val collapseLabel = tr("epiphy_surface2d.panel.topo.collapseDetail")
-                val collapseW = this.font.width(collapseLabel) + 12
-                val copyLabel = tr("epiphy_surface2d.panel.topo.copySignature")
-                val copyW = this.font.width(copyLabel) + 12
-                val expCtrlY = inspY + inspectorH - 22
-                val collapseX = graphAreaX + graphAreaW - collapseW - 10
-                val copyX = collapseX - copyW - 6
-
-                drawInteractiveChamferButton(
-                    g = g,
-                    id = "insp.copySig",
-                    label = copyLabel,
-                    x = copyX,
-                    y = expCtrlY,
-                    w = copyW,
-                    h = 18,
-                    mouseX = mouseX,
-                    mouseY = mouseY,
-                    primary = false
-                ) {
-                    Minecraft.getInstance().keyboardHandler.clipboard = if (secondaryRaw.isNotBlank()) "$line1\n$secondaryRaw" else line1
-                    viewModel.postToast(true, "epiphy_surface2d.panel.toast.signatureCopied")
-                }
-                drawInteractiveChamferButton(
-                    g = g,
-                    id = "insp.collapseSig",
-                    label = collapseLabel,
-                    x = collapseX,
-                    y = expCtrlY,
-                    w = collapseW,
-                    h = 18,
-                    mouseX = mouseX,
-                    mouseY = mouseY,
-                    primary = true
-                ) {
-                    inspectorDetailExpanded = false
-                }
-
-                var ly = inspY + 29
-                for (seq in expandedPrimaryLines) {
-                    g.drawString(this.font, seq, graphAreaX + 10, ly, PanelTheme.TEXT_INK, false)
-                    ly += 11
-                }
-                for (seq in expandedSecondaryLines) {
-                    g.drawString(this.font, seq, graphAreaX + 10, ly, PanelTheme.TEXT_CAPTION, false)
-                    ly += 11
-                }
                 g.drawString(
                     this.font,
-                    ellipsize(tr("epiphy_surface2d.panel.topo.expandDetail"), max(60, ctrlRightEdge - graphAreaX - 16)),
+                    ellipsize(tr("epiphy_surface2d.panel.topo.detailHeader"), max(60, ctrlRightEdge - graphAreaX - 16)),
                     graphAreaX + 10,
                     inspY + 11,
                     PanelTheme.TEXT_CAPTION,
                     false
                 )
+                g.fill(graphAreaX + 10, inspY + 26, graphAreaX + graphAreaW - 10, inspY + 27, PanelTheme.LINE_HAIRLINE)
+
+                var ly = inspY + 30
+                val maxBottomY = inspY + inspectorH - 10
+                for (seq in expandedPrimaryLines) {
+                    if (ly > maxBottomY) break
+                    g.drawString(this.font, seq, graphAreaX + 10, ly, PanelTheme.TEXT_INK, false)
+                    ly += 11
+                }
+                for (seq in expandedSecondaryLines) {
+                    if (ly > maxBottomY) break
+                    g.drawString(this.font, seq, graphAreaX + 10, ly, PanelTheme.TEXT_CAPTION, false)
+                    ly += 11
+                }
             } else {
-                // 紧凑态：首行与次行规整排版；任一超长时在第二行右侧以统一工业按钮 [展开 ▾] 触发完整展开
+                // 紧凑态：首行与次行规整排版；任一超长时在第二行右侧以统一工业按钮 [展开全文 ▾] 触发完整展开
                 val line1MaxW = max(80, ctrlRightEdge - (graphAreaX + 14))
                 g.drawString(this.font, ellipsize(line1, line1MaxW), graphAreaX + 10, inspY + 11, PanelTheme.TEXT_INK, false)
                 if (line1Overflows) {
@@ -2643,27 +2665,20 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             outlineColor = borderCol
         )
 
-        // 2. 机械横向擦入填充（280ms OUT_CUBIC，从左向右沿斜切轮廓擦入强调色 + 前沿 1px 高光切线）
+        // 2. 纯几何机械横向擦入填充 + 45° 斜角高光扫光（零 enableScissor，消除回弹闪白）
         if (enabled && hv > 0.015f) {
-            val wipeW = max(2, (w * hv).roundToInt()).coerceAtMost(w)
             val wipeFill = if (pressAmt > 0.15f) PanelTheme.lerpArgb(wipeBg, PanelTheme.INK_CONSOLE, 0.22f) else wipeBg
-            scissorStack.pushRect(g, x, drawY, wipeW, h)
-            try {
-                PanelTheme.drawChamferedBox(
-                    g = g,
-                    x = x,
-                    y = drawY,
-                    w = w,
-                    h = h,
-                    chamferBottomRight = chamfer,
-                    fillColor = wipeFill
-                )
-                if (hv < 0.96f && wipeW >= 3) {
-                    g.fill(x + wipeW - 1, drawY + 1, x + wipeW, drawY + h - 1, PanelTheme.withAlpha(PanelTheme.PAPER_CARD_SPECULAR, 0.55f))
-                }
-            } finally {
-                scissorStack.pop(g)
-            }
+            SmoothVectorRenderer.drawSmoothChamferedWipe(
+                g,
+                x.toFloat(),
+                drawY.toFloat(),
+                w.toFloat(),
+                h.toFloat(),
+                chamfer.toFloat(),
+                hv,
+                wipeFill,
+                PanelTheme.withAlpha(PanelTheme.PAPER_CARD_SPECULAR, 0.42f)
+            )
         }
 
         val tx = x + max(4, (w - this.font.width(label)) / 2)
@@ -2908,16 +2923,45 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (motion.isClosing) return true
+        // 右键点击交互拓扑画布中的任意节点：临时隐藏该节点及杂乱连线以辅助聚焦分析
+        if (button == 1 && viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY && activeGraphSupportsCamera) {
+            val hitNode = cachedGraphTargets.asReversed().firstOrNull {
+                mouseX >= it.x && mouseX < it.x + it.w && mouseY >= it.y && mouseY < it.y + it.h
+            }
+            if (hitNode != null) {
+                graphCamera.hideNode(hitNode.nodeId)
+                return true
+            }
+        }
         if (button == 0) {
             searchInputFocused = false
             studioTextField = null
             studioSelectionAll = false
             draggingGraphCanvas = false
+            pendingDragNode = null
+            draggingNodeId = null
+            nodeDragMoved = false
             for (sl in sliderRegions.asReversed()) {
                 if (sl.enabled && sl.contains(mouseX, mouseY)) {
                     activeDragSliderId = sl.id
                     sl.applyMouseX(mouseX)
                     return true
+                }
+            }
+            // 在交互拓扑画布内左键点中节点时，先记录待拖拽态（拖动 >4px 移动该节点，原地释放则执行选中/双击）
+            if (viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY && activeGraphSupportsCamera) {
+                val cb = cachedGraphCanvasBounds
+                if (cb[2] > 0 && mouseX >= cb[0] && mouseX < cb[0] + cb[2] && mouseY >= cb[1] && mouseY < cb[1] + cb[3]) {
+                    val hitNode = cachedGraphTargets.asReversed().firstOrNull {
+                        mouseX >= it.x && mouseX < it.x + it.w && mouseY >= it.y && mouseY < it.y + it.h
+                    }
+                    if (hitNode != null) {
+                        pendingDragNode = hitNode
+                        nodeDragStartX = mouseX
+                        nodeDragStartY = mouseY
+                        nodeDragMoved = false
+                        return true
+                    }
                 }
             }
             val hit = hitRegions.asReversed().firstOrNull { it.contains(mouseX, mouseY) }
@@ -2950,6 +2994,17 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 return true
             }
         }
+        val pend = pendingDragNode
+        if (button == 0 && pend != null && activeGraphSupportsCamera) {
+            if (!nodeDragMoved && kotlin.math.hypot(mouseX - nodeDragStartX, mouseY - nodeDragStartY) >= 4.0) {
+                nodeDragMoved = true
+                draggingNodeId = pend.nodeId
+            }
+            if (nodeDragMoved && draggingNodeId != null) {
+                graphCamera.dragNodeBy(draggingNodeId!!, dragX.toFloat(), dragY.toFloat())
+                return true
+            }
+        }
         if (button == 0 && draggingGraphCanvas && activeGraphSupportsCamera) {
             graphCamera.panBy(dragX.toFloat(), dragY.toFloat())
             return true
@@ -2961,6 +3016,25 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         if (button == 0) {
             if (activeDragSliderId != null) {
                 activeDragSliderId = null
+                return true
+            }
+            val pend = pendingDragNode
+            if (pend != null) {
+                val wasDragged = nodeDragMoved
+                pendingDragNode = null
+                draggingNodeId = null
+                nodeDragMoved = false
+                if (!wasDragged) {
+                    val nowMs = System.currentTimeMillis()
+                    if (pend.doubleClickPivot != null && lastClickedNodeId == pend.nodeId && (nowMs - lastClickedNodeMs) <= 380L) {
+                        lastClickedNodeId = null
+                        navigateToTopologyPivot(pend.doubleClickPivot)
+                    } else {
+                        lastClickedNodeId = pend.nodeId
+                        lastClickedNodeMs = nowMs
+                        pend.onClick()
+                    }
+                }
                 return true
             }
             if (draggingGraphCanvas) {
