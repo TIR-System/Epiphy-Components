@@ -62,7 +62,7 @@ class PanelMotionController {
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 320.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
-        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorReveal", 260.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("topoDrawerOpen", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.impulse("focusFlash", 820.0, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.impulse("sandboxPulse", 560.0, 0.0))
     }
@@ -104,7 +104,8 @@ class PanelMotionController {
         targetTabW: Double,
         targetScrollY: Double,
         toastVisible: Boolean,
-        inspectorVisible: Boolean
+        inspectorVisible: Boolean = false,
+        topoDrawerExpanded: Boolean = true
     ) {
         val dtSec = if (lastFrameNanos == 0L) {
             0.016
@@ -130,7 +131,7 @@ class PanelMotionController {
         tracks.updateTarget("pageSlideX", 0.0)
         tracks.updateTarget("scrollY", targetScrollY)
         tracks.updateTarget("toastReveal", if (toastVisible && !isClosing) 1.0 else 0.0)
-        tracks.updateTarget("inspectorReveal", if (inspectorVisible && !isClosing) 1.0 else 0.0)
+        tracks.updateTarget("topoDrawerOpen", if (topoDrawerExpanded && inspectorVisible && !isClosing) 1.0 else 0.0)
         tracks.step(accumulatedSeconds * 1000.0)
     }
 
@@ -254,8 +255,8 @@ class PanelMotionController {
     fun currentToastReveal(): Float =
         tracks.getValue("toastReveal", 0.0).toFloat().coerceIn(0f, 1f)
 
-    fun currentInspectorReveal(): Float =
-        tracks.getValue("inspectorReveal", 0.0).toFloat().coerceIn(0f, 1f)
+    fun currentTopoDrawerOpen(): Float =
+        tracks.getValue("topoDrawerOpen", 1.0).toFloat().coerceIn(0f, 1f)
 
     /**
      * 在调试视口右侧实时绘制 NASA 朋克遥测标牌预设（驱动 [Surface2DPrimitiveRenderer] 的视差条纹、进度裁剪、几何旋转与脉冲震动）。

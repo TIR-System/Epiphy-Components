@@ -29,10 +29,11 @@ import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent
 /**
  * `epiphy-core` 客户端底座隔离启动入口。
  *
- * 模块边界说明：
+ * 模块边界与已知边界：
  * - `init(IEventBus, IEventBus)` 方法签名仅使用双端共享的 `IEventBus` 接口，避免专用服务端在类验证阶段触碰客户端类；
  * - 本类以单一事实源向 [ControlPanelRegistry] 注册核心基础设施分区与分步引导流，并经 [EpiphyPanelHostBridge] 自动适配基础兜底界面，
- *   不直接引用 `epiphy-surface2d` 或 `epiphy-fx3d` 中的具体渲染类。
+ *   不直接引用 `epiphy-surface2d` 或 `epiphy-fx3d` 中的具体渲染类；
+ * - 已知边界：本对象仅在物理客户端 `Dist.CLIENT` 下执行初始化，不承担服务端持久化或权限裁决职责。
  */
 object EpiphyClientBootstrap {
     private val LOGGER = LogUtils.getLogger()

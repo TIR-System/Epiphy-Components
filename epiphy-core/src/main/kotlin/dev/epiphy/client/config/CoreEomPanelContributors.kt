@@ -498,19 +498,22 @@ object CoreEomPanelContributors {
                             animatedFlow = anyActive
                         )
                     )
+                    val seenTargetSlots = HashSet<Int>(4)
                     for (n in ownNodes) {
                         val sid = n.fastGateSlotId()
                         if (sid > 0) {
                             seenSlots.putIfAbsent(sid, n)
-                            edges.add(
-                                PanelTopologyEdge(
-                                    fromNodeId = tpId,
-                                    toNodeId = "fpslot:$sid",
-                                    tone = tone,
-                                    dashed = !n.slotActive(),
-                                    animatedFlow = n.slotActive() && !n.isFaultTripped
+                            if (seenTargetSlots.add(sid)) {
+                                edges.add(
+                                    PanelTopologyEdge(
+                                        fromNodeId = tpId,
+                                        toNodeId = "fpslot:$sid",
+                                        tone = tone,
+                                        dashed = !n.slotActive(),
+                                        animatedFlow = n.slotActive() && !n.isFaultTripped
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -557,7 +560,7 @@ object CoreEomPanelContributors {
                     inspectorPrimaryArgs = listOf(modId, reports.size, seenSlots.size),
                     inspectorSecondaryRaw = sel?.rawTooltip ?: modId,
                     inspectorPivots = sel?.pivotLinks.orEmpty(),
-                    interactiveCamera = false
+                    interactiveCamera = true
                 )
             }
 
@@ -756,7 +759,7 @@ object CoreEomPanelContributors {
                             secondaryIsKey = true,
                             secondaryArgs = listOf(rep.faultCount(), rep.faultThreshold()),
                             tone = gateTone,
-                            selected = rep.unitId() == selAdmitted?.unitId(),
+                            selected = selectedNodeId == gateNodeId,
                             directClickAction = if (writeLocked) null else ({
                                 toggleSlotNow(slotId, slotActive)
                             })
@@ -821,6 +824,15 @@ object CoreEomPanelContributors {
                 // 底部检视器属性、交叉枢轴按钮与槽位操作（writeLocked 下严禁暴露写回调）
                 val activeSelectedVisual = nodes.firstOrNull { it.selected }
                 val inspectorPivots = activeSelectedVisual?.pivotLinks.orEmpty()
+                val explicitNonAdmitted = activeSelectedVisual != null &&
+                    (activeSelectedVisual.nodeId.startsWith("host:") || activeSelectedVisual.nodeId.startsWith("shared:"))
+                val secondaryDisplay = if (explicitNonAdmitted && !activeSelectedVisual?.rawTooltip.isNullOrBlank()) {
+                    activeSelectedVisual!!.rawTooltip!!.replace('\n', ' ')
+                } else {
+                    selAdmitted?.let {
+                        "${it.mixinClassName().substringAfterLast('.')}#${it.methodName()}  (${it.unitId()})"
+                    }.orEmpty()
+                }
                 val toggleCtrl = if (writeLocked) {
                     null
                 } else {
@@ -870,9 +882,7 @@ object CoreEomPanelContributors {
                     } else {
                         emptyList()
                     },
-                    inspectorSecondaryRaw = selAdmitted?.let {
-                        "${it.mixinClassName().substringAfterLast('.')}#${it.methodName()}  (${it.unitId()})"
-                    }.orEmpty(),
+                    inspectorSecondaryRaw = secondaryDisplay,
                     inspectorToggle = toggleCtrl,
                     inspectorAction = resetCtrl,
                     inspectorPivots = inspectorPivots,

@@ -236,12 +236,12 @@ flowchart LR
       MODFP -- "点击某条改动记录" --> CHAIN
   ```
 
-#### B. 外部 Mixin 来源 Mod 归源与「四维枢轴（Pivot）」交叉追溯逻辑（已完成）
+#### B. 外部 Mixin 来源 Mod 归源与「四维枢轴（Pivot）」交叉追溯逻辑（核心归源与四维跳转已落地，深度取证待补齐）
 - **现状反直觉痛点**：目前仅支持单向「按目标点 ➔ 看谁改了它」，画布上各节点属于交互死胡同——点击「宿主注入点」无法穿透查看同宿主类的外部 Mixin 共存；点击「阶段 B 织入节点」无法跳转到「这个 Mod 到底一共改了游戏里哪些地方」；点击「联动 N 处钩子」无法查看共用同一门禁槽的全部受影响点位。
 - **未走 EOM 的外部 Mixin 来源 Mod 反查机制（落于 `epiphy-bus`，零非法反射）**：
-  1. **主归源路径**：结合 `Mixins.getConfigs()` 与 `ModList.get().modFiles`，通过 `Files.exists(modFile.findResource(configName))` 及 JAR Manifest `MixinConfigs` 精确映射出每个外部 Mixin 所属的 **`modId`、模组显示名、版本号与 `.jar` 文件名**；
-  2. **兜底归源路径**：对动态 `Mixins.addConfiguration(...)` 配置，按 `imCfg.mixinPackage` 匹配 `IModFile.scanResult` 包索引或 `imCfg.plugin` 类的 `CodeSource` 路径；
-  3. **已加载类实锤取证**：必要时检查目标类方法上的运行期 `@MixinMerged(mixin = ...)` 注解；对绕过 Mixin 的规范 Forge JS CoreMod，通过 `IModFile.findResource("META-INF/coremods.json")` 补充归源（已知边界：纯底层无声明 ASM / Java Agent 改写无法仅凭方法字节码自动反推来源）。
+  1. **主归源路径（已落地）**：结合 `Mixins.getConfigs()` 与 `ModList.get().modFiles`，通过 `Files.exists(modFile.findResource(configName))`、JAR `META-INF/MANIFEST.MF` 的 `MixinConfigs` 声明以及按长度降序的包段边界兜底，映射出每个外部 Mixin 所属的 **`modId`、模组显示名、版本号与 `.jar` 文件名**；
+  2. **动态配置增强兜底（待补齐）**：对动态 `Mixins.addConfiguration(...)` 配置，补充按 `imCfg.mixinPackage` 匹配 `IModFile.scanResult` 包索引或 `imCfg.plugin` 类的 `CodeSource` 路径；
+  3. **已加载类实锤取证（待补齐）**：必要时检查目标类方法上的运行期 `@MixinMerged(mixin = ...)` 注解；对绕过 Mixin 的规范 Forge JS CoreMod，通过 `IModFile.findResource("META-INF/coremods.json")` 补充归源（已知边界：纯底层无声明 ASM / Java Agent 改写无法仅凭方法字节码自动反推来源）。
 - **四维实体枢轴交叉跳转（Pivot Navigation）**：
   - 将排查域抽象为四类可互相跳转的一等实体：**`来源 Mod (modId/.jar)` ◀──▶ `宿主目标类 / 注入点` ◀──▶ `织入节点 / Mixin 方法` ◀──▶ `共享 FastGate 槽位 / 熔断组`**；
   - 任意视图中选中上述任一节点，检视栏与双击动作均提供语境化直达跳转：

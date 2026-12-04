@@ -60,6 +60,10 @@ import java.util.ServiceLoader
  * 负责以单一事实源向 [ControlPanelRegistry] 与 [EpiphyConfigSectionRegistry] 注册配置与操作分区、挂载 [EpiphyControlPanelScreen] 宿主界面、
  * 注册快捷键与 S2C 面板打开通道、注册五元组遥测采样源、`epiphy:ui_masked_fill` 核心着色器与客户端全载体合成引擎 [Surface2DClientEngine]，
  * 并在检测到 ModernUI 安装时启用 SDF 字形捕获适配层。
+ *
+ * 已知边界：
+ * - 仅在物理客户端 `Dist.CLIENT` 初始化，所有渲染状态与 FBO 缓冲均绑定客户端渲染线程生命周期；
+ * - 控制面板宿主只通过 `epiphy-api` 契约消费各模块贡献，不反向引用 `epiphy-bus`、`epiphy-fx3d` 或 `epiphy-audio`。
  */
 object EpiphySurface2DClientBootstrap {
     private val LOGGER = LogUtils.getLogger()

@@ -86,6 +86,11 @@ class ControlPanelViewModel(
         private set
 
     private val topologyHistory = ArrayDeque<TopologyNavFrame>(24)
+    private var topologyRevision: Int = 0
+    private var cachedTargetsKey: String = ""
+    private var cachedTargetsList: List<PanelTopologyTargetEntry> = emptyList()
+    private var cachedGraphKey: String = ""
+    private var cachedGraphView: PanelTopologyGraphView? = null
 
     // --- Surface2D 模块实时动效预览台参数 ---
     var sandboxPresetIndex: Int = 0
@@ -247,6 +252,9 @@ class ControlPanelViewModel(
     // --- 可插拔拓扑提供器调度、四视图切换与导航历史栈 ---
 
     fun refreshTopologyProviders() {
+        topologyRevision++
+        cachedTargetsKey = ""
+        cachedGraphKey = ""
         activeTopologyProviders = ControlPanelRegistry.snapshotTopologyContributorsForMode(operatingMode)
         for (p in activeTopologyProviders) {
             runCatching { p.refreshSnapshot() }
@@ -321,6 +329,10 @@ class ControlPanelViewModel(
             PanelTopologyViewMode.FOCUSED_CHAIN -> {
                 selectedTopologyTargetId = link.targetEntityId
                 topologyViewMode = PanelTopologyViewMode.FOCUSED_CHAIN
+                if (topologyFilterQuery.isNotBlank() && filteredTopologyTargets().none { it.targetId == link.targetEntityId }) {
+                    topologyFilterQuery = ""
+                    cachedTargetsKey = ""
+                }
                 ensureTopologySelectionValid()
             }
             PanelTopologyViewMode.GLOBAL_GRAPH -> {
@@ -385,17 +397,28 @@ class ControlPanelViewModel(
 
     fun filteredTopologyTargets(): List<PanelTopologyTargetEntry> {
         val provider = currentTopologyProvider() ?: return emptyList()
-        val all = runCatching { provider.listTargets(isReadOnlyLocked) }.getOrDefault(emptyList())
+        val locked = isReadOnlyLocked
         val q = topologyFilterQuery.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return all
-        return all.filter { entry ->
-            entry.targetId.lowercase(Locale.ROOT).contains(q) ||
-                entry.fallbackTitle.lowercase(Locale.ROOT).contains(q) ||
-                entry.subtitle.lowercase(Locale.ROOT).contains(q) ||
-                entry.ownerModId.lowercase(Locale.ROOT).contains(q) ||
-                entry.ownerModLabel.lowercase(Locale.ROOT).contains(q) ||
-                entry.searchKeywords.any { kw -> kw.lowercase(Locale.ROOT).contains(q) }
+        val key = "$topologyRevision|${provider.providerId}|$locked|$q"
+        if (key == cachedTargetsKey && cachedTargetsList.isNotEmpty()) {
+            return cachedTargetsList
         }
+        val all = runCatching { provider.listTargets(locked) }.getOrDefault(emptyList())
+        val filtered = if (q.isEmpty()) {
+            all
+        } else {
+            all.filter { entry ->
+                entry.targetId.lowercase(Locale.ROOT).contains(q) ||
+                    entry.fallbackTitle.lowercase(Locale.ROOT).contains(q) ||
+                    entry.subtitle.lowercase(Locale.ROOT).contains(q) ||
+                    entry.ownerModId.lowercase(Locale.ROOT).contains(q) ||
+                    entry.ownerModLabel.lowercase(Locale.ROOT).contains(q) ||
+                    entry.searchKeywords.any { kw -> kw.lowercase(Locale.ROOT).contains(q) }
+            }
+        }
+        cachedTargetsKey = key
+        cachedTargetsList = filtered
+        return filtered
     }
 
     fun selectTopologyTarget(targetId: String) {
@@ -421,23 +444,39 @@ class ControlPanelViewModel(
 
     fun buildActiveTopologyGraph(): PanelTopologyGraphView? {
         val provider = currentTopologyProvider() ?: return null
-        return when (topologyViewMode) {
+        if (topologyViewMode == PanelTopologyViewMode.LIST_LEDGER) return null
+        val locked = isReadOnlyLocked
+        val key = "$topologyRevision|${provider.providerId}|$topologyViewMode|$selectedTopologyTargetId|$selectedTopologyModId|$selectedTopologyNodeId|$locked"
+        if (key == cachedGraphKey && cachedGraphView != null) {
+            return cachedGraphView
+        }
+        val built = when (topologyViewMode) {
             PanelTopologyViewMode.GLOBAL_GRAPH -> {
-                runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, locked) }.getOrNull()
                     ?: buildFocusedGraphFallback(provider)
             }
             PanelTopologyViewMode.MOD_FOOTPRINT -> {
                 val mid = selectedTopologyModId ?: filteredTopologyTargets().firstOrNull()?.ownerModId.orEmpty()
-                if (mid.isEmpty()) {
-                    runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                val modGraph = if (mid.isNotEmpty()) {
+                    runCatching { provider.buildModFootprintView(mid, selectedTopologyNodeId, locked) }.getOrNull()
                 } else {
-                    runCatching { provider.buildModFootprintView(mid, selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
-                        ?: runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, isReadOnlyLocked) }.getOrNull()
+                    null
+                }
+                if (modGraph != null) {
+                    modGraph
+                } else {
+                    // 目标 Mod 无改动记录时同步回退视图模式，防止面包屑与画布内容分裂
+                    topologyViewMode = PanelTopologyViewMode.GLOBAL_GRAPH
+                    runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, locked) }.getOrNull()
+                        ?: buildFocusedGraphFallback(provider)
                 }
             }
             PanelTopologyViewMode.FOCUSED_CHAIN -> buildFocusedGraphFallback(provider)
             PanelTopologyViewMode.LIST_LEDGER -> null
         }
+        cachedGraphKey = "$topologyRevision|${provider.providerId}|$topologyViewMode|$selectedTopologyTargetId|$selectedTopologyModId|$selectedTopologyNodeId|$locked"
+        cachedGraphView = built
+        return built
     }
 
     private fun buildFocusedGraphFallback(provider: PanelTopologyContributor): PanelTopologyGraphView? {

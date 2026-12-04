@@ -38,6 +38,10 @@ import java.util.Locale
  * `epiphy-fx3d` 客户端初始化入口。
  *
  * 负责向 `epiphy-core` 注册 3D 配置分区、五元组遥测提供者与 KubeJS 桥接门面，并在客户端就绪与资源重载阶段绑定待处理物品三维图层。
+ *
+ * 已知边界：
+ * - 本对象仅在物理客户端 `Dist.CLIENT` 经 `runForDist` 隔离加载；
+ * - `fx3d` 尚未接入 `StudioTargetDescriptor` 声明式控制面板编排，当前在控制面板中仅注册模块短名与健康检查本地化标签。
  */
 object EpiphyFx3DClientBootstrap {
     private val LOGGER = LogUtils.getLogger()

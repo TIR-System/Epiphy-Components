@@ -212,19 +212,21 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         val byCfg = HashMap<String, ModAttribution>()
         val byPkg = ArrayList<Pair<String, ModAttribution>>()
         val files = ArrayList<Pair<net.minecraftforge.forgespi.locating.IModFile, ModAttribution>>()
+        val genericShortIds = setOf("core", "api", "lib", "mod", "common", "base", "util", "main", "forge")
         runCatching {
             val modList = ModList.get() ?: return@runCatching
             for (fileInfo in modList.modFiles) {
                 val modFile = fileInfo.file ?: continue
-                val firstMod = fileInfo.mods.firstOrNull() ?: continue
+                val modsInFile = fileInfo.mods
+                val firstMod = modsInFile.firstOrNull() ?: continue
                 val jarName = runCatching { modFile.filePath?.fileName?.toString() }.getOrNull().orEmpty()
-                val attr = ModAttribution(
+                val primaryAttr = ModAttribution(
                     modId = firstMod.modId,
                     displayName = firstMod.displayName.ifBlank { firstMod.modId },
                     version = firstMod.version.toString(),
                     jarName = jarName.ifBlank { "${firstMod.modId}.jar" }
                 )
-                files.add(modFile to attr)
+                files.add(modFile to primaryAttr)
 
                 val manifestCfgs = runCatching {
                     val mfPath = modFile.findResource("META-INF", "MANIFEST.MF")
@@ -240,13 +242,25 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     for (token in manifestCfgs.split(',', ';')) {
                         val clean = token.trim()
                         if (clean.isNotEmpty()) {
-                            byCfg.putIfAbsent(clean, attr)
+                            byCfg.putIfAbsent(clean, primaryAttr)
                         }
                     }
                 }
-                byPkg.add(firstMod.modId.replace('_', '.') to attr)
+                for (mInfo in modsInFile) {
+                    val mAttr = ModAttribution(
+                        modId = mInfo.modId,
+                        displayName = mInfo.displayName.ifBlank { mInfo.modId },
+                        version = mInfo.version.toString(),
+                        jarName = jarName.ifBlank { "${mInfo.modId}.jar" }
+                    )
+                    val norm = mInfo.modId.lowercase().replace('_', '.')
+                    if (norm.length >= 4 && norm !in genericShortIds) {
+                        byPkg.add(norm to mAttr)
+                    }
+                }
             }
         }
+        byPkg.sortByDescending { it.first.length }
         return ModIndexData(byCfg, byPkg, files)
     }
 
@@ -262,9 +276,15 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             }
         }
         val lowerPkg = mixinPkg.lowercase()
-        for ((prefix, attr) in index.byPackagePrefix) {
-            if (prefix.length >= 3 && lowerPkg.contains(prefix.lowercase())) {
-                return attr
+        if (lowerPkg.isNotBlank()) {
+            for ((prefix, attr) in index.byPackagePrefix) {
+                if (lowerPkg == prefix ||
+                    lowerPkg.startsWith("$prefix.") ||
+                    lowerPkg.contains(".$prefix.") ||
+                    lowerPkg.endsWith(".$prefix")
+                ) {
+                    return attr
+                }
             }
         }
         val inferredId = cfgName.removeSuffix(".mixins.json").removeSuffix(".mixin.json").removeSuffix(".json")

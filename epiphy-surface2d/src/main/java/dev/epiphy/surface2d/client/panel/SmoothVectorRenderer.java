@@ -32,10 +32,15 @@ public final class SmoothVectorRenderer {
     private static final float[] POLY_X = new float[MAX_POLY_VERTS];
     private static final float[] POLY_Y = new float[MAX_POLY_VERTS];
 
+    private static float cachedFeatherUnits = 0.46f;
+
     private SmoothVectorRenderer() {
     }
 
-    public static float resolvePhysicalFeatherUnits() {
+    /**
+     * 每帧渲染开始时刷新一次物理像素羽化半宽，避免单帧内反复查询窗口缩放倍率。
+     */
+    public static void refreshFrameFeatherCache() {
         double scale = 2.0;
         try {
             Minecraft mc = Minecraft.getInstance();
@@ -44,7 +49,11 @@ public final class SmoothVectorRenderer {
             }
         } catch (Throwable ignored) {
         }
-        return (float) (0.92 / scale);
+        cachedFeatherUnits = (float) (0.92 / scale);
+    }
+
+    public static float resolvePhysicalFeatherUnits() {
+        return cachedFeatherUnits;
     }
 
     /**
@@ -114,7 +123,7 @@ public final class SmoothVectorRenderer {
         if (radius <= 0.2f) {
             return;
         }
-        int segs = radius <= 3.5f ? 12 : 18;
+        int segs = radius <= 3.5f ? 8 : 14;
         for (int i = 0; i < segs; i++) {
             double ang = (Math.PI * 2.0 * i) / segs;
             POLY_X[i] = cx + (float) Math.cos(ang) * radius;
@@ -211,18 +220,18 @@ public final class SmoothVectorRenderer {
         Matrix4f pose = g.pose().last().pose();
         VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
-        // 1. 实心内核心扇（绕序与羽化裙边一致）
+        // 1. 实心内核心扇（严格采用屏幕逆时针正面绕序 signedArea2 < 0，与 GuiGraphics.fill 一致，避免背面剔除）
         for (int i = 0; i < count; i++) {
             int next = (i + 1) % count;
             if (orient > 0f) {
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
-                buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, SCRATCH_IX[next], SCRATCH_IY[next], 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
             } else {
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
-                buf.vertex(pose, SCRATCH_IX[next], SCRATCH_IY[next], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, SCRATCH_IX[i], SCRATCH_IY[i], 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, SCRATCH_IX[next], SCRATCH_IY[next], 0f).color(r, gr, b, a).endVertex();
                 buf.vertex(pose, cx, cy, 0f).color(r, gr, b, a).endVertex();
             }
         }
@@ -374,7 +383,70 @@ public final class SmoothVectorRenderer {
     }
 
     /**
-     * 在主画布底层绘制融合「终末地精密工业标尺」与「星空 NASA 天体测绘仪」的动态抗锯齿环境装饰层。
+     * 沿有向线段绘制工业定向能量流束（3 段渐隐光带尾迹 + 前端微光菱形脉冲切片），替代简陋单点圆球。
+     */
+    public static void drawDirectionalEnergyBeam(
+            GuiGraphics g,
+            float x0,
+            float y0,
+            float x1,
+            float y1,
+            float headT,
+            int coreArgb,
+            int glowArgb,
+            float beamWidth
+    ) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 3.0f) {
+            return;
+        }
+        float clampedT = clamp(headT, 0f, 1f);
+        float ux = dx / len;
+        float uy = dy / len;
+        float feather = resolvePhysicalFeatherUnits();
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+
+        float ga = ((glowArgb >>> 24) & 0xFF) / 255f;
+        float gr = ((glowArgb >>> 16) & 0xFF) / 255f;
+        float gg = ((glowArgb >>> 8) & 0xFF) / 255f;
+        float gb = (glowArgb & 0xFF) / 255f;
+
+        float ca = ((coreArgb >>> 24) & 0xFF) / 255f;
+        float cr = ((coreArgb >>> 16) & 0xFF) / 255f;
+        float cg = ((coreArgb >>> 8) & 0xFF) / 255f;
+        float cb = (coreArgb & 0xFF) / 255f;
+
+        float headDist = clampedT * len;
+        float trailTotal = Math.min(len * 0.42f, 24.0f);
+
+        // 1. 三段逐级衰减的宽幅光带尾迹
+        for (int seg = 0; seg < 3; seg++) {
+            float dEnd = headDist - seg * (trailTotal / 3.0f);
+            float dStart = Math.max(0f, dEnd - (trailTotal / 3.0f) * 1.15f);
+            if (dEnd <= 0.5f || dEnd - dStart < 0.6f) {
+                continue;
+            }
+            float fade = (1.0f - seg * 0.30f);
+            float sx = x0 + ux * dStart;
+            float sy = y0 + uy * dStart;
+            float ex = x0 + ux * dEnd;
+            float ey = y0 + uy * dEnd;
+            emitFeatheredSegment(buf, pose, sx, sy, ex, ey, beamWidth * (1.85f - seg * 0.25f), feather, gr, gg, gb, ga * fade * 0.58f);
+            emitFeatheredSegment(buf, pose, sx, sy, ex, ey, beamWidth * (1.05f - seg * 0.18f), feather, cr, cg, cb, ca * fade * 0.92f);
+        }
+
+        // 2. 流束前端定向菱形工业信标切片（随线段方向对齐）
+        float hx = x0 + ux * headDist;
+        float hy = y0 + uy * headDist;
+        float angle = (float) Math.atan2(uy, ux);
+        drawSmoothRotatedDiamond(g, hx, hy, beamWidth * 1.45f, angle, coreArgb);
+    }
+
+    /**
+     * 在主画布底层绘制融合「终末地精密工业标尺」与「星空 NASA 天体测绘仪」的动态抗锯齿环境装饰层（含浅蓝轨道点缀）。
      */
     public static void drawIndustrialAstrolabeBackdrop(
             GuiGraphics g,
@@ -384,7 +456,8 @@ public final class SmoothVectorRenderer {
             float vh,
             double ageSeconds,
             int primaryLineArgb,
-            int accentHintArgb
+            int accentHintArgb,
+            int skyAccentArgb
     ) {
         if (vw < 120f || vh < 80f) {
             return;
@@ -400,6 +473,11 @@ public final class SmoothVectorRenderer {
         float ag = ((accentHintArgb >>> 8) & 0xFF) / 255f;
         float ab = (accentHintArgb & 0xFF) / 255f;
 
+        float sa = ((skyAccentArgb >>> 24) & 0xFF) / 255f;
+        float sr = ((skyAccentArgb >>> 16) & 0xFF) / 255f;
+        float sg = ((skyAccentArgb >>> 8) & 0xFF) / 255f;
+        float sb = (skyAccentArgb & 0xFF) / 255f;
+
         float cx = vx + vw * 0.78f;
         float cy = vy + vh * 0.56f;
         float baseR = Math.min(vw, vh) * 0.46f;
@@ -409,24 +487,29 @@ public final class SmoothVectorRenderer {
         Matrix4f pose = g.pose().last().pose();
         VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
-        // 1. 工业十字轴基准线与边缘游标刻度尺
-        emitFeatheredSegment(buf, pose, vx + 16f, cy, vx + vw - 16f, cy, 0.75f, feather, pr, pg, pb, pa * 0.55f);
-        emitFeatheredSegment(buf, pose, cx, vy + 12f, cx, vy + vh - 12f, 0.75f, feather, pr, pg, pb, pa * 0.55f);
+        // 1. 终末地风格工业十字轴基准线与底部游标刻度尺
+        emitFeatheredSegment(buf, pose, vx + 16f, cy, vx + vw - 16f, cy, 0.75f, feather, pr, pg, pb, pa * 0.50f);
+        emitFeatheredSegment(buf, pose, cx, vy + 12f, cx, vy + vh - 12f, 0.75f, feather, pr, pg, pb, pa * 0.50f);
 
         float rulerY = vy + vh - 8f;
-        for (float rx = vx + 24f; rx < vx + vw - 24f; rx += 12f) {
-            boolean major = (((int) ((rx - vx) / 12f)) % 5) == 0;
+        for (float rx = vx + 24f; rx < vx + vw - 24f; rx += 16f) {
+            boolean major = (((int) ((rx - vx) / 16f)) % 4) == 0;
             float tickH = major ? 4.5f : 2.2f;
-            emitFeatheredSegment(buf, pose, rx, rulerY - tickH, rx, rulerY, 0.8f, feather, pr, pg, pb, pa * (major ? 0.9f : 0.55f));
+            if (major) {
+                emitFeatheredSegment(buf, pose, rx, rulerY - tickH, rx, rulerY, 0.85f, feather, sr, sg, sb, sa * 0.85f);
+            } else {
+                emitFeatheredSegment(buf, pose, rx, rulerY - tickH, rx, rulerY, 0.75f, feather, pr, pg, pb, pa * 0.55f);
+            }
         }
 
-        // 2. 主方位角刻度环（固定环 + 36 枚机械分度齿）
-        emitArcSegments(buf, pose, cx, cy, baseR, 0f, (float) (Math.PI * 2.0), 56, false, 0.9f, feather, pr, pg, pb, pa * 0.85f);
-        for (int t = 0; t < 36; t++) {
-            double ang = (Math.PI * 2.0 * t) / 36.0;
+        // 2. 主方位角刻度环（40 段主环 + 24 枚机械分度齿）
+        emitArcSegments(buf, pose, cx, cy, baseR, 0f, (float) (Math.PI * 2.0), 40, false, 0.9f, feather, pr, pg, pb, pa * 0.82f);
+        for (int t = 0; t < 24; t++) {
+            double ang = (Math.PI * 2.0 * t) / 24.0;
             float cosA = (float) Math.cos(ang);
             float sinA = (float) Math.sin(ang);
-            float tickLen = (t % 3 == 0) ? 5.0f : 2.5f;
+            boolean major = (t % 3 == 0);
+            float tickLen = major ? 5.2f : 2.5f;
             emitFeatheredSegment(
                     buf,
                     pose,
@@ -436,16 +519,16 @@ public final class SmoothVectorRenderer {
                     cy + sinA * (baseR + 1.2f),
                     0.85f,
                     feather,
-                    pr,
-                    pg,
-                    pb,
-                    pa * (t % 9 == 0 ? 1.0f : 0.65f)
+                    major ? sr : pr,
+                    major ? sg : pg,
+                    major ? sb : pb,
+                    major ? sa * 0.92f : pa * 0.62f
             );
         }
 
-        // 3. 顺时针缓慢旋转的双扇区工业追星弧
+        // 3. 顺时针缓慢旋转的双扇区追星弧（宇航橙 + 浅蓝轨道双色）
         float slowCw = (float) (ageSeconds * 0.085);
-        emitArcSegments(buf, pose, cx, cy, rOuter, slowCw, slowCw + 1.35f, 24, false, 1.15f, feather, pr, pg, pb, pa * 0.95f);
+        emitArcSegments(buf, pose, cx, cy, rOuter, slowCw, slowCw + 1.35f, 18, false, 1.15f, feather, sr, sg, sb, sa * 0.92f);
         emitArcSegments(
                 buf,
                 pose,
@@ -454,7 +537,7 @@ public final class SmoothVectorRenderer {
                 rOuter,
                 slowCw + (float) Math.PI,
                 slowCw + (float) Math.PI + 1.10f,
-                20,
+                16,
                 false,
                 1.05f,
                 feather,
@@ -464,27 +547,27 @@ public final class SmoothVectorRenderer {
                 aa * 0.85f
         );
 
-        // 4. 逆时针差速旋转的内层测距虚线环 + 柔和呼吸的次级扫描扇区弧
+        // 4. 逆时针差速旋转的浅蓝内测距虚线环 + 4 段缓慢旋转扫描扇区弧
         float slowCcw = (float) (-ageSeconds * 0.13);
-        float breathe = 0.72f + 0.28f * (float) Math.sin(ageSeconds * 1.15);
-        emitArcSegments(buf, pose, cx, cy, rInner, slowCcw, slowCcw + (float) (Math.PI * 2.0), 40, true, 0.9f, feather, pr, pg, pb, pa * 0.78f * breathe);
+        float breathe = 0.74f + 0.26f * (float) Math.sin(ageSeconds * 1.15);
+        emitArcSegments(buf, pose, cx, cy, rInner, slowCcw, slowCcw + (float) (Math.PI * 2.0), 28, true, 0.9f, feather, sr, sg, sb, sa * 0.72f * breathe);
 
         float scanAng = (float) (ageSeconds * 0.34);
-        for (int s = 0; s < 5; s++) {
-            float a0 = scanAng - s * 0.11f;
-            float a1 = a0 - 0.11f;
-            float fade = (1.0f - s * 0.19f) * 0.42f;
-            emitArcSegments(buf, pose, cx, cy, baseR * 0.84f, a1, a0, 4, false, 1.35f, feather, ar, ag, ab, aa * fade);
+        for (int s = 0; s < 4; s++) {
+            float a0 = scanAng - s * 0.12f;
+            float a1 = a0 - 0.12f;
+            float fade = (1.0f - s * 0.22f) * 0.45f;
+            emitArcSegments(buf, pose, cx, cy, baseR * 0.84f, a1, a0, 3, false, 1.35f, feather, ar, ag, ab, aa * fade);
         }
 
-        // 5. 沿外环与内环静谧巡航的两枚抗锯齿卫星菱形游标（同批写入，零额外 flush）
+        // 5. 沿外环与内环巡航的两枚抗锯齿卫星菱形游标（宇航橙 + 浅蓝点缀）
         float sat1X = cx + (float) Math.cos(slowCw + 1.35f) * rOuter;
         float sat1Y = cy + (float) Math.sin(slowCw + 1.35f) * rOuter;
         drawSmoothRotatedDiamond(g, sat1X, sat1Y, 3.2f, slowCw + 0.78f, accentHintArgb);
 
         float sat2X = cx + (float) Math.cos(slowCcw + 0.6f) * rInner;
         float sat2Y = cy + (float) Math.sin(slowCcw + 0.6f) * rInner;
-        drawSmoothDisc(g, sat2X, sat2Y, 2.3f, primaryLineArgb);
+        drawSmoothRotatedDiamond(g, sat2X, sat2Y, 2.5f, slowCcw + 0.78f, skyAccentArgb);
     }
 
     private static int buildChamferPolygon(float x, float y, float w, float h, float chamferTopLeft, float chamferBottomRight) {
@@ -580,23 +663,23 @@ public final class SmoothVectorRenderer {
         float coreHalf = Math.max(0.18f, (strokeWidth - feather * 0.5f) * 0.5f);
         float outerHalf = coreHalf + feather;
 
-        // 中心实心脊
-        buf.vertex(pose, x0 + nx * coreHalf, y0 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
+        // 中心实心脊（屏幕逆时针正面绕序 signedArea2 < 0，避免 RenderType.gui() 背面剔除）
         buf.vertex(pose, x0 - nx * coreHalf, y0 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
-        buf.vertex(pose, x1 - nx * coreHalf, y1 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
+        buf.vertex(pose, x0 + nx * coreHalf, y0 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
         buf.vertex(pose, x1 + nx * coreHalf, y1 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
+        buf.vertex(pose, x1 - nx * coreHalf, y1 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
 
-        // 正法线侧羽化翼
+        // 正法线侧羽化翼（coreHalf -> outerHalf）
+        buf.vertex(pose, x0 + nx * coreHalf, y0 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
         buf.vertex(pose, x0 + nx * outerHalf, y0 + ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
-        buf.vertex(pose, x0 + nx * coreHalf, y0 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
-        buf.vertex(pose, x1 + nx * coreHalf, y1 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
         buf.vertex(pose, x1 + nx * outerHalf, y1 + ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
+        buf.vertex(pose, x1 + nx * coreHalf, y1 + ny * coreHalf, 0f).color(r, g, b, a).endVertex();
 
-        // 负法线侧羽化翼
-        buf.vertex(pose, x0 - nx * coreHalf, y0 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
+        // 负法线侧羽化翼（-outerHalf -> -coreHalf）
         buf.vertex(pose, x0 - nx * outerHalf, y0 - ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
-        buf.vertex(pose, x1 - nx * outerHalf, y1 - ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
+        buf.vertex(pose, x0 - nx * coreHalf, y0 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
         buf.vertex(pose, x1 - nx * coreHalf, y1 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
+        buf.vertex(pose, x1 - nx * outerHalf, y1 - ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
     }
 
     private static float clamp(float v, float minVal, float maxVal) {
