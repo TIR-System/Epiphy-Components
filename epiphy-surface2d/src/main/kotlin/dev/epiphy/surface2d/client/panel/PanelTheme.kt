@@ -47,10 +47,11 @@ object PanelTheme {
     const val LINE_CARD_BORDER: Int = 0xFFC9C4B7.toInt()
     const val LINE_HAIRLINE: Int = 0xFFDDD9CE.toInt()
     const val LINE_HATCH: Int = 0xFFBEB9AC.toInt()
-    const val LINE_ASTROLABE_MAIN: Int = 0x426E7078
-    const val LINE_ASTROLABE_ACCENT: Int = 0x52D65A31
-    const val LINE_ASTROLABE_SKY: Int = 0x524BA8D8
-    const val LINE_TOPO_GRID: Int = 0x6EBDB8AA
+    const val LINE_ASTROLABE_MAIN: Int = 0x386E7078
+    const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
+    const val LINE_ASTROLABE_SKY: Int = 0x345D8AA8
+    const val LINE_CONTOUR_TOPO: Int = 0x246A7580
+    const val LINE_TOPO_GRID: Int = 0x5EBDB8AA
     const val TRANSPARENT: Int = 0x00000000
 
     // --- 字体油墨层级 ---
@@ -58,23 +59,23 @@ object PanelTheme {
     const val TEXT_BODY: Int = 0xFF3A3E47.toInt()
     const val TEXT_CAPTION: Int = 0xFF686C75.toInt()
     const val TEXT_MUTED: Int = 0xFF8E929B.toInt()
-    const val TEXT_WATERMARK: Int = 0x557A7D85
+    const val TEXT_WATERMARK: Int = 0x507A7D85
     const val TEXT_ON_DARK: Int = 0xFFF7F6F2.toInt()
     const val TEXT_ON_DARK_DIM: Int = 0xFFA2A7B2.toInt()
 
-    // --- 主强调色（NASA 国际宇航橙）与点缀副色（轨道浅蓝） ---
+    // --- 主强调色（NASA 国际宇航橙）与克制雾钢浅蓝点缀 ---
     const val ACCENT_ORANGE: Int = 0xFFD65A31.toInt()
     const val ACCENT_ORANGE_HOVER: Int = 0xFFE3683E.toInt()
-    const val ACCENT_SKY: Int = 0xFF4BA8D8.toInt()
-    const val ACCENT_SKY_SOFT: Int = 0x264BA8D8
-    const val ACCENT_SKY_GLOW: Int = 0x9068C4F2.toInt()
+    const val ACCENT_SKY: Int = 0xFF5D8AA8.toInt()
+    const val ACCENT_SKY_SOFT: Int = 0x205D8AA8
+    const val ACCENT_SKY_GLOW: Int = 0x5C6F9FBE
 
     // --- 《星空（Starfield）》群星组织 4 段遥测细色带 ---
     const val RIBBON_CRIMSON: Int = 0xFFC84B31.toInt()
     const val RIBBON_OCHRE: Int = 0xFFD97D3A.toInt()
     const val RIBBON_SAND_GOLD: Int = 0xFFC99A49.toInt()
     const val RIBBON_DEEP_NAVY: Int = 0xFF2E5B88.toInt()
-    const val RIBBON_SWEEP_GLINT: Int = 0x66A8E4FF
+    const val RIBBON_SWEEP_GLINT: Int = 0x48D2E8F5
 
     // --- 克制的功能语义色 ---
     const val TECH_NAVY: Int = 0xFF2E5B88.toInt()
@@ -151,10 +152,10 @@ object PanelTheme {
         g.fill(sx + 1, sy + 2, sx + 2, sy + sh - 2, LINE_SHELL_INNER)
         g.fill(sx + sw - 2, sy + 2, sx + sw - 1, sy + sh - 2, LINE_SHELL_INNER)
 
-        // 四角工业加厚 L 型金属定位夹（长 9px，厚 2px）
+        // 四角工业加厚 L 型金属定位夹（沉稳深碳钨钢 + 右下宇航橙单一主强调）
         val brk = 9
-        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, ACCENT_SKY)
-        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, ACCENT_SKY)
+        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, INK_CONSOLE)
+        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, INK_CONSOLE)
         g.fill(sx + sw - brk, sy - 1, sx + sw + 1, sy + 1, INK_CONSOLE)
         g.fill(sx + sw - 1, sy - 1, sx + sw + 1, sy + brk, INK_CONSOLE)
         g.fill(sx - 1, sy + sh - 1, sx + brk, sy + sh + 1, INK_CONSOLE)
@@ -241,13 +242,13 @@ object PanelTheme {
         // 3. 贴合斜切角的抗锯齿模具细边框
         SmoothVectorRenderer.drawSmoothChamferedOutline(g, fx, fy, fw, fh, 0f, cbr, 1.0f, borderColor)
 
-        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]
+        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]（回归克制统一，避免杂乱蓝点）
         if (anchorWidth > 0) {
             val aw = min(anchorWidth, w - 12)
             if (aw > 4) {
                 g.fill(x, y, x + aw, y + 3, anchorColor)
                 if (x + aw + 7 < x + w) {
-                    val accentDot = if (anchorColor == ACCENT_ORANGE) ACCENT_SKY else ACCENT_ORANGE
+                    val accentDot = if (anchorColor == ACCENT_ORANGE) INK_CONSOLE else ACCENT_ORANGE
                     g.fill(x + aw + 2, y, x + aw + 7, y + 3, accentDot)
                 }
             }
@@ -297,10 +298,11 @@ object PanelTheme {
 
         for (i in 0 until barCount) {
             val dist = i.toDouble() - wavePos
-            val pulse = exp(-(dist * dist) * 0.72).toFloat().coerceIn(0f, 1f)
-            val halfH = (2.5f + pulse * 4.2f).roundToInt()
-            val peakColor = if (i % 2 == 0) ACCENT_SKY else RIBBON_SAND_GOLD
-            val col = lerpArgb(INK_CONSOLE_TICK, peakColor, pulse * 0.88f)
+            val pulse = exp(-(dist * dist) * 0.62).toFloat().coerceIn(0f, 1f)
+            val halfH = (2.2f + pulse * 4.0f).roundToInt()
+            // 从柔和雾钢蓝自然过渡至暖沙金峰值，消除生硬交替跳色
+            val peakColor = lerpArgb(ACCENT_SKY, RIBBON_SAND_GOLD, pulse)
+            val col = lerpArgb(INK_CONSOLE_TICK, peakColor, pulse * 0.82f)
             val bx = startX + i * step
             g.fill(bx, centerY - halfH, bx + 2, centerY + halfH, col)
         }
@@ -381,7 +383,17 @@ object PanelTheme {
             gy += gridStep
         }
 
-        // 3. 右侧抗锯齿动态天体测绘仪与游标刻度环（宇航橙 + 浅蓝轨道点缀）
+        // 3. 地形等高扫描曲线 + 右侧抗锯齿动态天体测绘仪与游标刻度环
+        SmoothVectorRenderer.drawTopographicContourLines(
+            g,
+            x.toFloat(),
+            y.toFloat(),
+            w.toFloat(),
+            h.toFloat(),
+            ageSeconds,
+            LINE_CONTOUR_TOPO,
+            LINE_ASTROLABE_SKY
+        )
         SmoothVectorRenderer.drawIndustrialAstrolabeBackdrop(
             g,
             x.toFloat(),

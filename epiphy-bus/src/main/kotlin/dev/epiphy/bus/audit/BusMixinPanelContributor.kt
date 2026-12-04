@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.bus.audit
 
+import com.mojang.logging.LogUtils
 import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelDomainStatus
@@ -13,7 +14,13 @@ import dev.epiphy.api.panel.PanelTopologyNode
 import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyViewMode
+import com.google.gson.JsonParser
 import net.minecraftforge.fml.ModList
+import org.objectweb.asm.AnnotationVisitor
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Type
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo
@@ -28,9 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * 职责边界与已知边界：
  * - 本类双端运行安全（零 `net.minecraft.client.*` 或渲染类引用），仅面向 `:epiphy-api` 纯数据拓扑契约提供节点与连线描述；
  * - 通过公开 `ModList.get().modFiles` 资源反查与 Manifest `MixinConfigs` 精确归源未走 EOM 的外部 Mixin 所属 `modId`、显示名与物理 `.jar`；
- * - 已知边界：纯绕过 Mixin 的底层 ASM / Java Agent 改写不会出现在 `Mixins.getConfigs()` 中；标记 `modeRequirement = REQUIRE_GOVERNED_BUS`，`core-lite` 下自动隐藏。
+ * - 已知边界：图谱涵盖已注册 Mixin 配置的宿主，其他字节码转换器需要独立取证。提供器仅在 `core-bus` 正常受控时显示。
  */
 object BusMixinPanelContributor : PanelTopologyContributor {
+    private val logger = LogUtils.getLogger()
 
     override val providerId: String = "bus.mixin_coexistence"
     override val moduleId: String = "epiphy_bus"
@@ -128,64 +136,64 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     }
 
     private fun captureMixinSnapshotNow() {
-        val launcherReady = runCatching {
-            val cls = Class.forName("cpw.mods.modlauncher.Launcher", false, BusMixinPanelContributor::class.java.classLoader)
-            cls.getField("INSTANCE").get(null) != null
-        }.getOrDefault(false)
-        if (!launcherReady) {
-            cachedTargets = emptyList()
-            totalConfigsCount = 0
-            ownTargetsCount = 0
-            return
-        }
-
         runCatching {
             val modLookup = buildModAttributionIndex()
             val map = LinkedHashMap<String, MutableList<AppliedMixinItem>>()
-            var cfgTotal = 0
+            val seenConfigNames = LinkedHashSet<String>()
             var ownCount = 0
 
-            for (cfg in Mixins.getConfigs()) {
-                val imCfg: IMixinConfig = runCatching { cfg.config }.getOrNull() ?: continue
-                val cfgName = (cfg.name ?: imCfg.name).orEmpty().trim()
+            // 1. 优先采集当前 Mixin 运行时可见的配置目标
+            for (imCfg in ForeignMixinAuditor.readMixinConfigs()) {
+                val cfgName = imCfg.name.orEmpty().trim()
                 if (cfgName.isEmpty()) continue
-                cfgTotal++
+                seenConfigNames.add(cfgName)
                 val pkg = runCatching { imCfg.mixinPackage }.getOrDefault("")
                 val owned = cfgName in ForeignMixinAuditor.OWN_MIXIN_CONFIGS || pkg.startsWith("dev.epiphy.")
                 val sourceMod = resolveAttribution(cfgName, pkg, imCfg, modLookup)
                 val rawTargets = ForeignMixinAuditor.extractTargetsFromMixinConfig(imCfg)
-                if (owned) {
-                    ownCount += rawTargets.size
-                }
-                for (rawT in rawTargets) {
-                    if (rawT.isBlank()) continue
-                    val dotTarget = rawT.replace('/', '.')
-                    val bucket = map.computeIfAbsent(dotTarget) { ArrayList() }
-                    val infos: Set<IMixinInfo> = runCatching { Mixins.getMixinsForClass(dotTarget) }.getOrDefault(emptySet())
-                    val matched = infos.filter { info ->
-                        runCatching { info.config?.name == cfgName }.getOrDefault(false)
-                    }
-                    if (matched.isNotEmpty()) {
-                        for (info in matched) {
-                            val mCls = runCatching { info.className }.getOrDefault(info.name)
-                            val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
-                            val nid = "$cfgName::$mCls"
+
+                if (rawTargets.isNotEmpty()) {
+                    if (owned) ownCount += rawTargets.size
+                    for (rawT in rawTargets) {
+                        if (rawT.isBlank()) continue
+                        val dotTarget = rawT.replace('/', '.')
+                        val bucket = map.computeIfAbsent(dotTarget) { ArrayList() }
+                        val infos: Set<IMixinInfo> = runCatching { Mixins.getMixinsForClass(dotTarget) }.getOrDefault(emptySet())
+                        val matched = infos.filter { info ->
+                            runCatching { info.config?.name == cfgName }.getOrDefault(false)
+                        }
+                        if (matched.isNotEmpty()) {
+                            for (info in matched) {
+                                val mCls = runCatching { info.className }.getOrDefault(info.name)
+                                val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
+                                val nid = "$cfgName::$mCls"
+                                if (bucket.none { it.nodeId == nid }) {
+                                    bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned, sourceMod))
+                                }
+                            }
+                        } else {
+                            val fallbackCls = if (pkg.isNotEmpty()) "$pkg.*" else cfgName
+                            val nid = "$cfgName::$fallbackCls"
                             if (bucket.none { it.nodeId == nid }) {
-                                bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned, sourceMod))
+                                val prio = runCatching { imCfg.priority }.getOrDefault(1000)
+                                bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
                             }
                         }
-                    } else {
-                        val fallbackCls = if (pkg.isNotEmpty()) "$pkg.*" else cfgName
-                        val nid = "$cfgName::$fallbackCls"
-                        if (bucket.none { it.nodeId == nid }) {
-                            val prio = runCatching { imCfg.priority }.getOrDefault(1000)
-                            bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
-                        }
                     }
+                } else {
+                    // MixinBooster / 队列已清空导致 Config.create 未 prepare() 时，直接通过 Mod 文件 JSON + ASM 零反射解析真实 @Mixin 目标
+                    ownCount += parseMixinConfigViaAsm(cfgName, sourceMod, modLookup, map)
                 }
             }
 
-            totalConfigsCount = cfgTotal
+            // 2. 补充扫描 ModList 中通过 MANIFEST.MF MixinConfigs 声明但未出现在运行时待处理队列中的配置（零反射、兼容一切 Mixin 运行时）
+            for ((cfgName, attr) in modLookup.byConfigName) {
+                if (seenConfigNames.add(cfgName)) {
+                    ownCount += parseMixinConfigViaAsm(cfgName, attr, modLookup, map)
+                }
+            }
+
+            totalConfigsCount = seenConfigNames.size
             ownTargetsCount = ownCount
             cachedTargets = map.entries.map { (targetCls, list) ->
                 val sorted = list.sortedWith(compareBy<AppliedMixinItem> { it.priority }.thenBy { it.configName })
@@ -205,11 +213,132 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     .thenBy { it.shortClass }
             )
             snapshotVer.incrementAndGet()
+        }.onFailure {
+            logger.warn("Could not refresh the Mixin host coexistence snapshot", it)
         }
+    }
+
+    /**
+     * 零反射、零触发类加载：直接读取 `*.mixins.json` 物理资源并用 ASM [ClassReader]（`SKIP_CODE`）提取每个 Mixin 类的 `@Mixin` 真实目标类。
+     */
+    private fun parseMixinConfigViaAsm(
+        cfgName: String,
+        sourceMod: ModAttribution,
+        modLookup: ModIndexData,
+        outMap: MutableMap<String, MutableList<AppliedMixinItem>>
+    ): Int {
+        val ownerFile = modLookup.byConfigFile[cfgName]
+            ?: modLookup.modFileInfos.firstOrNull { (mf, _) ->
+                runCatching {
+                    val p = mf.findResource(cfgName)
+                    p != null && Files.exists(p)
+                }.getOrDefault(false)
+            }?.first
+
+        val jsonText = runCatching {
+            val resPath = ownerFile?.findResource(cfgName)
+            if (resPath != null && Files.exists(resPath)) {
+                Files.readString(resPath, StandardCharsets.UTF_8)
+            } else {
+                BusMixinPanelContributor::class.java.classLoader
+                    ?.getResourceAsStream(cfgName)
+                    ?.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            }
+        }.getOrNull() ?: return 0
+
+        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return 0
+        val pkg = root.get("package")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val owned = cfgName in ForeignMixinAuditor.OWN_MIXIN_CONFIGS || pkg.startsWith("dev.epiphy.")
+        val resolvedMod = if (sourceMod.version == "?" && pkg.isNotBlank()) {
+            resolveAttributionByPackageOnly(cfgName, pkg, modLookup)
+        } else {
+            sourceMod
+        }
+        val mixinEntries = ArrayList<String>(16)
+        for (arrayKey in listOf("mixins", "client", "server")) {
+            val arr = root.getAsJsonArray(arrayKey) ?: continue
+            for (elem in arr) {
+                val rel = runCatching { elem.asString.trim() }.getOrDefault("")
+                if (rel.isNotEmpty()) mixinEntries.add(rel)
+            }
+        }
+        if (mixinEntries.isEmpty()) return 0
+
+        val cl = BusMixinPanelContributor::class.java.classLoader
+        var ownAdded = 0
+        for (relCls in mixinEntries) {
+            val fullCls = if (pkg.isNotEmpty()) "$pkg.$relCls" else relCls
+            val resRel = fullCls.replace('.', '/') + ".class"
+            val bytes = runCatching {
+                val pathInMod = ownerFile?.findResource(*resRel.split('/').toTypedArray())
+                if (pathInMod != null && Files.exists(pathInMod)) {
+                    Files.readAllBytes(pathInMod)
+                } else {
+                    cl?.getResourceAsStream(resRel)?.use { it.readBytes() }
+                }
+            }.getOrNull() ?: continue
+
+            val parsed = extractMixinAnnotationTargets(bytes)
+            if (parsed.targets.isEmpty()) continue
+            if (owned) ownAdded += parsed.targets.size
+            for (dotTarget in parsed.targets) {
+                val bucket = outMap.computeIfAbsent(dotTarget) { ArrayList() }
+                val nid = "$cfgName::$fullCls"
+                if (bucket.none { it.nodeId == nid }) {
+                    bucket.add(AppliedMixinItem(nid, cfgName, fullCls, parsed.priority, owned, resolvedMod))
+                }
+            }
+        }
+        return ownAdded
+    }
+
+    internal data class ParsedMixinHeader(val targets: List<String>, val priority: Int)
+
+    /**
+     * 纯 ASM 字节码元数据读取（`SKIP_CODE | SKIP_DEBUG | SKIP_FRAMES`），提取 `@org.spongepowered.asm.mixin.Mixin` 的 `value`、`targets` 与 `priority`。
+     */
+    internal fun extractMixinAnnotationTargets(classBytes: ByteArray): ParsedMixinHeader {
+        val targets = LinkedHashSet<String>()
+        var priority = 1000
+        runCatching {
+            val reader = ClassReader(classBytes)
+            reader.accept(object : ClassVisitor(Opcodes.ASM9) {
+                override fun visitAnnotation(descriptor: String?, visible: Boolean): AnnotationVisitor? {
+                    if (descriptor != "Lorg/spongepowered/asm/mixin/Mixin;") return null
+                    return object : AnnotationVisitor(Opcodes.ASM9) {
+                        override fun visit(name: String?, value: Any?) {
+                            if (name == "priority" && value is Int) {
+                                priority = value
+                            }
+                        }
+
+                        override fun visitArray(name: String?): AnnotationVisitor? {
+                            if (name != "value" && name != "targets") return null
+                            return object : AnnotationVisitor(Opcodes.ASM9) {
+                                override fun visit(elemName: String?, value: Any?) {
+                                    when (value) {
+                                        is Type -> {
+                                            val cn = value.className
+                                            if (cn.isNotBlank()) targets.add(cn)
+                                        }
+                                        is String -> {
+                                            val clean = value.trim().replace('/', '.').removePrefix("L").removeSuffix(";")
+                                            if (clean.isNotBlank()) targets.add(clean)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+        }
+        return ParsedMixinHeader(targets.toList(), priority)
     }
 
     private data class ModIndexData(
         val byConfigName: Map<String, ModAttribution>,
+        val byConfigFile: Map<String, net.minecraftforge.forgespi.locating.IModFile>,
         val byJarFileName: Map<String, ModAttribution>,
         val byScanPackage: List<Pair<String, ModAttribution>>,
         val byPackagePrefix: List<Pair<String, ModAttribution>>,
@@ -217,7 +346,8 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     )
 
     private fun buildModAttributionIndex(): ModIndexData {
-        val byCfg = HashMap<String, ModAttribution>()
+        val byCfg = LinkedHashMap<String, ModAttribution>()
+        val byCfgFile = LinkedHashMap<String, net.minecraftforge.forgespi.locating.IModFile>()
         val byJar = HashMap<String, ModAttribution>()
         val scanPkgMap = LinkedHashMap<String, ModAttribution>()
         val byPkg = ArrayList<Pair<String, ModAttribution>>()
@@ -258,6 +388,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                         val clean = token.trim()
                         if (clean.isNotEmpty()) {
                             byCfg.putIfAbsent(clean, primaryAttr)
+                            byCfgFile.putIfAbsent(clean, modFile)
                         }
                     }
                 }
@@ -304,7 +435,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         }
         val sortedScanPkgs = scanPkgMap.entries.map { it.key to it.value }.sortedByDescending { it.first.length }
         byPkg.sortByDescending { it.first.length }
-        return ModIndexData(byCfg, byJar, sortedScanPkgs, byPkg, files)
+        return ModIndexData(byCfg, byCfgFile, byJar, sortedScanPkgs, byPkg, files)
     }
 
     private fun resolveAttribution(cfgName: String, mixinPkg: String, imCfg: IMixinConfig, index: ModIndexData): ModAttribution {

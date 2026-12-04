@@ -179,13 +179,13 @@ class PanelMotionController {
     }
 
     /**
-     * 逐控件平滑悬停插值（`0f..1f`），用于按钮、列表项、页签与拓扑节点。
+     * 逐控件机械擦入悬停插值（`0f..1f`，`280ms OUT_CUBIC`，用于按键横向擦入、列表项、页签与拓扑节点）。
      */
     fun widgetHover(widgetId: String, hovered: Boolean): Float {
         val ch = hoverChannelKeys.computeIfAbsent(widgetId) { "hv:$it" }
         val target = if (hovered) 1.0 else 0.0
         if (definedDynamicChannels.add(ch)) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 125.0, TrackInterpolator.Easing.OUT_CUBIC, target))
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 280.0, TrackInterpolator.Easing.OUT_CUBIC, target))
         } else {
             tracks.updateTarget(ch, target)
         }
@@ -193,12 +193,12 @@ class PanelMotionController {
     }
 
     /**
-     * 触发控件点击瞬间按压回弹脉冲（`1f -> 0f` 衰减）。
+     * 触发控件点击瞬间机械按压回弹脉冲（`1f -> 0f`，干脆 `100ms` 衰减）。
      */
     fun triggerWidgetPress(widgetId: String) {
         val ch = pressChannelKeys.computeIfAbsent(widgetId) { "pr:$it" }
         if (definedDynamicChannels.add(ch)) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.impulse(ch, 210.0, 0.0))
+            tracks.defineChannel(TrackInterpolator.ChannelState.impulse(ch, 100.0, 0.0))
         }
         val nextSeq = (pressImpulseSeq[ch] ?: 0.0) + 1.0
         pressImpulseSeq[ch] = nextSeq
@@ -217,7 +217,7 @@ class PanelMotionController {
         val ch = toggleChannelKeys.computeIfAbsent(controlId) { "tg:$it" }
         val target = if (active) 1.0 else 0.0
         if (definedDynamicChannels.add(ch)) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 155.0, TrackInterpolator.Easing.OUT_CUBIC, target))
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 210.0, TrackInterpolator.Easing.OUT_CUBIC, target))
         } else {
             tracks.updateTarget(ch, target)
         }
@@ -231,7 +231,7 @@ class PanelMotionController {
         val ch = segChannelKeys.computeIfAbsent(controlId) { "sg:$it" }
         val t = targetX.toDouble()
         if (definedDynamicChannels.add(ch)) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 160.0, TrackInterpolator.Easing.OUT_CUBIC, t))
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 220.0, TrackInterpolator.Easing.OUT_CUBIC, t))
         } else {
             tracks.updateTarget(ch, t)
         }

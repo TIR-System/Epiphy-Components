@@ -446,6 +446,65 @@ public final class SmoothVectorRenderer {
     }
 
     /**
+     * 绘制极低对比度的工业地形等高曲线与深度扫描线（参考图 4 纸面等高线底纹，带柔和雾蓝呼吸过渡）。
+     */
+    public static void drawTopographicContourLines(
+            GuiGraphics g,
+            float vx,
+            float vy,
+            float vw,
+            float vh,
+            double ageSeconds,
+            int baseLineArgb,
+            int skyHintArgb
+    ) {
+        if (vw < 140f || vh < 90f) {
+            return;
+        }
+        float feather = resolvePhysicalFeatherUnits();
+        float ba = ((baseLineArgb >>> 24) & 0xFF) / 255f;
+        float br = ((baseLineArgb >>> 16) & 0xFF) / 255f;
+        float bg = ((baseLineArgb >>> 8) & 0xFF) / 255f;
+        float bb = (baseLineArgb & 0xFF) / 255f;
+
+        float sa = ((skyHintArgb >>> 24) & 0xFF) / 255f;
+        float sr = ((skyHintArgb >>> 16) & 0xFF) / 255f;
+        float sg = ((skyHintArgb >>> 8) & 0xFF) / 255f;
+        float sb = (skyHintArgb & 0xFF) / 255f;
+
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+
+        // 5 组缓慢起伏的水平深度等高曲线（柔和贯通视口，不遮挡卡片文字）
+        int bands = 5;
+        int steps = 22;
+        float drift = (float) (ageSeconds * 0.22);
+        for (int b = 0; b < bands; b++) {
+            float baseY = vy + vh * (0.14f + b * 0.18f);
+            float amp1 = 10f + (b % 3) * 5.5f;
+            float amp2 = 5.5f + (b % 2) * 3.5f;
+            float phase = b * 1.15f + drift;
+            boolean skyBand = (b == 1 || b == 3);
+            float cr = skyBand ? sr : br;
+            float cg = skyBand ? sg : bg;
+            float cb = skyBand ? sb : bb;
+            float ca = skyBand ? (sa * 0.45f) : (ba * 0.65f);
+
+            float prevX = vx;
+            float prevY = baseY + (float) (Math.sin(phase) * amp1 + Math.cos(phase * 0.6) * amp2);
+            for (int s = 1; s <= steps; s++) {
+                float t = (float) s / (float) steps;
+                float cx = vx + vw * t;
+                float ang = t * 5.2f + phase;
+                float cy = baseY + (float) (Math.sin(ang) * amp1 + Math.cos(ang * 1.65f - b * 0.7f) * amp2);
+                emitFeatheredSegment(buf, pose, prevX, prevY, cx, cy, 0.75f, feather, cr, cg, cb, ca);
+                prevX = cx;
+                prevY = cy;
+            }
+        }
+    }
+
+    /**
      * 在主画布底层绘制融合「终末地精密工业标尺」与「星空 NASA 天体测绘仪」的动态抗锯齿环境装饰层（含浅蓝轨道点缀）。
      */
     public static void drawIndustrialAstrolabeBackdrop(

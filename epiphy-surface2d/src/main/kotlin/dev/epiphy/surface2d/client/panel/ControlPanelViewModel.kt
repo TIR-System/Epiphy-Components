@@ -483,7 +483,7 @@ class ControlPanelViewModel(
             PanelTopologyViewMode.FOCUSED_CHAIN -> buildFocusedGraphFallback(provider)
             PanelTopologyViewMode.LIST_LEDGER -> null
         }
-        cachedGraphKey = key
+        cachedGraphKey = "$topologyRevision|$pVer|${provider.providerId}|$topologyViewMode|$selectedTopologyTargetId|$selectedTopologyModId|$selectedTopologyNodeId|$locked"
         cachedGraphView = built
         return built
     }

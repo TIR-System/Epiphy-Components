@@ -326,6 +326,36 @@ class ControlBusGovernanceAndValveTest {
     }
 
     @Test
+    fun `prepared Mixin hosts are recovered when the pending queue is empty`() {
+        val own = dev.epiphy.bus.testpkg.PackagePrivateMixinConfigStub.createHiddenImpl(
+            "epiphy.mixins.json",
+            setOf("net/minecraft/client/renderer/GameRenderer")
+        )
+        val foreign = dev.epiphy.bus.testpkg.PackagePrivateMixinConfigStub.createHiddenImpl(
+            "pack_compat.mixins.json",
+            setOf("dev/epiphy/core/EpiphyRuntime")
+        )
+        val registered = mapOf(own.name to own, foreign.name to foreign)
+        val snapshot = ForeignMixinAuditor.mergeRegisteredMixinConfigs(
+            queued = emptyList(),
+            registered = listOf(own.name, foreign.name, own.name),
+            resolveRegistered = registered::get
+        )
+        val hostsByConfig = snapshot.associate { it.name to ForeignMixinAuditor.extractTargetsFromMixinConfig(it) }
+        assertEquals(
+            mapOf(own.name to setOf("net/minecraft/client/renderer/GameRenderer"), foreign.name to setOf("dev/epiphy/core/EpiphyRuntime")),
+            hostsByConfig
+        )
+        val report = ForeignMixinAuditor.evaluateConfigTargetsSnapshot(
+            configTargets = hostsByConfig,
+            allowedForeignConfigs = emptySet(),
+            strictFailFast = false
+        )
+        assertTrue(report.probeReady)
+        assertEquals(listOf("dev.epiphy.core.EpiphyRuntime"), report.unapprovedHits.single().matchedTargets)
+    }
+
+    @Test
     fun `epiphy-bus bytecode contains zero client-only class references for Dedicated Server safety`() {
         val rawDirs = System.getProperty("epiphy.busClassesDirs").orEmpty()
         val roots = rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }
@@ -377,5 +407,28 @@ class ControlBusGovernanceAndValveTest {
             }
         }
         assertTrue(scannedClassCount >= 4, "Expected compiled epiphy-bus classes to be scanned, got $scannedClassCount")
+    }
+
+    @Test
+    fun `BusMixinPanelContributor extracts @Mixin value, targets and priority from bytecode without reflection or class loading`() {
+        val cw = org.objectweb.asm.ClassWriter(0)
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, "com/example/external/SampleExternalMixin", null, "java/lang/Object", null)
+        val av = cw.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false)
+        av.visit("priority", 1250)
+        val valArr = av.visitArray("value")
+        valArr.visit(null, org.objectweb.asm.Type.getObjectType("net/minecraft/client/gui/GuiGraphics"))
+        valArr.visitEnd()
+        val tgtArr = av.visitArray("targets")
+        tgtArr.visit(null, "net/minecraft/client/renderer/entity/ItemRenderer")
+        tgtArr.visitEnd()
+        av.visitEnd()
+        cw.visitEnd()
+
+        val parsed = dev.epiphy.bus.audit.BusMixinPanelContributor.extractMixinAnnotationTargets(cw.toByteArray())
+        assertEquals(1250, parsed.priority)
+        assertEquals(
+            listOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.renderer.entity.ItemRenderer"),
+            parsed.targets
+        )
     }
 }

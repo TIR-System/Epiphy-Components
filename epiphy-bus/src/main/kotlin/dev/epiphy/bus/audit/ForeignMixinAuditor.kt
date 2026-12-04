@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.bus.audit
 
+import org.spongepowered.asm.mixin.MixinEnvironment
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.transformer.Config
@@ -8,7 +9,7 @@ import java.lang.reflect.Modifier
 import java.util.Locale
 
 /**
- * 准备完成后的 `Mixins.getConfigs()` 反向审计器与关键仲裁类合成方法健康检查。
+ * 准备完成后的 Mixin 配置反向审计器与关键仲裁类合成方法健康检查。
  *
  * 设计修正与已知边界（对应架构推荐书 §4.4）：
  * 1. **非空自检防静默空转**：`Config.getConfig().getTargets()` 在 `prepare()` 之前返回空集合；
@@ -17,7 +18,7 @@ import java.util.Locale
  * 2. **默认 `WARN` + `/epiphy debug` 披露 + `allowForeignMixin` 逃生舱**：
  *    外部 Mixin 配置命中 `dev.epiphy.(core|bus|api).*` 时，默认仅输出 `WARN` 审计日志并记录完整 `configName -> targets`
  *    供 `/epiphy debug` 查看，避免误伤整合包兼容补丁或玩家 `mixin.debug`；仅在显式开启 `-Depiphy.strictForeignMixin=true` 时抛阻断异常；
- * 3. **已知边界**：非 Mixin 机制的底层 `Instrumentation` Agent 或早于 `GAMELIBRARY` 的字节码转换器不在 `Mixins.getConfigs()` 统计范围内。
+ * 3. **已知边界**：只收集 Mixin 环境已登记的配置和待处理队列。其他字节码转换器需要独立取证。
  */
 object ForeignMixinAuditor {
     const val ALLOW_FOREIGN_MIXIN_PROP: String = "epiphy.allowForeignMixin"
@@ -186,8 +187,38 @@ object ForeignMixinAuditor {
     }
 
     /**
-     * 在 Mixin `prepare()` 完成后采集当前运行时的 `Mixins.getConfigs()`（经公开 [IMixinConfig] 接口读取目标类集合）并运行审计。
+     * Mixin 从待处理队列移除已选中的配置，但每个环境仍保留已注册的名称。
+     * 两种受支持的 Mixin 版本都按该名称从缓存返回同一个 Config，已准备的目标可以经公开接口读取。
      */
+    @Suppress("DEPRECATION")
+    internal fun readMixinConfigs(): List<IMixinConfig> {
+        val defaultEnvironment = MixinEnvironment.getDefaultEnvironment()
+        val registered = listOf(
+            MixinEnvironment.getEnvironment(MixinEnvironment.Phase.PREINIT),
+            MixinEnvironment.getEnvironment(MixinEnvironment.Phase.INIT),
+            defaultEnvironment,
+            MixinEnvironment.getCurrentEnvironment()
+        ).distinct().flatMap { it.mixinConfigs.toList() }
+        return mergeRegisteredMixinConfigs(Mixins.getConfigs().map { it.config }, registered) { name ->
+            Config.create(name, defaultEnvironment)?.config
+        }
+    }
+
+    internal fun mergeRegisteredMixinConfigs(
+        queued: List<IMixinConfig>,
+        registered: List<String>,
+        resolveRegistered: (String) -> IMixinConfig?
+    ): List<IMixinConfig> {
+        val byName = queued.associateByTo(LinkedHashMap()) { it.name }
+        for (name in registered.distinct()) {
+            if (name !in byName) {
+                resolveRegistered(name)?.let { byName[name] = it }
+            }
+        }
+        return byName.values.toList()
+    }
+
+    /** 在 Mixin 准备目标后，从已注册配置采集宿主目标并运行审计。 */
     fun runLiveMixinAudit(guardedClasses: List<Class<*>>): MixinAuditReport {
         val snapshot = LinkedHashMap<String, MutableSet<String>>()
         try {
@@ -200,49 +231,8 @@ object ForeignMixinAuditor {
                 }
             }
 
-            // 1. 标准公开入口：Mixins.getConfigs() -> Config.getConfig() (IMixinConfig) -> IMixinConfig.getTargets()
-            val configs: Set<Config> = Mixins.getConfigs()
-            for (cfg in configs) {
-                val imCfg: IMixinConfig? = runCatching { cfg.config }.getOrNull()
-                val cfgName = cfg.name ?: imCfg?.name
-                recordTargets(cfgName, extractTargetsFromMixinConfig(imCfg))
-            }
-
-            // 2. 补充公开 GlobalProperties / MixinProcessor 兜底（若存在未登记进 Mixins.getConfigs() 队列的扩展配置，同样经 IMixinConfig 公开接口读取）
-            runCatching {
-                val env = org.spongepowered.asm.mixin.MixinEnvironment.getCurrentEnvironment()
-                val transformer = env?.activeTransformer
-                if (transformer != null) {
-                    var cls: Class<*>? = transformer.javaClass
-                    var processor: Any? = null
-                    while (cls != null && processor == null) {
-                        val pf = runCatching { cls.getDeclaredField("processor") }.getOrNull()
-                        if (pf != null) {
-                            pf.isAccessible = true
-                            processor = pf.get(transformer)
-                        }
-                        cls = cls.superclass
-                    }
-                    if (processor != null) {
-                        var pCls: Class<*>? = processor.javaClass
-                        var preparedList: Collection<*>? = null
-                        while (pCls != null && preparedList == null) {
-                            val cf = runCatching { pCls.getDeclaredField("configs") }.getOrNull()
-                            if (cf != null) {
-                                cf.isAccessible = true
-                                preparedList = cf.get(processor) as? Collection<*>
-                            }
-                            pCls = pCls.superclass
-                        }
-                        preparedList?.forEach { rawCfg ->
-                            if (rawCfg != null) {
-                                val name = (rawCfg as? IMixinConfig)?.name
-                                    ?: runCatching { rawCfg.javaClass.getMethod("getName").invoke(rawCfg)?.toString() }.getOrNull()
-                                recordTargets(name, extractTargetsFromMixinConfig(rawCfg))
-                            }
-                        }
-                    }
-                }
+            for (config in readMixinConfigs()) {
+                recordTargets(config.name, extractTargetsFromMixinConfig(config))
             }
         } catch (ex: Throwable) {
             val failed = MixinAuditReport(
@@ -250,7 +240,7 @@ object ForeignMixinAuditor {
                 ownBaselineTargetsCount = 0,
                 foreignHits = emptyList(),
                 syntheticMethodFindings = scanSyntheticMethods(guardedClasses),
-                errorNote = "Failed to inspect Mixins.getConfigs(): ${ex.message ?: ex::class.java.simpleName}"
+                errorNote = "Failed to inspect registered Mixin configurations: ${ex.message ?: ex::class.java.simpleName}"
             )
             latestReport = failed
             return failed

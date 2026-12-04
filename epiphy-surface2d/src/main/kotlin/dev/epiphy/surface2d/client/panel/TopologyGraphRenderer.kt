@@ -198,44 +198,78 @@ object TopologyGraphRenderer {
         }
         val focusHighlightNodeId = hoveredNodeId ?: graph.nodes.firstOrNull { it.selected }?.nodeId
 
-        // 1. 绘制所有抗锯齿正交连接线、方向箭头与定向双层能量流束（同批写入 RenderType.gui()）
+        // 1. 多轨分道正交路由（Multi-Lane Bus Routing）：为同列间隙内的不同折线分配独立垂直通道，避免多条竖线段堆叠重合
+        val gapGroups = HashMap<Long, MutableList<Int>>()
         for ((eIdx, edge) in graph.edges.withIndex()) {
             val src = placedById[edge.fromNodeId] ?: continue
             val dst = placedById[edge.toNodeId] ?: continue
-            val related = focusHighlightNodeId == null ||
-                edge.fromNodeId == focusHighlightNodeId ||
-                edge.toNodeId == focusHighlightNodeId
-            val highlighted = related && focusHighlightNodeId != null
-            val baseCol = PanelTheme.toneColor(edge.tone)
-            val lineCol = if (related) baseCol else PanelTheme.withAlpha(baseCol, 0.28f)
-            val thick = if (highlighted) 1.55f else 1.20f
+            if (edge.verticalChain || src.node.columnIndex == dst.node.columnIndex) continue
+            if (abs(dst.centerPortY - src.centerPortY) <= 2.5f) continue
+            val gapKey = (src.node.columnIndex.toLong() shl 16) or (dst.node.columnIndex.toLong() and 0xFFFFL)
+            gapGroups.computeIfAbsent(gapKey) { ArrayList() }.add(eIdx)
+        }
+        val laneRatioByEdgeIdx = FloatArray(graph.edges.size) { 0.5f }
+        for (edgeIndices in gapGroups.values) {
+            // 按源节点 Y 与目标节点 Y 排序分配独立车道，减少交叉与重合
+            edgeIndices.sortWith(compareBy<Int> { idx ->
+                placedById[graph.edges[idx].fromNodeId]?.centerPortY ?: 0f
+            }.thenBy { idx ->
+                placedById[graph.edges[idx].toNodeId]?.centerPortY ?: 0f
+            })
+            val count = edgeIndices.size
+            for ((slotIdx, eIdx) in edgeIndices.withIndex()) {
+                laneRatioByEdgeIdx[eIdx] = if (count <= 1) {
+                    0.5f
+                } else {
+                    0.18f + 0.64f * (slotIdx.toFloat() / (count - 1).toFloat())
+                }
+            }
+        }
 
-            if (edge.verticalChain || src.node.columnIndex == dst.node.columnIndex) {
-                SmoothVectorRenderer.drawSmoothConnector(
-                    g,
-                    src.centerX,
-                    src.bottomY,
-                    dst.centerX,
-                    dst.topY,
-                    lineCol,
-                    thick,
-                    edge.dashed,
-                    true
-                )
-            } else {
-                drawOrthogonalConnectorWithPulse(
-                    g = g,
-                    x0 = src.rightPortX,
-                    y0 = src.centerPortY,
-                    x1 = dst.leftPortX,
-                    y1 = dst.centerPortY,
-                    color = lineCol,
-                    thickness = thick,
-                    dashed = edge.dashed,
-                    animatePulse = edge.animatedFlow && related,
-                    highlighted = highlighted,
-                    ageSeconds = motion.ageSeconds + eIdx * 0.27
-                )
+        // 两阶段分层绘制：先绘制非关联背景边，后绘制关联高亮边与定向能量流束（确保焦点链路永远清晰浮在最顶层）
+        for (pass in 0..1) {
+            for ((eIdx, edge) in graph.edges.withIndex()) {
+                val src = placedById[edge.fromNodeId] ?: continue
+                val dst = placedById[edge.toNodeId] ?: continue
+                val related = focusHighlightNodeId == null ||
+                    edge.fromNodeId == focusHighlightNodeId ||
+                    edge.toNodeId == focusHighlightNodeId
+                val isHighlightPass = (pass == 1)
+                if (related != isHighlightPass) continue
+
+                val highlighted = related && focusHighlightNodeId != null
+                val baseCol = PanelTheme.toneColor(edge.tone)
+                val lineCol = if (related) baseCol else PanelTheme.withAlpha(baseCol, 0.24f)
+                val thick = if (highlighted) 1.55f else 1.15f
+
+                if (edge.verticalChain || src.node.columnIndex == dst.node.columnIndex) {
+                    SmoothVectorRenderer.drawSmoothConnector(
+                        g,
+                        src.centerX,
+                        src.bottomY,
+                        dst.centerX,
+                        dst.topY,
+                        lineCol,
+                        thick,
+                        edge.dashed,
+                        true
+                    )
+                } else {
+                    drawOrthogonalConnectorWithPulse(
+                        g = g,
+                        x0 = src.rightPortX,
+                        y0 = src.centerPortY,
+                        x1 = dst.leftPortX,
+                        y1 = dst.centerPortY,
+                        laneRatio = laneRatioByEdgeIdx[eIdx],
+                        color = lineCol,
+                        thickness = thick,
+                        dashed = edge.dashed,
+                        animatePulse = edge.animatedFlow && related,
+                        highlighted = highlighted,
+                        ageSeconds = motion.ageSeconds + eIdx * 0.27
+                    )
+                }
             }
         }
 
@@ -420,6 +454,7 @@ object TopologyGraphRenderer {
         y0: Float,
         x1: Float,
         y1: Float,
+        laneRatio: Float,
         color: Int,
         thickness: Float,
         dashed: Boolean,
@@ -428,13 +463,13 @@ object TopologyGraphRenderer {
         ageSeconds: Double
     ) {
         // 源端口工业菱形微节点
-        SmoothVectorRenderer.drawSmoothRotatedDiamond(g, x0, y0, 2.2f, 0.785f, color)
+        SmoothVectorRenderer.drawSmoothRotatedDiamond(g, x0, y0, 2.1f, 0.785f, color)
 
         val beamCore = if (highlighted) PanelTheme.ACCENT_ORANGE else PanelTheme.ACCENT_SKY
-        val beamGlow = if (highlighted) PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, 0.55f) else PanelTheme.ACCENT_SKY_GLOW
-        val beamWidth = if (highlighted) 1.55f else 1.25f
+        val beamGlow = if (highlighted) PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, 0.45f) else PanelTheme.ACCENT_SKY_GLOW
+        val beamWidth = if (highlighted) 1.50f else 1.20f
 
-        if (abs(y1 - y0) <= 2.5f || abs(x1 - x0) <= 8f) {
+        if (abs(y1 - y0) <= 2.5f || abs(x1 - x0) <= 10f) {
             SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, x1, y1, color, thickness, dashed, true)
             if (animatePulse && !dashed) {
                 val phase = (((ageSeconds * 0.52) % 1.0) + 1.0) % 1.0
@@ -445,7 +480,7 @@ object TopologyGraphRenderer {
                         g,
                         x1 - 2f,
                         y1,
-                        2.0f + burst * 1.4f,
+                        2.0f + burst * 1.3f,
                         0.785f,
                         PanelTheme.withAlpha(beamCore, 1f - burst * 0.65f)
                     )
@@ -454,7 +489,9 @@ object TopologyGraphRenderer {
             return
         }
 
-        val midX = (x0 + x1) * 0.5f
+        // 多轨分道：将垂直拐点按 laneRatio 分布于 [x0 + 7, x1 - 11] 独立通道内
+        val usableSpan = (x1 - x0 - 18f).coerceAtLeast(2f)
+        val midX = x0 + 7f + usableSpan * laneRatio.coerceIn(0.08f, 0.92f)
         SmoothVectorRenderer.drawSmoothConnector(g, x0, y0, midX, y0, color, thickness, dashed, false)
         SmoothVectorRenderer.drawSmoothConnector(g, midX, y0, midX, y1, color, thickness, dashed, false)
         SmoothVectorRenderer.drawSmoothConnector(g, midX, y1, x1, y1, color, thickness, dashed, true)

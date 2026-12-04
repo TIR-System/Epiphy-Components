@@ -237,7 +237,8 @@ sequenceDiagram
 ### 4.4 裁判自身防篡改与可观测外部 Mixin 审计
 真正防止仲裁逻辑被绕过的根基在于**「核心内部状态不提供易被注入覆盖的公开入口 + 引导期单次认领锁」**；若对一切命中 `dev.epiphy.*` 的外部 Mixin 无差别直接崩溃（Fail-Fast），会误伤整合包作者编写的良性兼容补丁或玩家开启的 `mixin.debug` 诊断工具。因此采用兼顾真实防篡改与生态兼容的分层机制：
 
-1. **准备完成后的 `Mixins.getConfigs()` 非空反向审计 + Java 23 强封装兼容 + 逃生舱**：
+1. **准备完成后的已注册 Mixin 配置反向审计 + Java 23 强封装兼容 + 逃生舱**：
+   - Mixin 会把选中的配置从 `Mixins.getConfigs()` 待处理队列移除。宿主图和反向审计共用采集入口，从各阶段的注册名称取得已缓存的配置，并合并仍在队列中的配置。
    - **严防「0 行空集静默通过」**：Mixin 配置的 `getTargets()` 集合仅在 `MixinConfig.prepare()` 之后才会填充；反向审计必须在 Mixin 准备阶段完成后（如 `FMLCommonSetupEvent` 或首次运行期握手时）执行，且须经由公开接口 `IMixinConfig.getTargets()`（或公开父接口/公开类方法分派，严禁直接对包级私有实现类做反射 `invoke` 或强开私有字段以兼容 Java 21/23 JPMS 强封装），**首先断言 Epiphy 自身已知配置（如 `epiphy.mixins.json`）的 `getTargets()` 非空**——若连自身配置都读到空集，立即上报探针时序失效错误（并在单测中强制拦截空集输入），防止守卫静默空转；
    - **默认 `WARN` + `/epiphy debug` 明细披露 + 逃生舱**：当检测到非本底座配置将 `dev.epiphy.core.*`、`dev.epiphy.bus.*` 或 `dev.epiphy.api.*` 列为注入目标时，若未列入 `allowForeignMixin` 豁免名单，默认输出 `WARN` 级审计日志并在 `/epiphy debug` 的总线诊断段完整列出 `configName + targets`（仅当显式开启严格模式 `-Depiphy.strictForeignMixin=true` 时才升级为阻断异常）。
 2. **关键仲裁类的 Mixin 织入特征自检（可观测健康检查）**：
@@ -306,7 +307,7 @@ flowchart LR
 5. **旧版 `EpiphyNative.get*` 直通引用仅通过 JVM 启动参数开启**：标准受控 `core-bus` 环境下默认关闭，仅通过显式 JVM 启动参数（如 `-Depiphy.devMode=true`）在开发排错环境启用，避免随整合包配置文件误发。
 6. **本地脚本与数据包「不裸调即适用」**：由于本地脚本与数据包源码可见、风险可控，只要走控制总线受控接口而不裸调用内部类，安装后即自动生效适用。
 7. **控制总线严格自限于 Epiphy 自身接口（不越界管辖外部 Mod）**：控制总线与三态权限阀仅约束通过 Epiphy 自身接口发起的能力调用（包括未来迁入的 Epiphy 自研高敏感能力模块）；对于 KubeJS 原生功能或其他 Mod 自带的方块修改、实体操作与命令执行，总线一律不触碰、不拦截。
-8. **可观测防篡改审计与逃生舱机制**：`epiphy-core`、`epiphy-bus` 与 `epiphy-api` 通过内部状态收敛与引导期单次认领闭环防绕过，并在 Mixin `prepare()` 完成后执行带自身非空自检的 `Mixins.getConfigs()` 反向审计——默认输出 `WARN` 并在 `/epiphy debug` 披露 `configName + targets`（支持 `allowForeignMixin` 豁免），避免无差别启动崩溃误伤良性兼容补丁。
+8. **可观测防篡改审计与逃生舱机制**：`epiphy-core`、`epiphy-bus` 与 `epiphy-api` 通过内部状态收敛与引导期单次认领闭环防绕过，并在 Mixin `prepare()` 完成后对已注册配置执行带自身非空自检的反向审计。默认输出 `WARN` 并在 `/epiphy debug` 披露 `configName + targets`，支持 `allowForeignMixin` 豁免。
 9. **准入仲裁结果与执行拓扑正交分离（独立纯 Java 零前置 `epiphy-object-model` 落地，保持双向可选松耦合）**：仲裁优先度仅用于裁决“互斥冲突时哪些节点有资格进入计划”，不直接决定幸存节点的运行先后顺序；获准入场节点的实际调用次序与分支汇合统一由显式 DAG 拓扑关系决定。`epiphy-object-model` 自包含全部纯 Java 契约与编译内核，不反向依赖 `epiphy-api/core/bus`，而 `epiphy-api` 仅保留可选软联动桥接口 `EomGovernanceBridge`，确保通用前置库不再拖带额外前置。
 10. **功能模块独立 Mixin 统一使用内部 EOM 受管包裹语法**：`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 等功能模块凡引入独立 Mixin，均须接入 `EomMixinPluginBase` 与注解处理器；行为注入类使用 `@V7Envelope` 顶层信封包裹 `static @Mixin` 并下沉声明方法级 `@EomNode`（默认 `COMPOSABLE` 作用域，支持 `sealedSlots` 或显式 `ISOLATED` 保护），纯 `@Accessor` 接口显式列于 `.mixins.json`。
 11. **破坏性改动当断则断（上游不背无底线兼容债）**：当明确存在破坏性架构升级时，不再修改控制总线形态去伪装已退役旧脚本的兼容接口；已实现模组化的旧脚本直接从 `main` 删除，其余存量脚本主动对齐 V7 语法与现代总线接口。
