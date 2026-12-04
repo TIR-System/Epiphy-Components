@@ -33,5 +33,20 @@
   "epiphy_audio.cmd.status": "空间音频状态：活跃句柄=%s，方块绑定=%s，已发帧=%s，字节=%s",
   "epiphy_audio.panel.moduleShort": "Audio 空间声场",
   "epiphy_audio.panel.health.group.audio": "空间音频",
-  "epiphy_audio.panel.health.check.audioHandleHeadroom": "声源句柄池余量"
+  "epiphy_audio.panel.health.check.audioHandleHeadroom": "声源句柄池余量",
+  "epiphy_audio.panel.sectionSub": "管理 3D 空间声场开关与原版背景音乐自动避让",
+  "epiphy_audio.panel.domainTitle": "3D 空间音频与声场调度引擎",
+  "epiphy_audio.panel.domainActive": "运行中",
+  "epiphy_audio.panel.domainPaused": "已关闭",
+  "epiphy_audio.studio.field.title": "3D 空间声场 (audio.field)",
+  "epiphy_audio.studio.field.sub": "编排衰减曲线、可听半径、音量与 BGM 避让并导出标准 V7 / 指令 / KubeJS",
+  "epiphy_audio.studio.param.falloff": "衰减曲线",
+  "epiphy_audio.studio.falloff.smooth": "平滑 (Smooth)",
+  "epiphy_audio.studio.falloff.linear": "线性 (Linear)",
+  "epiphy_audio.studio.falloff.cutoff": "截断 (Cutoff)",
+  "epiphy_audio.studio.falloff.flat": "平坦 (Flat)",
+  "epiphy_audio.studio.param.range": "可听半径",
+  "epiphy_audio.studio.param.volume": "基础音量",
+  "epiphy_audio.studio.param.loop": "循环播放",
+  "epiphy_audio.studio.param.duck": "自动避让原版 BGM"
 }

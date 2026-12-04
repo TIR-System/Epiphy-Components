@@ -22,6 +22,7 @@ object ControlPanelRegistry {
     private val domainStatuses = CopyOnWriteArrayList<PanelDomainStatus>()
     private val topologyContributors = CopyOnWriteArrayList<PanelTopologyContributor>()
     private val diagnosticsContributors = CopyOnWriteArrayList<PanelDiagnosticsContributor>()
+    private val studioTargets = CopyOnWriteArrayList<StudioTargetDescriptor>()
 
     @Volatile
     private var cachedSortedSections: List<PanelSectionContributor> = emptyList()
@@ -40,6 +41,9 @@ object ControlPanelRegistry {
 
     @Volatile
     private var cachedSortedDiagnostics: List<PanelDiagnosticsContributor> = emptyList()
+
+    @Volatile
+    private var cachedSortedStudioTargets: List<StudioTargetDescriptor> = emptyList()
 
     private val targetPointTitleKeys = ConcurrentHashMap<String, String>()
     private val moduleShortLabelKeys = ConcurrentHashMap<String, String>()
@@ -132,6 +136,20 @@ object ControlPanelRegistry {
     fun snapshotDiagnosticsContributorsSorted(): List<PanelDiagnosticsContributor> = cachedSortedDiagnostics
 
     /**
+     * 注册跨模块声明式能力编排与导出目标（Stage S3.5-C / S5 标准扩展口）。
+     */
+    fun registerStudioTarget(descriptor: StudioTargetDescriptor) {
+        require(descriptor.targetId.isNotBlank()) { "Studio targetId must not be blank" }
+        studioTargets.removeIf { it.targetId.equals(descriptor.targetId, ignoreCase = true) }
+        studioTargets.add(descriptor)
+        cachedSortedStudioTargets = studioTargets.sortedWith(
+            compareBy<StudioTargetDescriptor> { it.sortOrder }.thenBy { it.targetId }
+        )
+    }
+
+    fun snapshotStudioTargetsSorted(): List<StudioTargetDescriptor> = cachedSortedStudioTargets
+
+    /**
      * 由拥有具体注入点的模块在各自模块内部登记其目标点的本地化标题键（禁止在 GUI 基座中硬编码其他模块的目标点名称）。
      */
     fun registerTargetPointTitleKey(targetPoint: String, titleKey: String) {
@@ -195,12 +213,14 @@ object ControlPanelRegistry {
         domainStatuses.clear()
         topologyContributors.clear()
         diagnosticsContributors.clear()
+        studioTargets.clear()
         cachedSortedSections = emptyList()
         cachedOnboardingSteps = emptyList()
         cachedSortedOverviewStats = emptyList()
         cachedSortedDomainStatuses = emptyList()
         cachedSortedTopology = emptyList()
         cachedSortedDiagnostics = emptyList()
+        cachedSortedStudioTargets = emptyList()
         targetPointTitleKeys.clear()
         moduleShortLabelKeys.clear()
         healthGroupLabelKeys.clear()

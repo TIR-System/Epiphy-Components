@@ -44,5 +44,20 @@
   "epiphy_fx3d.panel.health.check.worldCircuitBreaker": "3D 渲染器熔断状态",
   "epiphy_fx3d.eom.hook.render_buffer": "物品渲染 · 隔离缓冲借还",
   "epiphy_fx3d.eom.hook.base_model": "物品渲染 · 原模型条件跳过",
-  "epiphy_fx3d.eom.hook.tail_overlay": "物品渲染 · 尾部三维叠加"
+  "epiphy_fx3d.eom.hook.tail_overlay": "物品渲染 · 尾部三维叠加",
+  "epiphy_fx3d.panel.sectionSub": "管理物品 3D 覆层、环绕几何、槽位缩放与世界空间 3D 特效",
+  "epiphy_fx3d.panel.domainTitle": "3D 物品与世界空间特效引擎",
+  "epiphy_fx3d.panel.domainActive": "运行中",
+  "epiphy_fx3d.panel.domainPaused": "已关闭",
+  "epiphy_fx3d.studio.world.title": "3D 世界空间几何特效 (fx3d.world)",
+  "epiphy_fx3d.studio.world.sub": "编排世界光环、光柱、螺旋与球壳几何并导出标准 V7 / 指令 / KubeJS",
+  "epiphy_fx3d.studio.param.shape": "几何图元形状",
+  "epiphy_fx3d.studio.shape.ring": "光环 (Ring)",
+  "epiphy_fx3d.studio.shape.beam": "光柱 (Beam)",
+  "epiphy_fx3d.studio.shape.helix": "螺旋 (Helix)",
+  "epiphy_fx3d.studio.shape.sphere": "球壳 (Sphere)",
+  "epiphy_fx3d.studio.param.radius": "几何半径",
+  "epiphy_fx3d.studio.param.height": "纵向高度",
+  "epiphy_fx3d.studio.param.stay": "持续时长",
+  "epiphy_fx3d.studio.param.seeThrough": "开启透视穿透渲染"
 }

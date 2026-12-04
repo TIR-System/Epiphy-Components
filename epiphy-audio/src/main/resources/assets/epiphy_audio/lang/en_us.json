@@ -33,5 +33,20 @@
   "epiphy_audio.cmd.status": "Audio Status: activeHandles=%s, blockBindings=%s, framesSent=%s, bytesSent=%s",
   "epiphy_audio.panel.moduleShort": "Spatial Audio",
   "epiphy_audio.panel.health.group.audio": "Spatial Audio",
-  "epiphy_audio.panel.health.check.audioHandleHeadroom": "Audio Handle Headroom"
+  "epiphy_audio.panel.health.check.audioHandleHeadroom": "Audio Handle Headroom",
+  "epiphy_audio.panel.sectionSub": "Configure 3D spatial audio engine and vanilla BGM ducking",
+  "epiphy_audio.panel.domainTitle": "3D Spatial Audio & Field Engine",
+  "epiphy_audio.panel.domainActive": "ACTIVE",
+  "epiphy_audio.panel.domainPaused": "DISABLED",
+  "epiphy_audio.studio.field.title": "3D Spatial Audio Field (audio.field)",
+  "epiphy_audio.studio.field.sub": "Compose falloff curve, range, volume & BGM ducking and export V7 / Command / KubeJS",
+  "epiphy_audio.studio.param.falloff": "Falloff Curve",
+  "epiphy_audio.studio.falloff.smooth": "Smooth",
+  "epiphy_audio.studio.falloff.linear": "Linear",
+  "epiphy_audio.studio.falloff.cutoff": "Cutoff",
+  "epiphy_audio.studio.falloff.flat": "Flat",
+  "epiphy_audio.studio.param.range": "Audible Range",
+  "epiphy_audio.studio.param.volume": "Base Volume",
+  "epiphy_audio.studio.param.loop": "Loop Playback",
+  "epiphy_audio.studio.param.duck": "Duck Vanilla BGM"
 }

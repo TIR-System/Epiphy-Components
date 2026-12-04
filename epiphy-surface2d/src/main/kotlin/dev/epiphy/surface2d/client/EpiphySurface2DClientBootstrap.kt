@@ -15,6 +15,9 @@ import dev.epiphy.api.panel.PanelMetricTone
 import dev.epiphy.api.panel.PanelOverviewStat
 import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.PanelWorkspaceTab
+import dev.epiphy.api.panel.StudioExportBundle
+import dev.epiphy.api.panel.StudioParamSpec
+import dev.epiphy.api.panel.StudioTargetDescriptor
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
@@ -303,8 +306,9 @@ object EpiphySurface2DClientBootstrap {
         forgeBus.addListener(::onClientTick)
         forgeBus.addListener(::onRenderTick)
 
-        // 模块自身向通用 GUI 基座注册配置分区、概览指标、域状态、自有注入点标题键与熔断复位器
+        // 模块自身向通用 GUI 基座注册配置分区、概览指标、域状态、自有注入点标题键、声明式导出目标与熔断复位器
         registerSurface2DPanelContributions()
+        ControlPanelRegistry.registerStudioTarget(Surface2DBlockStudioTarget)
         ControlPanelRegistry.registerSection(Surface2DPanelContributor)
         EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(Surface2DPanelContributor))
         EpiphyPanelHostBridge.preferredPanelScreenFactory = { parent, focusSectionId ->
@@ -495,6 +499,44 @@ object EpiphySurface2DClientBootstrap {
         NativeSurface2DAccelerator.INSTANCE.clearResourceCache()
         if (fboPoolLazy.isInitialized() && RenderSystem.isOnRenderThread()) {
             sharedFboPool.destroyAll()
+        }
+    }
+
+    private object Surface2DBlockStudioTarget : StudioTargetDescriptor {
+        override val targetId: String = "surface2d.block"
+        override val moduleId: String = "epiphy_surface2d"
+        override val sortOrder: Int = 120
+        override val titleKey: String = "epiphy_surface2d.studio.block.title"
+        override val subtitleKey: String = "epiphy_surface2d.studio.block.sub"
+        override val v7OnTarget: String = "surface2d.block"
+
+        override fun buildParams(): List<StudioParamSpec> = listOf(
+            StudioParamSpec.Choice(
+                paramId = "face",
+                labelKey = "epiphy_surface2d.studio.block.param.face",
+                options = listOf(
+                    PanelChoiceOption("billboard", "epiphy_surface2d.studio.block.face.billboard"),
+                    PanelChoiceOption("top", "epiphy_surface2d.studio.block.face.top"),
+                    PanelChoiceOption("north", "epiphy_surface2d.studio.block.face.north")
+                ),
+                defaultOptionId = "billboard"
+            ),
+            StudioParamSpec.Range("range", "epiphy_surface2d.studio.block.param.range", 4.0, 64.0, 2.0, " block", 24.0),
+            StudioParamSpec.Range("scale", "epiphy_surface2d.studio.block.param.scale", 0.5, 2.5, 0.1, "x", 1.0),
+            StudioParamSpec.Toggle("seeThrough", "epiphy_surface2d.studio.block.param.seeThrough", false)
+        )
+
+        override fun exportAll(values: Map<String, Any>): StudioExportBundle {
+            val face = (values["face"] as? String) ?: "billboard"
+            val range = (values["range"] as? Number)?.toDouble() ?: 24.0
+            val scale = (values["scale"] as? Number)?.toDouble() ?: 1.0
+            val seeThrough = (values["seeThrough"] as? Boolean) ?: false
+            val rStr = String.format(Locale.ROOT, "%.0f", range)
+            val sStr = String.format(Locale.ROOT, "%.1f", scale)
+            val v7 = """{"on":"surface2d.block","op":"bind","face":"$face","range":"$rStr block","scale":$sStr,"seeThrough":$seeThrough,"text":"&b[NODE_STATUS]|&7ONLINE"}"""
+            val flat = "/epiphy surface2d here &b[NODE_STATUS]|&7ONLINE scale=$sStr range=$rStr"
+            val kjs = """EpiphySurface2D.bindBlock(level, pos, { face: "$face", range: $rStr, scale: $sStr, seeThrough: $seeThrough, text: "&b[NODE_STATUS]|&7ONLINE" });"""
+            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs)
         }
     }
 }

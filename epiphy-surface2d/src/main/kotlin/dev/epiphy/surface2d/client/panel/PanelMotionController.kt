@@ -60,6 +60,8 @@ class PanelMotionController {
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("tabCursorW", 270.0, TrackInterpolator.Easing.OUT_CUBIC, 72.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageReveal", 320.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("pageSlideX", 320.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("subViewReveal", 220.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("subViewSlideX", 220.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("topoDrawerOpen", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
@@ -90,7 +92,7 @@ class PanelMotionController {
      * 计算列表项或卡片在切页时的错峰落位垂直微偏移（像素，纯浮点零分配）。
      */
     fun cardStaggerOffsetY(index: Int): Float {
-        val rev = currentPageReveal()
+        val rev = kotlin.math.min(currentPageReveal(), currentSubViewReveal())
         if (rev >= 0.995f) return 0f
         val delay = (index.coerceIn(0, 6) * 0.075f)
         val localProgress = ((rev - delay) / (1f - delay)).coerceIn(0f, 1f)
@@ -129,6 +131,8 @@ class PanelMotionController {
         tracks.updateTarget("screenOpen", if (isClosing) 0.0 else 1.0)
         tracks.updateTarget("pageReveal", 1.0)
         tracks.updateTarget("pageSlideX", 0.0)
+        tracks.updateTarget("subViewReveal", 1.0)
+        tracks.updateTarget("subViewSlideX", 0.0)
         tracks.updateTarget("scrollY", targetScrollY)
         tracks.updateTarget("toastReveal", if (toastVisible && !isClosing) 1.0 else 0.0)
         tracks.updateTarget("topoDrawerOpen", if (topoDrawerExpanded && inspectorVisible && !isClosing) 1.0 else 0.0)
@@ -136,7 +140,7 @@ class PanelMotionController {
     }
 
     /**
-     * 触发方向性横向切页与错峰淡入动效（`direction >= 0` 表示从右侧切入，`< 0` 表示从左侧切入）。
+     * 触发顶层四大主 Tab 的横向切页动效（仅切换主 Tab 时调用）。
      */
     fun triggerTabTransition(direction: Int, snapScrollZero: Boolean = true) {
         val startOffset = if (direction >= 0) 26.0 else -26.0
@@ -147,6 +151,17 @@ class PanelMotionController {
         if (snapScrollZero) {
             tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         }
+    }
+
+    /**
+     * 触发子窗口内部栏目/子视图的局部微滑切入（不影响外部导航栏、面包屑与左侧抽屉）。
+     */
+    fun triggerSubViewTransition(direction: Int = 1) {
+        val startOffset = if (direction >= 0) 12.0 else -12.0
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("subViewReveal", 220.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("subViewSlideX", 220.0, TrackInterpolator.Easing.OUT_CUBIC, startOffset))
+        tracks.updateTarget("subViewReveal", 1.0)
+        tracks.updateTarget("subViewSlideX", 0.0)
     }
 
     /**
@@ -248,6 +263,12 @@ class PanelMotionController {
 
     fun currentPageSlideX(): Float =
         tracks.getValue("pageSlideX", 0.0).toFloat()
+
+    fun currentSubViewReveal(): Float =
+        tracks.getValue("subViewReveal", 1.0).toFloat().coerceIn(0f, 1f)
+
+    fun currentSubViewSlideX(): Float =
+        tracks.getValue("subViewSlideX", 0.0).toFloat()
 
     fun currentScrollY(): Double =
         tracks.getValue("scrollY", 0.0).coerceAtLeast(0.0)

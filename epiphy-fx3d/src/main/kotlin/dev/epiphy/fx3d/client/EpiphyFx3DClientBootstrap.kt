@@ -5,6 +5,14 @@ import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.logging.LogUtils
 import dev.epiphy.api.panel.ControlPanelRegistry
+import dev.epiphy.api.panel.PanelActionFeedback
+import dev.epiphy.api.panel.PanelChoiceOption
+import dev.epiphy.api.panel.PanelControlItem
+import dev.epiphy.api.panel.PanelDomainStatus
+import dev.epiphy.api.panel.PanelSectionContributor
+import dev.epiphy.api.panel.StudioExportBundle
+import dev.epiphy.api.panel.StudioParamSpec
+import dev.epiphy.api.panel.StudioTargetDescriptor
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
 import dev.epiphy.client.config.EpiphyConfigScreen
@@ -166,6 +174,145 @@ object EpiphyFx3DClientBootstrap {
         }
     }
 
+    private object Fx3DPanelSectionContributor : PanelSectionContributor {
+        override val sectionId: String = "fx3d"
+        override val moduleId: String = "epiphy_fx3d"
+        override val indexBadge: String = "FX3D-01"
+        override val sortOrder: Int = 200
+        override val titleKey: String = "epiphy_fx3d.config.category"
+        override val subtitleKey: String = "epiphy_fx3d.panel.sectionSub"
+
+        private var dItem3D: Boolean = true
+        private var dOverlays: Boolean = true
+        private var dGeometry: Boolean = true
+        private var dGuiScale: Double = 1.0
+        private var dWorld3D: Boolean = true
+
+        override fun loadDrafts() {
+            dItem3D = Fx3DConfig.item3DEnabled
+            dOverlays = Fx3DConfig.item3DOverlaysEnabled
+            dGeometry = Fx3DConfig.item3DGeometryEnabled
+            dGuiScale = Fx3DConfig.item3DGuiScale.toDouble()
+            dWorld3D = Fx3DConfig.world3DEnabled
+        }
+
+        override fun resetDraftsToDefault() {
+            dItem3D = true
+            dOverlays = true
+            dGeometry = true
+            dGuiScale = 1.0
+            dWorld3D = true
+        }
+
+        override fun buildControls(): List<PanelControlItem> = listOf(
+            PanelControlItem.Toggle(
+                id = "fx3d.enableItem3D",
+                labelKey = "epiphy_fx3d.config.enableItem3D",
+                tooltipKey = "epiphy_fx3d.config.enableItem3D.tooltip",
+                defaultValue = true,
+                getter = { dItem3D },
+                setter = { dItem3D = it }
+            ),
+            PanelControlItem.Toggle(
+                id = "fx3d.enableItem3DOverlays",
+                labelKey = "epiphy_fx3d.config.enableItem3DOverlays",
+                tooltipKey = "epiphy_fx3d.config.enableItem3DOverlays.tooltip",
+                defaultValue = true,
+                getter = { dOverlays },
+                setter = { dOverlays = it }
+            ),
+            PanelControlItem.Toggle(
+                id = "fx3d.enableItem3DGeometry",
+                labelKey = "epiphy_fx3d.config.enableItem3DGeometry",
+                tooltipKey = "epiphy_fx3d.config.enableItem3DGeometry.tooltip",
+                defaultValue = true,
+                getter = { dGeometry },
+                setter = { dGeometry = it }
+            ),
+            PanelControlItem.RangeNumber(
+                id = "fx3d.item3DGuiScale",
+                labelKey = "epiphy_fx3d.config.item3DGuiScale",
+                tooltipKey = "epiphy_fx3d.config.item3DGuiScale.tooltip",
+                min = 0.25,
+                max = 2.0,
+                step = 0.05,
+                unitSuffix = "x",
+                defaultValue = 1.0,
+                getter = { dGuiScale },
+                setter = { dGuiScale = it.coerceIn(0.25, 2.0) }
+            ),
+            PanelControlItem.Toggle(
+                id = "fx3d.enableWorld3D",
+                labelKey = "epiphy_fx3d.config.enableWorld3D",
+                tooltipKey = "epiphy_fx3d.config.enableWorld3D.tooltip",
+                defaultValue = true,
+                getter = { dWorld3D },
+                setter = { dWorld3D = it }
+            )
+        )
+
+        override fun commitAndSave() {
+            runCatching {
+                if (Fx3DConfig.CLIENT_SPEC.isLoaded) {
+                    Fx3DConfig.CLIENT.enableItem3D.set(dItem3D)
+                    Fx3DConfig.CLIENT.enableItem3DOverlays.set(dOverlays)
+                    Fx3DConfig.CLIENT.enableItem3DGeometry.set(dGeometry)
+                    Fx3DConfig.CLIENT.item3DGuiScale.set(dGuiScale.coerceIn(0.25, 2.0))
+                    Fx3DConfig.CLIENT.enableWorld3D.set(dWorld3D)
+                }
+            }
+            Fx3DConfig.item3DEnabled = dItem3D
+            Fx3DConfig.item3DOverlaysEnabled = dOverlays
+            Fx3DConfig.item3DGeometryEnabled = dGeometry
+            Fx3DConfig.item3DGuiScale = dGuiScale.toFloat().coerceIn(0.25f, 2.0f)
+            Fx3DConfig.world3DEnabled = dWorld3D
+            Fx3DConfig.saveAndSync()
+            EpiphyConfig.notifySyncListeners()
+        }
+    }
+
+    private object Fx3DWorldStudioTarget : StudioTargetDescriptor {
+        override val targetId: String = "fx3d.world"
+        override val moduleId: String = "epiphy_fx3d"
+        override val sortOrder: Int = 200
+        override val titleKey: String = "epiphy_fx3d.studio.world.title"
+        override val subtitleKey: String = "epiphy_fx3d.studio.world.sub"
+        override val v7OnTarget: String = "fx3d.world"
+
+        override fun buildParams(): List<StudioParamSpec> = listOf(
+            StudioParamSpec.Choice(
+                paramId = "shape",
+                labelKey = "epiphy_fx3d.studio.param.shape",
+                options = listOf(
+                    PanelChoiceOption("ring", "epiphy_fx3d.studio.shape.ring"),
+                    PanelChoiceOption("beam", "epiphy_fx3d.studio.shape.beam"),
+                    PanelChoiceOption("helix", "epiphy_fx3d.studio.shape.helix"),
+                    PanelChoiceOption("sphere", "epiphy_fx3d.studio.shape.sphere")
+                ),
+                defaultOptionId = "ring"
+            ),
+            StudioParamSpec.Range("radius", "epiphy_fx3d.studio.param.radius", 0.5, 16.0, 0.5, " block", 2.5),
+            StudioParamSpec.Range("height", "epiphy_fx3d.studio.param.height", 0.5, 24.0, 0.5, " block", 4.0),
+            StudioParamSpec.Range("stay", "epiphy_fx3d.studio.param.stay", 1.0, 30.0, 1.0, " s", 5.0),
+            StudioParamSpec.Toggle("seeThrough", "epiphy_fx3d.studio.param.seeThrough", false)
+        )
+
+        override fun exportAll(values: Map<String, Any>): StudioExportBundle {
+            val shape = (values["shape"] as? String) ?: "ring"
+            val radius = (values["radius"] as? Number)?.toDouble() ?: 2.5
+            val height = (values["height"] as? Number)?.toDouble() ?: 4.0
+            val stay = (values["stay"] as? Number)?.toDouble() ?: 5.0
+            val seeThrough = (values["seeThrough"] as? Boolean) ?: false
+            val rStr = String.format(Locale.ROOT, "%.1f", radius)
+            val hStr = String.format(Locale.ROOT, "%.1f", height)
+            val sStr = String.format(Locale.ROOT, "%.0f", stay)
+            val v7 = """{"on":"fx3d.world","op":"emit","shape":"$shape","radius":"$rStr block","height":"$hStr block","stay":"${sStr} s","color":"#4BA8D8","seeThrough":$seeThrough}"""
+            val flat = "/epiphy fx3d here $shape radius=$rStr height=$hStr stay=${sStr}s color=#4BA8D8" + (if (seeThrough) " seeThrough=true" else "")
+            val kjs = """EpiphyFx3D.emitWorld(level, pos, { shape: "$shape", radius: $rStr, height: $hStr, staySec: $sStr, color: "#4BA8D8", seeThrough: $seeThrough });"""
+            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs)
+        }
+    }
+
     private object Fx3DPerfProvider : PerfSubsystemProvider {
         override val subsystemId: String = "fx3d.item3d"
         override val displayLabel: String = "NativeItem3DEngine (CPU Submit)"
@@ -266,6 +413,23 @@ object EpiphyFx3DClientBootstrap {
         forgeBus.addListener(::onRenderTick)
 
         EpiphyConfigSectionRegistry.register(Fx3DConfigContributor)
+        ControlPanelRegistry.registerSection(Fx3DPanelSectionContributor)
+        ControlPanelRegistry.registerStudioTarget(Fx3DWorldStudioTarget)
+        ControlPanelRegistry.registerDomainStatus(
+            PanelDomainStatus(
+                domainId = "fx3d.runtime",
+                moduleId = "epiphy_fx3d",
+                sortOrder = 35,
+                titleKey = "epiphy_fx3d.panel.domainTitle",
+                statusSupplier = {
+                    val active = Fx3DConfig.item3DEnabled || Fx3DConfig.world3DEnabled
+                    PanelActionFeedback(
+                        ok = active,
+                        messageKey = if (active) "epiphy_fx3d.panel.domainActive" else "epiphy_fx3d.panel.domainPaused"
+                    )
+                }
+            )
+        )
         EpiphyRenderPerfReporter.registerSubsystem(Fx3DPerfProvider)
         EpiphyRenderPerfReporter.registerSubsystem(Fx3DWorldPerfProvider)
 

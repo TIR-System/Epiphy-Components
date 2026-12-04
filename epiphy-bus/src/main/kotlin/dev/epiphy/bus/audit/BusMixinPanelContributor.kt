@@ -13,12 +13,16 @@ import dev.epiphy.api.panel.PanelTopologyNode
 import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyViewMode
+import com.google.gson.JsonParser
 import net.minecraftforge.fml.ModList
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo
+import org.spongepowered.asm.mixin.transformer.meta.MixinMerged
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * `epiphy-bus` 在自身模块内部向通用 GUI 基座（[ControlPanelRegistry]）注入的「Mixin 宿主共存、来源 Mod 归源与足迹拓扑」贡献器。
@@ -61,6 +65,9 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     )
 
     private val refreshInFlight = AtomicBoolean(false)
+    private val snapshotVer = AtomicInteger(0)
+
+    override fun snapshotVersion(): Int = snapshotVer.get()
 
     @Volatile
     private var snapshotInitialized: Boolean = false
@@ -147,7 +154,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 cfgTotal++
                 val pkg = runCatching { imCfg.mixinPackage }.getOrDefault("")
                 val owned = cfgName in ForeignMixinAuditor.OWN_MIXIN_CONFIGS || pkg.startsWith("dev.epiphy.")
-                val sourceMod = resolveAttribution(cfgName, pkg, modLookup)
+                val sourceMod = resolveAttribution(cfgName, pkg, imCfg, modLookup)
                 val rawTargets = ForeignMixinAuditor.extractTargetsFromMixinConfig(imCfg)
                 if (owned) {
                     ownCount += rawTargets.size
@@ -180,6 +187,48 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 }
             }
 
+            // 2. 对已加载的焦点宿主类执行运行期 @MixinMerged(mixin = ...) 实锤取证，补录 Mixins.getConfigs() 未覆盖的动态/插件注入
+            val cl = BusMixinPanelContributor::class.java.classLoader
+            val snapshotTargetKeys = ArrayList(map.keys)
+            for (dotTarget in snapshotTargetKeys) {
+                if (dotTarget.startsWith("java.") || dotTarget.startsWith("javax.") || dotTarget.startsWith("sun.")) continue
+                val loadedCls = runCatching { Class.forName(dotTarget, false, cl) }.getOrNull() ?: continue
+                val methods = runCatching { loadedCls.declaredMethods }.getOrNull() ?: continue
+                val bucket = map[dotTarget] ?: continue
+                for (m in methods) {
+                    val merged = runCatching { m.getAnnotation(MixinMerged::class.java) }.getOrNull() ?: continue
+                    val mixinCls = merged.mixin.orEmpty().trim()
+                    if (mixinCls.isEmpty()) continue
+                    if (bucket.any { it.mixinClassName == mixinCls }) continue
+                    val mPkg = mixinCls.substringBeforeLast('.', "")
+                    val isOwn = mixinCls.startsWith("dev.epiphy.")
+                    val attr = resolveAttributionByPackageOnly(mixinCls, mPkg, modLookup)
+                    val nid = "@MixinMerged::$mixinCls"
+                    if (bucket.none { it.nodeId == nid }) {
+                        bucket.add(AppliedMixinItem(nid, "runtime:@MixinMerged", mixinCls, merged.priority, isOwn, attr))
+                    }
+                }
+            }
+
+            // 3. 扫描各已安装 Mod 的 META-INF/coremods.json，补齐规范 Forge JS CoreMod 归源
+            for ((modFile, attr) in modLookup.modFileInfos) {
+                val cmPath = runCatching { modFile.findResource("META-INF", "coremods.json") }.getOrNull() ?: continue
+                if (!Files.exists(cmPath)) continue
+                runCatching {
+                    val raw = Files.readString(cmPath, StandardCharsets.UTF_8)
+                    val obj = JsonParser.parseString(raw).asJsonObject
+                    for ((cmName, scriptElem) in obj.entrySet()) {
+                        val scriptPath = runCatching { scriptElem.asString }.getOrDefault(cmName)
+                        val hostKey = "forge.coremod.$cmName"
+                        val bucket = map.computeIfAbsent(hostKey) { ArrayList() }
+                        val nid = "coremod::${attr.modId}::$cmName"
+                        if (bucket.none { it.nodeId == nid }) {
+                            bucket.add(AppliedMixinItem(nid, "META-INF/coremods.json", scriptPath, 500, false, attr))
+                        }
+                    }
+                }
+            }
+
             totalConfigsCount = cfgTotal
             ownTargetsCount = ownCount
             cachedTargets = map.entries.map { (targetCls, list) ->
@@ -199,20 +248,26 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     .thenByDescending { it.items.size }
                     .thenBy { it.shortClass }
             )
+            snapshotVer.incrementAndGet()
         }
     }
 
     private data class ModIndexData(
         val byConfigName: Map<String, ModAttribution>,
+        val byJarFileName: Map<String, ModAttribution>,
+        val byScanPackage: List<Pair<String, ModAttribution>>,
         val byPackagePrefix: List<Pair<String, ModAttribution>>,
         val modFileInfos: List<Pair<net.minecraftforge.forgespi.locating.IModFile, ModAttribution>>
     )
 
     private fun buildModAttributionIndex(): ModIndexData {
         val byCfg = HashMap<String, ModAttribution>()
+        val byJar = HashMap<String, ModAttribution>()
+        val scanPkgMap = LinkedHashMap<String, ModAttribution>()
         val byPkg = ArrayList<Pair<String, ModAttribution>>()
         val files = ArrayList<Pair<net.minecraftforge.forgespi.locating.IModFile, ModAttribution>>()
         val genericShortIds = setOf("core", "api", "lib", "mod", "common", "base", "util", "main", "forge")
+        val genericRoots = setOf("com", "net", "org", "io", "me", "dev", "de", "cn", "jp", "gg", "mc", "minecraft", "net.minecraft", "com.mojang")
         runCatching {
             val modList = ModList.get() ?: return@runCatching
             for (fileInfo in modList.modFiles) {
@@ -227,7 +282,11 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     jarName = jarName.ifBlank { "${firstMod.modId}.jar" }
                 )
                 files.add(modFile to primaryAttr)
+                if (jarName.isNotBlank()) {
+                    byJar.putIfAbsent(jarName.lowercase(), primaryAttr)
+                }
 
+                // A. 读取 META-INF/MANIFEST.MF 中的 MixinConfigs 声明
                 val manifestCfgs = runCatching {
                     val mfPath = modFile.findResource("META-INF", "MANIFEST.MF")
                     if (mfPath != null && Files.exists(mfPath)) {
@@ -246,6 +305,33 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                         }
                     }
                 }
+
+                // B. 读取 IModFile.scanResult 真实类包前缀索引（精确解决包名与 modId 不一致的外部 Mod）
+                runCatching {
+                    val scanData = modFile.scanResult
+                    if (scanData != null) {
+                        var sampled = 0
+                        for (cd in scanData.classes) {
+                            val clsName = cd.clazz().className
+                            val dotIdx = clsName.lastIndexOf('.')
+                            if (dotIdx <= 0) continue
+                            val pkg = clsName.substring(0, dotIdx).lowercase()
+                            val segs = pkg.split('.')
+                            val keyPkg = when {
+                                segs.size >= 3 -> "${segs[0]}.${segs[1]}.${segs[2]}"
+                                segs.size == 2 -> "${segs[0]}.${segs[1]}"
+                                else -> pkg
+                            }
+                            if (keyPkg !in genericRoots && keyPkg.length >= 5) {
+                                scanPkgMap.putIfAbsent(keyPkg, primaryAttr)
+                                sampled++
+                                if (sampled >= 24) break
+                            }
+                        }
+                    }
+                }
+
+                // C. 遍历同 JAR 内全部 Mod 注册包段边界回退索引
                 for (mInfo in modsInFile) {
                     val mAttr = ModAttribution(
                         modId = mInfo.modId,
@@ -260,12 +346,16 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 }
             }
         }
+        val sortedScanPkgs = scanPkgMap.entries.map { it.key to it.value }.sortedByDescending { it.first.length }
         byPkg.sortByDescending { it.first.length }
-        return ModIndexData(byCfg, byPkg, files)
+        return ModIndexData(byCfg, byJar, sortedScanPkgs, byPkg, files)
     }
 
-    private fun resolveAttribution(cfgName: String, mixinPkg: String, index: ModIndexData): ModAttribution {
+    private fun resolveAttribution(cfgName: String, mixinPkg: String, imCfg: IMixinConfig, index: ModIndexData): ModAttribution {
+        // 1. 优先命中 MANIFEST.MF MixinConfigs 精确声明
         index.byConfigName[cfgName]?.let { return it }
+
+        // 2. 命中物理 Mod 文件资源路径 findResource(cfgName)
         for ((modFile, attr) in index.modFileInfos) {
             val hit = runCatching {
                 val res = modFile.findResource(cfgName)
@@ -275,8 +365,29 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 return attr
             }
         }
+
+        // 3. 命中 IMixinConfig.plugin 类的 CodeSource 物理 JAR 路径反查
+        val pluginJar = runCatching {
+            val loc = imCfg.plugin?.javaClass?.protectionDomain?.codeSource?.location?.path.orEmpty()
+            loc.substringAfterLast('/').substringBefore('!').lowercase()
+        }.getOrDefault("")
+        if (pluginJar.isNotBlank()) {
+            index.byJarFileName[pluginJar]?.let { return it }
+        }
+
+        return resolveAttributionByPackageOnly(cfgName, mixinPkg, index)
+    }
+
+    private fun resolveAttributionByPackageOnly(fallbackLabel: String, mixinPkg: String, index: ModIndexData): ModAttribution {
         val lowerPkg = mixinPkg.lowercase()
         if (lowerPkg.isNotBlank()) {
+            // 4. 命中 IModFile.scanResult 真实 Java 包前缀索引（最长优先）
+            for ((scanPrefix, attr) in index.byScanPackage) {
+                if (lowerPkg == scanPrefix || lowerPkg.startsWith("$scanPrefix.")) {
+                    return attr
+                }
+            }
+            // 5. 兜底命中按长度降序的 modId 包段边界匹配
             for ((prefix, attr) in index.byPackagePrefix) {
                 if (lowerPkg == prefix ||
                     lowerPkg.startsWith("$prefix.") ||
@@ -287,8 +398,8 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 }
             }
         }
-        val inferredId = cfgName.removeSuffix(".mixins.json").removeSuffix(".mixin.json").removeSuffix(".json")
-        return ModAttribution(inferredId, inferredId, "?", cfgName)
+        val inferredId = fallbackLabel.removeSuffix(".mixins.json").removeSuffix(".mixin.json").removeSuffix(".json")
+        return ModAttribution(inferredId, inferredId, "?", fallbackLabel)
     }
 
     override fun listTargets(): List<PanelTopologyTargetEntry> = listTargets(writeLocked = false)

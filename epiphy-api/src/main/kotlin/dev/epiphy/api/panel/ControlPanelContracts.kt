@@ -334,6 +334,9 @@ interface PanelTopologyContributor {
     /** 刷新底层快照缓存。 */
     fun refreshSnapshot()
 
+    /** 快照单调版本号（用于异步快照采集完成后自动使 UI 缓存失效并重绘）。 */
+    fun snapshotVersion(): Int = 0
+
     /** 返回清单列表与目标导航条目（可按需附带来源模组与行内开关）。 */
     fun listTargets(writeLocked: Boolean): List<PanelTopologyTargetEntry> = listTargets()
 
@@ -390,4 +393,70 @@ interface PanelDiagnosticsContributor {
     fun captureHealthRows(): List<PanelHealthRow> = emptyList()
     fun refreshHealthChecks() {}
     fun resetCircuitBreakers() {}
+}
+
+// =============================================================================
+// Stage S3.5-C / S4 跨模块声明式能力编排与多格式导出契约（零硬编码扩展）
+// =============================================================================
+
+/**
+ * 声明式能力参数规范：各功能模块在自身内部声明参数 Schema、物理量纲与默认值，由 GUI 基座动态渲染调参控件。
+ */
+sealed class StudioParamSpec {
+    abstract val paramId: String
+    abstract val labelKey: String
+
+    data class Toggle(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultValue: Boolean
+    ) : StudioParamSpec()
+
+    data class Choice(
+        override val paramId: String,
+        override val labelKey: String,
+        val options: List<PanelChoiceOption>,
+        val defaultOptionId: String
+    ) : StudioParamSpec()
+
+    data class Range(
+        override val paramId: String,
+        override val labelKey: String,
+        val minValue: Double,
+        val maxValue: Double,
+        val step: Double,
+        val unitSuffix: String = "",
+        val defaultValue: Double
+    ) : StudioParamSpec()
+}
+
+/**
+ * 跨模块统一四格式导出包（标准 V7 JSON / 可复用 `define` 预设 / 扁平命令 / KubeJS 调用片段）。
+ */
+data class StudioExportBundle(
+    val v7StepJson: String,
+    val flatCommand: String,
+    val kubeJsSnippet: String,
+    val definePresetJson: String = v7StepJson
+)
+
+/**
+ * 跨模块声明式能力导出描述符（Stage S3.5-C / S5 标准扩展点）。
+ *
+ * 职责边界与已知边界：
+ * - 各模块（`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-core` 等）在自身内部注册本描述符，声明其原生能力参数与四格式导出逻辑；
+ * - GUI 基座仅消费本纯数据接口动态生成参数表单与导出按钮，严禁反向引用任何功能模块内部类；
+ * - 已知边界：本契约仅描述参数编排与纯文本导出，不承载服务端广播权限审批（派发鉴权仍由服务端 `ControlBusSpi` 独立执行）。
+ */
+interface StudioTargetDescriptor {
+    val targetId: String
+    val moduleId: String
+    val sortOrder: Int
+    val titleKey: String
+    val subtitleKey: String
+    val v7OnTarget: String
+
+    fun buildParams(): List<StudioParamSpec>
+
+    fun exportAll(values: Map<String, Any>): StudioExportBundle
 }

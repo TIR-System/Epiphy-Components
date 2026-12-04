@@ -993,7 +993,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private fun navigateToTopologyPivot(link: PanelTopologyPivotLink) {
         if (viewModel.navigateToPivot(link)) {
             graphCamera.snapReset()
-            motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+            motion.triggerSubViewTransition(direction = 1)
         }
     }
 
@@ -1082,7 +1082,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             viewModel.selectTopologyProviderByIndex(idx)
             topologyListScrollY = 0.0
             graphCamera.snapReset()
-            motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+            motion.triggerSubViewTransition(direction = 1)
         }
 
         // 一级视图模式分段器：[清单列表] | [整体结构] | [单点聚焦链]
@@ -1119,7 +1119,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 if (viewModel.topologyViewMode != targetMode) {
                     viewModel.setTopologyViewMode(targetMode)
                     graphCamera.snapReset()
-                    motion.triggerTabTransition(direction = if (idx >= modeIdx) 1 else -1, snapScrollZero = false)
+                    motion.triggerSubViewTransition(direction = if (idx >= modeIdx) 1 else -1)
                 }
             }
         }
@@ -1147,7 +1147,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         ) {
             if (viewModel.navigateBack()) {
                 graphCamera.snapReset()
-                motion.triggerTabTransition(direction = -1, snapScrollZero = false)
+                motion.triggerSubViewTransition(direction = -1)
             }
         }
         breadLeft += backW + 6
@@ -1183,12 +1183,12 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             breadRight -= btnW
             drawInteractiveChamferButton(g, "topo.nextTgt", "▸", breadRight, breadY, btnW, breadH, mouseX, mouseY, primary = false) {
                 viewModel.selectAdjacentTarget(1)
-                motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+                motion.triggerSubViewTransition(direction = 1)
             }
             breadRight -= (btnW + 3)
             drawInteractiveChamferButton(g, "topo.prevTgt", "◂", breadRight, breadY, btnW, breadH, mouseX, mouseY, primary = false) {
                 viewModel.selectAdjacentTarget(-1)
-                motion.triggerTabTransition(direction = -1, snapScrollZero = false)
+                motion.triggerSubViewTransition(direction = -1)
             }
             breadRight -= 8
         }
@@ -1311,12 +1311,13 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
             val graphTargets = ArrayList<TopologyGraphRenderer.GraphClickTarget>(16)
             val focusTopo = motion.focusHighlightAmount("topology.canvas")
+            val subSlideX = motion.currentSubViewSlideX().roundToInt()
             scissorStack.pushRect(g, graphAreaX, bodyY, graphAreaW, canvasH)
             try {
                 TopologyGraphRenderer.renderGraphView(
                     g = g,
                     font = this.font,
-                    x = graphAreaX,
+                    x = graphAreaX + subSlideX,
                     y = bodyY,
                     w = graphAreaW,
                     h = canvasH,
@@ -1675,7 +1676,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                             registerHitRegion(HitRegion(x + 4, ry, w - 8, rowH - 1, rawTooltipText = tid) {
                                 viewModel.openFocusedTarget(tid)
                                 graphCamera.snapReset()
-                                motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+                                motion.triggerSubViewTransition(direction = 1)
                             })
                         }
                         ry += rowH
@@ -1776,7 +1777,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         ) {
                             viewModel.openModFootprint(entry.ownerModId.ifBlank { modText })
                             graphCamera.snapReset()
-                            motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+                            motion.triggerSubViewTransition(direction = 1)
                         }
                     }
 
@@ -1802,7 +1803,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     ) {
                         viewModel.openFocusedTarget(entry.targetId)
                         graphCamera.snapReset()
-                        motion.triggerTabTransition(direction = 1, snapScrollZero = false)
+                        motion.triggerSubViewTransition(direction = 1)
                     }
 
                     val qt = entry.quickToggle
@@ -2111,7 +2112,162 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         }
         ry += stageCardH
 
-        return max(ly, ry) - y + 10
+        // 全宽跨模块声明式能力导出台（StudioTargetDescriptor 纯基座驱动，零硬编码其他模块）
+        var studioTopY = max(ly, ry) + 8
+        val studioTargets = viewModel.studioTargets()
+        if (studioTargets.isNotEmpty()) {
+            val activeStudio = viewModel.currentStudioTarget() ?: studioTargets.first()
+            val params = activeStudio.buildParams()
+            val studioCardH = 74 + params.size * 20 + 28
+            PanelTheme.drawEditorialSheet(g, x, studioTopY, w, studioCardH, anchorColor = PanelTheme.ACCENT_SKY, anchorWidth = 44)
+            g.drawString(this.font, tr("epiphy_surface2d.panel.studio.title"), x + 10, studioTopY + 10, PanelTheme.TEXT_INK, false)
+            g.drawString(this.font, ellipsize(tr(activeStudio.subtitleKey), w - 20), x + 10, studioTopY + 23, PanelTheme.TEXT_CAPTION, false)
+
+            val selIdx = studioTargets.indexOfFirst { it.targetId == activeStudio.targetId }.coerceAtLeast(0)
+            renderSegmentedSelector(
+                g = g,
+                controlId = "studio.targetSel",
+                x = x + 10,
+                y = studioTopY + 36,
+                w = w - 20,
+                h = 19,
+                labels = studioTargets.map { tr(it.titleKey) },
+                selectedIndex = selIdx,
+                enabled = true,
+                mouseX = mouseX,
+                mouseY = mouseY
+            ) { idx ->
+                viewModel.selectStudioTargetByIndex(idx)
+                motion.triggerSubViewTransition(direction = if (idx >= selIdx) 1 else -1)
+            }
+
+            var py = studioTopY + 62
+            val pLabelW = min(140, (w * 0.34f).roundToInt())
+            val pCtrlX = x + 10 + pLabelW
+            val pCtrlW = max(100, w - 20 - pLabelW)
+            for (spec in params) {
+                g.drawString(this.font, ellipsize(tr(spec.labelKey), pLabelW - 8), x + 10, py + 4, PanelTheme.TEXT_BODY, false)
+                val curVal = viewModel.studioParamValue(activeStudio.targetId, spec)
+                when (spec) {
+                    is dev.epiphy.api.panel.StudioParamSpec.Toggle -> {
+                        val bVal = (curVal as? Boolean) ?: spec.defaultValue
+                        renderAnimatedRectToggle(
+                            g = g,
+                            controlId = "st.tg.${activeStudio.targetId}.${spec.paramId}",
+                            x = pCtrlX,
+                            y = py,
+                            w = 38,
+                            h = 16,
+                            value = bVal,
+                            enabled = true,
+                            mouseX = mouseX,
+                            mouseY = mouseY
+                        ) {
+                            viewModel.updateStudioParam(activeStudio.targetId, spec.paramId, !bVal)
+                        }
+                    }
+                    is dev.epiphy.api.panel.StudioParamSpec.Choice -> {
+                        val sVal = (curVal as? String) ?: spec.defaultOptionId
+                        val optIdx = spec.options.indexOfFirst { it.optionId == sVal }.coerceAtLeast(0)
+                        renderSegmentedSelector(
+                            g = g,
+                            controlId = "st.ch.${activeStudio.targetId}.${spec.paramId}",
+                            x = pCtrlX,
+                            y = py,
+                            w = min(280, pCtrlW),
+                            h = 16,
+                            labels = spec.options.map { tr(it.labelKey) },
+                            selectedIndex = optIdx,
+                            enabled = true,
+                            mouseX = mouseX,
+                            mouseY = mouseY
+                        ) { idx ->
+                            val chosen = spec.options.getOrNull(idx) ?: return@renderSegmentedSelector
+                            viewModel.updateStudioParam(activeStudio.targetId, spec.paramId, chosen.optionId)
+                        }
+                    }
+                    is dev.epiphy.api.panel.StudioParamSpec.Range -> {
+                        val dVal = (curVal as? Number)?.toDouble() ?: spec.defaultValue
+                        val fmt = if (spec.step >= 1.0) "%.0f%s" else "%.1f%s"
+                        renderPrecisionSlider(
+                            g = g,
+                            sliderId = "st.rg.${activeStudio.targetId}.${spec.paramId}",
+                            x = pCtrlX,
+                            y = py + 2,
+                            w = max(80, min(220, pCtrlW - 52)),
+                            value = dVal,
+                            minVal = spec.minValue,
+                            maxVal = spec.maxValue,
+                            stepVal = spec.step,
+                            enabled = true,
+                            valueText = String.format(Locale.ROOT, fmt, dVal, spec.unitSuffix)
+                        ) { next ->
+                            viewModel.updateStudioParam(activeStudio.targetId, spec.paramId, next)
+                        }
+                    }
+                }
+                py += 20
+            }
+
+            // 底部一键导出 3 种常用格式（标准 V7 JSON / 扁平命令 / KubeJS 调用片段）
+            val expBtnY = studioTopY + studioCardH - 25
+            val expGap = 6
+            val expW = max(72, min(150, (w - 20 - expGap * 2) / 3))
+            drawInteractiveChamferButton(
+                g = g,
+                id = "studio.copyV7",
+                label = tr("epiphy_surface2d.panel.studio.copyV7Btn"),
+                x = x + 10,
+                y = expBtnY,
+                w = expW,
+                h = 18,
+                mouseX = mouseX,
+                mouseY = mouseY,
+                primary = true
+            ) {
+                viewModel.exportActiveStudioBundle()?.let { b ->
+                    Minecraft.getInstance().keyboardHandler.clipboard = b.v7StepJson
+                    viewModel.postToast(true, "epiphy_surface2d.panel.toast.copiedClipboard")
+                }
+            }
+            drawInteractiveChamferButton(
+                g = g,
+                id = "studio.copyCmd",
+                label = tr("epiphy_surface2d.panel.studio.copyCmdBtn"),
+                x = x + 10 + expW + expGap,
+                y = expBtnY,
+                w = expW,
+                h = 18,
+                mouseX = mouseX,
+                mouseY = mouseY,
+                primary = false
+            ) {
+                viewModel.exportActiveStudioBundle()?.let { b ->
+                    Minecraft.getInstance().keyboardHandler.clipboard = b.flatCommand
+                    viewModel.postToast(true, "epiphy_surface2d.panel.toast.copiedClipboard")
+                }
+            }
+            drawInteractiveChamferButton(
+                g = g,
+                id = "studio.copyKjs",
+                label = tr("epiphy_surface2d.panel.studio.copyKjsBtn"),
+                x = x + 10 + (expW + expGap) * 2,
+                y = expBtnY,
+                w = expW,
+                h = 18,
+                mouseX = mouseX,
+                mouseY = mouseY,
+                primary = false
+            ) {
+                viewModel.exportActiveStudioBundle()?.let { b ->
+                    Minecraft.getInstance().keyboardHandler.clipboard = b.kubeJsSnippet
+                    viewModel.postToast(true, "epiphy_surface2d.panel.toast.copiedClipboard")
+                }
+            }
+            studioTopY += studioCardH
+        }
+
+        return studioTopY - y + 10
     }
 
     // =========================================================================
