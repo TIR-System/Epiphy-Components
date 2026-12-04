@@ -73,7 +73,8 @@ V7 基座（解析、校验、两阶段加载/回滚与网关）已完成。各�
 | 能力 | 执行器状态 |
 | :--- | :--- |
 | `object_model@1` | 已挂接（`epiphy-core`，`epiphy-object-model` 在场时启用） |
-| `fx3d.item` · `fx3d.world` · `fx3d.point_instance` | 已挂接（`epiphy-fx3d`） |
+| `fx3d.item` · `fx3d.world` | 已挂接（`epiphy-fx3d`） |
+| `fx3d.point_instance` | 仅预设能力，经 `define.presets` 声明并由 `fx3d.world` 消费 |
 | `surface2d.hud` · `surface2d.block` | 已挂接（`epiphy-surface2d`） |
 | `audio.field` | 已挂接（`epiphy-audio`） |
 

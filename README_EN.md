@@ -73,7 +73,8 @@ The V7 base (parsing, validation, two-phase load/rollback, gateways) is complete
 | Capability | Executor |
 | :--- | :--- |
 | `object_model@1` | Registered (`epiphy-core`, active when `epiphy-object-model` is present) |
-| `fx3d.item` · `fx3d.world` · `fx3d.point_instance` | Registered (`epiphy-fx3d`) |
+| `fx3d.item` · `fx3d.world` | Registered (`epiphy-fx3d`) |
+| `fx3d.point_instance` | Preset only. Declare it in `define.presets` and consume it through `fx3d.world`. |
 | `surface2d.hud` · `surface2d.block` | Registered (`epiphy-surface2d`) |
 | `audio.field` | Registered (`epiphy-audio`) |
 

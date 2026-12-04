@@ -90,9 +90,7 @@ object Fx3DConfig {
     }
 
     fun saveAndSync() {
-        runCatching {
-            if (CLIENT_SPEC.isLoaded) CLIENT_SPEC.save()
-        }
+        if (CLIENT_SPEC.isLoaded) CLIENT_SPEC.save()
         syncFromSpec()
     }
 

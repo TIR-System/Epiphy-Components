@@ -13,6 +13,9 @@ import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.StudioExportBundle
 import dev.epiphy.api.panel.StudioParamSpec
 import dev.epiphy.api.panel.StudioTargetDescriptor
+import dev.epiphy.api.v7.V7CanonicalExporter
+import dev.epiphy.api.v7.V7TypedValue
+import dev.epiphy.api.v7.V7Values
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
 import dev.epiphy.client.config.EpiphyConfigScreen
@@ -155,22 +158,7 @@ object EpiphyFx3DClientBootstrap {
         }
 
         override fun commitAndSave() {
-            runCatching {
-                if (Fx3DConfig.CLIENT_SPEC.isLoaded) {
-                    Fx3DConfig.CLIENT.enableItem3D.set(draftItem3D)
-                    Fx3DConfig.CLIENT.enableItem3DOverlays.set(draftItem3DOverlays)
-                    Fx3DConfig.CLIENT.enableItem3DGeometry.set(draftItem3DGeometry)
-                    Fx3DConfig.CLIENT.item3DGuiScale.set(draftItem3DGuiScale.coerceIn(0.25, 2.0))
-                    Fx3DConfig.CLIENT.enableWorld3D.set(draftWorld3D)
-                }
-            }
-            Fx3DConfig.item3DEnabled = draftItem3D
-            Fx3DConfig.item3DOverlaysEnabled = draftItem3DOverlays
-            Fx3DConfig.item3DGeometryEnabled = draftItem3DGeometry
-            Fx3DConfig.item3DGuiScale = draftItem3DGuiScale.toFloat().coerceIn(0.25f, 2.0f)
-            Fx3DConfig.world3DEnabled = draftWorld3D
-            Fx3DConfig.saveAndSync()
-            EpiphyConfig.notifySyncListeners()
+            applyFxSettings(draftItem3D, draftItem3DOverlays, draftItem3DGeometry, draftItem3DGuiScale, draftWorld3D)
         }
     }
 
@@ -252,22 +240,25 @@ object EpiphyFx3DClientBootstrap {
         )
 
         override fun commitAndSave() {
-            runCatching {
-                if (Fx3DConfig.CLIENT_SPEC.isLoaded) {
-                    Fx3DConfig.CLIENT.enableItem3D.set(dItem3D)
-                    Fx3DConfig.CLIENT.enableItem3DOverlays.set(dOverlays)
-                    Fx3DConfig.CLIENT.enableItem3DGeometry.set(dGeometry)
-                    Fx3DConfig.CLIENT.item3DGuiScale.set(dGuiScale.coerceIn(0.25, 2.0))
-                    Fx3DConfig.CLIENT.enableWorld3D.set(dWorld3D)
-                }
-            }
-            Fx3DConfig.item3DEnabled = dItem3D
-            Fx3DConfig.item3DOverlaysEnabled = dOverlays
-            Fx3DConfig.item3DGeometryEnabled = dGeometry
-            Fx3DConfig.item3DGuiScale = dGuiScale.toFloat().coerceIn(0.25f, 2.0f)
-            Fx3DConfig.world3DEnabled = dWorld3D
+            applyFxSettings(dItem3D, dOverlays, dGeometry, dGuiScale, dWorld3D)
+        }
+    }
+
+    private fun applyFxSettings(item: Boolean, overlays: Boolean, geometry: Boolean, guiScale: Double, world: Boolean) {
+        val scale = guiScale.coerceIn(0.25, 2.0)
+        if (Fx3DConfig.CLIENT_SPEC.isLoaded) {
+            Fx3DConfig.CLIENT.enableItem3D.set(item)
+            Fx3DConfig.CLIENT.enableItem3DOverlays.set(overlays)
+            Fx3DConfig.CLIENT.enableItem3DGeometry.set(geometry)
+            Fx3DConfig.CLIENT.item3DGuiScale.set(scale)
+            Fx3DConfig.CLIENT.enableWorld3D.set(world)
             Fx3DConfig.saveAndSync()
-            EpiphyConfig.notifySyncListeners()
+        } else {
+            Fx3DConfig.item3DEnabled = item
+            Fx3DConfig.item3DOverlaysEnabled = overlays
+            Fx3DConfig.item3DGeometryEnabled = geometry
+            Fx3DConfig.item3DGuiScale = scale.toFloat()
+            Fx3DConfig.world3DEnabled = world
         }
     }
 
@@ -279,7 +270,7 @@ object EpiphyFx3DClientBootstrap {
         override val subtitleKey: String = "epiphy_fx3d.studio.world.sub"
         override val v7OnTarget: String = "fx3d.world"
 
-        override fun buildParams(): List<StudioParamSpec> = listOf(
+        private val params = listOf(
             StudioParamSpec.Choice(
                 paramId = "shape",
                 labelKey = "epiphy_fx3d.studio.param.shape",
@@ -287,15 +278,20 @@ object EpiphyFx3DClientBootstrap {
                     PanelChoiceOption("ring", "epiphy_fx3d.studio.shape.ring"),
                     PanelChoiceOption("beam", "epiphy_fx3d.studio.shape.beam"),
                     PanelChoiceOption("helix", "epiphy_fx3d.studio.shape.helix"),
-                    PanelChoiceOption("sphere", "epiphy_fx3d.studio.shape.sphere")
+                    PanelChoiceOption("sphere", "epiphy_fx3d.studio.shape.sphere"),
+                    PanelChoiceOption("shockwave", "epiphy_fx3d.studio.shape.shockwave"),
+                    PanelChoiceOption("poly_ring", "epiphy_fx3d.studio.shape.polyRing")
                 ),
                 defaultOptionId = "ring"
             ),
+            StudioParamSpec.Text("color", "epiphy_fx3d.studio.param.color", "#4BA8D8", 7),
             StudioParamSpec.Range("radius", "epiphy_fx3d.studio.param.radius", 0.5, 16.0, 0.5, " block", 2.5),
             StudioParamSpec.Range("height", "epiphy_fx3d.studio.param.height", 0.5, 24.0, 0.5, " block", 4.0),
             StudioParamSpec.Range("stay", "epiphy_fx3d.studio.param.stay", 1.0, 30.0, 1.0, " s", 5.0),
             StudioParamSpec.Toggle("seeThrough", "epiphy_fx3d.studio.param.seeThrough", false)
         )
+
+        override fun buildParams(): List<StudioParamSpec> = params
 
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
             val shape = (values["shape"] as? String) ?: "ring"
@@ -306,10 +302,61 @@ object EpiphyFx3DClientBootstrap {
             val rStr = String.format(Locale.ROOT, "%.1f", radius)
             val hStr = String.format(Locale.ROOT, "%.1f", height)
             val sStr = String.format(Locale.ROOT, "%.0f", stay)
-            val v7 = """{"on":"fx3d.world","op":"emit","shape":"$shape","radius":"$rStr block","height":"$hStr block","stay":"${sStr} s","color":"#4BA8D8","seeThrough":$seeThrough}"""
-            val flat = "/epiphy fx3d here $shape radius=$rStr height=$hStr stay=${sStr}s color=#4BA8D8" + (if (seeThrough) " seeThrough=true" else "")
-            val kjs = """EpiphyFx3D.emitWorld(level, pos, { shape: "$shape", radius: $rStr, height: $hStr, staySec: $sStr, color: "#4BA8D8", seeThrough: $seeThrough });"""
+            val color = V7Values.color((values["color"] as? String) ?: "#4BA8D8")
+            val v7 = V7CanonicalExporter.exportStepJson(
+                v7OnTarget, "emit",
+                mapOf(
+                    "kind" to V7TypedValue.Text(shape),
+                    "radius" to V7TypedValue.WorldLength(radius),
+                    "height" to V7TypedValue.WorldLength(height),
+                    "duration" to V7Values.seconds(stay),
+                    "color" to color,
+                    "seeThrough" to V7TypedValue.Flag(seeThrough)
+                )
+            )
+            val hex = color.toHexString()
+            val flat = "/epiphy fx3d here $shape radius=$rStr height=$hStr stay=${sStr}s color=$hex seeThrough=$seeThrough"
+            val kjs = """EpiphyFX3D.sendNear(level, pos.x, pos.y, pos.z, 96, { kind: "$shape", radius: $rStr, height: $hStr, duration: "${sStr}s", color: "$hex", seeThrough: $seeThrough });"""
             return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs)
+        }
+    }
+
+    private object Fx3DPointPresetStudioTarget : StudioTargetDescriptor {
+        override val targetId: String = "fx3d.point_instance"
+        override val moduleId = "epiphy_fx3d"
+        override val sortOrder = 210
+        override val titleKey = "epiphy_fx3d.studio.point.title"
+        override val subtitleKey = "epiphy_fx3d.studio.point.sub"
+        override val v7OnTarget = targetId
+
+        private val params = listOf(
+            StudioParamSpec.Text("name", "epiphy_fx3d.studio.point.name", "points", 64),
+            StudioParamSpec.Range("count", "epiphy_fx3d.studio.point.count", 1.0, 64.0, 1.0, defaultValue = 8.0),
+            StudioParamSpec.Range("radius", "epiphy_fx3d.studio.param.radius", 0.5, 16.0, 0.5, " block", 2.5),
+            StudioParamSpec.Text("color", "epiphy_fx3d.studio.param.color", "#4BA8D8", 7)
+        )
+
+        override fun buildParams(): List<StudioParamSpec> = params
+
+        override fun exportAll(values: Map<String, Any>): StudioExportBundle {
+            val name = (values["name"] as? String).orEmpty().trim()
+            require(name.isNotEmpty() && !name.contains(":") && net.minecraft.resources.ResourceLocation.tryParse("studio:$name") != null)
+            val color = V7Values.color((values["color"] as? String) ?: "#4BA8D8").toHexString()
+            val preset = com.google.gson.JsonObject().apply {
+                addProperty("capability", v7OnTarget)
+                addProperty("shape", "cross3")
+                addProperty("count", (values["count"] as? Number)?.toInt()?.coerceIn(1, 64) ?: 8)
+                addProperty("radius", (values["radius"] as? Number)?.toDouble() ?: 2.5)
+                addProperty("color", color)
+            }
+            val manifest = com.google.gson.JsonObject().apply {
+                addProperty("owner", "studio")
+                addProperty("programId", "studio:fx3d/$name")
+                add("define", com.google.gson.JsonObject().apply {
+                    add("presets", com.google.gson.JsonObject().apply { add("studio:$name", preset) })
+                })
+            }.toString()
+            return StudioExportBundle("", "", "EpiphyNative.submitV7Program($manifest);", manifest)
         }
     }
 
@@ -415,6 +462,7 @@ object EpiphyFx3DClientBootstrap {
         EpiphyConfigSectionRegistry.register(Fx3DConfigContributor)
         ControlPanelRegistry.registerSection(Fx3DPanelSectionContributor)
         ControlPanelRegistry.registerStudioTarget(Fx3DWorldStudioTarget)
+        ControlPanelRegistry.registerStudioTarget(Fx3DPointPresetStudioTarget)
         ControlPanelRegistry.registerDomainStatus(
             PanelDomainStatus(
                 domainId = "fx3d.runtime",

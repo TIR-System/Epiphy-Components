@@ -13,12 +13,10 @@ import dev.epiphy.api.panel.PanelTopologyNode
 import dev.epiphy.api.panel.PanelTopologyPivotLink
 import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyViewMode
-import com.google.gson.JsonParser
 import net.minecraftforge.fml.ModList
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo
-import org.spongepowered.asm.mixin.transformer.meta.MixinMerged
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
@@ -182,48 +180,6 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                         if (bucket.none { it.nodeId == nid }) {
                             val prio = runCatching { imCfg.priority }.getOrDefault(1000)
                             bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
-                        }
-                    }
-                }
-            }
-
-            // 2. 对已加载的焦点宿主类执行运行期 @MixinMerged(mixin = ...) 实锤取证，补录 Mixins.getConfigs() 未覆盖的动态/插件注入
-            val cl = BusMixinPanelContributor::class.java.classLoader
-            val snapshotTargetKeys = ArrayList(map.keys)
-            for (dotTarget in snapshotTargetKeys) {
-                if (dotTarget.startsWith("java.") || dotTarget.startsWith("javax.") || dotTarget.startsWith("sun.")) continue
-                val loadedCls = runCatching { Class.forName(dotTarget, false, cl) }.getOrNull() ?: continue
-                val methods = runCatching { loadedCls.declaredMethods }.getOrNull() ?: continue
-                val bucket = map[dotTarget] ?: continue
-                for (m in methods) {
-                    val merged = runCatching { m.getAnnotation(MixinMerged::class.java) }.getOrNull() ?: continue
-                    val mixinCls = merged.mixin.orEmpty().trim()
-                    if (mixinCls.isEmpty()) continue
-                    if (bucket.any { it.mixinClassName == mixinCls }) continue
-                    val mPkg = mixinCls.substringBeforeLast('.', "")
-                    val isOwn = mixinCls.startsWith("dev.epiphy.")
-                    val attr = resolveAttributionByPackageOnly(mixinCls, mPkg, modLookup)
-                    val nid = "@MixinMerged::$mixinCls"
-                    if (bucket.none { it.nodeId == nid }) {
-                        bucket.add(AppliedMixinItem(nid, "runtime:@MixinMerged", mixinCls, merged.priority, isOwn, attr))
-                    }
-                }
-            }
-
-            // 3. 扫描各已安装 Mod 的 META-INF/coremods.json，补齐规范 Forge JS CoreMod 归源
-            for ((modFile, attr) in modLookup.modFileInfos) {
-                val cmPath = runCatching { modFile.findResource("META-INF", "coremods.json") }.getOrNull() ?: continue
-                if (!Files.exists(cmPath)) continue
-                runCatching {
-                    val raw = Files.readString(cmPath, StandardCharsets.UTF_8)
-                    val obj = JsonParser.parseString(raw).asJsonObject
-                    for ((cmName, scriptElem) in obj.entrySet()) {
-                        val scriptPath = runCatching { scriptElem.asString }.getOrDefault(cmName)
-                        val hostKey = "forge.coremod.$cmName"
-                        val bucket = map.computeIfAbsent(hostKey) { ArrayList() }
-                        val nid = "coremod::${attr.modId}::$cmName"
-                        if (bucket.none { it.nodeId == nid }) {
-                            bucket.add(AppliedMixinItem(nid, "META-INF/coremods.json", scriptPath, 500, false, attr))
                         }
                     }
                 }
@@ -408,7 +364,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         if (!snapshotInitialized) {
             refreshSnapshot()
         }
-        return cachedTargets.take(96).map { item ->
+        return cachedTargets.map { item ->
             val foreignOnProtected = item.hitsProtectedPkg && item.items.any { !it.ownedByEpiphy }
             val tone = when {
                 foreignOnProtected -> PanelMetricTone.FAULT_CRIMSON

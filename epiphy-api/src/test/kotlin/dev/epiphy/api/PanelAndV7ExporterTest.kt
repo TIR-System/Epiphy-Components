@@ -26,6 +26,18 @@ class PanelAndV7ExporterTest {
     }
 
     @Test
+    fun targetedStepKeepsTargetOutsideParameters() {
+        val json = V7CanonicalExporter.exportStepJson(
+            "surface2d.block", "bind", "minecraft:stone",
+            mapOf("radius" to V7TypedValue.WorldLength(32.0))
+        )
+        assertTrue(json.contains("\"target\": \"minecraft:stone\""))
+        assertTrue(json.contains("\"params\": {"))
+        assertTrue(json.contains("\"radius\": \"32 block\""))
+        assertTrue(json.indexOf("\"target\"") < json.indexOf("\"params\""))
+    }
+
+    @Test
     fun `ControlPanelRegistry filters governed sections in core-lite and enforces quarantine write lock`() {
         val anySection = object : PanelSectionContributor {
             override val sectionId: String = "s2d_local"

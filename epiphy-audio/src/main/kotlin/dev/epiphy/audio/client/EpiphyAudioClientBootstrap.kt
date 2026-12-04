@@ -11,6 +11,8 @@ import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.StudioExportBundle
 import dev.epiphy.api.panel.StudioParamSpec
 import dev.epiphy.api.panel.StudioTargetDescriptor
+import dev.epiphy.api.v7.V7CanonicalExporter
+import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.audio.common.AudioConstants
 import java.util.Locale
 import dev.epiphy.audio.config.EpiphyAudioConfig
@@ -58,15 +60,7 @@ object EpiphyAudioClientBootstrap {
         }
 
         override fun commitAndSave() {
-            runCatching {
-                if (EpiphyAudioConfig.CLIENT_SPEC.isLoaded) {
-                    EpiphyAudioConfig.CLIENT.enableSpatialAudio.set(draftSpatialAudio)
-                    EpiphyAudioConfig.CLIENT.enableVanillaMusicDucking.set(draftMusicDucking)
-                }
-            }
-            EpiphyAudioConfig.spatialAudioEnabled = draftSpatialAudio
-            EpiphyAudioConfig.vanillaMusicDuckingEnabled = draftMusicDucking
-            EpiphyAudioConfig.saveAndSync()
+            applyAudioSettings(draftSpatialAudio, draftMusicDucking)
         }
     }
 
@@ -111,15 +105,18 @@ object EpiphyAudioClientBootstrap {
         )
 
         override fun commitAndSave() {
-            runCatching {
-                if (EpiphyAudioConfig.CLIENT_SPEC.isLoaded) {
-                    EpiphyAudioConfig.CLIENT.enableSpatialAudio.set(dSpatial)
-                    EpiphyAudioConfig.CLIENT.enableVanillaMusicDucking.set(dDucking)
-                }
-            }
-            EpiphyAudioConfig.spatialAudioEnabled = dSpatial
-            EpiphyAudioConfig.vanillaMusicDuckingEnabled = dDucking
+            applyAudioSettings(dSpatial, dDucking)
+        }
+    }
+
+    private fun applyAudioSettings(spatial: Boolean, duckMusic: Boolean) {
+        if (EpiphyAudioConfig.CLIENT_SPEC.isLoaded) {
+            EpiphyAudioConfig.CLIENT.enableSpatialAudio.set(spatial)
+            EpiphyAudioConfig.CLIENT.enableVanillaMusicDucking.set(duckMusic)
             EpiphyAudioConfig.saveAndSync()
+        } else {
+            EpiphyAudioConfig.spatialAudioEnabled = spatial
+            EpiphyAudioConfig.vanillaMusicDuckingEnabled = duckMusic
         }
     }
 
@@ -131,7 +128,8 @@ object EpiphyAudioClientBootstrap {
         override val subtitleKey: String = "epiphy_audio.studio.field.sub"
         override val v7OnTarget: String = "audio.field"
 
-        override fun buildParams(): List<StudioParamSpec> = listOf(
+        private val params = listOf(
+            StudioParamSpec.Text("sound", "epiphy_audio.studio.param.sound", "minecraft:music_disc.otherside", 192),
             StudioParamSpec.Choice(
                 paramId = "falloff",
                 labelKey = "epiphy_audio.studio.param.falloff",
@@ -149,6 +147,8 @@ object EpiphyAudioClientBootstrap {
             StudioParamSpec.Toggle("duck", "epiphy_audio.studio.param.duck", true)
         )
 
+        override fun buildParams(): List<StudioParamSpec> = params
+
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
             val falloff = (values["falloff"] as? String) ?: "smooth"
             val range = (values["range"] as? Number)?.toDouble() ?: 32.0
@@ -157,9 +157,31 @@ object EpiphyAudioClientBootstrap {
             val duck = (values["duck"] as? Boolean) ?: true
             val rStr = String.format(Locale.ROOT, "%.0f", range)
             val vStr = String.format(Locale.ROOT, "%.1f", volume)
-            val v7 = """{"on":"audio.field","op":"play","sound":"minecraft:music_disc.otherside","falloff":"$falloff","range":"$rStr block","volume":$vStr,"loop":$loop,"duckVanillaMusic":$duck}"""
-            val flat = "/epiphy audio at ~ ~ ~ minecraft:music_disc.otherside $falloff range=$rStr volume=$vStr ${if (loop) "loop" else "once"}" + (if (duck) " duck" else "")
-            val kjs = """EpiphyAudio.playAt(level, pos, "minecraft:music_disc.otherside", { falloff: "$falloff", range: $rStr, volume: $vStr, loop: $loop, duck: $duck });"""
+            val rawSound = (values["sound"] as? String).orEmpty().trim()
+            require(rawSound.isNotEmpty())
+            val source = rawSound.substringBefore(':')
+            val soundId = if (source == "file" || source == "server") {
+                val path = requireNotNull(dev.epiphy.core.network.EpiphyAssetDistributionService.normalizeSafeRelPath(rawSound.substringAfter(':')))
+                require(path.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("wav", "ogg", "mp3", "flac"))
+                "$source:$path"
+            } else {
+                requireNotNull(net.minecraft.resources.ResourceLocation.tryParse(rawSound)).toString()
+            }
+            val quotedSound = com.google.gson.JsonPrimitive(soundId).toString()
+            val v7 = V7CanonicalExporter.exportStepJson(
+                v7OnTarget,
+                "play",
+                mapOf(
+                    "sound" to V7TypedValue.Text(soundId),
+                    "falloff" to V7TypedValue.Text(falloff),
+                    "range" to V7TypedValue.WorldLength(range),
+                    "volume" to V7TypedValue.Scalar(volume),
+                    "loop" to V7TypedValue.Flag(loop),
+                    "duckVanillaMusic" to V7TypedValue.Flag(duck)
+                )
+            )
+            val flat = """/epiphy audio at ~ ~ ~ $quotedSound $falloff range=$rStr volume=$vStr loop=$loop duck=$duck"""
+            val kjs = """EpiphyAudio.at(pos.x, pos.y, pos.z, level, $quotedSound, { falloff: "$falloff", range: $rStr, volume: $vStr, loop: $loop, duckVanillaMusic: $duck });"""
             return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs)
         }
     }

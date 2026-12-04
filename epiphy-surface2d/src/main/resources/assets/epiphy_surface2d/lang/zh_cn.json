@@ -131,6 +131,7 @@
   "epiphy_surface2d.panel.toast.quarantineLocked": "当前处于故障隔离只读态，修改操作已被拦截。",
   "epiphy_surface2d.panel.toast.sectionReset": "已将当前模块恢复为默认草稿（点击保存后生效）。",
   "epiphy_surface2d.panel.toast.savedAndApplied": "已保存全部配置并同步至运行期镜像。",
+  "epiphy_surface2d.panel.toast.saveFailed": "部分配置未能保存，草稿仍可重试。",
   "epiphy_surface2d.panel.toast.eomRefreshed": "已刷新已注册拓扑源快照。",
   "epiphy_surface2d.panel.toast.copiedClipboard": "已复制到系统剪贴板。",
   "epiphy_surface2d.panel.toast.healthChecked": "已完成已注册子系统健康自检。",
@@ -191,5 +192,12 @@
   "epiphy_surface2d.cmd.stop.ok": "已发送 Surface2D 渐隐停止信号（目标：%s），通知 %s 个客户端。",
   "epiphy_surface2d.cmd.clear.all": "已清理全部活跃的 Surface2D 覆盖层与世界平面。",
   "epiphy_surface2d.cmd.clear.ns": "已清理 Surface2D 命名空间 '%s'（已通知 %s 个客户端）。",
-  "epiphy_surface2d.cmd.status": "Surface2D 状态：已下发帧=%s，字节=%s，活跃世界平面=%s，绑定方块种类=%s，追踪实例=%s"
+  "epiphy_surface2d.cmd.status": "Surface2D 状态：已下发帧=%s，字节=%s，活跃世界平面=%s，绑定方块种类=%s，追踪实例=%s",
+  "epiphy_surface2d.studio.block.param.target": "目标方块 ID",
+  "epiphy_surface2d.studio.block.param.title": "标题",
+  "epiphy_surface2d.studio.block.face.vertical": "垂直",
+  "epiphy_surface2d.studio.block.face.fixed": "固定",
+  "epiphy_surface2d.panel.studio.copyDefineBtn": "复制预设",
+  "epiphy_surface2d.panel.studio.invalidInput": "请检查目标和参数值。",
+  "epiphy_surface2d.panel.studio.unsupportedFormat": "该能力未提供此导出格式。"
 }

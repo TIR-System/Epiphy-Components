@@ -131,6 +131,7 @@
   "epiphy_surface2d.panel.toast.quarantineLocked": "Edits are blocked while in Fault-Quarantined read-only mode.",
   "epiphy_surface2d.panel.toast.sectionReset": "Reset active module drafts to defaults (click Save & Apply to persist).",
   "epiphy_surface2d.panel.toast.savedAndApplied": "Saved all settings and synchronized runtime mirrors.",
+  "epiphy_surface2d.panel.toast.saveFailed": "Some settings could not be saved. Your drafts remain available to retry.",
   "epiphy_surface2d.panel.toast.eomRefreshed": "Refreshed registered topology snapshots.",
   "epiphy_surface2d.panel.toast.copiedClipboard": "Copied to system clipboard.",
   "epiphy_surface2d.panel.toast.healthChecked": "Completed registered subsystem health checks.",
@@ -191,5 +192,12 @@
   "epiphy_surface2d.cmd.stop.ok": "Sent Surface2D fade-out stop for '%s' to %s client(s).",
   "epiphy_surface2d.cmd.clear.all": "Cleared all active Surface2D overlays and world planes.",
   "epiphy_surface2d.cmd.clear.ns": "Cleared Surface2D namespace '%s' (notified %s client(s)).",
-  "epiphy_surface2d.cmd.status": "Surface2D Status: frames=%s, bytes=%s, activeWorldPlanes=%s, boundBlocks=%s, trackedInstances=%s"
+  "epiphy_surface2d.cmd.status": "Surface2D Status: frames=%s, bytes=%s, activeWorldPlanes=%s, boundBlocks=%s, trackedInstances=%s",
+  "epiphy_surface2d.studio.block.param.target": "Target block ID",
+  "epiphy_surface2d.studio.block.param.title": "Title",
+  "epiphy_surface2d.studio.block.face.vertical": "Vertical",
+  "epiphy_surface2d.studio.block.face.fixed": "Fixed",
+  "epiphy_surface2d.panel.studio.copyDefineBtn": "Copy Define",
+  "epiphy_surface2d.panel.studio.invalidInput": "Check the target and input values.",
+  "epiphy_surface2d.panel.studio.unsupportedFormat": "This capability does not provide that export format."
 }

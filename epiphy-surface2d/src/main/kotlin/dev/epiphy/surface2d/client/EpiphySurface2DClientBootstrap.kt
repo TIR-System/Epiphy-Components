@@ -18,6 +18,8 @@ import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.api.panel.StudioExportBundle
 import dev.epiphy.api.panel.StudioParamSpec
 import dev.epiphy.api.panel.StudioTargetDescriptor
+import dev.epiphy.api.v7.V7CanonicalExporter
+import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
@@ -510,33 +512,43 @@ object EpiphySurface2DClientBootstrap {
         override val subtitleKey: String = "epiphy_surface2d.studio.block.sub"
         override val v7OnTarget: String = "surface2d.block"
 
-        override fun buildParams(): List<StudioParamSpec> = listOf(
+        private val params = listOf(
+            StudioParamSpec.Text("target", "epiphy_surface2d.studio.block.param.target", "minecraft:stone"),
+            StudioParamSpec.Text("title", "epiphy_surface2d.studio.block.param.title", ""),
             StudioParamSpec.Choice(
                 paramId = "face",
                 labelKey = "epiphy_surface2d.studio.block.param.face",
                 options = listOf(
-                    PanelChoiceOption("billboard", "epiphy_surface2d.studio.block.face.billboard"),
-                    PanelChoiceOption("top", "epiphy_surface2d.studio.block.face.top"),
-                    PanelChoiceOption("north", "epiphy_surface2d.studio.block.face.north")
+                    PanelChoiceOption("center", "epiphy_surface2d.studio.block.face.billboard"),
+                    PanelChoiceOption("vertical", "epiphy_surface2d.studio.block.face.vertical"),
+                    PanelChoiceOption("fixed", "epiphy_surface2d.studio.block.face.fixed")
                 ),
-                defaultOptionId = "billboard"
+                defaultOptionId = "center"
             ),
             StudioParamSpec.Range("range", "epiphy_surface2d.studio.block.param.range", 4.0, 64.0, 2.0, " block", 24.0),
             StudioParamSpec.Range("scale", "epiphy_surface2d.studio.block.param.scale", 0.5, 2.5, 0.1, "x", 1.0),
             StudioParamSpec.Toggle("seeThrough", "epiphy_surface2d.studio.block.param.seeThrough", false)
         )
 
+        override fun buildParams(): List<StudioParamSpec> = params
+
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
-            val face = (values["face"] as? String) ?: "billboard"
-            val range = (values["range"] as? Number)?.toDouble() ?: 24.0
-            val scale = (values["scale"] as? Number)?.toDouble() ?: 1.0
-            val seeThrough = (values["seeThrough"] as? Boolean) ?: false
-            val rStr = String.format(Locale.ROOT, "%.0f", range)
-            val sStr = String.format(Locale.ROOT, "%.1f", scale)
-            val v7 = """{"on":"surface2d.block","op":"bind","face":"$face","range":"$rStr block","scale":$sStr,"seeThrough":$seeThrough,"text":"&b[NODE_STATUS]|&7ONLINE"}"""
-            val flat = "/epiphy surface2d here &b[NODE_STATUS]|&7ONLINE scale=$sStr range=$rStr"
-            val kjs = """EpiphySurface2D.bindBlock(level, pos, { face: "$face", range: $rStr, scale: $sStr, seeThrough: $seeThrough, text: "&b[NODE_STATUS]|&7ONLINE" });"""
-            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs)
+            val target = requireNotNull(net.minecraft.resources.ResourceLocation.tryParse((values["target"] as? String).orEmpty().trim())).toString()
+            val title = (values["title"] as? String).orEmpty()
+            val v7 = V7CanonicalExporter.exportStepJson(
+                v7OnTarget, "bind", target,
+                mapOf(
+                    "surface" to V7TypedValue.Text("world_plane"),
+                    "billboard" to V7TypedValue.Text((values["face"] as? String) ?: "center"),
+                    "radius" to V7TypedValue.WorldLength((values["range"] as? Number)?.toDouble() ?: 24.0),
+                    "scale" to V7TypedValue.Scalar((values["scale"] as? Number)?.toDouble() ?: 1.0),
+                    "seeThrough" to V7TypedValue.Flag((values["seeThrough"] as? Boolean) ?: false),
+                    "title" to V7TypedValue.Text(title)
+                )
+            )
+            val programId = "studio:surface2d/${target.replace(':', '/')}"
+            val kjs = """EpiphyNative.submitV7Program({ owner: "studio", programId: "$programId", run: [$v7] });"""
+            return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs)
         }
     }
 }

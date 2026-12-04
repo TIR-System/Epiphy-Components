@@ -406,6 +406,13 @@ sealed class StudioParamSpec {
     abstract val paramId: String
     abstract val labelKey: String
 
+    data class Text(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultValue: String,
+        val maxLength: Int = 256
+    ) : StudioParamSpec()
+
     data class Toggle(
         override val paramId: String,
         override val labelKey: String,
@@ -437,7 +444,7 @@ data class StudioExportBundle(
     val v7StepJson: String,
     val flatCommand: String,
     val kubeJsSnippet: String,
-    val definePresetJson: String = v7StepJson
+    val definePresetJson: String = ""
 )
 
 /**

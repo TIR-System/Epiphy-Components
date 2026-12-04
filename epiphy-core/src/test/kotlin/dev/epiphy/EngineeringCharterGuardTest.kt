@@ -2,6 +2,7 @@
 package dev.epiphy
 
 import dev.epiphy.api.i18n.BusTextCatalog
+import dev.epiphy.api.v7.V7Capability
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -22,6 +23,59 @@ import java.nio.file.Paths
  * 6. 拦截脚本时代遗留反模式（如用 `runCatching` 包裹 `withDirectCore` 造成每帧装箱、旧版协议残留符号、功能模块绕过权限阀裸注册 `/epiphy` 子指令等）。
  */
 class EngineeringCharterGuardTest {
+
+    @Test
+    fun `preset-only V7 capabilities stay distinct from registered executors in both READMEs`() {
+        val root = locateRepoRoot()
+        for (name in listOf("README.md", "README_EN.md")) {
+            val table = Files.readString(root.resolve(name))
+                .substringAfter("### ", "").lines().filter { it.startsWith("|") }
+            for (capability in V7Capability.entries.filter { it.presetOnly }) {
+                val documented = table.singleOrNull { it.startsWith("| `${capability.id}` |") }
+                    ?: error("$name must give preset-only ${capability.id} its own capability row")
+                assertTrue(documented.contains("`define.presets`"), "$name must identify the preset declaration entry")
+            }
+        }
+    }
+
+    @Test
+    fun `Studio milestone completion requires capability registration and consumer acceptance`() {
+        val root = locateRepoRoot()
+        val roadmap = Files.readString(root.resolve("docs/surface2d-consolidation-and-control-panel-roadmap.md"))
+        val stage = roadmap.substringAfter("#### C. 全模块能力覆盖面与声明式导出", "")
+            .substringBefore("### Stage S4")
+        val status = Regex("""(?m)^\*\*验收状态\*\* `(IN_PROGRESS|VERIFIED)`\s*$""")
+            .find(stage)?.groupValues?.get(1)
+            ?: error("Studio milestone must declare an acceptance status")
+        val checks = Regex("""(?m)^- \[([ x])] (模块能力|音频资产|导出消费者|模块与权限)：""")
+            .findAll(stage).map { it.groupValues[2] to it.groupValues[1] }.toList()
+        assertEquals(
+            listOf("模块能力", "音频资产", "导出消费者", "模块与权限"),
+            checks.map { it.first },
+            "Studio milestone must retain all four acceptance scenarios"
+        )
+        val resemblesCompletion = Regex("""(?m)^#{3,4} .*S3\.5.*(?:已完成|全量落地)""").containsMatchIn(roadmap)
+        if (status != "VERIFIED") {
+            assertFalse(resemblesCompletion, "S3.5 heading claims completion before consumer acceptance")
+            return
+        }
+
+        assertTrue(checks.all { it.second == "x" }, "Every Studio acceptance scenario must pass before closing S3.5-C")
+        val descriptor = Regex("""object\s+(\w+)\s*:\s*StudioTargetDescriptor\s*\{\s*override\s+val\s+targetId\s*(?::\s*String)?\s*=\s*"([^"]+)"""")
+        val registration = Regex("""ControlPanelRegistry\.registerStudioTarget\(\s*(\w+)\s*\)""")
+        val sources = discoverProdSourceRoots(root).flatMap { directory ->
+            Files.walk(directory).use { files ->
+                files.filter { Files.isRegularFile(it) && it.toString().endsWith(".kt") }
+                    .map { Files.readString(it) }.toList()
+            }
+        }
+        val registeredNames = sources.flatMap { registration.findAll(it).map { match -> match.groupValues[1] }.toList() }.toSet()
+        val registered = sources.flatMap { descriptor.findAll(it).toList() }
+            .filter { it.groupValues[1] in registeredNames }.map { it.groupValues[2] }.toSet()
+        val expected = V7Capability.entries.filter { it != V7Capability.BUS_SIGNAL && it != V7Capability.BUS_COORD }
+            .map { it.id }.toSet()
+        assertEquals(emptySet<String>(), expected - registered, "Missing Studio capability descriptors")
+    }
 
     private fun locateRepoRoot(): Path {
         val candidates = listOf(

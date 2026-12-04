@@ -90,12 +90,26 @@ object V7CanonicalExporter {
         defaults: Map<String, V7TypedValue> = emptyMap(),
         unitCtx: V7UnitContext = V7UnitContext(),
         includeDefaults: Boolean = false
+    ): String = exportStepJson(capability, op, null, params, defaults, unitCtx, includeDefaults)
+
+    fun exportStepJson(
+        capability: String,
+        op: String,
+        target: String?,
+        params: Map<String, V7TypedValue>,
+        defaults: Map<String, V7TypedValue> = emptyMap(),
+        unitCtx: V7UnitContext = V7UnitContext(),
+        includeDefaults: Boolean = false
     ): String {
         val delta = extractDelta(params, defaults, includeDefaults)
         val sb = StringBuilder(256)
         sb.append("{\n")
         sb.append("  \"on\": ").append(escapeJsonString(capability)).append(",\n")
         sb.append("  \"op\": ").append(escapeJsonString(op)).append(",\n")
+        if (target != null) {
+            require(target.isNotBlank()) { "V7 step target must not be blank" }
+            sb.append("  \"target\": ").append(escapeJsonString(target)).append(",\n")
+        }
         sb.append("  \"params\": {")
         if (delta.isNotEmpty()) {
             sb.append('\n')

@@ -241,8 +241,16 @@ class ControlPanelViewModel(
             postToast(false, "epiphy_surface2d.panel.toast.quarantineLocked")
             return false
         }
+        var saved = true
         for (sec in activeSections) {
-            runCatching { sec.commitAndSave() }
+            if (runCatching { sec.commitAndSave() }.isFailure) {
+                saved = false
+            }
+        }
+        if (!saved) {
+            hasUnsavedDrafts = true
+            postToast(false, "epiphy_surface2d.panel.toast.saveFailed")
+            return false
         }
         hasUnsavedDrafts = false
         postToast(true, "epiphy_surface2d.panel.toast.savedAndApplied")
@@ -475,7 +483,7 @@ class ControlPanelViewModel(
             PanelTopologyViewMode.FOCUSED_CHAIN -> buildFocusedGraphFallback(provider)
             PanelTopologyViewMode.LIST_LEDGER -> null
         }
-        cachedGraphKey = "$topologyRevision|${provider.snapshotVersion()}|${provider.providerId}|$topologyViewMode|$selectedTopologyTargetId|$selectedTopologyModId|$selectedTopologyNodeId|$locked"
+        cachedGraphKey = key
         cachedGraphView = built
         return built
     }
@@ -628,6 +636,7 @@ class ControlPanelViewModel(
         val bucket = studioValuesByTarget.computeIfAbsent(targetId) { HashMap() }
         return bucket.computeIfAbsent(spec.paramId) {
             when (spec) {
+                is dev.epiphy.api.panel.StudioParamSpec.Text -> spec.defaultValue
                 is dev.epiphy.api.panel.StudioParamSpec.Toggle -> spec.defaultValue
                 is dev.epiphy.api.panel.StudioParamSpec.Choice -> spec.defaultOptionId
                 is dev.epiphy.api.panel.StudioParamSpec.Range -> spec.defaultValue

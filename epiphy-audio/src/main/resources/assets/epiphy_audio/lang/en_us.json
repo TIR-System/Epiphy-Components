@@ -48,5 +48,6 @@
   "epiphy_audio.studio.param.range": "Audible Range",
   "epiphy_audio.studio.param.volume": "Base Volume",
   "epiphy_audio.studio.param.loop": "Loop Playback",
-  "epiphy_audio.studio.param.duck": "Duck Vanilla BGM"
+  "epiphy_audio.studio.param.duck": "Duck Vanilla BGM",
+  "epiphy_audio.studio.param.sound": "Sound ID, file: or server:"
 }

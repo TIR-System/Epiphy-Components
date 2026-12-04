@@ -59,5 +59,12 @@
   "epiphy_fx3d.studio.param.radius": "几何半径",
   "epiphy_fx3d.studio.param.height": "纵向高度",
   "epiphy_fx3d.studio.param.stay": "持续时长",
-  "epiphy_fx3d.studio.param.seeThrough": "开启透视穿透渲染"
+  "epiphy_fx3d.studio.param.seeThrough": "开启透视穿透渲染",
+  "epiphy_fx3d.studio.param.color": "颜色（#RRGGBB）",
+  "epiphy_fx3d.studio.shape.shockwave": "冲击波",
+  "epiphy_fx3d.studio.shape.polyRing": "多边形环",
+  "epiphy_fx3d.studio.point.title": "点实例预设",
+  "epiphy_fx3d.studio.point.sub": "定义供 fx3d.world 的 pointPreset 引用的预设",
+  "epiphy_fx3d.studio.point.name": "预设 ID",
+  "epiphy_fx3d.studio.point.count": "点数量"
 }

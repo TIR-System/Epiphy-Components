@@ -6,6 +6,8 @@
 
 | ID | 来源模块 | 变更类型 | 原形态 | 新形态/替代方案 | 原因 | 审查状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| MIG-GUI-004 | epiphy-bus | CHANGED | Mixin 面板主动加载目标类并将 CoreMod 脚本声明列为宿主类 | 只查询 Mixin 配置及可见元数据，脚本声明等待独立呈现 | 维持宿主类加载时机及目标类字段含义 | IN_PROGRESS |
+| MIG-GUI-005 | epiphy-api / epiphy-surface2d | CHANGED | Studio 缺省将 V7 运行步骤复用为 define 导出并假定各格式均可用 | 各模块提供能由对应入口消费的文本，空文本表示格式不可用 | 预设和运行步骤遵循不同 V7 结构，方块绑定没有对应扁平指令入口 | IN_PROGRESS |
 | MIG-CMD-001 | `epiphy-surface2d` | CHANGED | 旧 JS `/epiphy danmaku self/player/here/pos/stop/clear/help` 与 `DANMAKU_SPEC_SCHEMA` 扁平参数 | 迁入 `/epiphy surface2d`（保留 `/epiphy danmaku` 别名），全量接入 `V7FlatSpecParser` 无包裹 V7 扁平语法、热更新 `patch` 与 Brigadier 实时补全 | 原生移植初版仅保留简陋 `push/clear/status`，现已按 V7 扁平契约完整恢复并增强 | VERIFIED |
 | MIG-CMD-002 | `epiphy-audio` | CHANGED | 旧 JS `/epiphy audio play/follow/at/pos/dim/all/update/stop/stoptag/stopall/stopsound/stopfor/list/info/help` 与扁平参数 | 迁入原生 `AudioCommands`，统一经 `V7FlatSpecParser` 支持全部播放/锚点/热更新/停止/可点击列表/详情查询与多格式音源 | 原生移植初版丢失热更新、按 key 停止与全量声场参数，现已完整恢复并增强 | VERIFIED |
 | MIG-CMD-003 | `epiphy-fx3d` | CHANGED | 旧 JS `/epiphy fx3d here/pos/preset/presets/stop/clear/help` | 迁入原生 `Fx3DCommands`，支持 `here/pos/preset/presets/stop/clear/status/help` 与 V7 扁平参数覆写 | 原生移植初版丢失预设查询/触发、跨坐标广播与渐隐停止，现已完整恢复并增强 | VERIFIED |

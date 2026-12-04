@@ -20,6 +20,7 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -226,10 +227,17 @@ public final class ExternalAudioDecoder {
                 byte[] data = pcm.getData();
                 int len = pcm.getLen();
                 int bps = meta[2];
+                long decodedBytes = switch (bps) {
+                    case 8 -> (long) len * 2;
+                    case 16 -> len;
+                    case 24 -> (long) (len / 3) * 2;
+                    default -> throw new UncheckedIOException(new IOException("Unsupported FLAC bit depth: " + bps));
+                };
+                if (decodedBytes > MAX_DECODED_PCM_BYTES - out.size()) {
+                    throw new UncheckedIOException(new IOException("Decoded FLAC exceeds PCM memory cap"));
+                }
                 if (bps == 16) {
-                    if (out.size() + len <= MAX_DECODED_PCM_BYTES) {
-                        out.write(data, 0, len);
-                    }
+                    out.write(data, 0, len);
                 } else if (bps == 24) {
                     for (int i = 0; i + 2 < len; i += 3) {
                         // 24-bit signed LE -> 16-bit signed LE (discard lowest byte)
@@ -245,7 +253,11 @@ public final class ExternalAudioDecoder {
                 }
             }
         });
-        decoder.decode();
+        try {
+            decoder.decode();
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
         return new DecodedPcm(out.toByteArray(), meta[0], Math.max(1, Math.min(2, meta[1])));
     }
 

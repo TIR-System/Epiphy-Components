@@ -887,13 +887,6 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             if (belongsPost != isPostPass) continue
             if (guiOpen && !env.showInGui && env.nodes.isEmpty()) continue
 
-            // 跨 renderPriority 层级边界时刷写延迟字形批次，防止低优先级弹幕文字在帧末延迟提交反压高优先级节点面板
-            if (renderedAny && env.renderPriority != lastRenderPriority) {
-                graphics.flush()
-            }
-            lastRenderPriority = env.renderPriority
-            renderedAny = true
-
             if (inst.textCompiled != null && inst.compiledForScreenW != screenW && env.wrap && env.maxWidth <= 0) {
                 inst.textCompiled = RichTextLayoutCompiler.compileEnvelopeText(env, font, screenW)
                 inst.compiledForScreenW = screenW
@@ -903,6 +896,13 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             if (elapsedNs > budgetNs && env.priority <= 2) {
                 continue
             }
+
+            // 只在实际绘制的层级之间提交延迟字形，保持 HUD 各层的合成顺序。
+            if (renderedAny && env.renderPriority != lastRenderPriority) {
+                graphics.flush()
+            }
+            lastRenderPriority = env.renderPriority
+            renderedAny = true
 
             PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "screen:${inst.resolvedKey}") {
                 renderSingleInstance2D(graphics, font, inst, nowMs, screenW.toFloat(), screenH.toFloat(), inWorldPlane = false)

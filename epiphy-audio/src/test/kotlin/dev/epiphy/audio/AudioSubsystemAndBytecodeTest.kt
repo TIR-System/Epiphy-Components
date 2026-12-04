@@ -1,6 +1,10 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.audio
 
+import dev.epiphy.api.v7.V7Capability
+import dev.epiphy.api.v7.V7CapabilityCatalog
+import dev.epiphy.api.v7.V7ProgramParser
+import dev.epiphy.api.v7.V7ProgramRuntime
 import dev.epiphy.audio.client.NativeAudioClientAccess
 import dev.epiphy.audio.common.AudioAction
 import dev.epiphy.audio.common.AudioAnchor
@@ -12,6 +16,7 @@ import dev.epiphy.audio.common.AudioConstants
 import dev.epiphy.audio.common.AudioFalloff
 import dev.epiphy.audio.common.AudioWireFrame
 import dev.epiphy.audio.server.AudioServerScheduler
+import dev.epiphy.audio.v7.AudioV7Executor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -28,6 +33,56 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class AudioSubsystemAndBytecodeTest {
+
+    @Test
+    fun `V7 audio dispatch preserves shared asset paths and resolved parameter values`() {
+        val runtime = V7ProgramRuntime(object : V7CapabilityCatalog {
+            override fun supportedMajors(capabilityId: String): Set<Int> =
+                if (capabilityId == V7Capability.AUDIO_FIELD.id) setOf(1) else emptySet()
+
+            override fun providerModuleId(capabilityId: String): String? =
+                V7Capability.findById(capabilityId)?.ownerModId
+        })
+        runtime.registerExecutor(V7Capability.AUDIO_FIELD, AudioV7Executor)
+        val program = V7ProgramParser.parseUntrusted(mapOf(
+            "owner" to "audio_roundtrip",
+            "defaults" to mapOf("vars" to mapOf(
+                "sound" to "server:tracks/demo.mp3",
+                "range" to "24 block",
+                "volume" to 0.4,
+                "loop" to true,
+                "duck" to true,
+                "falloff" to "cutoff"
+            )),
+            "run" to listOf(mapOf(
+                "on" to "audio.field",
+                "op" to "play",
+                "params" to mapOf(
+                    "sound" to "\$vars.sound",
+                    "range" to "\$vars.range",
+                    "volume" to "\$vars.volume",
+                    "loop" to "\$vars.loop",
+                    "duckVanillaMusic" to "\$vars.duck",
+                    "falloff" to "\$vars.falloff"
+                )
+            ))
+        ))
+        AudioServerScheduler.clearAllRuntimeState()
+        try {
+            val report = runtime.loadBatch(listOf(program))
+            assertTrue(report.valid, report.errors.toString())
+            assertEquals(1, runtime.triggerRuntimeSteps(program.programId))
+            val request = AudioServerScheduler.snapshotHandles().single().request
+            assertEquals("server:tracks/demo.mp3", request.soundId)
+            assertEquals(24f, request.range)
+            assertEquals(0.4f, request.volume)
+            assertEquals(AudioFalloff.CUTOFF, request.falloff)
+            assertTrue(request.loop)
+            assertTrue(request.duckVanillaMusic)
+        } finally {
+            AudioServerScheduler.clearAllRuntimeState()
+        }
+    }
 
     @Test
     fun `AudioBinaryCodec round-trips START, UPDATE, STOP, STOP_ALL, and RESET frames cleanly`() {

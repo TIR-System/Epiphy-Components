@@ -1,7 +1,7 @@
 # Surface2D 全面原生化并入与游戏内控制面板演进流程规范
 
 > **文档定位**：定义「平面渲染全量能力并入 `epiphy-surface2d`」与「由 `epiphy-surface2d` 承载的跨组件横向控制面板及高级 V7 调试工作台」的架构边界、前置机制拆解与分阶段实施门禁。  
-> **状态**：Stage S0 / S1 / S2 及 Stage S3 控制面板纯基座 SPI 里程碑已完成（`Core` / `EOM` / `Bus` / `Surface2D` 均已通过 `:epiphy-api` 契约接入，`FX3D` / `Audio` 已完成目标点与模块名自注册；高级 Studio 画布与 EOM 列表/拓扑视图分离留待下一阶段）  
+> **状态**：Stage S0 至 S3 的控制面板 SPI 基座已接入。S3.5 已提供四视图入口，归源与跨模块导出仍在验收。高级 Studio 画布见 S4。
 > **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) · [`docs/native-mod-migration-plan.md`](native-mod-migration-plan.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
@@ -208,11 +208,11 @@ flowchart LR
 
 ---
 
-### Stage S3.5（A/B 项已落地，C 项待实施）：EOM / Mixin 四视图分离、来源 Mod 追溯与四维交叉导航、全模块能力导出
+### Stage S3.5：EOM / Mixin 四视图、来源追溯与能力导出
 
 本阶段承接 Stage S3 纯基座 SPI 落地，专门解决三类结构性短板：
 
-#### A. EOM / Mixin「清单列表」与「拓扑图（整体结构全景 + 单点聚焦链）」四视图分离（已完成）
+#### A. EOM / Mixin 四视图分离（视图入口已接入）
 - **现状短板**：当前拓扑页将左侧目标列表与右侧单链图固定并排在同一视口中，列表挤占近 30% 横向画布宽度，且缺乏跨目标点、跨模块共享 `FastGate` 槽位与共存宿主类的宏观全局视图。
 - **目标交互与视图架构**：
   ```mermaid
@@ -236,12 +236,12 @@ flowchart LR
       MODFP -- "点击某条改动记录" --> CHAIN
   ```
 
-#### B. 外部 Mixin 来源 Mod 归源与「四维枢轴（Pivot）」交叉追溯逻辑（已完成）
+#### B. 外部 Mixin 来源 Mod 归源与四维枢轴交叉追溯（覆盖验收中）
 - **现状反直觉痛点**：目前仅支持单向「按目标点 ➔ 看谁改了它」，画布上各节点属于交互死胡同——点击「宿主注入点」无法穿透查看同宿主类的外部 Mixin 共存；点击「阶段 B 织入节点」无法跳转到「这个 Mod 到底一共改了游戏里哪些地方」；点击「联动 N 处钩子」无法查看共用同一门禁槽的全部受影响点位。
 - **未走 EOM 的外部 Mixin 来源 Mod 反查机制（落于 `epiphy-bus`，零非法反射）**：
   1. **主归源路径（已落地）**：结合 `Mixins.getConfigs()` 与 `ModList.get().modFiles`，通过 `Files.exists(modFile.findResource(configName))`、JAR `META-INF/MANIFEST.MF` 的 `MixinConfigs` 声明以及按长度降序的包段边界兜底，映射出每个外部 Mixin 所属的 **`modId`、模组显示名、版本号与 `.jar` 文件名**；
   2. **动态配置增强兜底（已落地）**：对动态 `Mixins.addConfiguration(...)` 配置，按 `imCfg.mixinPackage` 匹配 `IModFile.scanResult` 真实 Java 包前缀索引及 `imCfg.plugin` 类的 `CodeSource` 物理 JAR 路径；
-  3. **已加载类实锤取证（已落地）**：扫描已加载宿主类方法上的运行期 `@MixinMerged(mixin = ...)` 注解补录遗漏项，并扫描各 Mod 的 `META-INF/coremods.json` 补齐规范 Forge JS CoreMod 归源（已知边界：纯底层无声明 ASM / Java Agent 改写无法仅凭方法字节码自动反推来源）。
+  3. **检视证据边界**：使用 Mixin 配置和当前可见的 Mixin 元数据查询宿主。CoreMod 脚本声明需要独立的展示和取证方式，类加载仍由宿主控制。
 - **四维实体枢轴交叉跳转（Pivot Navigation）**：
   - 将排查域抽象为四类可互相跳转的一等实体：**`来源 Mod (modId/.jar)` ◀──▶ `宿主目标类 / 注入点` ◀──▶ `织入节点 / Mixin 方法` ◀──▶ `共享 FastGate 槽位 / 熔断组`**；
   - 任意视图中选中上述任一节点，检视栏与双击动作均提供语境化直达跳转：
@@ -254,7 +254,18 @@ flowchart LR
   2. `PanelTopologyContributor` 保留向后兼容并扩展 `buildGlobalGraphView(...)`、`buildFocusedChainView(...)` 与 `buildModFootprintView(modId, ...)`，节点可携带 `pivotLinks: List<PanelTopologyPivotLink>`；
   3. `TopologyGraphRenderer` 增加 `GraphCamera2D(panX, panY, zoom)`（仅在 `GLOBAL_GRAPH` 下启用拖拽平移、滚轮缩放 `0.55x ~ 1.6x`、`Fit` 复位与悬停链路高亮），并与纯 Java 17 `EomInspectionSnapshot` 导出结构保持同构，方便未来游戏外 / IDE 工具直接消费同一份 JSON 渲染全部视图。
 
-#### C. 全模块能力覆盖面与声明式导出演进方向（基础契约 `StudioTargetDescriptor` 与 `surface2d.block / fx3d.world / audio.field` 三模块导出已落地，全量图元树与高级编排持续扩展）
+#### C. 全模块能力覆盖面与声明式导出
+
+**验收状态** `IN_PROGRESS`
+
+Studio 已注册方块绑定、世界特效、点实例预设和音频播放表单。方块目标、标题、特效色值及音源可编辑。HUD、物品特效、对象模型和治理配置仍需接入，各格式需按实际消费者验收。
+
+**验收条件**
+
+- [ ] 模块能力：方块绑定、HUD 图元树和轨道、物品与世界特效、点实例预设、音频声场及对象模型覆盖公开操作和必要输入。
+- [ ] 音频资产：注册音源、本地 `file:` 和服务端 `server:` 可选择并往返保留，服务端 MP3 场景验证资产下放、客户端解码和播放。
+- [ ] 导出消费者：V7 清单、`define` 预设、扁平指令和 KubeJS 片段经对应入口校验，变更非默认参数后保留操作和参数语义。
+- [ ] 模块与权限：分别验证可选模块缺席、两类底座和故障隔离，受控操作沿用现行权限入口。
 - **现状短板**：当前控制面板调试台内的「导出」与实时预览功能仅覆盖极少数 2D HUD 预设参数（标牌样式、缩放、倾角、震动模式），而各原生模块已实际具备的大批底层能力在 GUI 中处于未启用/被闲置状态，包括：
   - **`epiphy-surface2d`**：完整 2D 图元树（`rect` 5 种渐变/着色器填充与 `mask`、`sprite`、`nine_slice`、`item`、`text`、`group`）、插值轨道（`lerp` / `trail` / `impulse`）、7 种淡出样式、方块静态绑定 `surface2d.block` 与世界悬浮平面 `world_plane`；
   - **`epiphy-fx3d`**：物品自定义 GLSL 着色器覆层与三维环绕几何（`fx3d.item`）、世界空间 3D 光环/光柱/螺旋/球壳/冲击波/多边形星弦环/点云簇（`fx3d.world` / `fx3d.point_instance`）；

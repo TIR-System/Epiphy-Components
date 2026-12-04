@@ -48,6 +48,65 @@ class ControlPanelViewModelTest {
     }
 
     @Test
+    fun `a snapshot published during graph construction invalidates that graph`() {
+        var version = 1
+        ControlPanelRegistry.registerTopologyContributor(object : PanelTopologyContributor {
+            override val providerId = "version_test"
+            override val moduleId = "test"
+            override val tabLabelKey = "test.title"
+            override val sortOrder = 100
+            override fun refreshSnapshot() {}
+            override fun snapshotVersion(): Int = version
+            override fun listTargets(): List<PanelTopologyTargetEntry> = emptyList()
+            override fun buildGraphView(targetId: String, selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? = null
+            override fun buildGlobalGraphView(selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView {
+                val capturedVersion = version
+                version = 2
+                return PanelTopologyGraphView(
+                    canvasHeaderKey = "snapshot-$capturedVersion",
+                    totalColumns = 1,
+                    nodes = emptyList(),
+                    edges = emptyList()
+                )
+            }
+        })
+        val vm = ControlPanelViewModel { BusOperatingMode.GOVERNED_CORE_BUS }
+        vm.initializeSession()
+        vm.setTopologyViewMode(PanelTopologyViewMode.GLOBAL_GRAPH)
+        assertEquals("snapshot-1", vm.buildActiveTopologyGraph()?.canvasHeaderKey)
+        assertEquals("snapshot-2", vm.buildActiveTopologyGraph()?.canvasHeaderKey)
+    }
+
+    @Test
+    fun `failed settings commit preserves the draft and reports failure`() {
+        var shouldFail = true
+        ControlPanelRegistry.registerSection(object : PanelSectionContributor {
+            override val sectionId = "save_test"
+            override val moduleId = "test"
+            override val indexBadge = "01"
+            override val sortOrder = 100
+            override val titleKey = "test.title"
+            override val subtitleKey = "test.subtitle"
+            override fun loadDrafts() {}
+            override fun resetDraftsToDefault() {}
+            override fun buildControls(): List<PanelControlItem> = emptyList()
+            override fun commitAndSave() {
+                check(!shouldFail) { "Injected config write failure" }
+            }
+        })
+        val vm = ControlPanelViewModel { BusOperatingMode.GOVERNED_CORE_BUS }
+        vm.initializeSession()
+        assertTrue(vm.markDraftMutated())
+        assertFalse(vm.commitAllDrafts())
+        assertTrue(vm.hasUnsavedDrafts)
+        assertEquals("epiphy_surface2d.panel.toast.saveFailed", vm.activeToast?.messageKey)
+
+        shouldFail = false
+        assertTrue(vm.commitAllDrafts())
+        assertFalse(vm.hasUnsavedDrafts)
+    }
+
+    @Test
     fun `onboarding guide steps navigate to target workspaces and respect quarantine write lock`() {
         var committed = 0
         ControlPanelRegistry.registerSection(object : PanelSectionContributor {

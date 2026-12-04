@@ -7,6 +7,8 @@ import dev.epiphy.api.v7.V7ResolvedStep
 import dev.epiphy.api.v7.V7UnitContext
 import dev.epiphy.audio.common.AudioAnchor
 import dev.epiphy.audio.common.AudioSpecParser
+import dev.epiphy.audio.common.AudioSpecParser.scalar
+import dev.epiphy.audio.common.AudioSpecParser.text
 import dev.epiphy.audio.server.AudioServerScheduler
 import dev.epiphy.core.world.LevelLookup
 import java.util.Locale
@@ -28,9 +30,8 @@ object AudioV7Executor : V7CapabilityExecutor {
     override fun applyStatic(step: V7ResolvedStep) {
         when (step.op.trim().lowercase(Locale.ROOT)) {
             "bind", "bind_block" -> {
-                val blockId = step.target ?: step.params["blockId"]?.toString()?.trim().orEmpty()
-                val soundId = step.params["sound"]?.toString()?.trim()
-                    ?: step.params["soundId"]?.toString()?.trim().orEmpty()
+                val blockId = step.target ?: text(step.params["blockId"])?.trim().orEmpty()
+                val soundId = text(step.params["sound"] ?: step.params["soundId"])?.trim().orEmpty()
                 val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString().orEmpty()
                 if (normBlockId.isNotEmpty() && soundId.isNotEmpty()) {
                     val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
@@ -38,7 +39,7 @@ object AudioV7Executor : V7CapabilityExecutor {
                 }
             }
             "unbind" -> {
-                val blockId = step.target ?: step.params["blockId"]?.toString()?.trim().orEmpty()
+                val blockId = step.target ?: text(step.params["blockId"])?.trim().orEmpty()
                 if (blockId.isNotEmpty()) {
                     AudioServerScheduler.unbindBlock(blockId)
                 }
@@ -55,13 +56,12 @@ object AudioV7Executor : V7CapabilityExecutor {
         }
         when (step.op.trim().lowercase(Locale.ROOT)) {
             "play", "push" -> {
-                val soundId = merged["sound"]?.toString()?.trim()
-                    ?: merged["soundId"]?.toString()?.trim().orEmpty()
+                val soundId = text(merged["sound"] ?: merged["soundId"])?.trim().orEmpty()
                 if (soundId.isEmpty()) return
-                val dim = merged["dimension"]?.toString()?.trim() ?: merged["dim"]?.toString()?.trim().orEmpty()
-                val x = (merged["x"] as? Number)?.toDouble()
-                val y = (merged["y"] as? Number)?.toDouble()
-                val z = (merged["z"] as? Number)?.toDouble()
+                val dim = text(merged["dimension"] ?: merged["dim"])?.trim().orEmpty()
+                val x = scalar(merged["x"])?.toDouble()
+                val y = scalar(merged["y"])?.toDouble()
+                val z = scalar(merged["z"])?.toDouble()
                 val anchor = if (x != null && y != null && z != null) {
                     AudioAnchor.FixedPos(dim, x, y, z)
                 } else {
@@ -83,9 +83,9 @@ object AudioV7Executor : V7CapabilityExecutor {
             }
             "stop", "deactivate", "clear" -> {
                 val fadeOutMs = PureDataGuard.readDurationMillis(merged["fadeOut"], TICK_CTX, 600.0).roundToInt()
-                val key = merged["key"]?.toString()?.trim().orEmpty()
-                val group = merged["group"]?.toString()?.trim().orEmpty()
-                val tag = merged["tag"]?.toString()?.trim().orEmpty()
+                val key = text(merged["key"])?.trim().orEmpty()
+                val group = text(merged["group"])?.trim().orEmpty()
+                val tag = text(merged["tag"])?.trim().orEmpty()
                 when {
                     key.isNotEmpty() -> AudioServerScheduler.stopByKey(key, fadeOutMs)
                     group.isNotEmpty() -> AudioServerScheduler.stopByGroup(group, fadeOutMs)

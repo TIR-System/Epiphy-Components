@@ -59,5 +59,12 @@
   "epiphy_fx3d.studio.param.radius": "Radius",
   "epiphy_fx3d.studio.param.height": "Height",
   "epiphy_fx3d.studio.param.stay": "Stay Duration",
-  "epiphy_fx3d.studio.param.seeThrough": "See-Through Depth Mode"
+  "epiphy_fx3d.studio.param.seeThrough": "See-Through Depth Mode",
+  "epiphy_fx3d.studio.param.color": "Color (#RRGGBB)",
+  "epiphy_fx3d.studio.shape.shockwave": "Shockwave",
+  "epiphy_fx3d.studio.shape.polyRing": "Polygon",
+  "epiphy_fx3d.studio.point.title": "Point presets",
+  "epiphy_fx3d.studio.point.sub": "Define a preset referenced by fx3d.world pointPreset",
+  "epiphy_fx3d.studio.point.name": "Preset ID",
+  "epiphy_fx3d.studio.point.count": "Point count"
 }

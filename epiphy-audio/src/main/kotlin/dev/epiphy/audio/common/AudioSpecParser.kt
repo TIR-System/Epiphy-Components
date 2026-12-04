@@ -3,6 +3,7 @@ package dev.epiphy.audio.common
 
 import dev.epiphy.api.spec.EpiphyProtocolSpec
 import dev.epiphy.api.v7.PureDataGuard
+import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.v7.V7UnitContext
 import dev.epiphy.audio.server.AudioServerScheduler
 import java.util.UUID
@@ -22,6 +23,16 @@ import kotlin.math.roundToInt
  */
 object AudioSpecParser {
     private val TICK_CTX = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
+
+    internal fun text(raw: Any?): String? = (raw as? V7TypedValue.Text)?.value ?: raw?.toString()
+
+    internal fun scalar(raw: Any?): Number? = (raw as? V7TypedValue.Scalar)?.value ?: (raw as? Number)
+
+    private fun flag(raw: Any?): Boolean? = (raw as? V7TypedValue.Flag)?.value ?: (raw as? Boolean)
+
+    private fun priority(raw: Any?): Int =
+        EpiphyProtocolSpec.resolvePriorityLevel(scalar(raw) ?: (raw as? V7TypedValue.Text)?.value ?: raw, 2)
+            .coerceIn(0, 10)
 
     data class AudioUpdatePatch(
         val volume: Float? = null,
@@ -51,24 +62,24 @@ object AudioSpecParser {
         val durationMs = PureDataGuard.readDurationMillis(m["duration"], TICK_CTX, 0.0)
         return AudioServerScheduler.AudioPlayRequest(
             soundId = soundId.trim(),
-            key = m["key"]?.toString()?.trim().orEmpty(),
-            tag = m["tag"]?.toString()?.trim().orEmpty(),
-            group = m["group"]?.toString()?.trim().orEmpty(),
+            key = text(m["key"])?.trim().orEmpty(),
+            tag = text(m["tag"])?.trim().orEmpty(),
+            group = text(m["group"])?.trim().orEmpty(),
             ownerProgramId = ownerProgramId,
-            category = AudioCategory.parse(m["category"]?.toString()),
-            falloff = AudioFalloff.parse(m["falloff"]?.toString()),
+            category = AudioCategory.parse(text(m["category"])),
+            falloff = AudioFalloff.parse(text(m["falloff"])),
             anchor = anchor,
             audience = audience,
             targetPlayerUuids = targetPlayers,
-            volume = ((m["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0f, 2f),
-            pitch = ((m["pitch"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2f),
+            volume = (scalar(m["volume"])?.toFloat() ?: 1.0f).coerceIn(0f, 2f),
+            pitch = (scalar(m["pitch"])?.toFloat() ?: 1.0f).coerceIn(0.5f, 2f),
             range = range,
-            loop = (m["loop"] as? Boolean) ?: false,
+            loop = flag(m["loop"]) ?: false,
             durationTicks = (durationMs / 50.0).roundToInt().toLong().coerceAtLeast(0L),
             fadeInMs = fadeInMs,
             fadeOutMs = fadeOutMs,
-            duckVanillaMusic = (m["duckMusic"] as? Boolean) ?: (m["duckVanillaMusic"] as? Boolean) ?: false,
-            priority = EpiphyProtocolSpec.resolvePriorityLevel(m["priority"], 2).coerceIn(0, 10),
+            duckVanillaMusic = flag(m["duckMusic"]) ?: flag(m["duckVanillaMusic"]) ?: false,
+            priority = priority(m["priority"]),
             isPlayerTier = isPlayerTier
         )
     }
@@ -85,26 +96,26 @@ object AudioSpecParser {
         val params = rawParams ?: emptyMap<Any?, Any?>()
         val range = PureDataGuard.readWorldBlocks(params["range"] ?: params["radius"], AudioConstants.DEFAULT_RANGE)
             .coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
-        val volume = ((params["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0f, 2f)
-        val pitch = ((params["pitch"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2f)
+        val volume = (scalar(params["volume"])?.toFloat() ?: 1.0f).coerceIn(0f, 2f)
+        val pitch = (scalar(params["pitch"])?.toFloat() ?: 1.0f).coerceIn(0.5f, 2f)
         val fadeInMs = PureDataGuard.readDurationMillis(params["fadeIn"], TICK_CTX, 400.0).roundToInt().coerceIn(0, 60_000)
         val fadeOutMs = PureDataGuard.readDurationMillis(params["fadeOut"], TICK_CTX, 600.0).roundToInt().coerceIn(0, 60_000)
         return AudioServerScheduler.BlockAudioBinding(
             blockId = normBlockId,
             ownerProgramId = ownerProgramId,
             soundId = soundId.trim(),
-            group = params["group"]?.toString()?.trim().orEmpty().ifEmpty { "block:$normBlockId" },
-            category = AudioCategory.parse(params["category"]?.toString()),
-            falloff = AudioFalloff.parse(params["falloff"]?.toString()),
+            group = text(params["group"])?.trim().orEmpty().ifEmpty { "block:$normBlockId" },
+            category = AudioCategory.parse(text(params["category"])),
+            falloff = AudioFalloff.parse(text(params["falloff"])),
             volume = volume,
             pitch = pitch,
             range = range,
-            loop = (params["loop"] as? Boolean) ?: true,
+            loop = flag(params["loop"]) ?: true,
             fadeInMs = fadeInMs,
             fadeOutMs = fadeOutMs,
-            duckVanillaMusic = (params["duckMusic"] as? Boolean) ?: (params["duckVanillaMusic"] as? Boolean) ?: false,
-            priority = EpiphyProtocolSpec.resolvePriorityLevel(params["priority"], 2).coerceIn(0, 10),
-            mergeClusters = (params["mergeClusters"] as? Boolean) ?: true
+            duckVanillaMusic = flag(params["duckMusic"]) ?: flag(params["duckVanillaMusic"]) ?: false,
+            priority = priority(params["priority"]),
+            mergeClusters = flag(params["mergeClusters"]) ?: true
         )
     }
 

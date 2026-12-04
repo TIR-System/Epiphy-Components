@@ -358,6 +358,13 @@ val verifyNoBundledKotlin by tasks.registering {
 tasks.test {
     useJUnitPlatform()
     dependsOn(tasks.named("classes"), compatSourceSet.classesTaskName)
+    // EngineeringCharterGuardTest also reads files outside this module's test classpath.
+    inputs.files(rootProject.fileTree(rootProject.projectDir) {
+        include("AGENTS.md", "README*.md", ".agent/rules/**/*.md", "docs/**/*.md", "docs/**/*.json")
+        include("gradle.properties", "settings.gradle.kts", "build.gradle.kts", "epiphy-*/build.gradle.kts")
+        include("epiphy-*/src/**/*.java", "epiphy-*/src/**/*.kt", "epiphy-*/src/main/resources/**/*.json")
+        include("epiphy-*/src/main/resources/**/*.toml", "kubejs/**/*.js", "kubejs/**/*.json")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty(
         "epiphy.mainClassesDirs",
         mainSourceSet.output.classesDirs.files.joinToString(File.pathSeparator) { it.absolutePath }
