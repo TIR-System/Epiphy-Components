@@ -5,9 +5,11 @@ import com.mojang.logging.LogUtils
 import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.PanelDomainStatus
+import dev.epiphy.api.panel.PanelManagedHookEntry
 import dev.epiphy.api.panel.PanelMetricTone
 import dev.epiphy.api.panel.PanelModeRequirement
 import dev.epiphy.api.panel.PanelTopologyContributor
+import dev.epiphy.api.panel.PanelTopologyDetailRow
 import dev.epiphy.api.panel.PanelTopologyEdge
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
@@ -20,6 +22,7 @@ import net.minecraftforge.fml.loading.FMLEnvironment
 import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
 import org.spongepowered.asm.mixin.Mixins
@@ -54,13 +57,21 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         val jarName: String
     )
 
+    internal data class MixinInjectionPoint(
+        val handlerName: String,
+        val injectorTag: String,
+        val targetMethods: List<String>,
+        val atSummary: String
+    )
+
     private data class AppliedMixinItem(
         val nodeId: String,
         val configName: String,
         val mixinClassName: String,
         val priority: Int,
         val ownedByEpiphy: Boolean,
-        val sourceMod: ModAttribution
+        val sourceMod: ModAttribution,
+        val injections: List<MixinInjectionPoint> = emptyList()
     )
 
     private data class HostTargetSnapshot(
@@ -170,10 +181,12 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                             runCatching { info.config?.name == cfgName }.getOrDefault(false)
                         }
                         if (matched.isNotEmpty()) {
+                            val asmItemsForTarget = asmByTarget[dotTarget].orEmpty()
                             runtimeDetailsByTarget[dotTarget] = matched.map { info ->
                                 val mCls = runCatching { info.className }.getOrDefault(info.name)
                                 val prio = runCatching { info.priority }.getOrDefault(cfgPriority)
-                                AppliedMixinItem("$cfgName::$mCls", cfgName, mCls, prio, owned, sourceMod)
+                                val asmInjs = asmItemsForTarget.firstOrNull { it.mixinClassName == mCls }?.injections.orEmpty()
+                                AppliedMixinItem("$cfgName::$mCls", cfgName, mCls, prio, owned, sourceMod, asmInjs)
                             }
                         }
                     }
@@ -374,20 +387,40 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 val bucket = byTarget.computeIfAbsent(dotTarget) { ArrayList() }
                 val nid = "$cfgName::$fullCls"
                 if (bucket.none { it.nodeId == nid }) {
-                    bucket.add(AppliedMixinItem(nid, cfgName, fullCls, parsed.priority, owned, resolvedMod))
+                    bucket.add(AppliedMixinItem(nid, cfgName, fullCls, parsed.priority, owned, resolvedMod, parsed.injections))
                 }
             }
         }
         return byTarget
     }
 
-    internal data class ParsedMixinHeader(val targets: List<String>, val priority: Int)
+    internal data class ParsedMixinHeader(
+        val targets: List<String>,
+        val priority: Int,
+        val injections: List<MixinInjectionPoint> = emptyList()
+    )
+
+    private val MIXIN_INJECTOR_TAGS: Map<String, String> = mapOf(
+        "Lorg/spongepowered/asm/mixin/injection/Inject;" to "@Inject",
+        "Lorg/spongepowered/asm/mixin/injection/Redirect;" to "@Redirect",
+        "Lorg/spongepowered/asm/mixin/injection/ModifyArg;" to "@ModifyArg",
+        "Lorg/spongepowered/asm/mixin/injection/ModifyArgs;" to "@ModifyArgs",
+        "Lorg/spongepowered/asm/mixin/injection/ModifyVariable;" to "@ModifyVariable",
+        "Lorg/spongepowered/asm/mixin/injection/ModifyConstant;" to "@ModifyConst",
+        "Lorg/spongepowered/asm/mixin/Overwrite;" to "@Overwrite",
+        "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" to "@WrapOp",
+        "Lcom/llamalad7/mixinextras/injector/v2/WrapWithCondition;" to "@WrapCond",
+        "Lcom/llamalad7/mixinextras/injector/WrapWithCondition;" to "@WrapCond",
+        "Lcom/llamalad7/mixinextras/injector/ModifyExpressionValue;" to "@ModifyExpr",
+        "Lcom/llamalad7/mixinextras/injector/ModifyReturnValue;" to "@ModifyRet"
+    )
 
     /**
-     * 纯 ASM 字节码元数据读取（`SKIP_CODE | SKIP_DEBUG | SKIP_FRAMES`），提取 `@org.spongepowered.asm.mixin.Mixin` 的 `value`、`targets` 与 `priority`。
+     * 纯 ASM 字节码元数据读取（`SKIP_CODE | SKIP_DEBUG | SKIP_FRAMES`），提取类级 `@Mixin` 目标与方法级注入点（`method` / `@At`）。
      */
     internal fun extractMixinAnnotationTargets(classBytes: ByteArray): ParsedMixinHeader {
         val targets = LinkedHashSet<String>()
+        val injections = ArrayList<MixinInjectionPoint>(4)
         var priority = 1000
         runCatching {
             val reader = ClassReader(classBytes)
@@ -420,9 +453,95 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                         }
                     }
                 }
+
+                override fun visitMethod(
+                    access: Int,
+                    methodName: String?,
+                    descriptor: String?,
+                    signature: String?,
+                    exceptions: Array<out String>?
+                ): MethodVisitor? {
+                    val hName = methodName?.trim().orEmpty()
+                    if (hName.isEmpty() || hName == "<clinit>") return null
+                    return object : MethodVisitor(Opcodes.ASM9) {
+                        override fun visitAnnotation(annDesc: String?, visible: Boolean): AnnotationVisitor? {
+                            val tag = MIXIN_INJECTOR_TAGS[annDesc] ?: return null
+                            val methodTargets = ArrayList<String>(2)
+                            val atParts = ArrayList<String>(2)
+
+                            fun createAtVisitor(): AnnotationVisitor = object : AnnotationVisitor(Opcodes.ASM9) {
+                                var atVal = ""
+                                var atTgt = ""
+                                override fun visit(n: String?, v: Any?) {
+                                    if (n == "value" && v is String) atVal = v
+                                    if (n == "target" && v is String) atTgt = v
+                                }
+                                override fun visitEnd() {
+                                    if (atVal.isNotEmpty()) {
+                                        val shortTgt = if (atTgt.isNotEmpty()) {
+                                            val mPart = atTgt.substringAfter(';', atTgt).substringBefore('(')
+                                            if (mPart.isNotEmpty()) "($mPart)" else ""
+                                        } else {
+                                            ""
+                                        }
+                                        atParts.add(atVal + shortTgt)
+                                    }
+                                }
+                            }
+
+                            return object : AnnotationVisitor(Opcodes.ASM9) {
+                                override fun visit(n: String?, v: Any?) {
+                                    if (n == "method" && v is String && v.isNotBlank()) {
+                                        methodTargets.add(v.trim())
+                                    }
+                                }
+
+                                override fun visitAnnotation(n: String?, d: String?): AnnotationVisitor? {
+                                    if (n == "at" || d == "Lorg/spongepowered/asm/mixin/injection/At;") {
+                                        return createAtVisitor()
+                                    }
+                                    return null
+                                }
+
+                                override fun visitArray(n: String?): AnnotationVisitor? {
+                                    if (n == "method") {
+                                        return object : AnnotationVisitor(Opcodes.ASM9) {
+                                            override fun visit(en: String?, v: Any?) {
+                                                if (v is String && v.isNotBlank()) {
+                                                    methodTargets.add(v.trim())
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (n == "at") {
+                                        return object : AnnotationVisitor(Opcodes.ASM9) {
+                                            override fun visitAnnotation(en: String?, d: String?): AnnotationVisitor? {
+                                                if (d == "Lorg/spongepowered/asm/mixin/injection/At;") {
+                                                    return createAtVisitor()
+                                                }
+                                                return null
+                                            }
+                                        }
+                                    }
+                                    return null
+                                }
+
+                                override fun visitEnd() {
+                                    val resolvedTargets = if (methodTargets.isNotEmpty()) {
+                                        methodTargets
+                                    } else {
+                                        listOf(hName)
+                                    }
+                                    val atStr = if (atParts.isNotEmpty()) atParts.joinToString(", ") else "DIRECT"
+                                    injections.add(MixinInjectionPoint(hName, tag, resolvedTargets, atStr))
+                                }
+                            }
+                        }
+                    }
+                }
             }, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
         }
-        return ParsedMixinHeader(targets.toList(), priority)
+        return ParsedMixinHeader(targets.toList(), priority, injections)
     }
 
     private data class ModIndexData(
@@ -714,6 +833,13 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         }
 
         val sel = nodes.firstOrNull { it.selected } ?: nodes.firstOrNull()
+        val selHostTarget = sel?.nodeId?.takeIf { it.startsWith("mxtgt:") }?.removePrefix("mxtgt:")
+            ?.let { cls -> cachedTargets.firstOrNull { it.targetClass == cls } }
+        val globalDetailRows = if (selHostTarget != null) {
+            buildDetailRowsForHost(selHostTarget, focusItem = null)
+        } else {
+            emptyList()
+        }
         return PanelTopologyGraphView(
             canvasHeaderKey = "epiphy_bus.panel.mixin.globalCanvasHeader",
             totalColumns = 2,
@@ -723,6 +849,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             inspectorPrimaryArgs = listOf(seenMods.size, focusTargets.size, totalConfigsCount),
             inspectorSecondaryRaw = sel?.rawTooltip.orEmpty(),
             inspectorPivots = sel?.pivotLinks.orEmpty(),
+            inspectorDetailRows = globalDetailRows,
             interactiveCamera = true
         )
     }
@@ -816,6 +943,13 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         }
 
         val sel = nodes.firstOrNull { it.selected } ?: nodes.firstOrNull()
+        val fpHostTarget = sel?.nodeId?.takeIf { it.startsWith("mxfptgt:") }?.removePrefix("mxfptgt:")
+            ?.let { cls -> cachedTargets.firstOrNull { it.targetClass == cls } }
+        val fpDetailRows = if (fpHostTarget != null) {
+            buildDetailRowsForHost(fpHostTarget, focusItem = null)
+        } else {
+            emptyList()
+        }
         return PanelTopologyGraphView(
             canvasHeaderKey = "epiphy_bus.panel.mixin.footprintCanvasHeader",
             totalColumns = 3,
@@ -825,6 +959,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             inspectorPrimaryArgs = listOf(attr.displayName, attr.jarName, matchedTargets.size),
             inspectorSecondaryRaw = sel?.rawTooltip ?: attr.jarName,
             inspectorPivots = sel?.pivotLinks.orEmpty(),
+            inspectorDetailRows = fpDetailRows,
             interactiveCamera = true
         )
     }
@@ -934,6 +1069,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
         val auditRep = ForeignMixinAuditor.latestReport
         val activePivots = nodes.firstOrNull { it.selected }?.pivotLinks.orEmpty()
+        val detailRows = buildDetailRowsForHost(target, focusItem = selItem)
         return PanelTopologyGraphView(
             canvasHeaderKey = "epiphy_bus.panel.mixin.canvasHeader",
             totalColumns = 3,
@@ -953,8 +1089,120 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             },
             inspectorSecondaryRaw = selItem?.mixinClassName.orEmpty(),
             inspectorPivots = activePivots,
+            inspectorDetailRows = detailRows,
             interactiveCamera = visible.size > 4
         )
+    }
+
+    /**
+     * 为指定宿主类生成结构化的方法级 Mixin 注入点清单，并自动关联同一宿主目标方法上的 EOM 受管节点形成并列对照。
+     */
+    private fun buildDetailRowsForHost(
+        target: HostTargetSnapshot,
+        focusItem: AppliedMixinItem?
+    ): List<PanelTopologyDetailRow> {
+        val rows = ArrayList<PanelTopologyDetailRow>(12)
+
+        // 1. 索引该宿主类上所有 EOM 受管节点及其绑定的真实宿主目标方法名（经 ControlPanelRegistry 软桥接，零 EOM 编译期耦合）
+        data class ResolvedEomHook(
+            val hook: PanelManagedHookEntry,
+            val hostMethodKey: String,
+            val rawTargetMethod: String
+        )
+        val eomHooksOnHost = ArrayList<ResolvedEomHook>(4)
+        for (it in target.items) {
+            val eomHooks = ControlPanelRegistry.lookupManagedHooksForMixin(it.mixinClassName)
+            if (eomHooks.isEmpty()) continue
+            for (hook in eomHooks) {
+                val matchedInj = it.injections.firstOrNull { inj -> inj.handlerName == hook.sourceMethodName }
+                val tgtMethods = matchedInj?.targetMethods?.ifEmpty { listOf(hook.sourceMethodName) } ?: listOf(hook.sourceMethodName)
+                for (rawM in tgtMethods) {
+                    val mKey = normalizeMethodBaseName(rawM)
+                    eomHooksOnHost.add(ResolvedEomHook(hook, mKey, rawM))
+                }
+            }
+        }
+
+        val itemsToInspect = if (focusItem != null) listOf(focusItem) else target.items
+        val emittedSameMethodEomUnits = HashSet<String>()
+
+        for (item in itemsToInspect) {
+            val shortCls = item.mixinClassName.substringAfterLast('.')
+            if (item.injections.isEmpty()) {
+                rows.add(
+                    PanelTopologyDetailRow(
+                        badgeText = "CLASS",
+                        primaryText = "${target.shortClass}  <-  ${item.mixinClassName}",
+                        secondaryText = "${item.sourceMod.displayName} (${item.configName}) · prio=${item.priority}",
+                        tone = if (item.ownedByEpiphy) PanelMetricTone.WARNING_AMBER else PanelMetricTone.ACCENT_CYAN,
+                        copyPayload = "${item.mixinClassName} -> ${target.targetClass}"
+                    )
+                )
+            } else {
+                for (inj in item.injections) {
+                    for (rawM in inj.targetMethods) {
+                        val cleanM = formatMethodSignatureShort(rawM)
+                        val mKey = normalizeMethodBaseName(rawM)
+                        rows.add(
+                            PanelTopologyDetailRow(
+                                badgeText = inj.injectorTag,
+                                primaryText = "${target.shortClass}#$cleanM  <-  $shortCls#${inj.handlerName}",
+                                secondaryText = "@At(${inj.atSummary}) · ${item.sourceMod.displayName} · prio=${item.priority}",
+                                tone = if (item.ownedByEpiphy) PanelMetricTone.WARNING_AMBER else PanelMetricTone.ACCENT_CYAN,
+                                copyPayload = "${item.mixinClassName}#${inj.handlerName} ${inj.injectorTag}(method=\"$rawM\", at=${inj.atSummary})"
+                            )
+                        )
+                        // 并列呈现落在该宿主同一目标方法上的所有 EOM 受管节点
+                        for (eh in eomHooksOnHost) {
+                            if (eh.hostMethodKey.isNotEmpty() && eh.hostMethodKey == mKey) {
+                                val h = eh.hook
+                                if (emittedSameMethodEomUnits.add("$mKey::${h.unitId}")) {
+                                    rows.add(
+                                        PanelTopologyDetailRow(
+                                            badgeText = "EOM == METHOD",
+                                            primaryText = "${target.shortClass}#$cleanM  <=>  ${h.unitId}",
+                                            secondaryText = "EOM ${h.injectorKind} · slot#${h.slotId} (${if (h.slotActive) "ACTIVE" else "BYPASSED"} ${h.faultCount}/${h.faultThreshold}) · owner=${h.owner}",
+                                            tone = if (h.slotActive) PanelMetricTone.HEALTHY_MINT else PanelMetricTone.FAULT_CRIMSON,
+                                            copyPayload = "${h.unitId} [targetPoint=${h.targetPoint}, method=$rawM, slot=#${h.slotId}]"
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 补充展示同一宿主类上其他方法的 EOM 受管节点（提供宿主全局并列参照）
+        val seenUnits = emittedSameMethodEomUnits.map { it.substringAfter("::") }.toHashSet()
+        for (eh in eomHooksOnHost) {
+            val h = eh.hook
+            if (seenUnits.add(h.unitId)) {
+                val cleanM = formatMethodSignatureShort(eh.rawTargetMethod)
+                rows.add(
+                    PanelTopologyDetailRow(
+                        badgeText = "EOM // HOST",
+                        primaryText = "${target.shortClass}#$cleanM  <=>  ${h.unitId}",
+                        secondaryText = "EOM ${h.injectorKind} · slot#${h.slotId} (${if (h.slotActive) "ACTIVE" else "BYPASSED"}) · targetPoint=${h.targetPoint}",
+                        tone = PanelMetricTone.NEUTRAL,
+                        copyPayload = "${h.unitId} [targetPoint=${h.targetPoint}, method=${eh.rawTargetMethod}, slot=#${h.slotId}]"
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    private fun normalizeMethodBaseName(rawMethodSpec: String): String {
+        val trimmed = rawMethodSpec.trim()
+        val withoutOwner = trimmed.substringAfter(';', trimmed)
+        return withoutOwner.substringBefore('(').substringBefore('*').trim()
+    }
+
+    private fun formatMethodSignatureShort(rawMethodSpec: String): String {
+        val base = normalizeMethodBaseName(rawMethodSpec)
+        return base.ifEmpty { rawMethodSpec.trim() }
     }
 
     private fun isProtectedCorePackage(dotTarget: String): Boolean =

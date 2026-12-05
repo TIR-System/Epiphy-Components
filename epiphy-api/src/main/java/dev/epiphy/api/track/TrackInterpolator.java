@@ -262,4 +262,12 @@ public final class TrackInterpolator {
         ChannelState ch = channels.get(name);
         return ch != null ? ch.getCurrent() : fallback;
     }
+
+    public boolean removeChannel(String name) {
+        return channels.remove(name) != null;
+    }
+
+    public int channelCount() {
+        return channels.size();
+    }
 }

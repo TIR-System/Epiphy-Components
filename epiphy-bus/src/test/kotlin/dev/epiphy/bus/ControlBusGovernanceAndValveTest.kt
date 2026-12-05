@@ -422,14 +422,33 @@ class ControlBusGovernanceAndValveTest {
         tgtArr.visit(null, "net/minecraft/client/renderer/entity/ItemRenderer")
         tgtArr.visitEnd()
         av.visitEnd()
+
+        val mv = cw.visitMethod(Opcodes.ACC_PRIVATE, "onRenderSlotHead", "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V", null, null)
+        val injAv = mv.visitAnnotation("Lorg/spongepowered/asm/mixin/injection/Inject;", true)
+        val mArr = injAv.visitArray("method")
+        mArr.visit(null, "renderSlot(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/inventory/Slot;)V")
+        mArr.visitEnd()
+        val atArr = injAv.visitArray("at")
+        val atAv = atArr.visitAnnotation(null, "Lorg/spongepowered/asm/mixin/injection/At;")
+        atAv.visit("value", "HEAD")
+        atAv.visitEnd()
+        atArr.visitEnd()
+        injAv.visitEnd()
+        mv.visitMaxs(0, 0)
+        mv.visitEnd()
         cw.visitEnd()
 
         val parsed = dev.epiphy.bus.audit.BusMixinPanelContributor.extractMixinAnnotationTargets(cw.toByteArray())
         assertEquals(1250, parsed.priority)
         assertEquals(
-            listOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.renderer.entity.ItemRenderer"),
+            listOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.renderer.entity/ItemRenderer".replace('/', '.')),
             parsed.targets
         )
+        assertEquals(1, parsed.injections.size)
+        assertEquals("@Inject", parsed.injections[0].injectorTag)
+        assertEquals("onRenderSlotHead", parsed.injections[0].handlerName)
+        assertEquals("HEAD", parsed.injections[0].atSummary)
+        assertTrue(parsed.injections[0].targetMethods[0].startsWith("renderSlot"))
     }
 
     @Test

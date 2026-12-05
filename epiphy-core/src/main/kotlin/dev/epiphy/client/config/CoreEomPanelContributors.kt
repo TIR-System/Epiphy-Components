@@ -8,10 +8,12 @@ import dev.epiphy.api.panel.PanelDiagnosticsContributor
 import dev.epiphy.api.panel.PanelDomainStatus
 import dev.epiphy.api.panel.PanelHealthRow
 import dev.epiphy.api.panel.PanelLatencyRow
+import dev.epiphy.api.panel.PanelManagedHookEntry
 import dev.epiphy.api.panel.PanelMetricTone
 import dev.epiphy.api.panel.PanelOverviewStat
 import dev.epiphy.api.panel.PanelTopologyActionControl
 import dev.epiphy.api.panel.PanelTopologyContributor
+import dev.epiphy.api.panel.PanelTopologyDetailRow
 import dev.epiphy.api.panel.PanelTopologyEdge
 import dev.epiphy.api.panel.PanelTopologyGraphView
 import dev.epiphy.api.panel.PanelTopologyNode
@@ -170,6 +172,22 @@ object CoreEomPanelContributors {
             )
 
             ControlPanelRegistry.registerTopologyContributor(EomChainTopologyContributor)
+            ControlPanelRegistry.registerManagedHookLookup { mixinCls ->
+                runCatching { EomFastGate.nodesForMixinClass(mixinCls) }.getOrDefault(emptyList()).map { desc ->
+                    val sid = desc.slotId
+                    PanelManagedHookEntry(
+                        unitId = desc.spec.unitId(),
+                        owner = desc.spec.owner(),
+                        targetPoint = desc.spec.targetPoint(),
+                        sourceMethodName = desc.sourceMethodName,
+                        injectorKind = desc.injectorKind,
+                        slotId = sid,
+                        slotActive = sid <= 0 || EomFastGate.isSlotActive(sid),
+                        faultCount = if (sid > 0) EomFastGate.faultCountForSlot(sid) else 0,
+                        faultThreshold = if (sid > 0) EomFastGate.faultThresholdForSlot(sid) else 3
+                    )
+                }
+            }
         }
 
         private object EomChainTopologyContributor : PanelTopologyContributor {
@@ -906,6 +924,36 @@ object CoreEomPanelContributors {
                     null
                 }
 
+                val eomDetailRows = ArrayList<PanelTopologyDetailRow>(admitted.size + rejected.size)
+                for ((idx, adm) in admitted.withIndex()) {
+                    val sid = adm.fastGateSlotId()
+                    val tripped = adm.isFaultTripped
+                    val active = adm.slotActive() && !tripped
+                    val shortCls = adm.mixinClassName().substringAfterLast('.')
+                    eomDetailRows.add(
+                        PanelTopologyDetailRow(
+                            badgeText = "#${idx + 1} SLOT #$sid",
+                            primaryText = "${adm.unitId()}  <-  $shortCls#${adm.methodName()}",
+                            secondaryText = "owner=${adm.owner()} · ${adm.intrusiveness()} · ${adm.scope()} · ${if (tripped) "TRIPPED" else if (active) "ACTIVE" else "BYPASSED"} (${adm.faultCount()}/${adm.faultThreshold()})",
+                            tone = if (tripped) PanelMetricTone.FAULT_CRIMSON else if (active) PanelMetricTone.HEALTHY_MINT else PanelMetricTone.NEUTRAL,
+                            copyPayload = "${adm.unitId()} (${adm.mixinClassName()}#${adm.methodName()}, slot=#$sid)"
+                        )
+                    )
+                }
+                for (rej in rejected) {
+                    val rSlot = EomFastGate.slotIdForUnit(rej.unitId()) ?: -1
+                    val slotTag = if (rSlot > 0) " · slot#$rSlot" else ""
+                    eomDetailRows.add(
+                        PanelTopologyDetailRow(
+                            badgeText = "REJECTED",
+                            primaryText = "${rej.unitId()}  [${rej.reasonCode()}]",
+                            secondaryText = "owner=${rej.owner()} · stage=${rej.stage()}$slotTag · ${rej.detail()}",
+                            tone = PanelMetricTone.FAULT_CRIMSON,
+                            copyPayload = "${rej.unitId()} [${rej.reasonCode()}]: ${rej.detail()}"
+                        )
+                    )
+                }
+
                 return PanelTopologyGraphView(
                     canvasHeaderKey = "epiphy.panel.eom.canvasHeader",
                     totalColumns = 4,
@@ -939,6 +987,7 @@ object CoreEomPanelContributors {
                     inspectorToggle = toggleCtrl,
                     inspectorAction = resetCtrl,
                     inspectorPivots = inspectorPivots,
+                    inspectorDetailRows = eomDetailRows,
                     interactiveCamera = visibleNodes.size > 3 || rejected.size > 1
                 )
             }

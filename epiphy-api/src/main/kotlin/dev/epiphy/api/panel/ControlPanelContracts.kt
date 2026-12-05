@@ -303,6 +303,32 @@ data class PanelTopologyActionControl(
     val onInvoke: () -> PanelActionFeedback
 )
 
+/**
+ * 底部检视器可展开/可滚动列表的结构化单行条目（用于呈现方法级 Mixin 注入点、`@At` 织入位以及同一宿主方法上的 EOM 节点并列对照）。
+ */
+data class PanelTopologyDetailRow(
+    val badgeText: String,
+    val primaryText: String,
+    val secondaryText: String = "",
+    val tone: PanelMetricTone = PanelMetricTone.NEUTRAL,
+    val copyPayload: String = ""
+)
+
+/**
+ * 供跨模块解耦查询某 Mixin 类上已挂载的 EOM 受管方法节点只读快照（零 `:epiphy-object-model` 编译期耦合）。
+ */
+data class PanelManagedHookEntry(
+    val unitId: String,
+    val owner: String,
+    val targetPoint: String,
+    val sourceMethodName: String,
+    val injectorKind: String,
+    val slotId: Int,
+    val slotActive: Boolean,
+    val faultCount: Int,
+    val faultThreshold: Int
+)
+
 data class PanelTopologyGraphView(
     val canvasHeaderKey: String,
     val totalColumns: Int,
@@ -316,6 +342,8 @@ data class PanelTopologyGraphView(
     val inspectorAction: PanelTopologyActionControl? = null,
     /** 底部检视器右侧可一键点击的交叉枢轴跳转按钮集合（如「查看此 Mod 全部改动」「穿透外部 Mixin 共存」）。 */
     val inspectorPivots: List<PanelTopologyPivotLink> = emptyList(),
+    /** 结构化注入点与同方法并列节点明细行（展开态下可完整滚动浏览与逐行复制，不硬截断）。 */
+    val inspectorDetailRows: List<PanelTopologyDetailRow> = emptyList(),
     /** 是否在画布上启用交互式平移与缩放相机（整体全景图默认开启，单点聚焦链自适应铺满关闭）。 */
     val interactiveCamera: Boolean = false
 )

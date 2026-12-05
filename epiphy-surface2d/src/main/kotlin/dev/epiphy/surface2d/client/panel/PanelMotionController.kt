@@ -16,6 +16,7 @@ import dev.epiphy.surface2d.common.ScalarOrVar
 import dev.epiphy.surface2d.common.SurfaceNode
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import kotlin.math.exp
 import kotlin.math.sin
 
 /**
@@ -36,12 +37,23 @@ class PanelMotionController {
     private var focusImpulseSeq: Double = 0.0
     private var sandboxImpulseSeq: Double = 0.0
     private val definedDynamicChannels = HashSet<String>(64)
+    private val channelLastSeenSec = HashMap<String, Double>(96)
     private val pressImpulseSeq = HashMap<String, Double>(32)
     private val hoverChannelKeys = HashMap<String, String>(64)
+    private val snapChannelKeys = HashMap<String, String>(64)
     private val pressChannelKeys = HashMap<String, String>(32)
     private val toggleChannelKeys = HashMap<String, String>(32)
     private val segChannelKeys = HashMap<String, String>(16)
+    private val wipeStates = HashMap<String, PassThroughWipeState>(48)
     private val motionVars = HashMap<String, SceneVarValue>(8)
+    private var frameCounter: Int = 0
+
+    private class PassThroughWipeState(
+        var left: Float = 0f,
+        var right: Float = 0f,
+        var lastUpdatedFrame: Int = -1,
+        var lastSeenSec: Double = 0.0
+    )
 
     /** 最近一次跨页引导跳转聚焦的目标键（如 sectionId 或拓扑节点 ID），供目标区域绘制聚焦高亮边。 */
     var focusedTargetKey: String? = null
@@ -65,6 +77,8 @@ class PanelMotionController {
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("scrollY", 170.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("toastReveal", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.lerp("topoDrawerOpen", 240.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorHeightPx", 230.0, TrackInterpolator.Easing.OUT_CUBIC, 50.0))
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorContentReveal", 165.0, TrackInterpolator.Easing.OUT_CUBIC, 1.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.impulse("focusFlash", 820.0, 0.0))
         tracks.defineChannel(TrackInterpolator.ChannelState.impulse("sandboxPulse", 560.0, 0.0))
     }
@@ -107,7 +121,8 @@ class PanelMotionController {
         targetScrollY: Double,
         toastVisible: Boolean,
         inspectorVisible: Boolean = false,
-        topoDrawerExpanded: Boolean = true
+        topoDrawerExpanded: Boolean = true,
+        targetInspectorHeight: Double = 50.0
     ) {
         val dtSec = if (lastFrameNanos == 0L) {
             0.016
@@ -117,6 +132,7 @@ class PanelMotionController {
         lastFrameNanos = nowNanos
         lastFrameDtSeconds = dtSec.toFloat()
         accumulatedSeconds += dtSec
+        frameCounter++
 
         if (targetTabW > 4.0) {
             if ("tabCursorInit" !in definedDynamicChannels) {
@@ -135,8 +151,38 @@ class PanelMotionController {
         tracks.updateTarget("subViewSlideX", 0.0)
         tracks.updateTarget("scrollY", targetScrollY)
         tracks.updateTarget("toastReveal", if (toastVisible && !isClosing) 1.0 else 0.0)
-        tracks.updateTarget("topoDrawerOpen", if (topoDrawerExpanded && inspectorVisible && !isClosing) 1.0 else 0.0)
+        tracks.updateTarget("topoDrawerOpen", if (topoDrawerExpanded && !isClosing) 1.0 else 0.0)
+        tracks.updateTarget("inspectorHeightPx", targetInspectorHeight.coerceAtLeast(46.0))
+        tracks.updateTarget("inspectorContentReveal", 1.0)
         tracks.step(accumulatedSeconds * 1000.0)
+
+        if (frameCounter % 120 == 0) {
+            pruneIdleDynamicChannels()
+        }
+    }
+
+    /**
+     * 回收超过 2.5 秒未访问且已静止归零的逐节点/逐按钮动态通道，避免切换大量拓扑目标后通道持续累积。
+     */
+    private fun pruneIdleDynamicChannels() {
+        val cutoff = accumulatedSeconds - 2.5
+        val it = channelLastSeenSec.entries.iterator()
+        while (it.hasNext()) {
+            val (ch, seenSec) = it.next()
+            if (seenSec < cutoff) {
+                val cur = kotlin.math.abs(tracks.getValue(ch, 0.0))
+                if (cur <= 0.005) {
+                    tracks.removeChannel(ch)
+                    definedDynamicChannels.remove(ch)
+                    pressImpulseSeq.remove(ch)
+                    it.remove()
+                }
+            }
+        }
+        hoverChannelKeys.entries.removeIf { it.value !in definedDynamicChannels }
+        snapChannelKeys.entries.removeIf { it.value !in definedDynamicChannels }
+        pressChannelKeys.entries.removeIf { it.value !in definedDynamicChannels }
+        wipeStates.entries.removeIf { (_, st) -> st.lastSeenSec < cutoff && (st.right - st.left) <= 0.005f }
     }
 
     /**
@@ -179,13 +225,22 @@ class PanelMotionController {
     }
 
     /**
-     * 逐控件机械擦入悬停插值（`0f..1f`，`280ms OUT_CUBIC`，用于按键横向擦入、列表项、页签与拓扑节点）。
+     * 触发底部检视器选中节点切换时的文字交叉柔和淡入（165ms）。
+     */
+    fun triggerInspectorContentTransition() {
+        tracks.defineChannel(TrackInterpolator.ChannelState.lerp("inspectorContentReveal", 165.0, TrackInterpolator.Easing.OUT_CUBIC, 0.16))
+        tracks.updateTarget("inspectorContentReveal", 1.0)
+    }
+
+    /**
+     * 逐控件机械擦入悬停插值（`0f..1f`，`240ms OUT_CUBIC`，用于页签、拓扑节点与辅助控件）。
      */
     fun widgetHover(widgetId: String, hovered: Boolean): Float {
         val ch = hoverChannelKeys.computeIfAbsent(widgetId) { "hv:$it" }
+        channelLastSeenSec[ch] = accumulatedSeconds
         val target = if (hovered) 1.0 else 0.0
         if (definedDynamicChannels.add(ch)) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 280.0, TrackInterpolator.Easing.OUT_CUBIC, target))
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 240.0, TrackInterpolator.Easing.OUT_CUBIC, target))
         } else {
             tracks.updateTarget(ch, target)
         }
@@ -193,12 +248,73 @@ class PanelMotionController {
     }
 
     /**
-     * 触发控件点击瞬间机械按压回弹脉冲（`1f -> 0f`，干脆 `100ms` 衰减）。
+     * 200ms 干脆 Snap 悬停插值（专用于列表行/快捷入口的「色条自顶向下落下 + 整行内容右移」交互）。
+     */
+    fun widgetSnapHover(widgetId: String, hovered: Boolean): Float {
+        val ch = snapChannelKeys.computeIfAbsent(widgetId) { "sn:$it" }
+        channelLastSeenSec[ch] = accumulatedSeconds
+        val target = if (hovered) 1.0 else 0.0
+        if (definedDynamicChannels.add(ch)) {
+            tracks.defineChannel(TrackInterpolator.ChannelState.lerp(ch, 195.0, TrackInterpolator.Easing.OUT_CUBIC, target))
+        } else {
+            tracks.updateTarget(ch, target)
+        }
+        return tracks.getValue(ch, target).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * 计算穿出式按键擦入/退场的双边区间 `[leftRatio, rightRatio]`（零分配写入 `outSpan[0..1]`）：
+     * - 移入时从左向右（`0 -> 1`）推进；
+     * - 移开时左边界继续向右追赶右边界，把色块顺向推出右侧。
+     */
+    fun computePassThroughWipe(widgetId: String, hovered: Boolean, outSpan: FloatArray) {
+        val st = wipeStates.computeIfAbsent(widgetId) { PassThroughWipeState() }
+        st.lastSeenSec = accumulatedSeconds
+        if (st.lastUpdatedFrame != frameCounter) {
+            st.lastUpdatedFrame = frameCounter
+            val dt = lastFrameDtSeconds.coerceIn(0.001f, 0.08f)
+            val kEnter = (1.0 - exp((-dt * 15.5).toDouble())).toFloat()
+            val kExit = (1.0 - exp((-dt * 17.5).toDouble())).toFloat()
+            if (hovered) {
+                if (st.left > 0.01f) {
+                    if (st.right - st.left < 0.06f) {
+                        st.left = 0f
+                        st.right = 0f
+                    } else {
+                        st.left += (0f - st.left) * kExit
+                        if (st.left < 0.01f) st.left = 0f
+                    }
+                }
+                st.right += (1f - st.right) * kEnter
+                if (st.right > 0.996f) st.right = 1f
+            } else {
+                if (st.right - st.left <= 0.012f) {
+                    st.left = 0f
+                    st.right = 0f
+                } else {
+                    if (st.right > 0.55f && st.right < 1f) {
+                        st.right = (st.right + (1f - st.right) * kEnter).coerceAtMost(1f)
+                    }
+                    st.left += (st.right - st.left) * kExit
+                    if (st.right - st.left <= 0.012f) {
+                        st.left = 0f
+                        st.right = 0f
+                    }
+                }
+            }
+        }
+        outSpan[0] = st.left
+        outSpan[1] = st.right
+    }
+
+    /**
+     * 触发控件点击瞬间机械按压回弹脉冲（`1f -> 0f`，`180ms` 衰减，驱动工业角标与边框反馈）。
      */
     fun triggerWidgetPress(widgetId: String) {
         val ch = pressChannelKeys.computeIfAbsent(widgetId) { "pr:$it" }
+        channelLastSeenSec[ch] = accumulatedSeconds
         if (definedDynamicChannels.add(ch)) {
-            tracks.defineChannel(TrackInterpolator.ChannelState.impulse(ch, 100.0, 0.0))
+            tracks.defineChannel(TrackInterpolator.ChannelState.impulse(ch, 180.0, 0.0))
         }
         val nextSeq = (pressImpulseSeq[ch] ?: 0.0) + 1.0
         pressImpulseSeq[ch] = nextSeq
@@ -207,6 +323,7 @@ class PanelMotionController {
 
     fun widgetPress(widgetId: String): Float {
         val ch = pressChannelKeys[widgetId] ?: return 0f
+        channelLastSeenSec[ch] = accumulatedSeconds
         return tracks.getValue(ch, 0.0).toFloat().coerceIn(0f, 1f)
     }
 
@@ -278,6 +395,12 @@ class PanelMotionController {
 
     fun currentTopoDrawerOpen(): Float =
         tracks.getValue("topoDrawerOpen", 1.0).toFloat().coerceIn(0f, 1f)
+
+    fun currentInspectorHeightPx(fallback: Float = 50f): Float =
+        tracks.getValue("inspectorHeightPx", fallback.toDouble()).toFloat().coerceAtLeast(46f)
+
+    fun currentInspectorContentReveal(): Float =
+        tracks.getValue("inspectorContentReveal", 1.0).toFloat().coerceIn(0f, 1f)
 
     /**
      * 在调试视口右侧实时绘制 NASA 朋克遥测标牌预设（驱动 [Surface2DPrimitiveRenderer] 的视差条纹、进度裁剪、几何旋转与脉冲震动）。

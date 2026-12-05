@@ -589,4 +589,53 @@ class ControlPanelViewModelTest {
         assertTrue(motion.isExitFinished())
         assertTrue(motion.currentScreenOpen() <= 0.03f)
     }
+
+    @Test
+    fun `pass-through button wipe exits rightward, idle channels GC cleanly and camera auto-fits tall bounds`() {
+        val motion = PanelMotionController()
+        val span = FloatArray(2)
+        var t = 1_000_000_000L
+
+        // 1. 悬停进入：从左向右 [0, right] 推进
+        repeat(8) {
+            t += 35_000_000L
+            motion.stepFrame(t, 0.0, 0.0, 0.0, toastVisible = false)
+            motion.computePassThroughWipe("btn.demo", hovered = true, span)
+        }
+        assertEquals(0.0f, span[0], 0.001f)
+        assertTrue(span[1] > 0.90f, "Right edge should approach 1.0 on hover enter, got ${span[1]}")
+
+        // 2. 穿出式退场：移开鼠标后，左边缘向右追赶（> 0），右边缘维持在右端（不原路倒放）
+        t += 35_000_000L
+        motion.stepFrame(t, 0.0, 0.0, 0.0, toastVisible = false)
+        motion.computePassThroughWipe("btn.demo", hovered = false, span)
+        assertTrue(span[0] > 0.05f, "Pass-through exit must advance left edge rightward, got ${span[0]}")
+        assertEquals(1.0f, span[1], 0.02f)
+
+        // 3. 动态通道自动回收：创建临时节点悬停通道后闲置超过 2.5s 并推进 >=120 帧后自动清理
+        for (i in 0 until 20) {
+            motion.widgetHover("topo.n.temp_$i", hovered = false)
+        }
+        val beforePruneCount = motion.tracks.channelCount()
+        assertTrue(beforePruneCount >= 25)
+        repeat(130) {
+            t += 30_000_000L
+            motion.stepFrame(t, 0.0, 0.0, 0.0, toastVisible = false)
+        }
+        assertTrue(motion.tracks.channelCount() < beforePruneCount, "Idle dynamic channels should be garbage-collected")
+
+        // 4. 真实包围盒自适应（Auto-Fit）与节点钉入/低度簇开关
+        val cam = GraphCamera2D()
+        cam.updateContentFit(minLocalX = 12f, minLocalY = -600f, maxLocalX = 380f, maxLocalY = 800f, canvasW = 420, canvasH = 260)
+        assertTrue(cam.zoom < 0.70f && cam.zoom >= 0.32f, "Auto-fit on tall graph must zoom out to fit bounding box, got ${cam.zoom}")
+        cam.hideNode("mxmod:some_mod")
+        assertTrue(cam.isNodeHidden("mxmod:some_mod"))
+        cam.pinNode("some_mod")
+        assertFalse(cam.isNodeHidden("mxmod:some_mod"))
+        assertTrue(cam.isNodePinned("mxmod:some_mod"))
+        cam.toggleClusterExpanded(0)
+        assertTrue(cam.isClusterExpanded(0))
+        cam.toggleClusterExpanded(0)
+        assertFalse(cam.isClusterExpanded(0))
+    }
 }

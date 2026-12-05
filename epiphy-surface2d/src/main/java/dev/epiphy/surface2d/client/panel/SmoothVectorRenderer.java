@@ -81,8 +81,7 @@ public final class SmoothVectorRenderer {
     }
 
     /**
-     * 纯几何抗锯齿机械横向擦入填充（无需硬件 `enableScissor`，避免打断 `RenderType.gui()` 缓冲导致回弹闪白），
-     * 并叠加 45° 斜角高光扫光带（Diagonal Specular Sweep）。
+     * 纯几何抗锯齿机械横向擦入填充（兼容单向擦入调用，委托给穿出式双边几何求解）。
      */
     public static void drawSmoothChamferedWipe(
             GuiGraphics g,
@@ -95,66 +94,140 @@ public final class SmoothVectorRenderer {
             int fillArgb,
             int sheenArgb
     ) {
-        if (w <= 1f || h <= 1f || progress <= 0.01f) {
-            return;
-        }
-        float p = clamp(progress, 0f, 1f);
-        float cbr = clamp(chamferBottomRight, 0f, Math.min(w, h) - 0.5f);
-        float wipeRight = x + w * p;
-        if (wipeRight - x < 0.8f) {
-            return;
-        }
+        drawSmoothChamferedPassThroughWipe(
+                g, x, y, w, h, chamferBottomRight,
+                0f, progress, fillArgb, sheenArgb, sheenArgb
+        );
+    }
 
-        // 1. 精确求 [x, wipeRight] 与右下 45° 斜切矩形的交集凸多边形（零裁剪状态切换）
-        int n = 0;
-        POLY_X[n] = x;
-        POLY_Y[n++] = y;
-        POLY_X[n] = wipeRight;
-        POLY_Y[n++] = y;
+    /**
+     * 穿出式纯几何抗锯齿擦入/退场填充：
+     * - 进入悬停：`[0, rightRatio]` 从左向右推进铺满；
+     * - 移出退场：`[leftRatio, 1]` 左边界继续向右推进将色块顺向推出右侧（不倒放回缩，且零 `enableScissor` 无闪空）；
+     * - 过渡期间在活跃运动前沿叠加 1.2px 浅蓝扫描线与 3 条间距递增的地形深度尾迹细纹。
+     */
+    public static void drawSmoothChamferedPassThroughWipe(
+            GuiGraphics g,
+            float x,
+            float y,
+            float w,
+            float h,
+            float chamferBottomRight,
+            float leftRatio,
+            float rightRatio,
+            int fillArgb,
+            int scanLineArgb,
+            int sheenArgb
+    ) {
+        if (w <= 1f || h <= 1f) {
+            return;
+        }
+        float l = clamp(leftRatio, 0f, 1f);
+        float r = clamp(rightRatio, 0f, 1f);
+        if (r - l <= 0.01f) {
+            return;
+        }
+        float cbr = clamp(chamferBottomRight, 0f, Math.min(w, h) - 0.5f);
+        float xL = x + w * l;
+        float xR = x + w * r;
+        if (xR - xL < 0.7f) {
+            return;
+        }
 
         float chamferStartX = x + w - cbr;
-        if (cbr > 0.05f && wipeRight > chamferStartX) {
-            float cutDelta = wipeRight - chamferStartX;
-            float rightBottomY = y + h - cutDelta;
-            POLY_X[n] = wipeRight;
-            POLY_Y[n++] = rightBottomY;
+        int n = 0;
+        POLY_X[n] = xL;
+        POLY_Y[n++] = y;
+        POLY_X[n] = xR;
+        POLY_Y[n++] = y;
+
+        if (cbr <= 0.05f || xR <= chamferStartX) {
+            POLY_X[n] = xR;
+            POLY_Y[n++] = y + h;
+            POLY_X[n] = xL;
+            POLY_Y[n++] = y + h;
+        } else if (xL < chamferStartX) {
+            float cutR = xR - chamferStartX;
+            POLY_X[n] = xR;
+            POLY_Y[n++] = y + h - cutR;
             POLY_X[n] = chamferStartX;
             POLY_Y[n++] = y + h;
-        } else {
-            POLY_X[n] = wipeRight;
+            POLY_X[n] = xL;
             POLY_Y[n++] = y + h;
+        } else {
+            float cutR = xR - chamferStartX;
+            float cutL = xL - chamferStartX;
+            POLY_X[n] = xR;
+            POLY_Y[n++] = y + h - cutR;
+            POLY_X[n] = xL;
+            POLY_Y[n++] = y + h - cutL;
         }
-        POLY_X[n] = x;
-        POLY_Y[n++] = y + h;
-
         drawSmoothConvexPolygon(g, POLY_X, POLY_Y, n, fillArgb);
 
-        // 2. 斜角工业高光扫光带（随 progress 从左向右划过按钮并自然消散）
-        if (p > 0.04f && p < 0.98f && ((sheenArgb >>> 24) & 0xFF) > 0) {
-            float sheenW = Math.min(18f, w * 0.28f);
-            float leadX = wipeRight;
-            float tailX = Math.max(x, leadX - sheenW);
-            float skew = Math.min(h * 0.45f, 9f);
-            float topRight = Math.min(wipeRight, leadX);
-            float topLeft = Math.max(x, tailX);
-            float botRight = Math.max(x, Math.min(wipeRight, leadX - skew));
-            float botLeft = Math.max(x, tailX - skew);
+        boolean isExiting = l > 0.015f;
+        boolean inMotion = (!isExiting && r > 0.02f && r < 0.985f) || (isExiting && l < 0.985f);
+        if (!inMotion) {
+            return;
+        }
 
-            // 衰减系数：中段最亮，首尾柔淡
-            float bell = (float) Math.sin(p * Math.PI);
+        // 2. 斜角高光扫光带 + 3 道间距递增的地形扫描尾迹纹
+        float phase = isExiting ? l : r;
+        float bell = (float) Math.sin(phase * Math.PI);
+        float activeEdgeX = isExiting ? xL : xR;
+
+        if (((sheenArgb >>> 24) & 0xFF) > 0) {
+            float sheenW = Math.min(18f, w * 0.26f);
+            float skew = Math.min(h * 0.42f, 8.5f);
+            float topLeft = isExiting ? activeEdgeX : Math.max(xL, activeEdgeX - sheenW);
+            float topRight = isExiting ? Math.min(xR, activeEdgeX + sheenW) : activeEdgeX;
+            float botLeft = clamp(topLeft - skew, xL, xR);
+            float botRight = clamp(topRight - skew, xL, xR);
+
             int baseA = (sheenArgb >>> 24) & 0xFF;
             int outA = clampInt(Math.round(baseA * bell), 0, 255);
             if (outA > 2 && topRight - topLeft > 0.8f) {
                 int dynSheen = (outA << 24) | (sheenArgb & 0xFFFFFF);
+                float maxBotR = (cbr > 0.05f && botRight > chamferStartX) ? (y + h - (botRight - chamferStartX) - 0.5f) : (y + h - 0.6f);
+                float maxBotL = (cbr > 0.05f && botLeft > chamferStartX) ? (y + h - (botLeft - chamferStartX) - 0.5f) : (y + h - 0.6f);
                 POLY_X[0] = topLeft;
                 POLY_Y[0] = y + 0.6f;
                 POLY_X[1] = topRight;
                 POLY_Y[1] = y + 0.6f;
                 POLY_X[2] = botRight;
-                POLY_Y[2] = y + h - 0.6f;
+                POLY_Y[2] = Math.max(y + 1f, maxBotR);
                 POLY_X[3] = botLeft;
-                POLY_Y[3] = y + h - 0.6f;
+                POLY_Y[3] = Math.max(y + 1f, maxBotL);
                 drawSmoothConvexPolygon(g, POLY_X, POLY_Y, 4, dynSheen);
+            }
+        }
+
+        if (((scanLineArgb >>> 24) & 0xFF) > 0) {
+            Matrix4f pose = g.pose().last().pose();
+            VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+            float feather = resolvePhysicalFeatherUnits();
+            float sR = ((scanLineArgb >>> 16) & 0xFF) / 255f;
+            float sG = ((scanLineArgb >>> 8) & 0xFF) / 255f;
+            float sB = (scanLineArgb & 0xFF) / 255f;
+            float sA = (((scanLineArgb >>> 24) & 0xFF) / 255f) * (0.45f + 0.55f * bell);
+
+            float edgeBotY = (cbr > 0.05f && activeEdgeX > chamferStartX)
+                    ? Math.max(y + 1f, y + h - (activeEdgeX - chamferStartX))
+                    : (y + h - 0.4f);
+            emitFeatheredSegment(buf, pose, activeEdgeX, y + 0.4f, activeEdgeX, edgeBotY, 1.35f, feather, sR, sG, sB, sA);
+
+            // 后方拖曳 3 道间距递增、透明度递减的深度扫描细纹
+            float dir = isExiting ? 1f : -1f;
+            float[] offsets = {3.5f, 8.0f, 14.0f};
+            for (int i = 0; i < offsets.length; i++) {
+                float tx = activeEdgeX + dir * offsets[i];
+                if (tx <= xL + 0.8f || tx >= xR - 0.8f) continue;
+                float tBotY = (cbr > 0.05f && tx > chamferStartX)
+                        ? Math.max(y + 1.5f, y + h - (tx - chamferStartX))
+                        : (y + h - 1.2f);
+                float trailA = sA * (0.42f - i * 0.11f);
+                if (trailA > 0.03f) {
+                    emitFeatheredSegment(buf, pose, tx, y + 1.2f, tx - 2.2f, tBotY, 0.80f, feather, sR, sG, sB, trailA);
+                }
             }
         }
     }
@@ -944,6 +1017,43 @@ public final class SmoothVectorRenderer {
         buf.vertex(pose, x0 - nx * coreHalf, y0 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
         buf.vertex(pose, x1 - nx * coreHalf, y1 - ny * coreHalf, 0f).color(r, g, b, a).endVertex();
         buf.vertex(pose, x1 - nx * outerHalf, y1 - ny * outerHalf, 0f).color(r, g, b, 0f).endVertex();
+    }
+
+    /**
+     * 单批快速绘制等距点阵背景（仅获取一次 `RenderType.gui()` 缓冲，避免逐点调用 `GuiGraphics.fill`）。
+     */
+    public static void drawSmoothDotGrid(
+            GuiGraphics g,
+            int startX,
+            int startY,
+            int endX,
+            int endY,
+            int step,
+            float dotSize,
+            int argb
+    ) {
+        int aInt = (argb >>> 24) & 0xFF;
+        if (aInt == 0 || step < 4 || endX <= startX || endY <= startY) {
+            return;
+        }
+        float a = aInt / 255f;
+        float r = ((argb >>> 16) & 0xFF) / 255f;
+        float gr = ((argb >>> 8) & 0xFF) / 255f;
+        float b = (argb & 0xFF) / 255f;
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+        for (int gy = startY; gy < endY; gy += step) {
+            float y0 = gy;
+            float y1 = gy + dotSize;
+            for (int gx = startX; gx < endX; gx += step) {
+                float x0 = gx;
+                float x1 = gx + dotSize;
+                buf.vertex(pose, x0, y1, 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, x1, y1, 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, x1, y0, 0f).color(r, gr, b, a).endVertex();
+                buf.vertex(pose, x0, y0, 0f).color(r, gr, b, a).endVertex();
+            }
+        }
     }
 
     private static float clamp(float v, float minVal, float maxVal) {

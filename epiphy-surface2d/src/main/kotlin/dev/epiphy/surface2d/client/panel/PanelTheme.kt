@@ -49,8 +49,8 @@ object PanelTheme {
     const val LINE_HATCH: Int = 0xFFBEB9AC.toInt()
     const val LINE_ASTROLABE_MAIN: Int = 0x386E7078
     const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
-    const val LINE_ASTROLABE_SKY: Int = 0x345D8AA8
-    const val LINE_CONTOUR_TOPO: Int = 0x246A7580
+    const val LINE_ASTROLABE_SKY: Int = 0x525D8AA8
+    const val LINE_CONTOUR_TOPO: Int = 0x2E5D7C96
     const val LINE_TOPO_GRID: Int = 0x5EBDB8AA
     const val TRANSPARENT: Int = 0x00000000
 
@@ -67,8 +67,11 @@ object PanelTheme {
     const val ACCENT_ORANGE: Int = 0xFFD65A31.toInt()
     const val ACCENT_ORANGE_HOVER: Int = 0xFFE3683E.toInt()
     const val ACCENT_SKY: Int = 0xFF5D8AA8.toInt()
-    const val ACCENT_SKY_SOFT: Int = 0x205D8AA8
-    const val ACCENT_SKY_GLOW: Int = 0x5C6F9FBE
+    const val ACCENT_SKY_BRIGHT: Int = 0xFF7CB2D6.toInt()
+    const val ACCENT_SKY_SOFT: Int = 0x285D8AA8
+    const val ACCENT_SKY_GLOW: Int = 0x686F9FBE
+    const val TOPO_CANVAS_FADE_SOLID: Int = 0xFFEAE7DE.toInt()
+    const val TOPO_CANVAS_FADE_CLEAR: Int = 0x00EAE7DE
 
     // --- 《星空（Starfield）》群星组织 4 段遥测细色带 ---
     const val RIBBON_CRIMSON: Int = 0xFFC84B31.toInt()
@@ -152,10 +155,10 @@ object PanelTheme {
         g.fill(sx + 1, sy + 2, sx + 2, sy + sh - 2, LINE_SHELL_INNER)
         g.fill(sx + sw - 2, sy + 2, sx + sw - 1, sy + sh - 2, LINE_SHELL_INNER)
 
-        // 四角工业加厚 L 型金属定位夹（沉稳深碳钨钢 + 右下宇航橙单一主强调）
+        // 四角工业加厚 L 型金属定位夹（左上雾钢浅蓝 + 右下国际宇航橙对角平衡，其余深碳钨钢）
         val brk = 9
-        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, INK_CONSOLE)
-        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, INK_CONSOLE)
+        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, ACCENT_SKY)
+        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, ACCENT_SKY)
         g.fill(sx + sw - brk, sy - 1, sx + sw + 1, sy + 1, INK_CONSOLE)
         g.fill(sx + sw - 1, sy - 1, sx + sw + 1, sy + brk, INK_CONSOLE)
         g.fill(sx - 1, sy + sh - 1, sx + brk, sy + sh + 1, INK_CONSOLE)
@@ -242,13 +245,17 @@ object PanelTheme {
         // 3. 贴合斜切角的抗锯齿模具细边框
         SmoothVectorRenderer.drawSmoothChamferedOutline(g, fx, fy, fw, fh, 0f, cbr, 1.0f, borderColor)
 
-        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]（回归克制统一，避免杂乱蓝点）
+        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]（深碳横梁配雾钢浅蓝副锚点，宇航橙/深蓝横梁互补对撞）
         if (anchorWidth > 0) {
             val aw = min(anchorWidth, w - 12)
             if (aw > 4) {
                 g.fill(x, y, x + aw, y + 3, anchorColor)
                 if (x + aw + 7 < x + w) {
-                    val accentDot = if (anchorColor == ACCENT_ORANGE) INK_CONSOLE else ACCENT_ORANGE
+                    val accentDot = when (anchorColor) {
+                        INK_CONSOLE -> ACCENT_SKY
+                        ACCENT_SKY, TECH_NAVY -> ACCENT_ORANGE
+                        else -> TECH_NAVY
+                    }
                     g.fill(x + aw + 2, y, x + aw + 7, y + 3, accentDot)
                 }
             }
@@ -299,10 +306,11 @@ object PanelTheme {
         for (i in 0 until barCount) {
             val dist = i.toDouble() - wavePos
             val pulse = exp(-(dist * dist) * 0.62).toFloat().coerceIn(0f, 1f)
-            val halfH = (2.2f + pulse * 4.0f).roundToInt()
-            // 从柔和雾钢蓝自然过渡至暖沙金峰值，消除生硬交替跳色
-            val peakColor = lerpArgb(ACCENT_SKY, RIBBON_SAND_GOLD, pulse)
-            val col = lerpArgb(INK_CONSOLE_TICK, peakColor, pulse * 0.82f)
+            val halfH = (2.2f + pulse * 4.2f).roundToInt()
+            // 前半列呈清冽雾钢浅蓝波段，峰值自然衔接至宇航橙沙金，兼顾冷暖仪器质感
+            val bandRatio = (i.toFloat() / (barCount - 1).coerceAtLeast(1))
+            val baseTone = lerpArgb(ACCENT_SKY_BRIGHT, ACCENT_ORANGE, bandRatio * 0.65f)
+            val col = lerpArgb(INK_CONSOLE_TICK, baseTone, pulse * 0.90f)
             val bx = startX + i * step
             g.fill(bx, centerY - halfH, bx + 2, centerY + halfH, col)
         }

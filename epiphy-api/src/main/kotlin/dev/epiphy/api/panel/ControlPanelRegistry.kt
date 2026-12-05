@@ -50,6 +50,9 @@ object ControlPanelRegistry {
     private val healthGroupLabelKeys = ConcurrentHashMap<String, String>()
     private val healthCheckLabelKeys = ConcurrentHashMap<String, String>()
 
+    @Volatile
+    private var managedHookLookup: ((String) -> List<PanelManagedHookEntry>)? = null
+
     fun registerSection(contributor: PanelSectionContributor) {
         require(contributor.sectionId.isNotBlank()) { "Panel sectionId must not be blank" }
         sections.removeIf { it.sectionId.equals(contributor.sectionId, ignoreCase = true) }
@@ -203,6 +206,15 @@ object ControlPanelRegistry {
     fun resolveHealthCheckLabelKey(groupId: String, checkName: String): String? =
         healthCheckLabelKeys["${groupId.trim()}.${checkName.trim()}"]
 
+    fun registerManagedHookLookup(lookup: ((String) -> List<PanelManagedHookEntry>)?) {
+        managedHookLookup = lookup
+    }
+
+    fun lookupManagedHooksForMixin(mixinClassName: String): List<PanelManagedHookEntry> {
+        val fn = managedHookLookup ?: return emptyList()
+        return runCatching { fn(mixinClassName) }.getOrDefault(emptyList())
+    }
+
     fun isWriteLocked(mode: BusOperatingMode): Boolean =
         mode == BusOperatingMode.FAULT_QUARANTINED
 
@@ -225,5 +237,6 @@ object ControlPanelRegistry {
         moduleShortLabelKeys.clear()
         healthGroupLabelKeys.clear()
         healthCheckLabelKeys.clear()
+        managedHookLookup = null
     }
 }
