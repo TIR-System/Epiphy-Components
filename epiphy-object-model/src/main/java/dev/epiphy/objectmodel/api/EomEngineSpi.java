@@ -23,7 +23,11 @@ public interface EomEngineSpi {
 
     boolean revokeUnit(String unitId);
 
-    default boolean restoreRevokedUnit(String unitId) {
+    default void tripUnit(String unitId) {
+        recordUnitRuntimeFault(unitId, 1);
+    }
+
+    default boolean resetUnitFault(String unitId) {
         return false;
     }
 

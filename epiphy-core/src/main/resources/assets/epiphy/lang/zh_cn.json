@@ -95,5 +95,12 @@
   "epiphy.panel.eom.pivotModFootprint": "此模块全部改动 ▸",
   "epiphy.panel.eom.pivotFocusedChain": "查看单点执行链 ▸",
   "epiphy.panel.eom.pivotHostCoexistence": "外部 Mixin 共存 ▸",
-  "epiphy.panel.eom.pivotOpenTarget": "跳转：%s ▸"
+  "epiphy.panel.eom.pivotOpenTarget": "跳转：%s ▸",
+  "epiphy.panel.eom.toastSlotResetDenied": "按当前策略，槽位 #%s 仍处于旁路状态。",
+  "epiphy.panel.eom.detail.slot": "#%s · 槽位 %s",
+  "epiphy.panel.eom.detail.tripped": "%s · %s · %s · 已熔断（%s/%s）",
+  "epiphy.panel.eom.detail.active": "%s · %s · %s · 已启用（%s/%s）",
+  "epiphy.panel.eom.detail.bypassed": "%s · %s · %s · 已旁路（%s/%s）",
+  "epiphy.panel.eom.detail.rejected": "已拒绝",
+  "epiphy.panel.eom.detail.rejection": "%s · 阶段 %s · 槽位 %s · %s"
 }

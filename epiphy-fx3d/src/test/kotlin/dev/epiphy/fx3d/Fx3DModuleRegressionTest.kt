@@ -798,7 +798,7 @@ class Fx3DModuleRegressionTest {
                         mapOf(
                             "on" to "fx3d.item@2",
                             "op" to "bind",
-                            "target" to "minecraft:diamond_sword",
+                            "target" to if (progId == "fx3d_prog_a") "diamond_sword" else "minecraft:diamond_sword",
                             "params" to mapOf(
                                 "materials" to mapOf(
                                     "shared_mat" to mapOf("texture" to "epiphy:textures/effect/glow_ribbon.png", "blend" to "additive")

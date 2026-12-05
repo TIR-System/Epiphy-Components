@@ -11,6 +11,7 @@ import dev.epiphy.objectmodel.runtime.EomFastGate;
 import dev.epiphy.objectmodel.runtime.EomManagedNodeDescriptor;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,7 +41,8 @@ public record EomInspectionSnapshot(
         int bypassedOrTrippedCount,
         List<TargetPointReport> targetPoints,
         Map<String, Map<String, String>> globalPresetRedirects,
-        Map<String, String> globalInjectionRedirects
+        Map<String, String> globalInjectionRedirects,
+        List<ManagedHookReport> managedHooks
 ) {
 
     public static final String SCHEMA_VERSION = "eom.inspect@1";
@@ -48,10 +50,34 @@ public record EomInspectionSnapshot(
     public EomInspectionSnapshot {
         Objects.requireNonNull(schemaVersion, "schemaVersion");
         targetPoints = targetPoints == null ? List.of() : List.copyOf(targetPoints);
+        managedHooks = List.copyOf(managedHooks);
         globalPresetRedirects = freezeNestedStringMap(globalPresetRedirects);
         globalInjectionRedirects = globalInjectionRedirects == null || globalInjectionRedirects.isEmpty()
                 ? Collections.emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(globalInjectionRedirects));
+    }
+
+    public record ManagedHookReport(
+            String unitId, String owner, String targetPoint, String mixinClassName,
+            String sourceMethodName, String sourceMethodDescriptor, String injectorKind,
+            int slotId, boolean slotActive, int faultCount, int faultThreshold
+    ) {}
+
+    private static List<ManagedHookReport> describeHooks(List<EomManagedNodeDescriptor> descriptors, boolean live) {
+        List<ManagedHookReport> hooks = new ArrayList<>(descriptors.size());
+        for (EomManagedNodeDescriptor desc : descriptors) {
+            int slot = desc.slotId;
+            boolean hasLiveSlot = live && slot > 0;
+            hooks.add(new ManagedHookReport(
+                    desc.spec.unitId(), desc.spec.owner(), desc.spec.targetPoint(), desc.mixinBinaryName,
+                    desc.sourceMethodName, desc.sourceMethodDesc, desc.injectorKind, slot,
+                    hasLiveSlot && EomFastGate.isSlotActive(slot),
+                    hasLiveSlot ? EomFastGate.faultCountForSlot(slot) : 0,
+                    hasLiveSlot ? EomFastGate.faultThresholdForSlot(slot) : desc.faultTripThreshold
+            ));
+        }
+        hooks.sort(Comparator.comparing(ManagedHookReport::unitId));
+        return hooks;
     }
 
     public record DagEdge(String fromUnitId, String toUnitId) {
@@ -266,7 +292,8 @@ public record EomInspectionSnapshot(
                 bypassedCount,
                 reports,
                 mergedPresetRedirects,
-                mergedInjectionRedirects
+                mergedInjectionRedirects,
+                describeHooks(loadedNodes, true)
         );
     }
 
@@ -293,7 +320,8 @@ public record EomInspectionSnapshot(
                     0,
                     List.of(),
                     Collections.emptyMap(),
-                    Collections.emptyMap()
+                    Collections.emptyMap(),
+                    List.of()
             );
         }
         Map<String, EomManagedNodeDescriptor> descByUnit = new LinkedHashMap<>(descriptors.size() * 2 + 1);
@@ -387,7 +415,8 @@ public record EomInspectionSnapshot(
                 bypassedCount,
                 reports,
                 mergedPresets,
-                mergedInjections
+                mergedInjections,
+                describeHooks(descriptors, false)
         );
     }
 

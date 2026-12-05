@@ -27,8 +27,8 @@ internal fun tr(key: String, vararg args: Any): String =
     }
 
 /**
- * 面向交互式拓扑图的平滑二维相机：支持真实包围盒自适应居中缩放（Auto-Fit）、宽幅缩放 `[0.30f, 2.60f]`、
- * 单节点独立拖拽、临时隐藏/逐项恢复、单节点钉入（增加入图）以及低连接度簇原地展开/折叠。
+ * 面向交互式拓扑图的平滑二维相机：支持真实包围盒自适应居中缩放（Auto-Fit）与手动缩放。
+ * 支持单节点独立拖拽和显式隐藏。自动适配以当前画布节点边界为准。
  */
 class GraphCamera2D {
     var panX: Float = 0f
@@ -45,13 +45,14 @@ class GraphCamera2D {
     private var fitPanX: Float = 0f
     private var fitPanY: Float = 0f
     private var fitZoom: Float = 1f
+    private var minimumZoom: Float = 0.30f
     private var hasComputedFit: Boolean = false
     internal var pendingInitialFit: Boolean = true
 
     private val nodeOffsets = HashMap<String, FloatArray>()
     private val hiddenNodes = LinkedHashSet<String>()
-    private val pinnedNodes = LinkedHashSet<String>()
-    private val expandedClusterCols = HashSet<Int>()
+    internal var visibilityRevision = 0
+        private set
 
     fun step(dtSec: Float) {
         val alpha = (1.0 - exp((-dtSec * 14.0).toDouble())).toFloat().coerceIn(0.05f, 1f)
@@ -62,18 +63,18 @@ class GraphCamera2D {
 
     fun panBy(dx: Float, dy: Float) {
         pendingInitialFit = false
-        targetPanX = (targetPanX + dx).coerceIn(-3200f, 3200f)
-        targetPanY = (targetPanY + dy).coerceIn(-3200f, 3200f)
+        targetPanX = targetPanX + dx
+        targetPanY = targetPanY + dy
     }
 
     fun zoomAt(factor: Float, cursorLocalX: Float, cursorLocalY: Float) {
         pendingInitialFit = false
         val prevZoom = targetZoom
-        val nextZoom = (prevZoom * factor).coerceIn(0.30f, 2.60f)
+        val nextZoom = (prevZoom * factor).coerceIn(minimumZoom, 2.60f)
         if (abs(nextZoom - prevZoom) < 1e-4f) return
         val ratio = nextZoom / prevZoom
-        targetPanX = (cursorLocalX - (cursorLocalX - targetPanX) * ratio).coerceIn(-3200f, 3200f)
-        targetPanY = (cursorLocalY - (cursorLocalY - targetPanY) * ratio).coerceIn(-3200f, 3200f)
+        targetPanX = cursorLocalX - (cursorLocalX - targetPanX) * ratio
+        targetPanY = cursorLocalY - (cursorLocalY - targetPanY) * ratio
         targetZoom = nextZoom
     }
 
@@ -91,7 +92,8 @@ class GraphCamera2D {
         val availH = (canvasH - 36).coerceAtLeast(44).toFloat()
         val zX = availW / contentW
         val zY = availH / contentH
-        val idealZoom = min(1.05f, min(zX, zY)).coerceIn(0.32f, 1.15f)
+        val idealZoom = min(1.05f, min(zX, zY))
+        minimumZoom = min(0.30f, idealZoom)
 
         val contentCenterX = (minLocalX + maxLocalX) * 0.5f
         val contentCenterY = (minLocalY + maxLocalY) * 0.5f
@@ -99,8 +101,8 @@ class GraphCamera2D {
         val targetCenterY = 21f + (canvasH - 21f) * 0.5f
 
         fitZoom = idealZoom
-        fitPanX = (targetCenterX - contentCenterX * idealZoom).coerceIn(-3200f, 3200f)
-        fitPanY = (targetCenterY - contentCenterY * idealZoom).coerceIn(-3200f, 3200f)
+        fitPanX = targetCenterX - contentCenterX * idealZoom
+        fitPanY = targetCenterY - contentCenterY * idealZoom
         hasComputedFit = true
 
         if (pendingInitialFit) {
@@ -115,10 +117,9 @@ class GraphCamera2D {
     }
 
     /**
-     * 平滑动画缩放并居中到当前全部可见节点的真实包围盒（保留隐藏/展开偏好，重置拖拽偏移）。
+     * 平滑缩放并居中到当前可见节点的真实包围盒。
      */
     fun fitToContent() {
-        nodeOffsets.clear()
         if (hasComputedFit) {
             targetZoom = fitZoom
             targetPanX = fitPanX
@@ -132,7 +133,7 @@ class GraphCamera2D {
     }
 
     fun dragNodeBy(nodeId: String, dxScreen: Float, dyScreen: Float) {
-        val z = zoom.coerceAtLeast(0.30f)
+        val z = zoom.coerceAtLeast(minimumZoom)
         val arr = nodeOffsets.computeIfAbsent(nodeId) { FloatArray(2) }
         arr[0] = (arr[0] + dxScreen / z).coerceIn(-2400f, 2400f)
         arr[1] = (arr[1] + dyScreen / z).coerceIn(-2400f, 2400f)
@@ -145,49 +146,31 @@ class GraphCamera2D {
     fun hasCustomNodeOffsets(): Boolean = nodeOffsets.isNotEmpty()
 
     fun hideNode(nodeId: String) {
-        if (nodeId.startsWith("cluster:")) return
-        hiddenNodes.add(nodeId)
-        pinnedNodes.remove(nodeId)
+        if (hiddenNodes.add(nodeId)) visibilityRevision++
     }
 
     fun unhideNode(nodeId: String) {
-        hiddenNodes.remove(nodeId)
+        if (hiddenNodes.remove(nodeId)) visibilityRevision++
     }
 
     fun isNodeHidden(nodeId: String): Boolean = nodeId in hiddenNodes
 
     fun hiddenCount(): Int = hiddenNodes.size
 
-    fun hiddenNodeIds(): List<String> = hiddenNodes.toList()
-
     fun restoreHiddenNodes() {
-        hiddenNodes.clear()
-        pendingInitialFit = true
-    }
-
-    /**
-     * 显式将指定节点（或关联 Mod/宿主 ID）钉入当前画布：解除隐藏并豁免低连接度自动折叠。
-     */
-    fun pinNode(nodeIdOrEntity: String) {
-        val clean = nodeIdOrEntity.trim()
-        if (clean.isEmpty()) return
-        hiddenNodes.remove(clean)
-        hiddenNodes.remove("mxmod:$clean")
-        hiddenNodes.remove("mxtgt:$clean")
-        pinnedNodes.add(clean)
-        pinnedNodes.add("mxmod:$clean")
-        pinnedNodes.add("mxtgt:$clean")
-    }
-
-    fun isNodePinned(nodeId: String): Boolean = nodeId in pinnedNodes
-
-    fun isClusterExpanded(colIdx: Int): Boolean = colIdx in expandedClusterCols
-
-    fun toggleClusterExpanded(colIdx: Int) {
-        if (!expandedClusterCols.add(colIdx)) {
-            expandedClusterCols.remove(colIdx)
+        if (hiddenNodes.isNotEmpty()) {
+            hiddenNodes.clear()
+            visibilityRevision++
         }
         pendingInitialFit = true
+    }
+
+    fun pinNode(nodeIdOrEntity: String) {
+        val id = nodeIdOrEntity.trim()
+        if (id.isEmpty()) return
+        unhideNode(id)
+        unhideNode("mxmod:$id")
+        unhideNode("mxtgt:$id")
     }
 
     fun reset() {
@@ -195,9 +178,10 @@ class GraphCamera2D {
         targetPanY = 0f
         targetZoom = 1f
         nodeOffsets.clear()
-        hiddenNodes.clear()
-        pinnedNodes.clear()
-        expandedClusterCols.clear()
+        if (hiddenNodes.isNotEmpty()) {
+            hiddenNodes.clear()
+            visibilityRevision++
+        }
         hasComputedFit = false
         pendingInitialFit = true
     }
@@ -210,9 +194,10 @@ class GraphCamera2D {
         targetPanY = 0f
         targetZoom = 1f
         nodeOffsets.clear()
-        hiddenNodes.clear()
-        pinnedNodes.clear()
-        expandedClusterCols.clear()
+        if (hiddenNodes.isNotEmpty()) {
+            hiddenNodes.clear()
+            visibilityRevision++
+        }
         hasComputedFit = false
         pendingInitialFit = true
     }
@@ -221,15 +206,13 @@ class GraphCamera2D {
 /**
  * 通用纯数据节点连线拓扑图绘制器（GUI 基座原语：仅消费 `:epiphy-api` 的 [PanelTopologyGraphView]，不感知具体业务模块）。
  *
- * 核心可读性与性能机制：
- * 1. **低连接度自动聚合（`≤ 2`）**：列节点较多时，将连接度数 `≤ 2` 的非焦点边缘节点自动收拢为可原地展开的聚合簇；
- * 2. **双向重心法交叉最小化（Barycenter Sweep）**：按图结构签名缓存排序结果，使相连节点自动对齐到相近水平带；
- * 3. **真实包围盒自适应（Auto-Fit）与语义缩放（Semantic LOD）**：首次呈现或点「适应」时自动缩放到完整包围盒，文字随缩放等比切换密度；
- * 4. **多端口扇出分布 + 保留非关联柔淡底网 + 视口包围盒裁剪**：消除单点出发重叠与画面外冗余几何提交。
+ * 图快照和显式隐藏状态变化时重建布局。相机平移和缩放只改变坐标与细节层级。
+ * 有序链保持原来的节点次序，其余列按相邻连线排序。
+ *
+ * 已知边界：很大的图在适应画布后以独立标记显示节点，局部标签需放大查看。
  */
 object TopologyGraphRenderer {
 
-    private const val LOW_DEGREE_CLUSTER_THRESHOLD = 2
 
     data class GraphClickTarget(
         val x: Int,
@@ -270,8 +253,11 @@ object TopologyGraphRenderer {
         }
     }
 
-    private class CachedLayoutTopology(
-        val cacheKey: String,
+    internal class CachedLayoutTopology(
+        val graph: PanelTopologyGraphView,
+        val columnCount: Int,
+        val camera: GraphCamera2D?,
+        val visibilityRevision: Int,
         val orderedNodesByCol: Array<List<PanelTopologyNode>>,
         val effectiveEdges: List<PanelTopologyEdge>,
         val degreeById: Map<String, Int>
@@ -373,8 +359,8 @@ object TopologyGraphRenderer {
             val staggerY = motion.cardStaggerOffsetY(i.coerceAtMost(6))
             val sx = if (useCam) (x + lx * camZoom + camPanX).roundToInt() else (x + lx.roundToInt())
             val sy = if (useCam) (y + (ly + staggerY) * camZoom + camPanY).roundToInt() else (y + (ly + staggerY).roundToInt())
-            val sw = if (useCam) max(34, (bw * camZoom).roundToInt()) else bw
-            val sh = if (useCam) max(14, (bh * camZoom).roundToInt()) else bh
+            val sw = if (useCam) max(1, (bw * camZoom).roundToInt()) else bw
+            val sh = if (useCam) max(1, (bh * camZoom).roundToInt()) else bh
             val deg = topo.degreeById[node.nodeId] ?: 0
             placedById[node.nodeId] = PlacedNodeBox(node, sx, sy, sw, sh, deg)
             visibleNodesOrdered.add(node)
@@ -526,24 +512,31 @@ object TopologyGraphRenderer {
             if (py + placed.h < contentTop || py > y + h || placed.x + placed.w < x || placed.x > x + w) {
                 continue
             }
-            val isClusterNode = n.nodeId.startsWith("cluster:")
-            val interactive = isClusterNode || n.selectable || n.directClickAction != null || n.doubleClickPivot != null || useCam
+            val interactive = n.selectable || n.directClickAction != null || n.doubleClickPivot != null || useCam
             val hovered = interactive && mouseInCanvas &&
                 mouseX >= placed.x && mouseX < placed.x + placed.w &&
                 mouseY >= py && mouseY < py + placed.h
             val hv = motion.widgetHover("topo.n.${n.nodeId}", hovered)
 
-            val headerStr = n.headerKey?.let { tr(it, *n.headerArgs.toTypedArray()) }
-            val line1Raw = if (n.primaryIsKey) tr(n.primaryText, *n.primaryArgs.toTypedArray()) else n.primaryText
-            val line2Raw = if (n.secondaryIsKey) tr(n.secondaryText, *n.secondaryArgs.toTypedArray()) else n.secondaryText
+            val showText = placed.h >= 12 && placed.w >= 22
+            val headerStr = if (showText) n.headerKey?.let { tr(it, *n.headerArgs.toTypedArray()) } else null
+            val line1Raw = when {
+                !showText -> ""
+                n.primaryIsKey -> tr(n.primaryText, *n.primaryArgs.toTypedArray())
+                else -> n.primaryText
+            }
+            val line2Raw = when {
+                !showText -> ""
+                n.secondaryIsKey -> tr(n.secondaryText, *n.secondaryArgs.toTypedArray())
+                else -> n.secondaryText
+            }
 
             val isNeighbor = n.nodeId in focusedNeighbors
             val anchorCol = when {
                 n.selected -> PanelTheme.ACCENT_ORANGE
-                isClusterNode -> PanelTheme.ACCENT_SKY
                 else -> PanelTheme.toneColor(n.tone)
             }
-            val dotCol = if (isClusterNode) PanelTheme.ACCENT_SKY else PanelTheme.toneColor(n.tone)
+            val dotCol = PanelTheme.toneColor(n.tone)
 
             drawSchematicNodeSemanticLod(
                 g = g,
@@ -554,7 +547,6 @@ object TopologyGraphRenderer {
                 h = placed.h,
                 zoom = if (useCam) camZoom else 1f,
                 degree = placed.degree,
-                isCluster = isClusterNode,
                 headerTag = headerStr,
                 line1Raw = line1Raw,
                 line2Raw = line2Raw,
@@ -584,18 +576,11 @@ object TopologyGraphRenderer {
                             if (interactive) {
                                 motion.triggerWidgetPress("topo.n.${n.nodeId}")
                             }
-                            if (isClusterNode && useCam) {
-                                val colIdx = n.nodeId.substringAfter(':').substringBefore(':').toIntOrNull()
-                                if (colIdx != null) {
-                                    camera!!.toggleClusterExpanded(colIdx)
-                                }
-                            } else {
-                                val fb = n.directClickAction?.invoke()
-                                if (fb != null) {
-                                    onActionFeedback(fb)
-                                } else if (n.selectable) {
-                                    onSelectNode(n.nodeId)
-                                }
+                            val fb = n.directClickAction?.invoke()
+                            if (fb != null) {
+                                onActionFeedback(fb)
+                            } else if (n.selectable) {
+                                onSelectNode(n.nodeId)
                             }
                         }
                     )
@@ -611,30 +596,16 @@ object TopologyGraphRenderer {
         drawBlueprintHeaderBar(g, font, x, y, w, tr(graph.canvasHeaderKey), motion.ageSeconds)
     }
 
-    private fun resolvePreparedTopology(
+    internal fun resolvePreparedTopology(
         graph: PanelTopologyGraphView,
         numCols: Int,
         camera: GraphCamera2D?
     ): CachedLayoutTopology {
-        val selId = graph.nodes.firstOrNull { it.selected }?.nodeId.orEmpty()
-        val key = buildString(128) {
-            append(numCols).append('|')
-            append(graph.nodes.size).append('|').append(graph.edges.size).append('|')
-            append(graph.nodes.firstOrNull()?.nodeId.orEmpty()).append('|')
-            append(graph.nodes.lastOrNull()?.nodeId.orEmpty()).append('|')
-            append(selId).append('|')
-            if (camera != null) {
-                append(camera.hiddenNodeIds().hashCode()).append('|')
-                for (c in 0 until numCols) {
-                    if (camera.isClusterExpanded(c)) append('E').append(c)
-                }
-            }
-        }
-
+        val revision = camera?.visibilityRevision ?: 0
         val prev = cachedTopology
-        if (prev != null && prev.cacheKey == key && camera == null) {
-            return prev
-        }
+        if (prev != null && prev.graph === graph && prev.columnCount == numCols &&
+            prev.camera === camera && prev.visibilityRevision == revision
+        ) return prev
 
         val rawVisible = if (camera != null) {
             graph.nodes.filter { !camera.isNodeHidden(it.nodeId) }
@@ -644,115 +615,16 @@ object TopologyGraphRenderer {
         val rawVisibleIds = rawVisible.asSequence().map { it.nodeId }.toHashSet()
         val validEdges = graph.edges.filter { it.fromNodeId in rawVisibleIds && it.toNodeId in rawVisibleIds }
 
-        // 统计每个节点的连接度数（用于 ≤2 低连接度自动聚合与语义缩放徽章）
-        val rawDegree = HashMap<String, Int>(rawVisible.size * 2)
-        for (e in validEdges) {
-            if (!e.verticalChain) {
-                rawDegree[e.fromNodeId] = (rawDegree[e.fromNodeId] ?: 0) + 1
-                rawDegree[e.toNodeId] = (rawDegree[e.toNodeId] ?: 0) + 1
-            }
-        }
+        val adjacency = validEdges.filterNot { it.verticalChain }
+        val incoming = adjacency.groupBy { it.toNodeId }
+        val outgoing = adjacency.groupBy { it.fromNodeId }
+        val degree = rawVisible.associate { it.nodeId to (incoming[it.nodeId].orEmpty().size + outgoing[it.nodeId].orEmpty().size) }
+        val columnsWithChain = validEdges.asSequence().filter { it.verticalChain }.flatMap { sequenceOf(it.fromNodeId, it.toNodeId) }.toHashSet()
+        val byColumn = rawVisible.groupBy { it.columnIndex.coerceIn(0, numCols - 1) }
+        val preparedCols = Array(numCols) { col -> byColumn[col].orEmpty().sortedBy { it.rowOrder }.toMutableList() }
 
-        val byColRaw = rawVisible.groupBy { it.columnIndex.coerceIn(0, numCols - 1) }
-        val foldedNodeToCluster = HashMap<String, String>()
-        val preparedCols = Array<MutableList<PanelTopologyNode>>(numCols) { ArrayList() }
-
-        for (colIdx in 0 until numCols) {
-            val colList = byColRaw[colIdx].orEmpty()
-            if (camera != null && colList.size > 6) {
-                val lowDegCandidates = colList.filter { n ->
-                    val deg = rawDegree[n.nodeId] ?: 0
-                    deg in 1..LOW_DEGREE_CLUSTER_THRESHOLD &&
-                        !n.selected &&
-                        !camera.isNodePinned(n.nodeId) &&
-                        n.tone != PanelMetricTone.FAULT_CRIMSON
-                }
-                val expanded = camera.isClusterExpanded(colIdx)
-                if (!expanded && lowDegCandidates.size >= 3) {
-                    val clusterId = "cluster:$colIdx:expand"
-                    val lowSet = lowDegCandidates.asSequence().map { it.nodeId }.toHashSet()
-                    for (n in colList) {
-                        if (n.nodeId in lowSet) {
-                            foldedNodeToCluster[n.nodeId] = clusterId
-                        } else {
-                            preparedCols[colIdx].add(n)
-                        }
-                    }
-                    val previewNames = lowDegCandidates.take(6).joinToString(", ") {
-                        if (it.primaryIsKey) tr(it.primaryText, *it.primaryArgs.toTypedArray()) else it.primaryText
-                    }
-                    preparedCols[colIdx].add(
-                        PanelTopologyNode(
-                            nodeId = clusterId,
-                            columnIndex = colIdx,
-                            rowOrder = 9999,
-                            headerKey = "epiphy_surface2d.panel.topo.clusterHeader",
-                            primaryText = "epiphy_surface2d.panel.topo.clusterTitle",
-                            primaryIsKey = true,
-                            primaryArgs = listOf(lowDegCandidates.size),
-                            secondaryText = "epiphy_surface2d.panel.topo.clusterExpandSub",
-                            secondaryIsKey = true,
-                            tone = PanelMetricTone.ACCENT_CYAN,
-                            selectable = false,
-                            rawTooltip = "$previewNames${if (lowDegCandidates.size > 6) " ..." else ""}"
-                        )
-                    )
-                } else if (expanded && lowDegCandidates.size >= 3) {
-                    preparedCols[colIdx].addAll(colList)
-                    preparedCols[colIdx].add(
-                        PanelTopologyNode(
-                            nodeId = "cluster:$colIdx:collapse",
-                            columnIndex = colIdx,
-                            rowOrder = 9999,
-                            headerKey = null,
-                            primaryText = "epiphy_surface2d.panel.topo.clusterCollapseTitle",
-                            primaryIsKey = true,
-                            primaryArgs = listOf(lowDegCandidates.size),
-                            secondaryText = "epiphy_surface2d.panel.topo.clusterCollapseSub",
-                            secondaryIsKey = true,
-                            tone = PanelMetricTone.ACCENT_CYAN,
-                            selectable = false
-                        )
-                    )
-                } else {
-                    preparedCols[colIdx].addAll(colList)
-                }
-            } else {
-                preparedCols[colIdx].addAll(colList)
-            }
-        }
-
-        // 重映射被折叠进低度簇的边并去重
-        val remappedEdges = ArrayList<PanelTopologyEdge>(validEdges.size)
-        val seenEdgeKeys = HashSet<String>(validEdges.size * 2)
-        val finalDegree = HashMap<String, Int>(rawVisible.size * 2)
-        for (e in validEdges) {
-            val fromId = foldedNodeToCluster[e.fromNodeId] ?: e.fromNodeId
-            val toId = foldedNodeToCluster[e.toNodeId] ?: e.toNodeId
-            if (fromId == toId) continue
-            val ek = "$fromId->$toId#${e.verticalChain}"
-            if (seenEdgeKeys.add(ek)) {
-                val isClusterEdge = fromId.startsWith("cluster:") || toId.startsWith("cluster:")
-                remappedEdges.add(
-                    if (isClusterEdge) {
-                        e.copy(fromNodeId = fromId, toNodeId = toId, dashed = true, animatedFlow = false, tone = PanelMetricTone.ACCENT_CYAN)
-                    } else {
-                        e
-                    }
-                )
-                if (!e.verticalChain) {
-                    finalDegree[fromId] = (finalDegree[fromId] ?: 0) + 1
-                    finalDegree[toId] = (finalDegree[toId] ?: 0) + 1
-                }
-            }
-        }
-
-        // 3 轮双向重心法（Barycenter Sweep）交叉最小化排序（簇控制卡固定置于列尾）
-        for (colIdx in 0 until numCols) {
-            preparedCols[colIdx].sortBy { it.rowOrder }
-        }
         val totalNodesCount = preparedCols.sumOf { it.size }
-        if (totalNodesCount > 3 && remappedEdges.size > 2) {
+        if (totalNodesCount > 3 && adjacency.size > 2) {
             val rankMap = HashMap<String, Float>(totalNodesCount * 2)
             fun refreshRanks() {
                 for (c in 0 until numCols) {
@@ -768,26 +640,30 @@ object TopologyGraphRenderer {
             repeat(3) {
                 // 左 -> 右前向扫描
                 for (c in 1 until numCols) {
-                    sortColumnByNeighborBarycenter(preparedCols[c], remappedEdges, rankMap, upstream = true)
+                    if (preparedCols[c].none { it.nodeId in columnsWithChain }) {
+                        sortColumnByNeighborBarycenter(preparedCols[c], incoming, rankMap, upstream = true)
+                    }
                     refreshRanks()
                 }
                 // 右 -> 左反向扫描
                 for (c in (numCols - 2) downTo 0) {
-                    sortColumnByNeighborBarycenter(preparedCols[c], remappedEdges, rankMap, upstream = false)
+                    if (preparedCols[c].none { it.nodeId in columnsWithChain }) {
+                        sortColumnByNeighborBarycenter(preparedCols[c], outgoing, rankMap, upstream = false)
+                    }
                     refreshRanks()
                 }
             }
         }
 
         val immutableCols = Array<List<PanelTopologyNode>>(numCols) { preparedCols[it] }
-        val built = CachedLayoutTopology(key, immutableCols, remappedEdges, finalDegree)
+        val built = CachedLayoutTopology(graph, numCols, camera, revision, immutableCols, validEdges, degree)
         cachedTopology = built
         return built
     }
 
     private fun sortColumnByNeighborBarycenter(
         colNodes: MutableList<PanelTopologyNode>,
-        edges: List<PanelTopologyEdge>,
+        edges: Map<String, List<PanelTopologyEdge>>,
         rankMap: Map<String, Float>,
         upstream: Boolean
     ) {
@@ -796,27 +672,13 @@ object TopologyGraphRenderer {
         val currentOrder = HashMap<String, Int>(colNodes.size * 2)
         for ((idx, n) in colNodes.withIndex()) {
             currentOrder[n.nodeId] = idx
-            if (n.nodeId.startsWith("cluster:")) {
-                barycenters[n.nodeId] = 999f
-                continue
-            }
             var sum = 0f
             var cnt = 0
-            for (e in edges) {
-                if (e.verticalChain) continue
-                if (upstream && e.toNodeId == n.nodeId) {
-                    val r = rankMap[e.fromNodeId]
-                    if (r != null) {
-                        sum += r
-                        cnt++
-                    }
-                } else if (!upstream && e.fromNodeId == n.nodeId) {
-                    val r = rankMap[e.toNodeId]
-                    if (r != null) {
-                        sum += r
-                        cnt++
-                    }
-                }
+            for (edge in edges[n.nodeId].orEmpty()) {
+                val neighbor = if (upstream) edge.fromNodeId else edge.toNodeId
+                val rank = rankMap[neighbor] ?: continue
+                sum += rank
+                cnt++
             }
             barycenters[n.nodeId] = if (cnt > 0) (sum / cnt) else (idx.toFloat() / max(1, colNodes.size - 1))
         }
@@ -889,7 +751,6 @@ object TopologyGraphRenderer {
         h: Int,
         zoom: Float,
         degree: Int,
-        isCluster: Boolean,
         headerTag: String?,
         line1Raw: String,
         line2Raw: String,
@@ -899,13 +760,16 @@ object TopologyGraphRenderer {
         hoverAmount: Float,
         statusDotColor: Int
     ) {
+        if (h < 12 || w < 22) {
+            g.fill(x, y, x + w, y + h, if (selected || neighborHighlighted) anchorColor else statusDotColor)
+            return
+        }
         val liftY = if (hoverAmount > 0.05f) (-hoverAmount * 1.2f).roundToInt() else 0
         val dy = y + liftY
-        val baseCard = if (isCluster) PanelTheme.PAPER_SUBPANEL else PanelTheme.PAPER_CARD
-        val bg = PanelTheme.lerpArgb(baseCard, PanelTheme.PAPER_CARD_HOVER, hoverAmount)
+        val bg = PanelTheme.lerpArgb(PanelTheme.PAPER_CARD, PanelTheme.PAPER_CARD_HOVER, hoverAmount)
         val border = when {
             selected -> PanelTheme.ACCENT_ORANGE
-            neighborHighlighted || isCluster -> PanelTheme.ACCENT_SKY
+            neighborHighlighted -> PanelTheme.ACCENT_ORANGE
             hoverAmount > 0.15f -> PanelTheme.INK_CONSOLE
             else -> PanelTheme.LINE_CARD_BORDER
         }
@@ -930,7 +794,7 @@ object TopologyGraphRenderer {
         if (zoom < 0.52f || h < 18) {
             val scale = zoom.coerceIn(0.45f, 0.72f)
             val availUnscaled = ((w - 14) / scale).roundToInt().coerceAtLeast(16)
-            val compactText = if (degree > 1 && !isCluster) {
+            val compactText = if (degree > 1) {
                 "${ellipsize(font, line1Raw, max(12, availUnscaled - 18))} ·$degree"
             } else {
                 ellipsize(font, line1Raw, availUnscaled)
@@ -950,7 +814,7 @@ object TopologyGraphRenderer {
         if (zoom < 0.80f || h < 26) {
             val scale = zoom.coerceIn(0.68f, 0.90f)
             val availUnscaled = ((w - 14) / scale).roundToInt().coerceAtLeast(24)
-            val degBadge = if (degree > 1 && !isCluster) " [$degree]" else ""
+            val degBadge = if (degree > 1) " [$degree]" else ""
             val badgeW = if (degBadge.isNotEmpty()) font.width(degBadge) else 0
             val titlePart = ellipsize(font, line1Raw, max(16, availUnscaled - badgeW))
             val pose = g.pose()
@@ -985,7 +849,7 @@ object TopologyGraphRenderer {
                 val topPad = max(4, ((h / textScale).roundToInt() - 19) / 2)
                 g.drawString(font, ellipsize(font, line1Raw, availUnscaled), 0, topPad, PanelTheme.TEXT_INK, false)
                 if (h >= 25 && line2Raw.isNotEmpty()) {
-                    val subCol = if (isCluster) PanelTheme.ACCENT_SKY else PanelTheme.TEXT_CAPTION
+                    val subCol = PanelTheme.TEXT_CAPTION
                     g.drawString(font, ellipsize(font, line2Raw, availUnscaled), 0, topPad + 11, subCol, false)
                 }
             }

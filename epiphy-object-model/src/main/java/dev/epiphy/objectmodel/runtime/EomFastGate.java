@@ -58,6 +58,7 @@ public final class EomFastGate {
     private static final Logger FALLBACK_LOGGER = Logger.getLogger("EpiphyEOM");
 
     private static final Object REGISTRY_LOCK = new Object();
+    private static final Object FAULT_TRANSITION_LOCK = new Object();
     private static final AtomicInteger NEXT_SLOT_COUNTER = new AtomicInteger(1); // 0 号槽保留为默认开启安全槽
 
     private static volatile boolean[] activeFlags = createTrueFilledArray(INITIAL_CAPACITY);
@@ -66,6 +67,7 @@ public final class EomFastGate {
     private static volatile BiFunction<String, String, String> activePresetRedirectResolver;
 
     private static final ConcurrentHashMap<Integer, Integer> faultThresholds = new ConcurrentHashMap<>();
+    private static final Set<Integer> manuallyBypassedSlots = new java.util.HashSet<>();
     private static final ConcurrentHashMap<Integer, AtomicInteger> faultCounters = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Integer> slotByKey = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, CopyOnWriteArrayList<String>> unitIdsBySlot = new ConcurrentHashMap<>();
@@ -143,15 +145,14 @@ public final class EomFastGate {
                     + " (" + count + "/" + threshold + "): " + errSummary);
         }
 
-        if (count >= threshold) {
+        if (count < threshold) return;
+        synchronized (FAULT_TRANSITION_LOCK) {
+            if (!isSlotFaultTripped(slotId)) return;
             List<String> boundUnits;
             boolean newlyTripped;
             synchronized (REGISTRY_LOCK) {
                 CopyOnWriteArrayList<String> list = unitIdsBySlot.get(slotId);
                 boundUnits = (list != null && !list.isEmpty()) ? new ArrayList<>(list) : Collections.emptyList();
-                for (String uid : boundUnits) {
-                    unitActiveByUnitId.put(uid, Boolean.FALSE);
-                }
                 newlyTripped = isSlotActive(slotId);
                 setSlotActiveInternalLocked(slotId, false);
             }
@@ -160,12 +161,12 @@ public final class EomFastGate {
                         + " after " + count + " faults; latest=" + errSummary);
             }
             Set<Integer> inFlight = activeFaultSlotsInThread.get();
-            if (!boundUnits.isEmpty() && inFlight.add(slotId)) {
+            if (newlyTripped && !boundUnits.isEmpty() && inFlight.add(slotId)) {
                 try {
                     for (EomEngineSpi engine : boundEngines) {
                         for (String uid : boundUnits) {
                             try {
-                                engine.revokeUnit(uid);
+                                engine.tripUnit(uid);
                             } catch (Throwable ignored) {
                             }
                         }
@@ -218,7 +219,7 @@ public final class EomFastGate {
                 }
             }
             boolean groupActive = areAllUnitsActive(list);
-            setSlotActiveInternalLocked(resolved, groupActive);
+            refreshSlotLocked(resolved, groupActive);
             return resolved;
         }
     }
@@ -235,13 +236,7 @@ public final class EomFastGate {
             int slot = slotObj;
             CopyOnWriteArrayList<String> members = unitIdsBySlot.get(slot);
             boolean groupActive = (members == null || members.isEmpty()) ? active : areAllUnitsActive(members);
-            setSlotActiveInternalLocked(slot, groupActive);
-            if (groupActive) {
-                AtomicInteger counter = faultCounters.get(slot);
-                if (counter != null) {
-                    counter.set(0);
-                }
-            }
+            refreshSlotLocked(slot, groupActive);
         }
     }
 
@@ -266,37 +261,42 @@ public final class EomFastGate {
         if (slotId <= 0) {
             return false;
         }
-        List<String> unitsToRestore = Collections.emptyList();
-        synchronized (REGISTRY_LOCK) {
-            if (slotId >= activeFlags.length) {
-                return false;
-            }
-            AtomicInteger counter = faultCounters.get(slotId);
-            if (counter != null) {
-                counter.set(0);
-            }
-            CopyOnWriteArrayList<String> bound = unitIdsBySlot.get(slotId);
-            if (bound != null && !bound.isEmpty()) {
-                for (String uid : bound) {
-                    unitActiveByUnitId.put(uid, active);
-                }
-                if (active) {
-                    unitsToRestore = new ArrayList<>(bound);
+        synchronized (FAULT_TRANSITION_LOCK) {
+            List<String> members;
+            synchronized (REGISTRY_LOCK) {
+                List<String> bound = unitIdsBySlot.get(slotId);
+                if (bound == null || bound.isEmpty()) return false;
+                members = List.copyOf(bound);
+                if (!active) {
+                    manuallyBypassedSlots.add(slotId);
+                    setSlotActiveInternalLocked(slotId, false);
+                    return true;
                 }
             }
-            setSlotActiveInternalLocked(slotId, active);
-        }
-        if (active && !unitsToRestore.isEmpty()) {
-            for (EomEngineSpi engine : boundEngines) {
-                for (String uid : unitsToRestore) {
-                    try {
-                        engine.restoreRevokedUnit(uid);
-                    } catch (Throwable ignored) {
+            if (isSlotFaultTripped(slotId)) {
+                for (EomEngineSpi engine : boundEngines) {
+                    for (String uid : members) {
+                        engine.resetUnitFault(uid);
                     }
                 }
             }
+            synchronized (REGISTRY_LOCK) {
+                AtomicInteger counter = faultCounters.get(slotId);
+                if (counter != null) counter.set(0);
+                manuallyBypassedSlots.remove(slotId);
+                refreshSlotLocked(slotId, areAllUnitsActive(members));
+                return isSlotActive(slotId);
+            }
         }
-        return true;
+    }
+
+    public static boolean isSlotFaultTripped(int slotId) {
+        int threshold = faultThresholdForSlot(slotId);
+        return threshold > 0 && faultCountForSlot(slotId) >= threshold;
+    }
+
+    private static void refreshSlotLocked(int slotId, boolean admitted) {
+        setSlotActiveInternalLocked(slotId, admitted && !manuallyBypassedSlots.contains(slotId) && !isSlotFaultTripped(slotId));
     }
 
     public static EomEngineSpi primaryOrLatestEngine() {
@@ -676,6 +676,7 @@ public final class EomFastGate {
             activeFlags = createTrueFilledArray(INITIAL_CAPACITY);
             faultThresholds.clear();
             faultCounters.clear();
+            manuallyBypassedSlots.clear();
             slotByKey.clear();
             unitIdsBySlot.clear();
             slotByUnitId.clear();

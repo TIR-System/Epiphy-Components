@@ -49,7 +49,7 @@ object PanelTheme {
     const val LINE_HATCH: Int = 0xFFBEB9AC.toInt()
     const val LINE_ASTROLABE_MAIN: Int = 0x386E7078
     const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
-    const val LINE_ASTROLABE_SKY: Int = 0x525D8AA8
+    const val LINE_ASTROLABE_SKY: Int = 0x345D8AA8
     const val LINE_CONTOUR_TOPO: Int = 0x2E5D7C96
     const val LINE_TOPO_GRID: Int = 0x5EBDB8AA
     const val TRANSPARENT: Int = 0x00000000
@@ -155,10 +155,10 @@ object PanelTheme {
         g.fill(sx + 1, sy + 2, sx + 2, sy + sh - 2, LINE_SHELL_INNER)
         g.fill(sx + sw - 2, sy + 2, sx + sw - 1, sy + sh - 2, LINE_SHELL_INNER)
 
-        // 四角工业加厚 L 型金属定位夹（左上雾钢浅蓝 + 右下国际宇航橙对角平衡，其余深碳钨钢）
+        // 四角工业加厚 L 型金属定位夹（定位夹使用深碳色，右下角保留橙色强调）
         val brk = 9
-        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, ACCENT_SKY)
-        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, ACCENT_SKY)
+        g.fill(sx - 1, sy - 1, sx + brk, sy + 1, INK_CONSOLE)
+        g.fill(sx - 1, sy - 1, sx + 1, sy + brk, INK_CONSOLE)
         g.fill(sx + sw - brk, sy - 1, sx + sw + 1, sy + 1, INK_CONSOLE)
         g.fill(sx + sw - 1, sy - 1, sx + sw + 1, sy + brk, INK_CONSOLE)
         g.fill(sx - 1, sy + sh - 1, sx + brk, sy + sh + 1, INK_CONSOLE)
@@ -245,17 +245,13 @@ object PanelTheme {
         // 3. 贴合斜切角的抗锯齿模具细边框
         SmoothVectorRenderer.drawSmoothChamferedOutline(g, fx, fy, fw, fh, 0f, cbr, 1.0f, borderColor)
 
-        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]（深碳横梁配雾钢浅蓝副锚点，宇航橙/深蓝横梁互补对撞）
+        // 4. 终末地风格双段式顶锚重横梁：[━━━━━ ▪]（副锚点使用通用强调色）
         if (anchorWidth > 0) {
             val aw = min(anchorWidth, w - 12)
             if (aw > 4) {
                 g.fill(x, y, x + aw, y + 3, anchorColor)
                 if (x + aw + 7 < x + w) {
-                    val accentDot = when (anchorColor) {
-                        INK_CONSOLE -> ACCENT_SKY
-                        ACCENT_SKY, TECH_NAVY -> ACCENT_ORANGE
-                        else -> TECH_NAVY
-                    }
+                    val accentDot = if (anchorColor == ACCENT_ORANGE) INK_CONSOLE else ACCENT_ORANGE
                     g.fill(x + aw + 2, y, x + aw + 7, y + 3, accentDot)
                 }
             }

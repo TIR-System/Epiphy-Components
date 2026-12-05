@@ -46,6 +46,7 @@ public class EomInspectionSnapshotTest {
         p1.setProperty("enclosingClass", "dev.epiphy.surface2d.mixin.client.Surface2DGuiMixins");
         p1.setProperty("mixinClass", "dev.epiphy.surface2d.mixin.client.Surface2DGuiMixins$SlotMixin");
         p1.setProperty("sourceMethodName", "epiphy$beforeSlot");
+        p1.setProperty("sourceMethodDesc", "(Lgame/Context;)V");
 
         Properties p2 = new Properties();
         p2.setProperty("owner", "addon_demo");
@@ -78,7 +79,15 @@ public class EomInspectionSnapshotTest {
         assertEquals("epiphy_surface2d:gui_interception/slot_before", tp.dagEdges().get(0).fromUnitId());
         assertEquals("addon_demo:slot_ext/after_overlay", tp.dagEdges().get(0).toUnitId());
 
+        var hook = offline.managedHooks().stream()
+                .filter(known -> known.sourceMethodName().equals("epiphy$beforeSlot"))
+                .findFirst().orElseThrow();
+        assertEquals("(Lgame/Context;)V", hook.sourceMethodDescriptor());
+        assertFalse(hook.slotActive());
+
         String json = EomInspectionJsonExporter.toJson(offline, true);
+        assertTrue(json.contains("\"managedHooks\":"));
+        assertTrue(json.contains("\"sourceMethodDescriptor\": \"(Lgame/Context;)V\""));
         assertTrue(json.contains("\"schemaVersion\": \"eom.inspect@1\""));
         assertTrue(json.contains("\"liveRuntime\": false"));
         assertTrue(json.contains("\"targetPoint\": \"mc.gui.slot.render\""));

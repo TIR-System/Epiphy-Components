@@ -311,7 +311,12 @@ data class PanelTopologyDetailRow(
     val primaryText: String,
     val secondaryText: String = "",
     val tone: PanelMetricTone = PanelMetricTone.NEUTRAL,
-    val copyPayload: String = ""
+    val copyPayload: String = "",
+    val badgeKey: String? = null,
+    val badgeArgs: List<Any> = emptyList(),
+    val secondaryKey: String? = null,
+    val secondaryArgs: List<Any> = emptyList(),
+    val highlighted: Boolean = false
 )
 
 /**
@@ -322,6 +327,7 @@ data class PanelManagedHookEntry(
     val owner: String,
     val targetPoint: String,
     val sourceMethodName: String,
+    val sourceMethodDescriptor: String,
     val injectorKind: String,
     val slotId: Int,
     val slotActive: Boolean,
@@ -342,10 +348,10 @@ data class PanelTopologyGraphView(
     val inspectorAction: PanelTopologyActionControl? = null,
     /** 底部检视器右侧可一键点击的交叉枢轴跳转按钮集合（如「查看此 Mod 全部改动」「穿透外部 Mixin 共存」）。 */
     val inspectorPivots: List<PanelTopologyPivotLink> = emptyList(),
-    /** 结构化注入点与同方法并列节点明细行（展开态下可完整滚动浏览与逐行复制，不硬截断）。 */
-    val inspectorDetailRows: List<PanelTopologyDetailRow> = emptyList(),
-    /** 是否在画布上启用交互式平移与缩放相机（整体全景图默认开启，单点聚焦链自适应铺满关闭）。 */
-    val interactiveCamera: Boolean = false
+    /** 是否在画布上启用交互式平移与缩放相机。 */
+    val interactiveCamera: Boolean = false,
+    /** 结构化注入点明细行。 */
+    val inspectorDetailRows: List<PanelTopologyDetailRow> = emptyList()
 )
 
 /**

@@ -104,8 +104,28 @@ data class V7OperationRule(
     /** 已知需要静态量纲校验的参数键及其期望维度（例如 `range -> WORLD_LENGTH`、`duration -> DURATION`）。 */
     val paramDimensions: Map<String, QuantityDimension> = emptyMap(),
     /** 标记仅允许持有内部模块凭据的原生子模块调用（外部脚本或 DataPack 清单提交时直接拦截）。 */
-    val internalModuleOnly: Boolean = false
+    val internalModuleOnly: Boolean = false,
+    val targetKind: V7TargetKind = V7TargetKind.TEXT,
+    val requiredTextAlternatives: Set<String> = emptySet()
 )
+
+enum class V7TargetKind {
+    TEXT,
+    RESOURCE_LOCATION;
+
+    fun accepts(value: String): Boolean {
+        if (this == TEXT) return true
+        val id = value.trim()
+        val colon = id.indexOf(':')
+        return if (colon < 0) PATH.matches(id)
+        else (colon == 0 || NAMESPACE.matches(id.substring(0, colon))) && PATH.matches(id.substring(colon + 1))
+    }
+
+    private companion object {
+        val NAMESPACE = Regex("^[a-z0-9_.-]+$")
+        val PATH = Regex("^[a-z0-9_./-]+$")
+    }
+}
 
 /**
  * 固化并支持模块扩展的 `on × op` 显式合法矩阵，静态校验阶段直接拦截矩阵外的非法组合。
@@ -115,8 +135,8 @@ object V7OperationMatrix {
 
     init {
         // fx3d.item（静态加载期）
-        register(V7OperationRule(V7Capability.FX3D_ITEM.id, "bind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
-        register(V7OperationRule(V7Capability.FX3D_ITEM.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.FX3D_ITEM.id, "bind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false, targetKind = V7TargetKind.RESOURCE_LOCATION))
+        register(V7OperationRule(V7Capability.FX3D_ITEM.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false, targetKind = V7TargetKind.RESOURCE_LOCATION))
 
         // fx3d.world（运行期触发，支持双端空间广播与本地客户端直投）
         register(
@@ -170,16 +190,19 @@ object V7OperationMatrix {
             V7OperationRule(
                 V7Capability.SURFACE2D_BLOCK.id, "bind", V7LifecyclePhase.STATIC_LOAD,
                 requiresTarget = true, usesRuntimeMeta = false,
+                targetKind = V7TargetKind.RESOURCE_LOCATION,
                 paramDimensions = mapOf("radius" to QuantityDimension.WORLD_LENGTH, "interval" to QuantityDimension.DURATION)
             )
         )
-        register(V7OperationRule(V7Capability.SURFACE2D_BLOCK.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.SURFACE2D_BLOCK.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false, targetKind = V7TargetKind.RESOURCE_LOCATION))
 
         // audio.field（静态绑定或运行期触发）
         register(
             V7OperationRule(
                 V7Capability.AUDIO_FIELD.id, "bind", V7LifecyclePhase.STATIC_LOAD,
                 requiresTarget = true, usesRuntimeMeta = false,
+                targetKind = V7TargetKind.RESOURCE_LOCATION,
+                requiredTextAlternatives = setOf("sound", "soundId"),
                 paramDimensions = mapOf(
                     "range" to QuantityDimension.WORLD_LENGTH,
                     "fadeIn" to QuantityDimension.DURATION,
@@ -187,7 +210,7 @@ object V7OperationMatrix {
                 )
             )
         )
-        register(V7OperationRule(V7Capability.AUDIO_FIELD.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false))
+        register(V7OperationRule(V7Capability.AUDIO_FIELD.id, "unbind", V7LifecyclePhase.STATIC_LOAD, requiresTarget = true, usesRuntimeMeta = false, targetKind = V7TargetKind.RESOURCE_LOCATION))
         register(
             V7OperationRule(
                 V7Capability.AUDIO_FIELD.id, "play", V7LifecyclePhase.RUNTIME_DISPATCH,

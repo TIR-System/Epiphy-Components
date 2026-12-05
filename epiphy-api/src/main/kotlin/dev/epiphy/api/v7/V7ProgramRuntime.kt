@@ -49,6 +49,9 @@ data class V7ResolvedStep(
  */
 interface V7CapabilityExecutor {
     fun applyStatic(step: V7ResolvedStep) {}
+
+    /** Names of additional shared resources written by this step, scoped to its capability. */
+    fun additionalStaticResources(step: V7ResolvedStep): Set<String> = emptySet()
     fun registerRuntimeTemplate(step: V7ResolvedStep) {}
     fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?> = emptyMap()) {}
     fun onProgramRevoked(programId: String) {}
@@ -181,12 +184,14 @@ class V7ProgramRuntime(
                 commitStagedStateLocked(dryRun, programs)
             }
 
-            val dispatchErr = dispatchPhase2Unlocked(dryRun)
+            val attempted = ArrayList<V7ResolvedStep>()
+            val dispatchErr = dispatchPhase2Unlocked(dryRun, attempted)
             if (dispatchErr != null) {
                 synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
                 val failedIds = programs.map { it.programId }
                 notifyRevokedUnlocked(failedIds)
-                return V7ValidationReport(false, listOf(dispatchErr), dryRun.inferredCapabilities, 0, 0, 0)
+                val replayErrors = replaySnapshotUnlocked(snapshotBefore, onlyAffectedBy = attempted)
+                return V7ValidationReport(false, listOf(dispatchErr) + replayErrors, dryRun.inferredCapabilities, 0, 0, 0)
             }
             return V7ValidationReport(
                 valid = true,
@@ -253,7 +258,7 @@ class V7ProgramRuntime(
         programId: String,
         runtimeContext: Map<String, Any?> = emptyMap(),
         capabilityFilter: String? = null
-    ): Int {
+    ): Int = synchronized(writeTransactionLock) {
         val templates = synchronized(lock) {
             runtimeTemplatesByProgram[programId.trim()]?.toList() ?: emptyList()
         }
@@ -266,7 +271,7 @@ class V7ProgramRuntime(
             exec.triggerRuntime(step, runtimeContext)
             count++
         }
-        return count
+        count
     }
 
     /**
@@ -353,16 +358,21 @@ class V7ProgramRuntime(
     }
 
     /**
-     * 在 `reloadAll` 失败回滚后，按旧程序快照重新派发 `applyStatic` 与 `registerRuntimeTemplate`，
+     * 回滚后按旧快照重新派发静态绑定。追加加载保留原有的运行期模板登记。
      * 使外部执行器的真实状态与恢复后的内存快照保持一致；若某个旧程序重播也失败，则撤销该损坏程序并显式报错。
      */
-    private fun replaySnapshotUnlocked(snap: StateSnapshot): List<String> {
+    private fun replaySnapshotUnlocked(
+        snap: StateSnapshot,
+        onlyAffectedBy: List<V7ResolvedStep>? = null
+    ): List<String> {
         val replayErrors = ArrayList<String>()
+        val affected = onlyAffectedBy?.let { affectedStaticSteps(snap, it) }
         for (pid in snap.activePrograms.keys) {
             val staticSteps = snap.activeStaticSteps[pid].orEmpty()
-            val runtimeSteps = snap.runtimeTemplates[pid].orEmpty()
+            val runtimeSteps = if (onlyAffectedBy == null) snap.runtimeTemplates[pid].orEmpty() else emptyList()
             try {
                 for (st in staticSteps) {
+                    if (affected != null && st !in affected) continue
                     val exec = executors[st.on.capabilityId]
                         ?: throw IllegalStateException("Missing executor for '${st.on.capabilityId}' during rollback replay")
                     exec.applyStatic(st)
@@ -380,6 +390,47 @@ class V7ProgramRuntime(
             }
         }
         return replayErrors
+    }
+
+    private data class StaticResources(val target: String?, val additional: Set<String>) {
+        fun intersects(other: StaticResources): Boolean =
+            target == null || other.target == null ||
+                target == other.target || additional.any { it in other.additional }
+    }
+
+    private fun affectedStaticSteps(
+        snap: StateSnapshot,
+        attempted: List<V7ResolvedStep>
+    ): Set<V7ResolvedStep> {
+        val effects = attempted.groupBy { it.on.capabilityId }
+            .mapValues { (_, steps) -> steps.mapTo(ArrayList(), ::staticResources) }
+        val candidates = snap.activeStaticSteps.values.flatten().map { it to staticResources(it) }
+        val affected = HashSet<V7ResolvedStep>()
+        var added: Boolean
+        do {
+            added = false
+            for ((step, resources) in candidates) {
+                val changed = effects[step.on.capabilityId] ?: continue
+                if (step !in affected && changed.any(resources::intersects)) {
+                    changed.add(resources)
+                    affected.add(step)
+                    added = true
+                }
+            }
+        } while (added)
+        return affected
+    }
+
+    private fun staticResources(step: V7ResolvedStep): StaticResources = StaticResources(
+        bindingTarget(step),
+        executors[step.on.capabilityId]?.additionalStaticResources(step).orEmpty()
+    )
+
+    private fun bindingTarget(step: V7ResolvedStep): String? {
+        val target = step.target?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val kind = V7OperationMatrix.resolve(step.on.capabilityId, step.op)?.targetKind
+        if (kind != V7TargetKind.RESOURCE_LOCATION) return target
+        return if (':' !in target) "minecraft:$target" else if (target.startsWith(':')) "minecraft$target" else target
     }
 
     private class DryRunResult(
@@ -483,11 +534,7 @@ class V7ProgramRuntime(
                     res.errors.add("Program '${prog.programId}' run[$idx]: op '${step.op}' on '${step.on.capabilityId}' requires 'target'")
                     continue
                 }
-                if (rule.phase == V7LifecyclePhase.STATIC_LOAD &&
-                    step.on.capabilityId in RESOURCE_LOCATION_STATIC_CAPABILITIES &&
-                    !step.target.isNullOrBlank() &&
-                    !isValidResourceLocationSyntax(step.target)
-                ) {
+                if (step.target != null && !rule.targetKind.accepts(step.target)) {
                     res.errors.add(
                         "Program '${prog.programId}' run[$idx]: invalid ResourceLocation target '${step.target}' for '${step.on.capabilityId}' op '${step.op}'"
                     )
@@ -509,6 +556,15 @@ class V7ProgramRuntime(
                     } catch (ex: IllegalArgumentException) {
                         res.errors.add(ex.message ?: ex.toString())
                     }
+                }
+
+                if (rule.requiredTextAlternatives.isNotEmpty() &&
+                    rule.requiredTextAlternatives.none { (resolvedParams[it] as? String)?.isNotBlank() == true }
+                ) {
+                    res.errors.add(
+                        "Program '${prog.programId}' run[$idx]: op '${step.op}' on '${step.on.capabilityId}' requires one of ${rule.requiredTextAlternatives}"
+                    )
+                    continue
                 }
 
                 // 合并并校验运行期信封词表与单步/累计 cost 配额
@@ -793,11 +849,12 @@ class V7ProgramRuntime(
      * - `STATIC_LOAD` 立即执行 `applyStatic`；
      * - `RUNTIME_DISPATCH` 仅登记 `registerRuntimeTemplate`（不在加载期误触发运行期展示/播放）。
      */
-    private fun dispatchPhase2Unlocked(res: DryRunResult): String? {
+    private fun dispatchPhase2Unlocked(res: DryRunResult, attempted: MutableList<V7ResolvedStep>? = null): String? {
         try {
             for (step in res.staticSteps) {
                 val exec = executors[step.on.capabilityId]
                     ?: return "Executor for static capability '${step.on.capabilityId}' disappeared during Phase 2 dispatch"
+                attempted?.add(step)
                 exec.applyStatic(step)
             }
             for (tmpl in res.runtimeTemplates) {
@@ -825,28 +882,5 @@ class V7ProgramRuntime(
         V7DefineKind.SHADER -> shaders
         V7DefineKind.MATERIAL -> materials
         V7DefineKind.PRESET -> presets
-    }
-
-    companion object {
-        private val RESOURCE_LOCATION_STATIC_CAPABILITIES: Set<String> = setOf(
-            "surface2d.block",
-            "fx3d.item",
-            "audio.field"
-        )
-        private val RL_NAMESPACE_REGEX = Regex("^[a-z0-9_.-]+$")
-        private val RL_PATH_REGEX = Regex("^[a-z0-9_./-]+$")
-
-        internal fun isValidResourceLocationSyntax(raw: String): Boolean {
-            val clean = raw.trim()
-            if (clean.isEmpty()) return false
-            val colonIdx = clean.indexOf(':')
-            if (colonIdx < 0) {
-                return RL_PATH_REGEX.matches(clean)
-            }
-            if (clean.indexOf(':', colonIdx + 1) >= 0) return false
-            val ns = clean.substring(0, colonIdx)
-            val path = clean.substring(colonIdx + 1)
-            return RL_NAMESPACE_REGEX.matches(ns) && RL_PATH_REGEX.matches(path)
-        }
     }
 }

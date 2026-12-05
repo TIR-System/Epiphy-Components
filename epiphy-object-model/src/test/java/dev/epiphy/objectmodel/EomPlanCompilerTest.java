@@ -420,6 +420,26 @@ class EomPlanCompilerTest {
     }
 
     @Test
+    void resettingAFaultMustPreserveTheOwnersGovernanceDenial() {
+        String owner = "gate_denied_owner";
+        String unit = owner + ":hook";
+        String target = "gate.denied.target";
+        int slot = EomFastGate.allocateOrGetSlot(unit, unit, 1, true);
+        DefaultEomEngine engine = new DefaultEomEngine(false);
+        EomFastGate.bindEngine(engine);
+        try {
+            engine.registerUnit(EomUnitSpec.builder(unit, owner, target).build());
+            assertTrue(EomFastGate.isSlotActive(slot));
+            engine.revokeOwner(owner);
+            EomFastGate.resetSlotFaultAndSetActive(slot, true);
+            assertFalse(engine.isUnitActive(target, unit));
+            assertFalse(EomFastGate.isSlotActive(slot), "A denied node must remain bypassed");
+        } finally {
+            EomFastGate.unbindEngine(engine);
+        }
+    }
+
+    @Test
     void fastGatePreservesPositiveThresholdOverZeroAndAvoidsPrematureSlotAllocation() {
         // 先同步非活跃态，再按真实 faultGroup 与自定义阈值 5 建槽，不应抢先分配孤儿槽
         EomFastGate.syncUnitActiveState("mod_x:prog/head", false);

@@ -110,7 +110,7 @@ class V7ProgramBaseTest {
                 on = "audio.field",
                 op = "bind",
                 target = "example_pack:demo_block",
-                params = mapOf("range" to "\$vars.effectRadius", "fadeIn" to "\$vars.fadeDur")
+                params = mapOf("range" to "\$vars.effectRadius", "fadeIn" to "\$vars.fadeDur", "sound" to "example_pack:test_sound")
             )
             step(
                 on = "surface2d.hud",
@@ -149,7 +149,7 @@ class V7ProgramBaseTest {
             ),
             "run" to listOf(
                 mapOf("on" to "fx3d.item", "op" to "bind", "target" to "example_pack:demo_item", "params" to mapOf("mat" to "\$locals.materials.ribbon_glow", "extraOffset" to "12 px@64")),
-                mapOf("on" to "audio.field", "op" to "bind", "target" to "example_pack:demo_block", "params" to mapOf("range" to "\$vars.effectRadius", "fadeIn" to "\$vars.fadeDur")),
+                mapOf("on" to "audio.field", "op" to "bind", "target" to "example_pack:demo_block", "params" to mapOf("range" to "\$vars.effectRadius", "fadeIn" to "\$vars.fadeDur", "sound" to "example_pack:test_sound")),
                 mapOf("on" to "surface2d.hud", "op" to "open", "target" to "hud", "meta" to mapOf("includeOnce" to true), "params" to mapOf("duration" to "3000 ms", "text" to "ready"))
             )
         )
@@ -196,7 +196,7 @@ class V7ProgramBaseTest {
         val prog = V7Program.create("pack_x", "prog_x") {
             defineMaterial("m1", mapOf("blend" to "additive"))
             step("fx3d.item", "bind", target = "pack_x:item1")
-            step("audio.field", "bind", target = "pack_x:blk1", params = mapOf("range" to "15 block"))
+            step("audio.field", "bind", target = "pack_x:blk1", params = mapOf("range" to "15 block", "sound" to "pack:sample"))
         }
 
         // 1. validateBatch（纯静态检查）允许无 executor，但 loadBatch 必须拒绝，绝不静默丢弃步骤
@@ -241,7 +241,7 @@ class V7ProgramBaseTest {
         val progFail = V7Program.create("pack_fail", "prog_fail") {
             defineMaterial("m_fail", mapOf("blend" to "screen"))
             step("fx3d.item", "bind", target = "pack_fail:item")
-            step("audio.field", "bind", target = "pack_fail:blk", params = mapOf("range" to "8 block"))
+            step("audio.field", "bind", target = "pack_fail:blk", params = mapOf("range" to "8 block", "sound" to "pack:sample"))
         }
         val failReport = runtime.loadBatch(listOf(progFail))
         assertFalse(failReport.valid)
@@ -324,7 +324,7 @@ class V7ProgramBaseTest {
 
         val good = V7Program.create("pack_good", "good_1") {
             defineMaterial("mat1", mapOf("blend" to "additive"))
-            step("audio.field", "bind", target = "pack_good:blk", params = mapOf("range" to "10 block"))
+            step("audio.field", "bind", target = "pack_good:blk", params = mapOf("range" to "10 block", "sound" to "pack:sample"))
         }
         assertTrue(runtime.loadBatch(listOf(good)).valid)
 
@@ -445,6 +445,35 @@ class V7ProgramBaseTest {
     }
 
     @Test
+    fun `failed append restores an active binding replaced before the failure`() {
+        val runtime = V7ProgramRuntime(stubCatalog(mapOf("fx3d.item" to ("epiphy_fx3d" to setOf(2)))))
+        val bindings = mutableMapOf<String, String>()
+        runtime.registerExecutor("fx3d.item", object : V7CapabilityExecutor {
+            override fun applyStatic(step: V7ResolvedStep) {
+                val target = requireNotNull(step.target)
+                check(target != "pack:invalid")
+                bindings[target] = step.programId
+            }
+
+            override fun onProgramRevoked(programId: String) {
+                bindings.entries.removeIf { it.value == programId }
+            }
+        })
+        val existing = V7Program.create("pack_a", "existing") {
+            step("fx3d.item", "bind", target = "pack:shared")
+        }
+        val rejected = V7Program.create("pack_b", "rejected") {
+            step("fx3d.item", "bind", target = "pack:shared")
+            step("fx3d.item", "bind", target = "pack:invalid")
+        }
+
+        assertTrue(runtime.loadBatch(listOf(existing)).valid)
+        assertFalse(runtime.loadBatch(listOf(rejected)).valid)
+        assertEquals(listOf("existing"), runtime.activeProgramIds())
+        assertEquals(mapOf("pack:shared" to "existing"), bindings)
+    }
+
+    @Test
     fun `concurrent failing loadBatch cannot overwrite another concurrent committed batch and invalid ResourceLocation target fails precheck`() {
         val catalog = stubCatalog(
             mapOf(
@@ -509,4 +538,20 @@ class V7ProgramBaseTest {
             executorPool.shutdownNow()
         }
     }
+    @Test
+    fun `audio binding preflight uses the same required parameter rule as loading`() {
+        val runtime = V7ProgramRuntime(stubCatalog(mapOf("audio.field" to ("epiphy_audio" to setOf(1)))))
+        runtime.registerExecutor("audio.field", object : V7CapabilityExecutor {})
+        val invalid = V7Program.create("pack_a", "invalid") {
+            step("audio.field", "bind", target = "pack:block")
+        }
+        val valid = V7Program.create("pack_a", "valid") {
+            step("audio.field", "bind", target = "pack:block", params = mapOf("sound" to "pack:sound"))
+        }
+        assertFalse(runtime.validateBatch(listOf(invalid)).valid)
+        assertFalse(runtime.loadBatch(listOf(invalid)).valid)
+        assertTrue(runtime.validateBatch(listOf(valid)).valid)
+        assertTrue(runtime.loadBatch(listOf(valid)).valid)
+    }
+
 }

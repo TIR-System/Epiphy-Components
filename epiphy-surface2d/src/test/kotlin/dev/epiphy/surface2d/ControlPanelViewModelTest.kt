@@ -624,18 +624,47 @@ class ControlPanelViewModelTest {
         }
         assertTrue(motion.tracks.channelCount() < beforePruneCount, "Idle dynamic channels should be garbage-collected")
 
-        // 4. 真实包围盒自适应（Auto-Fit）与节点钉入/低度簇开关
+        // 4. 真实包围盒自适应与显式恢复节点
         val cam = GraphCamera2D()
         cam.updateContentFit(minLocalX = 12f, minLocalY = -600f, maxLocalX = 380f, maxLocalY = 800f, canvasW = 420, canvasH = 260)
-        assertTrue(cam.zoom < 0.70f && cam.zoom >= 0.32f, "Auto-fit on tall graph must zoom out to fit bounding box, got ${cam.zoom}")
+        assertTrue(cam.zoom < 0.32f && cam.zoom > 0f, "Auto-fit on tall graph must zoom out to fit bounding box, got ${cam.zoom}")
         cam.hideNode("mxmod:some_mod")
         assertTrue(cam.isNodeHidden("mxmod:some_mod"))
         cam.pinNode("some_mod")
         assertFalse(cam.isNodeHidden("mxmod:some_mod"))
-        assertTrue(cam.isNodePinned("mxmod:some_mod"))
-        cam.toggleClusterExpanded(0)
-        assertTrue(cam.isClusterExpanded(0))
-        cam.toggleClusterExpanded(0)
-        assertFalse(cam.isClusterExpanded(0))
     }
+    @Test
+    fun `overview retains every low degree node and does not invalidate layout on camera movement`() {
+        val origins = (1..58).map { PanelTopologyNode(nodeId = "origin-$it", columnIndex = 0, rowOrder = it, primaryText = "Origin $it", secondaryText = "") }
+        val destination = PanelTopologyNode(nodeId = "destination", columnIndex = 1, rowOrder = 0, primaryText = "Destination", secondaryText = "")
+        val links = origins.map { PanelTopologyEdge(fromNodeId = it.nodeId, toNodeId = destination.nodeId) }
+        val graph = PanelTopologyGraphView(
+            canvasHeaderKey = "panel.test",
+            totalColumns = 2,
+            nodes = origins + destination,
+            edges = links,
+            interactiveCamera = true
+        )
+        val camera = GraphCamera2D()
+        val renderer = dev.epiphy.surface2d.client.panel.TopologyGraphRenderer
+        val before = renderer.resolvePreparedTopology(graph, 2, camera)
+        assertEquals(graph.nodes.map { it.nodeId }.toSet(), before.orderedNodesByCol.asList().flatten().map { it.nodeId }.toSet())
+        assertEquals(links.toSet(), before.effectiveEdges.toSet())
+
+        camera.panBy(10f, 5f)
+        assertTrue(before === renderer.resolvePreparedTopology(graph, 2, camera))
+        val changed = graph.copy(nodes = graph.nodes.map { if (it.nodeId == "origin-2") it.copy(primaryText = "Updated") else it })
+        val refreshed = renderer.resolvePreparedTopology(changed, 2, camera)
+        assertTrue(before !== refreshed)
+        assertEquals("Updated", refreshed.orderedNodesByCol.asList().flatten().single { it.nodeId == "origin-2" }.primaryText)
+
+        camera.hideNode("origin-2")
+        val hidden = renderer.resolvePreparedTopology(changed, 2, camera)
+        assertFalse(hidden.effectiveEdges.any { it.fromNodeId == "origin-2" })
+        camera.snapReset()
+        val restored = renderer.resolvePreparedTopology(changed, 2, camera)
+        assertEquals(links.toSet(), restored.effectiveEdges.toSet())
+        assertEquals(graph.nodes.size, restored.orderedNodesByCol.sumOf { it.size })
+    }
+
 }

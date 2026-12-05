@@ -36,6 +36,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
     private final Map<String, Map<String, EomUnitSpec>> unitsByTarget = new LinkedHashMap<>();
     private final Set<String> revokedOwners = new LinkedHashSet<>();
     private final Set<String> revokedUnits = new LinkedHashSet<>();
+    private final Set<String> faultedUnits = new LinkedHashSet<>();
     private final ConcurrentHashMap<String, AtomicInteger> faultCounts = new ConcurrentHashMap<>();
 
     private volatile Map<String, CompiledDispatchPlan> compiledSnapshots = Collections.emptyMap();
@@ -63,8 +64,9 @@ public final class DefaultEomEngine implements EomEngineSpi {
     public CompiledDispatchPlan registerUnit(EomUnitSpec unit) {
         synchronized (lock) {
             String uid = unit.unitId().toLowerCase(Locale.ROOT);
-            revokedUnits.remove(uid);
             faultCounts.remove(uid);
+            faultedUnits.remove(uid);
+            revokedUnits.remove(uid);
             unitsByTarget.computeIfAbsent(unit.targetPoint(), k -> new LinkedHashMap<>()).put(uid, unit);
             return recompileAllAffectedLocked(unit.targetPoint());
         }
@@ -76,8 +78,9 @@ public final class DefaultEomEngine implements EomEngineSpi {
             Set<String> affected = new LinkedHashSet<>();
             for (EomUnitSpec u : units) {
                 String uid = u.unitId().toLowerCase(Locale.ROOT);
-                revokedUnits.remove(uid);
                 faultCounts.remove(uid);
+                faultedUnits.remove(uid);
+                revokedUnits.remove(uid);
                 unitsByTarget.computeIfAbsent(u.targetPoint(), k -> new LinkedHashMap<>()).put(uid, u);
                 affected.add(u.targetPoint());
             }
@@ -101,12 +104,21 @@ public final class DefaultEomEngine implements EomEngineSpi {
 
     @Override
     public boolean revokeUnit(String unitId) {
+        return markUnitUnavailable(unitId, revokedUnits);
+    }
+
+    @Override
+    public void tripUnit(String unitId) {
+        markUnitUnavailable(unitId, faultedUnits);
+    }
+
+    private boolean markUnitUnavailable(String unitId, Set<String> reason) {
         synchronized (lock) {
             String uid = unitId.trim().toLowerCase(Locale.ROOT);
             if (uid.isEmpty()) {
                 return false;
             }
-            revokedUnits.add(uid);
+            if (!reason.add(uid)) return false;
             boolean affected = false;
             for (Map<String, EomUnitSpec> bucket : unitsByTarget.values()) {
                 if (bucket.containsKey(uid)) {
@@ -124,7 +136,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
     }
 
     @Override
-    public boolean restoreRevokedUnit(String unitId) {
+    public boolean resetUnitFault(String unitId) {
         if (unitId == null) {
             return false;
         }
@@ -133,7 +145,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
             if (uid.isEmpty()) {
                 return false;
             }
-            boolean wasRevoked = revokedUnits.remove(uid);
+            boolean wasRevoked = faultedUnits.remove(uid);
             faultCounts.remove(uid);
             boolean exists = false;
             for (Map<String, EomUnitSpec> bucket : unitsByTarget.values()) {
@@ -189,7 +201,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
         int threshold = Math.max(1, tripThreshold);
         int count = faultCounts.computeIfAbsent(uid, k -> new AtomicInteger(0)).incrementAndGet();
         if (count >= threshold) {
-            return revokeUnit(uid);
+            return markUnitUnavailable(uid, faultedUnits);
         }
         return false;
     }
@@ -249,7 +261,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 String uid = e.getKey();
                 EomUnitSpec spec = e.getValue();
                 String own = spec.owner().toLowerCase(Locale.ROOT);
-                if (!revokedOwners.contains(own) && !revokedUnits.contains(uid)) {
+                if (!revokedOwners.contains(own) && !revokedUnits.contains(uid) && !faultedUnits.contains(uid)) {
                     catalog.put(uid, spec);
                 }
             }
@@ -279,7 +291,8 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 revokedOwners,
                 revokedUnits,
                 tieBreakPolicy,
-                buildGlobalCatalogLocked()
+                buildGlobalCatalogLocked(),
+                faultedUnits
         );
         for (EomUnitSpec cand : candidates) {
             EomFastGate.syncUnitActiveState(cand.unitId(), plan.containsAdmittedUnit(cand.unitId()));

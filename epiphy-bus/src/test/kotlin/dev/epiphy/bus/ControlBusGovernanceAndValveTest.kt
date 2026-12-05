@@ -484,4 +484,16 @@ class ControlBusGovernanceAndValveTest {
         assertEquals(listOf("com.example.demo.mixin.*"), merged["net.minecraft.TargetDynamic"])
         assertFalse(merged.containsKey("net.minecraft.TargetDenied"), "Plugin-rejected static target must not appear when runtime targets are known")
     }
+    @Test
+    fun `method identity preserves overload descriptors and does not assert an unknown signature`() {
+        val audit = dev.epiphy.bus.audit.BusMixinPanelContributor
+        val reference = "render(Lgame/Context;)V"
+        assertEquals(reference, audit.exactMethodKey("Lgame/Host;" + reference))
+        assertEquals(reference, audit.exactMethodKey(reference))
+        assertFalse(audit.exactMethodKey(reference) == audit.exactMethodKey("render(Lgame/Context;I)V"))
+        assertEquals(null, audit.exactMethodKey("Lgame/Other;" + reference, "game.Host"))
+        assertEquals(null, audit.exactMethodKey("render"))
+        assertEquals(null, audit.exactMethodKey("render*(I)V"))
+    }
+
 }

@@ -54,6 +54,29 @@ public final class EomInspectionJsonExporter {
         w.fieldName("globalInjectionRedirects");
         writeStringMap(w, snapshot.globalInjectionRedirects());
 
+        w.comma();
+        w.fieldName("managedHooks");
+        w.beginArray();
+        var hooks = snapshot.managedHooks();
+        for (int i = 0; i < hooks.size(); i++) {
+            if (i > 0) w.comma();
+            var hook = hooks.get(i);
+            w.beginObject();
+            w.field("unitId", hook.unitId());
+            w.field("owner", hook.owner());
+            w.field("targetPoint", hook.targetPoint());
+            w.field("mixinClassName", hook.mixinClassName());
+            w.field("sourceMethodName", hook.sourceMethodName());
+            w.field("sourceMethodDescriptor", hook.sourceMethodDescriptor());
+            w.field("injectorKind", hook.injectorKind());
+            w.field("slotId", hook.slotId());
+            w.field("slotActive", hook.slotActive());
+            w.field("faultCount", hook.faultCount());
+            w.lastField("faultThreshold", hook.faultThreshold());
+            w.endObject();
+        }
+        w.endArray();
+
         w.endObject();
         return sb.toString();
     }

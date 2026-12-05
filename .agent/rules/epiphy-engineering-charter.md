@@ -181,6 +181,7 @@ flowchart TD
    - **NASA 朋克（NASA-Punk）专属语义色板与抗锯齿矢量渲染（`PanelTheme` / `SmoothVectorRenderer`）**：以钛灰微凹底槽（`#E8E5DC`）与暖白工程纸卡片（`#FAF9F5`）为主体纸面，碳素墨黑（`#16181D`）为顶栏与主操作件，辅以群星四色极细扫掠遥测横带，并严格收敛为**单一主强调色「国际宇航橙（Aerospace Orange `#D65A31`）」**（深航蓝 `#2E5B88` 仅作拓扑技术连线，警示红 `#B83A3A` 仅作危险/熔断提示）；所有斜切块、描边、状态圆点、天体测绘仪背景弧与拓扑连线须经 Java 17 亚像素解析羽化矢量渲染器 `SmoothVectorRenderer` 绘制以消除高 GUI Scale 下的阶梯锯齿；除 `PanelTheme` 令牌定义文件外，`dev.epiphy.surface2d.client.panel.*` 下其余视图与控件类**严禁散落硬编码 8 位 ARGB 十六进制魔法色值字面量**；
    - **动效绑定真实交互与克制工业环境衬底**：基于 `TrackInterpolator`、`SmoothVectorRenderer` 与 `PoseStack.withPose` 的 2D 动效必须优先服务于**界面切入切出、横向页签切角块平滑位移、跨页引导跳转的目标卡片聚焦脉冲、按钮悬停/按压形变、连体分段滑块、矩形拨片开关滑动及拓扑节点选中过渡**；背景同心天体测绘仪弧线与游标刻度须保持低对比度克制衬底，严禁放置抢夺视线的花哨装饰框；
    - **EOM 与 Mixin 拓扑链接图示强制要求**：注入点与 Mixin 检查视图严禁退化为纯文本枯燥列表，必须以可视化节点拓扑图（宿主目标类/方法 ➔ 阶段 A 准入裁决 ➔ 阶段 B 拓扑执行链 ➔ `EomFastGate` 槽位及同目标类外部共存 Mixin 连线）直观呈现上下游织入关系与旁路状态。
+   - **整体结构保留拓扑**：整体结构显示当前数据源的全部节点及连线。缩放控制绘制细节，聚焦通过视觉强调区分相关节点。静态声明、运行时记录与配置占位在诊断中保留证据来源。回归测试在较大拓扑上断言节点与连线完整，并检查静止画布和相机平移可复用布局。
 4. **渲染循环纯读取幂等、裁剪栈配对、单区熔断与治理态诚实边界**：
    - `render()` 方法体内必须保持纯读取幂等：**严禁在 `render(` 中发起网络发包（`EpiphyNetwork.send*`）、同步写盘（`AtomicJsonStore`、`Files.write*`、`saveAndSync`、`commitAndSave`）或触发 EOM 重编译**；
    - 嵌套视口裁剪必须经由配对裁剪栈（`ScissorStack.pushRect(graphics, x, y, width, height)`）在 `try / finally` 中恢复且同步裁剪交互热区，局部矩阵变换必须包裹在 `withPose` 内，且各功能子视图挂载独立的 `RenderFaultCircuitBreaker` 故障降级提示；

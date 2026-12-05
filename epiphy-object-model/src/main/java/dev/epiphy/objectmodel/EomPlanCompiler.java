@@ -70,6 +70,19 @@ public final class EomPlanCompiler {
             EomTieBreakPolicy tieBreakPolicy,
             Map<String, EomUnitSpec> globalCatalog
     ) {
+        return compile(targetPoint, candidates, epoch, revokedOwners, revokedUnitIds, tieBreakPolicy, globalCatalog, Set.of());
+    }
+
+    static CompiledDispatchPlan compile(
+            String targetPoint,
+            List<EomUnitSpec> candidates,
+            int epoch,
+            Set<String> revokedOwners,
+            Set<String> revokedUnitIds,
+            EomTieBreakPolicy tieBreakPolicy,
+            Map<String, EomUnitSpec> globalCatalog,
+            Set<String> faultedUnits
+    ) {
         Set<String> normRevokedOwners = normalizeLowerSet(revokedOwners);
         Set<String> normRevokedUnits = normalizeLowerSet(revokedUnitIds);
         EomTieBreakPolicy effectiveTieBreak = tieBreakPolicy != null
@@ -129,6 +142,13 @@ public final class EomPlanCompiler {
                 rejections.add(new EomRejectionRecord(
                         u.unitId(), u.owner(), "STAGE_A_DENY", "REVOKED_BY_BUS",
                         "Revoked by control bus tombstone or owner denylist"
+                ));
+                continue;
+            }
+            if (faultedUnits.contains(uid)) {
+                rejections.add(new EomRejectionRecord(
+                        u.unitId(), u.owner(), "STAGE_A_DENY", "FAULT_TRIPPED",
+                        "Runtime fault threshold reached"
                 ));
                 continue;
             }

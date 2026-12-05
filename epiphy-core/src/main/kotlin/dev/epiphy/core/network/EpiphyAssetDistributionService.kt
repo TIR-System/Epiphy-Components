@@ -28,7 +28,6 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 通用内容寻址分片资产显式下放底座（归属 `epiphy-core`，跨模块共享，禁止功能模块私建独立分片传输）。
@@ -62,6 +61,8 @@ object EpiphyAssetDistributionService {
     const val MAX_CLIENT_CONCURRENT_ASSEMBLIES = 16
     const val CLIENT_ASSEMBLY_TTL_MS: Long = 45_000L
     const val MAX_CLIENT_EXPECTED_OFFERS = 128
+    private const val CLIENT_REQUEST_RETRY_MS = 2_000L
+    private const val MAX_CLIENT_REQUESTS_PER_TICK = 4
 
     val ALLOWED_EXTENSIONS: Set<String> = setOf("wav", "ogg", "mp3", "flac", "png", "json")
 
@@ -94,7 +95,8 @@ object EpiphyAssetDistributionService {
         val sha256: String,
         val ext: String,
         val expectedSizeBytes: Long,
-        val offeredAtMs: Long
+        val offeredAtMs: Long,
+        var requestDueMs: Long = offeredAtMs
     )
 
     private class PendingTransfer(
@@ -105,6 +107,7 @@ object EpiphyAssetDistributionService {
         val bytes: ByteArray,
         val totalChunks: Int,
         val dedupKey: String,
+        val reservation: Any,
         var nextChunkIndex: Int = 0
     )
 
@@ -114,7 +117,7 @@ object EpiphyAssetDistributionService {
         val ext: String,
         val totalChunks: Int,
         val expectedSizeBytes: Long,
-        val createdAtMs: Long,
+        var lastProgressMs: Long,
         val chunks: Array<ByteArray?> = arrayOfNulls(totalChunks),
         var receivedCount: Int = 0,
         var receivedBytes: Long = 0L
@@ -123,9 +126,9 @@ object EpiphyAssetDistributionService {
     private val serverAssetIndex = ConcurrentHashMap<String, CachedServerAsset>()
     private val authorizedOffers = ConcurrentHashMap<UUID, ConcurrentHashMap<String, AuthorizedOffer>>()
     private val pendingTransfers = ConcurrentLinkedQueue<PendingTransfer>()
-    private val inFlightTransferKeys = ConcurrentHashMap.newKeySet<String>()
-    private val inFlightCountByPlayer = ConcurrentHashMap<UUID, AtomicInteger>()
-    private val totalInFlightTransfers = AtomicInteger(0)
+    private val transferLock = Any()
+    private val inFlightTransfers = HashMap<String, Any>()
+    private val inFlightCountByPlayer = HashMap<UUID, Int>()
 
     private val expectedClientOffers = ConcurrentHashMap<String, ExpectedClientOffer>()
     private val clientAssemblies = ConcurrentHashMap<String, ClientAssembly>()
@@ -182,6 +185,7 @@ object EpiphyAssetDistributionService {
         forgeBus.addListener(::onServerStarted)
         forgeBus.addListener(::onServerStopped)
         forgeBus.addListener(::onServerTick)
+        forgeBus.addListener(::onClientTick)
         forgeBus.addListener(::onPlayerLoggedOut)
     }
 
@@ -348,15 +352,14 @@ object EpiphyAssetDistributionService {
         if (!auth.sha256.equals(reqSha, ignoreCase = true)) return false
 
         val dedupKey = "$playerUuid#$rel#$reqSha"
-        if (!inFlightTransferKeys.add(dedupKey)) {
-            return false
-        }
-        val playerCounter = inFlightCountByPlayer.computeIfAbsent(playerUuid) { AtomicInteger(0) }
-        val playerCount = playerCounter.incrementAndGet()
-        val totalCount = totalInFlightTransfers.incrementAndGet()
-        if (playerCount > MAX_PENDING_TRANSFERS_PER_PLAYER || totalCount > MAX_TOTAL_PENDING_TRANSFERS) {
-            releaseInFlightSlot(playerUuid, dedupKey)
-            return false
+        val reservation = Any()
+        synchronized(transferLock) {
+            val playerCount = inFlightCountByPlayer.getOrDefault(playerUuid, 0)
+            if (inFlightTransfers.size >= MAX_TOTAL_PENDING_TRANSFERS || playerCount >= MAX_PENDING_TRANSFERS_PER_PLAYER ||
+                inFlightTransfers.containsKey(dedupKey)
+            ) return false
+            inFlightTransfers[dedupKey] = reservation
+            inFlightCountByPlayer[playerUuid] = playerCount + 1
         }
 
         val readTask = Runnable {
@@ -364,17 +367,24 @@ object EpiphyAssetDistributionService {
             try {
                 val meta = resolveServerAsset(rel) ?: return@Runnable
                 if (!meta.sha256.equals(reqSha, ignoreCase = true)) return@Runnable
-                val bytes = runCatching { Files.readAllBytes(meta.fullPath) }.getOrNull() ?: return@Runnable
-                if (bytes.isEmpty() || bytes.size.toLong() > MAX_SHARED_ASSET_BYTES) return@Runnable
+                val bytes = runCatching {
+                    Files.newInputStream(meta.fullPath).use { it.readNBytes(auth.sizeBytes.toInt() + 1) }
+                }.getOrNull() ?: return@Runnable
+                if (bytes.size.toLong() != auth.sizeBytes) return@Runnable
                 if (!computeSha256Hex(bytes).equals(reqSha, ignoreCase = true)) return@Runnable
-                val totalChunks = ((bytes.size + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES).coerceAtLeast(1)
-                pendingTransfers.add(
-                    PendingTransfer(playerUuid, meta.relPath, meta.sha256, meta.ext, bytes, totalChunks, dedupKey)
-                )
-                enqueued = true
+                val totalChunks = (bytes.size + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES
+                synchronized(transferLock) {
+                    if (inFlightTransfers[dedupKey] !== reservation || authorizedOffers[playerUuid] !== offers ||
+                        offers[rel]?.sha256 != reqSha
+                    ) return@Runnable
+                    pendingTransfers.add(
+                        PendingTransfer(playerUuid, meta.relPath, meta.sha256, meta.ext, bytes, totalChunks, dedupKey, reservation)
+                    )
+                    enqueued = true
+                }
             } finally {
                 if (!enqueued) {
-                    releaseInFlightSlot(playerUuid, dedupKey)
+                    releaseInFlightSlot(playerUuid, dedupKey, reservation)
                 }
             }
         }
@@ -387,20 +397,18 @@ object EpiphyAssetDistributionService {
             ioExecutor.execute(readTask)
             true
         } catch (_: RejectedExecutionException) {
-            releaseInFlightSlot(playerUuid, dedupKey)
+            releaseInFlightSlot(playerUuid, dedupKey, reservation)
             false
         }
     }
 
-    private fun releaseInFlightSlot(playerUuid: UUID, dedupKey: String) {
-        if (inFlightTransferKeys.remove(dedupKey)) {
-            totalInFlightTransfers.updateAndGet { prev -> if (prev > 0) prev - 1 else 0 }
-            inFlightCountByPlayer[playerUuid]?.let { c ->
-                val rem = c.updateAndGet { prev -> if (prev > 0) prev - 1 else 0 }
-                if (rem == 0) {
-                    inFlightCountByPlayer.remove(playerUuid, c)
-                }
-            }
+    private fun releaseInFlightSlot(playerUuid: UUID, dedupKey: String, reservation: Any) {
+        synchronized(transferLock) {
+            if (inFlightTransfers[dedupKey] !== reservation) return
+            inFlightTransfers.remove(dedupKey)
+            val remaining = inFlightCountByPlayer.getOrDefault(playerUuid, 1) - 1
+            if (remaining == 0) inFlightCountByPlayer.remove(playerUuid)
+            else inFlightCountByPlayer[playerUuid] = remaining
         }
     }
 
@@ -457,24 +465,47 @@ object EpiphyAssetDistributionService {
             }
         }
         expectedClientOffers[rel] = ExpectedClientOffer(rel, sha, ext, size, nowMs)
-
-        if (sendRequest) {
-            val baos = ByteArrayOutputStream(128)
-            DataOutputStream(baos).use { out ->
-                out.writeUTF(rel)
-                out.writeUTF(sha)
-            }
-            EpiphyNetwork.sendToServer(SUBCHANNEL_REQUEST, baos.toByteArray())
-        }
+        if (sendRequest) sendDueClientRequests(nowMs, ::sendClientRequest)
         return true
     }
 
+    private fun onClientTick(event: TickEvent.ClientTickEvent) {
+        if (event.phase == TickEvent.Phase.END && expectedClientOffers.isNotEmpty()) {
+            sendDueClientRequests(System.currentTimeMillis(), ::sendClientRequest)
+        }
+    }
+
+    private fun sendClientRequest(payload: ByteArray) {
+        EpiphyNetwork.sendToServer(SUBCHANNEL_REQUEST, payload)
+    }
+
+    internal fun sendDueClientRequests(nowMs: Long, send: (ByteArray) -> Unit) {
+        pruneExpiredExpectedOffers(nowMs)
+        pruneExpiredAssemblies(nowMs)
+        var remaining = MAX_CLIENT_REQUESTS_PER_TICK
+        for (offer in expectedClientOffers.values) {
+            if (nowMs < offer.requestDueMs) continue
+            val payload = ByteArrayOutputStream(128)
+            DataOutputStream(payload).use { out ->
+                out.writeUTF(offer.relPath)
+                out.writeUTF(offer.sha256)
+            }
+            offer.requestDueMs = nowMs + CLIENT_REQUEST_RETRY_MS
+            send(payload.toByteArray())
+            if (--remaining == 0) break
+        }
+    }
+
     private fun pruneExpiredExpectedOffers(nowMs: Long) {
-        expectedClientOffers.entries.removeIf { nowMs - it.value.offeredAtMs > OFFER_TTL_MS }
+        expectedClientOffers.entries.removeIf { (rel, offer) ->
+            val expired = nowMs - offer.offeredAtMs > OFFER_TTL_MS
+            if (expired) clientReadyListeners.remove(rel)
+            expired
+        }
     }
 
     private fun pruneExpiredAssemblies(nowMs: Long) {
-        clientAssemblies.entries.removeIf { nowMs - it.value.createdAtMs > CLIENT_ASSEMBLY_TTL_MS }
+        clientAssemblies.entries.removeIf { nowMs - it.value.lastProgressMs > CLIENT_ASSEMBLY_TTL_MS }
     }
 
     private fun handleClientChunk(payload: ByteArray) {
@@ -541,6 +572,8 @@ object EpiphyAssetDistributionService {
             asm.chunks[idx] = chunkBytes
             asm.receivedBytes = nextBytes
             asm.receivedCount++
+            asm.lastProgressMs = nowMs
+            expected.requestDueMs = nowMs + CLIENT_REQUEST_RETRY_MS
         }
 
         if (asm.receivedCount >= asm.totalChunks) {
@@ -596,7 +629,7 @@ object EpiphyAssetDistributionService {
             val t = pendingTransfers.poll() ?: break
             val player = srv.playerList.getPlayer(t.playerUuid)
             if (player == null) {
-                releaseInFlightSlot(t.playerUuid, t.dedupKey)
+                releaseInFlightSlot(t.playerUuid, t.dedupKey, t.reservation)
                 continue
             }
             var sent = sentPerPlayer.getOrDefault(t.playerUuid, 0)
@@ -622,7 +655,7 @@ object EpiphyAssetDistributionService {
             if (t.nextChunkIndex < t.totalChunks) {
                 requeue.add(t)
             } else {
-                releaseInFlightSlot(t.playerUuid, t.dedupKey)
+                releaseInFlightSlot(t.playerUuid, t.dedupKey, t.reservation)
             }
         }
         for (r in requeue) {
@@ -647,18 +680,19 @@ object EpiphyAssetDistributionService {
             val t = it.next()
             if (t.playerUuid == sp.uuid) {
                 it.remove()
-                releaseInFlightSlot(t.playerUuid, t.dedupKey)
+                releaseInFlightSlot(t.playerUuid, t.dedupKey, t.reservation)
             }
         }
     }
 
     private fun clearServerState() {
-        pendingTransfers.clear()
-        serverAssetIndex.clear()
-        authorizedOffers.clear()
-        inFlightTransferKeys.clear()
-        inFlightCountByPlayer.clear()
-        totalInFlightTransfers.set(0)
+        synchronized(transferLock) {
+            pendingTransfers.clear()
+            serverAssetIndex.clear()
+            authorizedOffers.clear()
+            inFlightTransfers.clear()
+            inFlightCountByPlayer.clear()
+        }
     }
 
     private fun computeSha256HexStream(file: Path, maxBytes: Long): String? {

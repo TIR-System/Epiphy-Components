@@ -169,4 +169,33 @@ class EpiphyAssetDistributionSecurityTest {
             assertFalse(EpiphyAssetDistributionService.listSharedAssets().contains("escape.json"))
         }
     }
+    @Test
+    fun `an unanswered permitted asset request retries until its offer expires or becomes ready`() {
+        val asset = "retry.ogg"
+        val bytes = byteArrayOf(7, 5, 3)
+        val sha = EpiphyAssetDistributionService.computeSha256Hex(bytes)
+        val now = 100_000L
+        val requests = mutableListOf<ByteArray>()
+        assertTrue(EpiphyAssetDistributionService.handleClientOfferInternal(
+            encodeOffer(asset, sha, "ogg", bytes.size.toLong()), sendRequest = false, nowMs = now
+        ))
+        EpiphyAssetDistributionService.sendDueClientRequests(now, requests::add)
+        assertEquals(1, requests.size)
+        EpiphyAssetDistributionService.sendDueClientRequests(now, requests::add)
+        assertEquals(1, requests.size)
+        EpiphyAssetDistributionService.sendDueClientRequests(now + 30_000L, requests::add)
+        assertEquals(2, requests.size)
+        assertTrue(EpiphyAssetDistributionService.handleClientChunkInternal(
+            encodeChunk(asset, sha, "ogg", 0, 1, bytes), nowMs = now + 30_000L
+        ))
+        EpiphyAssetDistributionService.sendDueClientRequests(now + 60_000L, requests::add)
+        assertEquals(2, requests.size)
+
+        assertTrue(EpiphyAssetDistributionService.handleClientOfferInternal(
+            encodeOffer("expired.ogg", sha.reversed(), "ogg", bytes.size.toLong()), sendRequest = false, nowMs = now
+        ))
+        EpiphyAssetDistributionService.sendDueClientRequests(now + EpiphyAssetDistributionService.OFFER_TTL_MS + 1, requests::add)
+        assertEquals(2, requests.size)
+    }
+
 }

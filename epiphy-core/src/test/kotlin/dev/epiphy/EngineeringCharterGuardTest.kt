@@ -1402,6 +1402,21 @@ class EngineeringCharterGuardTest {
     }
 
     @Test
+    fun `panel rendering keeps labels separate from semantic dispatch`() {
+        val root = locateRepoRoot()
+        val screen = Files.readString(root.resolve(
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/EpiphyControlPanelScreen.kt"
+        ))
+        val labelPredicate = Regex("\\.(?:badgeText|primaryText|secondaryText)\\s*\\.\\s*(?:startsWith|endsWith|contains|matches)\\s*\\(")
+        assertFalse(labelPredicate.containsMatchIn(screen), "Use typed panel row semantics for rendering decisions")
+        val busGraph = Files.readString(root.resolve(
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/BusMixinPanelContributor.kt"
+        )).substringAfter("override fun buildGlobalGraphView(").substringBefore("override fun buildModFootprintView(")
+        assertTrue(busGraph.isNotBlank())
+        assertFalse(Regex("\\.take(?:While)?\\s*\\(").containsMatchIn(busGraph), "An overview must expose every host")
+    }
+
+    @Test
     fun `gui platform charter and IDE-ready EOM inspection guard`() {
         val root = locateRepoRoot()
 

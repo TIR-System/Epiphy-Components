@@ -44,11 +44,20 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         val flushAfter: Boolean
     )
 
-    override fun applyStatic(step: V7ResolvedStep) {
-        val targetItemId = step.target?.trim().orEmpty()
-        if (targetItemId.isEmpty()) {
-            throw IllegalArgumentException("Program '${step.programId}': fx3d.item '${step.op}' requires a non-empty target item id")
+    override fun additionalStaticResources(step: V7ResolvedStep): Set<String> {
+        if (step.op != "bind") return emptySet()
+        val materials = step.params["materials"] as? Map<*, *> ?: return emptySet()
+        return materials.entries.mapNotNullTo(HashSet()) { (key, value) ->
+            val name = key?.toString()?.trim().orEmpty()
+            if (name.isEmpty() || value !is Map<*, *>) null
+            else if (':' in name) name else "${step.owner}:$name"
         }
+    }
+
+    override fun applyStatic(step: V7ResolvedStep) {
+        val rawTarget = step.target?.trim().orEmpty()
+        val targetItemId = LevelLookup.parseResourceLocationCached(rawTarget)?.toString()
+            ?: throw IllegalArgumentException("Program '${step.programId}': invalid item ResourceLocation '$rawTarget'")
 
         when (step.op) {
             "unbind" -> {
@@ -120,10 +129,7 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         stepUnits: V7UnitContext,
         params: Map<String, Any?>
     ) {
-        val cleanItemId = itemId.trim()
-        if (cleanItemId.isEmpty() || LevelLookup.parseResourceLocationCached(cleanItemId) == null) {
-            throw IllegalArgumentException("Program '$programId': invalid item ResourceLocation '$itemId' for fx3d.item bind")
-        }
+        val cleanItemId = itemId
 
         // 1. 可选动态核心着色器声明
         (params["shaders"] as? Iterable<*>)?.forEach { item ->

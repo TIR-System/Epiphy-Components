@@ -173,18 +173,18 @@ object CoreEomPanelContributors {
 
             ControlPanelRegistry.registerTopologyContributor(EomChainTopologyContributor)
             ControlPanelRegistry.registerManagedHookLookup { mixinCls ->
-                runCatching { EomFastGate.nodesForMixinClass(mixinCls) }.getOrDefault(emptyList()).map { desc ->
-                    val sid = desc.slotId
+                latestSnapshot.managedHooks().filter { it.mixinClassName() == mixinCls }.map { hook ->
                     PanelManagedHookEntry(
-                        unitId = desc.spec.unitId(),
-                        owner = desc.spec.owner(),
-                        targetPoint = desc.spec.targetPoint(),
-                        sourceMethodName = desc.sourceMethodName,
-                        injectorKind = desc.injectorKind,
-                        slotId = sid,
-                        slotActive = sid <= 0 || EomFastGate.isSlotActive(sid),
-                        faultCount = if (sid > 0) EomFastGate.faultCountForSlot(sid) else 0,
-                        faultThreshold = if (sid > 0) EomFastGate.faultThresholdForSlot(sid) else 3
+                        unitId = hook.unitId(),
+                        owner = hook.owner(),
+                        targetPoint = hook.targetPoint(),
+                        sourceMethodName = hook.sourceMethodName(),
+                        sourceMethodDescriptor = hook.sourceMethodDescriptor(),
+                        injectorKind = hook.injectorKind(),
+                        slotId = hook.slotId(),
+                        slotActive = hook.slotActive(),
+                        faultCount = hook.faultCount(),
+                        faultThreshold = hook.faultThreshold()
                     )
                 }
             }
@@ -669,7 +669,7 @@ object CoreEomPanelContributors {
                 )
 
                 if (rejected.isNotEmpty()) {
-                    val visibleRejected = rejected.take(8)
+                    val visibleRejected = rejected
                     for ((rIdx, rej) in visibleRejected.withIndex()) {
                         val rejNodeId = "rejected:${rej.unitId()}"
                         val isRejSelected = selRejected?.unitId() == rej.unitId()
@@ -716,7 +716,7 @@ object CoreEomPanelContributors {
                 }
 
                 // Col 2: 阶段 B 拓扑执行链节点（支持一键跳转「查看此 Mod 全部改动」）
-                val visibleNodes = admitted.take(16)
+                val visibleNodes = admitted
                 var prevChainNodeId: String? = null
                 for ((idx, n) in visibleNodes.withIndex()) {
                     val isSelected = selectedNodeId == n.unitId() || (selectedNodeId == null && n.unitId() == selAdmitted?.unitId())
@@ -885,8 +885,7 @@ object CoreEomPanelContributors {
                 val selRejectedSlotId = selRejected?.let { EomFastGate.slotIdForUnit(it.unitId()) } ?: -1
                 val selRejectedFaults = if (selRejectedSlotId > 0) EomFastGate.faultCountForSlot(selRejectedSlotId) else 0
                 val selRejectedThreshold = if (selRejectedSlotId > 0) EomFastGate.faultThresholdForSlot(selRejectedSlotId) else 3
-                val selRejectedTripped = selRejectedSlotId > 0 &&
-                    (selRejectedFaults >= selRejectedThreshold || !EomFastGate.isSlotActive(selRejectedSlotId))
+                val selRejectedTripped = selRejectedSlotId > 0 && EomFastGate.isSlotFaultTripped(selRejectedSlotId)
                 val toggleCtrl = if (writeLocked) {
                     null
                 } else {
@@ -905,7 +904,7 @@ object CoreEomPanelContributors {
                     selAdmitted != null && selAdmitted.fastGateSlotId() > 0 &&
                         (selAdmitted.faultCount() > 0 || selAdmitted.isFaultTripped) -> selAdmitted.fastGateSlotId()
                     selRejected != null && selRejectedSlotId > 0 &&
-                        (selRejectedFaults > 0 || selRejectedTripped || selRejected.reasonCode() == "REVOKED_BY_BUS") -> selRejectedSlotId
+                        selRejectedTripped -> selRejectedSlotId
                     else -> -1
                 }
                 val resetCtrl = if (resetTargetSlotId > 0) {
@@ -917,7 +916,7 @@ object CoreEomPanelContributors {
                         onInvoke = {
                             val ok = EomFastGate.resetSlotFaultAndSetActive(sid, true)
                             refreshSnapshot()
-                            PanelActionFeedback(ok, "epiphy.panel.eom.toastSlotReset", listOf(sid))
+                            PanelActionFeedback(ok, if (ok) "epiphy.panel.eom.toastSlotReset" else "epiphy.panel.eom.toastSlotResetDenied", listOf(sid))
                         }
                     )
                 } else {
@@ -932,9 +931,16 @@ object CoreEomPanelContributors {
                     val shortCls = adm.mixinClassName().substringAfterLast('.')
                     eomDetailRows.add(
                         PanelTopologyDetailRow(
-                            badgeText = "#${idx + 1} SLOT #$sid",
+                            badgeText = "",
+                            badgeKey = "epiphy.panel.eom.detail.slot",
+                            badgeArgs = listOf(idx + 1, sid),
                             primaryText = "${adm.unitId()}  <-  $shortCls#${adm.methodName()}",
-                            secondaryText = "owner=${adm.owner()} · ${adm.intrusiveness()} · ${adm.scope()} · ${if (tripped) "TRIPPED" else if (active) "ACTIVE" else "BYPASSED"} (${adm.faultCount()}/${adm.faultThreshold()})",
+                            secondaryKey = when {
+                                tripped -> "epiphy.panel.eom.detail.tripped"
+                                active -> "epiphy.panel.eom.detail.active"
+                                else -> "epiphy.panel.eom.detail.bypassed"
+                            },
+                            secondaryArgs = listOf(adm.owner(), adm.intrusiveness(), adm.scope(), adm.faultCount(), adm.faultThreshold()),
                             tone = if (tripped) PanelMetricTone.FAULT_CRIMSON else if (active) PanelMetricTone.HEALTHY_MINT else PanelMetricTone.NEUTRAL,
                             copyPayload = "${adm.unitId()} (${adm.mixinClassName()}#${adm.methodName()}, slot=#$sid)"
                         )
@@ -942,12 +948,13 @@ object CoreEomPanelContributors {
                 }
                 for (rej in rejected) {
                     val rSlot = EomFastGate.slotIdForUnit(rej.unitId()) ?: -1
-                    val slotTag = if (rSlot > 0) " · slot#$rSlot" else ""
                     eomDetailRows.add(
                         PanelTopologyDetailRow(
-                            badgeText = "REJECTED",
+                            badgeText = "",
+                            badgeKey = "epiphy.panel.eom.detail.rejected",
                             primaryText = "${rej.unitId()}  [${rej.reasonCode()}]",
-                            secondaryText = "owner=${rej.owner()} · stage=${rej.stage()}$slotTag · ${rej.detail()}",
+                            secondaryKey = "epiphy.panel.eom.detail.rejection",
+                            secondaryArgs = listOf(rej.owner(), rej.stage(), rSlot, rej.detail()),
                             tone = PanelMetricTone.FAULT_CRIMSON,
                             copyPayload = "${rej.unitId()} [${rej.reasonCode()}]: ${rej.detail()}"
                         )
