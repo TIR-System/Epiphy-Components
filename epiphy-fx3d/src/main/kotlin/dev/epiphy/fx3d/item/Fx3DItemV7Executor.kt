@@ -33,7 +33,9 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
     private const val DEFAULT_FLARE_TEXTURE = "epiphy:textures/effect/star_flare.png"
 
     private val boundItemsByProgram = ConcurrentHashMap<String, MutableSet<String>>()
+    private val itemOwnerByItemId = ConcurrentHashMap<String, String>()
     private val boundMaterialsByProgram = ConcurrentHashMap<String, MutableSet<String>>()
+    private val materialOwnerByMaterialId = ConcurrentHashMap<String, String>()
 
     private data class ResolvedPassMaterial(
         val renderType: RenderType,
@@ -44,12 +46,18 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
 
     override fun applyStatic(step: V7ResolvedStep) {
         val targetItemId = step.target?.trim().orEmpty()
-        if (targetItemId.isEmpty()) return
+        if (targetItemId.isEmpty()) {
+            throw IllegalArgumentException("Program '${step.programId}': fx3d.item '${step.op}' requires a non-empty target item id")
+        }
 
         when (step.op) {
             "unbind" -> {
-                NativeItem3DBridge.unbindItem(targetItemId)
+                val prevOwner = itemOwnerByItemId.remove(targetItemId)
+                if (prevOwner != null) {
+                    boundItemsByProgram[prevOwner]?.remove(targetItemId)
+                }
                 boundItemsByProgram[step.programId]?.remove(targetItemId)
+                NativeItem3DBridge.unbindItem(targetItemId)
             }
             "bind" -> applyItemBind(step.programId, step.owner, targetItemId, step.common.units, step.params)
         }
@@ -57,10 +65,14 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
 
     override fun onProgramRevoked(programId: String) {
         boundItemsByProgram.remove(programId)?.forEach { itemId ->
-            NativeItem3DBridge.unbindItem(itemId)
+            if (itemOwnerByItemId.remove(itemId, programId)) {
+                NativeItem3DBridge.unbindItem(itemId)
+            }
         }
         boundMaterialsByProgram.remove(programId)?.forEach { matId ->
-            NativeItem3DBridge.unregisterMaterial(matId)
+            if (materialOwnerByMaterialId.remove(matId, programId)) {
+                NativeItem3DBridge.unregisterMaterial(matId)
+            }
         }
     }
 
@@ -109,7 +121,9 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         params: Map<String, Any?>
     ) {
         val cleanItemId = itemId.trim()
-        if (cleanItemId.isEmpty() || LevelLookup.parseResourceLocationCached(cleanItemId) == null) return
+        if (cleanItemId.isEmpty() || LevelLookup.parseResourceLocationCached(cleanItemId) == null) {
+            throw IllegalArgumentException("Program '$programId': invalid item ResourceLocation '$itemId' for fx3d.item bind")
+        }
 
         // 1. 可选动态核心着色器声明
         (params["shaders"] as? Iterable<*>)?.forEach { item ->
@@ -129,6 +143,10 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
             if (matName.isNotEmpty()) {
                 val fullMatId = if (':' in matName) matName else "$owner:$matName"
                 if (NativeItem3DBridge.registerMaterial(fullMatId, matSpec)) {
+                    val prevOwner = materialOwnerByMaterialId.put(fullMatId, programId)
+                    if (prevOwner != null && prevOwner != programId) {
+                        boundMaterialsByProgram[prevOwner]?.remove(fullMatId)
+                    }
                     boundMaterialsByProgram.computeIfAbsent(programId) { ConcurrentHashMap.newKeySet() }.add(fullMatId)
                 }
             }
@@ -620,7 +638,13 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         )
         val status = NativeItem3DEngine.registerCompiledItemWithStatus(compiledModel)
         if (status == NativeItem3DEngine.BindStatus.BOUND || status == NativeItem3DEngine.BindStatus.PENDING_REGISTRY) {
+            val prevOwner = itemOwnerByItemId.put(cleanItemId, programId)
+            if (prevOwner != null && prevOwner != programId) {
+                boundItemsByProgram[prevOwner]?.remove(cleanItemId)
+            }
             boundItemsByProgram.computeIfAbsent(programId) { ConcurrentHashMap.newKeySet() }.add(cleanItemId)
+        } else {
+            throw IllegalArgumentException("Program '$programId': failed to bind fx3d.item target '$cleanItemId' (status=$status)")
         }
     }
 

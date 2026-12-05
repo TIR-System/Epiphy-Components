@@ -100,6 +100,7 @@ data class V7ValidationReport(
 class V7ProgramRuntime(
     private val catalog: V7CapabilityCatalog = V7CapabilityCatalog.FromModuleRegistry
 ) {
+    private val writeTransactionLock = Any()
     private val lock = Any()
     private val shaders = LinkedHashMap<String, V7DefinedEntry>()
     private val materials = LinkedHashMap<String, V7DefinedEntry>()
@@ -168,77 +169,80 @@ class V7ProgramRuntime(
      * - 若锁外派发中途抛异常，自动回滚本次提交的状态并对新程序触发 `onProgramRevoked` 补偿。
      */
     fun loadBatch(programs: List<V7ProgramManifest>): V7ValidationReport {
-        val snapshotBefore: StateSnapshot
-        val dryRun: DryRunResult
-        synchronized(lock) {
-            dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = false, requireRegisteredExecutors = true)
-            if (dryRun.errors.isNotEmpty()) {
-                return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+        synchronized(writeTransactionLock) {
+            val snapshotBefore: StateSnapshot
+            val dryRun: DryRunResult
+            synchronized(lock) {
+                dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = false, requireRegisteredExecutors = true)
+                if (dryRun.errors.isNotEmpty()) {
+                    return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+                }
+                snapshotBefore = captureSnapshotLocked()
+                commitStagedStateLocked(dryRun, programs)
             }
-            snapshotBefore = captureSnapshotLocked()
-            commitStagedStateLocked(dryRun, programs)
-        }
 
-        val dispatchErr = dispatchPhase2Unlocked(dryRun)
-        if (dispatchErr != null) {
-            synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
-            val failedIds = programs.map { it.programId }
-            notifyRevokedUnlocked(failedIds)
-            return V7ValidationReport(false, listOf(dispatchErr), dryRun.inferredCapabilities, 0, 0, 0)
+            val dispatchErr = dispatchPhase2Unlocked(dryRun)
+            if (dispatchErr != null) {
+                synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
+                val failedIds = programs.map { it.programId }
+                notifyRevokedUnlocked(failedIds)
+                return V7ValidationReport(false, listOf(dispatchErr), dryRun.inferredCapabilities, 0, 0, 0)
+            }
+            return V7ValidationReport(
+                valid = true,
+                errors = emptyList(),
+                inferredCapabilities = dryRun.inferredCapabilities,
+                stagedDefines = dryRun.stagedDefineCount,
+                staticStepCount = dryRun.staticSteps.size,
+                runtimeTemplateCount = dryRun.runtimeTemplates.size
+            )
         }
-        return V7ValidationReport(
-            valid = true,
-            errors = emptyList(),
-            inferredCapabilities = dryRun.inferredCapabilities,
-            stagedDefines = dryRun.stagedDefineCount,
-            staticStepCount = dryRun.staticSteps.size,
-            runtimeTemplateCount = dryRun.runtimeTemplates.size
-        )
     }
 
     /**
-     * 原子重载：锁内影子预演通过后替换状态，锁外先撤销旧程序再派发新程序；
-     * 若新程序派发抛异常，自动恢复旧状态快照、撤销新程序并重播旧程序步骤恢复外部执行器副作用（若重播旧程序亦失败则剔除损坏项并显式上报）。
+     * 原子重载：在写事务锁内串行化状态替换、外部派发与异常补偿回滚；内部数据锁仅包裹快照提交/恢复，避免与读路径死锁。
      */
     fun reloadAll(programs: List<V7ProgramManifest>): V7ValidationReport {
-        val snapshotBefore: StateSnapshot
-        val oldIds: List<String>
-        val dryRun: DryRunResult
-        synchronized(lock) {
-            dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = true, requireRegisteredExecutors = true)
-            if (dryRun.errors.isNotEmpty()) {
-                return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+        synchronized(writeTransactionLock) {
+            val snapshotBefore: StateSnapshot
+            val oldIds: List<String>
+            val dryRun: DryRunResult
+            synchronized(lock) {
+                dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = true, requireRegisteredExecutors = true)
+                if (dryRun.errors.isNotEmpty()) {
+                    return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+                }
+                snapshotBefore = captureSnapshotLocked()
+                oldIds = activePrograms.keys.toList()
+                shaders.clear()
+                materials.clear()
+                presets.clear()
+                activePrograms.clear()
+                activeStaticStepsByProgram.clear()
+                runtimeTemplatesByProgram.clear()
+                commitStagedStateLocked(dryRun, programs)
             }
-            snapshotBefore = captureSnapshotLocked()
-            oldIds = activePrograms.keys.toList()
-            shaders.clear()
-            materials.clear()
-            presets.clear()
-            activePrograms.clear()
-            activeStaticStepsByProgram.clear()
-            runtimeTemplatesByProgram.clear()
-            commitStagedStateLocked(dryRun, programs)
-        }
 
-        notifyRevokedUnlocked(oldIds)
-        val dispatchErr = dispatchPhase2Unlocked(dryRun)
-        if (dispatchErr != null) {
-            synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
-            notifyRevokedUnlocked(programs.map { it.programId })
-            val replayErrors = replaySnapshotUnlocked(snapshotBefore)
-            val allErrors = ArrayList<String>(1 + replayErrors.size)
-            allErrors.add(dispatchErr)
-            allErrors.addAll(replayErrors)
-            return V7ValidationReport(false, allErrors, dryRun.inferredCapabilities, 0, 0, 0)
+            notifyRevokedUnlocked(oldIds)
+            val dispatchErr = dispatchPhase2Unlocked(dryRun)
+            if (dispatchErr != null) {
+                synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
+                notifyRevokedUnlocked(programs.map { it.programId })
+                val replayErrors = replaySnapshotUnlocked(snapshotBefore)
+                val allErrors = ArrayList<String>(1 + replayErrors.size)
+                allErrors.add(dispatchErr)
+                allErrors.addAll(replayErrors)
+                return V7ValidationReport(false, allErrors, dryRun.inferredCapabilities, 0, 0, 0)
+            }
+            return V7ValidationReport(
+                valid = true,
+                errors = emptyList(),
+                inferredCapabilities = dryRun.inferredCapabilities,
+                stagedDefines = dryRun.stagedDefineCount,
+                staticStepCount = dryRun.staticSteps.size,
+                runtimeTemplateCount = dryRun.runtimeTemplates.size
+            )
         }
-        return V7ValidationReport(
-            valid = true,
-            errors = emptyList(),
-            inferredCapabilities = dryRun.inferredCapabilities,
-            stagedDefines = dryRun.stagedDefineCount,
-            staticStepCount = dryRun.staticSteps.size,
-            runtimeTemplateCount = dryRun.runtimeTemplates.size
-        )
     }
 
     /**
@@ -269,40 +273,44 @@ class V7ProgramRuntime(
      * 按 `programId` 原子撤销某清单注册的全部全局定义与运行期模板，并在锁外通知执行器清理。
      */
     fun revokeProgram(programId: String): Boolean {
-        val clean = programId.trim()
-        val changed = synchronized(lock) {
-            val existed = activePrograms.remove(clean) != null
-            val removedStatic = activeStaticStepsByProgram.remove(clean) != null
-            val removedTemplates = runtimeTemplatesByProgram.remove(clean) != null
-            val removedShaders = shaders.entries.removeIf { it.value.sourceProgramId == clean }
-            val removedMaterials = materials.entries.removeIf { it.value.sourceProgramId == clean }
-            val removedPresets = presets.entries.removeIf { it.value.sourceProgramId == clean }
-            existed || removedStatic || removedTemplates || removedShaders || removedMaterials || removedPresets
+        synchronized(writeTransactionLock) {
+            val clean = programId.trim()
+            val changed = synchronized(lock) {
+                val existed = activePrograms.remove(clean) != null
+                val removedStatic = activeStaticStepsByProgram.remove(clean) != null
+                val removedTemplates = runtimeTemplatesByProgram.remove(clean) != null
+                val removedShaders = shaders.entries.removeIf { it.value.sourceProgramId == clean }
+                val removedMaterials = materials.entries.removeIf { it.value.sourceProgramId == clean }
+                val removedPresets = presets.entries.removeIf { it.value.sourceProgramId == clean }
+                existed || removedStatic || removedTemplates || removedShaders || removedMaterials || removedPresets
+            }
+            if (changed) {
+                notifyRevokedUnlocked(listOf(clean))
+            }
+            return changed
         }
-        if (changed) {
-            notifyRevokedUnlocked(listOf(clean))
-        }
-        return changed
     }
 
     /**
      * 按所有者 `owner` 原子撤销其名下的全部已加载清单、全局定义与运行期模板。
      */
     fun revokeProgramsByOwner(owner: String): List<String> {
-        val cleanOwner = owner.trim().lowercase(java.util.Locale.ROOT)
-        if (cleanOwner.isEmpty()) return emptyList()
-        val matchingIds = synchronized(lock) {
-            activePrograms.values
-                .filter { it.owner.lowercase(java.util.Locale.ROOT) == cleanOwner }
-                .map { it.programId }
-        }
-        val revoked = ArrayList<String>(matchingIds.size)
-        for (pid in matchingIds) {
-            if (revokeProgram(pid)) {
-                revoked.add(pid)
+        synchronized(writeTransactionLock) {
+            val cleanOwner = owner.trim().lowercase(java.util.Locale.ROOT)
+            if (cleanOwner.isEmpty()) return emptyList()
+            val matchingIds = synchronized(lock) {
+                activePrograms.values
+                    .filter { it.owner.lowercase(java.util.Locale.ROOT) == cleanOwner }
+                    .map { it.programId }
             }
+            val revoked = ArrayList<String>(matchingIds.size)
+            for (pid in matchingIds) {
+                if (revokeProgram(pid)) {
+                    revoked.add(pid)
+                }
+            }
+            return revoked
         }
-        return revoked
     }
 
     fun diagnosticsSnapshot(): Map<String, Any> = synchronized(lock) {
@@ -473,6 +481,16 @@ class V7ProgramRuntime(
                 }
                 if (rule.requiresTarget && step.target.isNullOrBlank()) {
                     res.errors.add("Program '${prog.programId}' run[$idx]: op '${step.op}' on '${step.on.capabilityId}' requires 'target'")
+                    continue
+                }
+                if (rule.phase == V7LifecyclePhase.STATIC_LOAD &&
+                    step.on.capabilityId in RESOURCE_LOCATION_STATIC_CAPABILITIES &&
+                    !step.target.isNullOrBlank() &&
+                    !isValidResourceLocationSyntax(step.target)
+                ) {
+                    res.errors.add(
+                        "Program '${prog.programId}' run[$idx]: invalid ResourceLocation target '${step.target}' for '${step.on.capabilityId}' op '${step.op}'"
+                    )
                     continue
                 }
                 if (!rule.usesRuntimeMeta && step.meta.isNotEmpty()) {
@@ -807,5 +825,28 @@ class V7ProgramRuntime(
         V7DefineKind.SHADER -> shaders
         V7DefineKind.MATERIAL -> materials
         V7DefineKind.PRESET -> presets
+    }
+
+    companion object {
+        private val RESOURCE_LOCATION_STATIC_CAPABILITIES: Set<String> = setOf(
+            "surface2d.block",
+            "fx3d.item",
+            "audio.field"
+        )
+        private val RL_NAMESPACE_REGEX = Regex("^[a-z0-9_.-]+$")
+        private val RL_PATH_REGEX = Regex("^[a-z0-9_./-]+$")
+
+        internal fun isValidResourceLocationSyntax(raw: String): Boolean {
+            val clean = raw.trim()
+            if (clean.isEmpty()) return false
+            val colonIdx = clean.indexOf(':')
+            if (colonIdx < 0) {
+                return RL_PATH_REGEX.matches(clean)
+            }
+            if (clean.indexOf(':', colonIdx + 1) >= 0) return false
+            val ns = clean.substring(0, colonIdx)
+            val path = clean.substring(colonIdx + 1)
+            return RL_NAMESPACE_REGEX.matches(ns) && RL_PATH_REGEX.matches(path)
+        }
     }
 }

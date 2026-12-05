@@ -289,6 +289,16 @@ class AudioSubsystemAndBytecodeTest {
             val unbindStep = bindStep.copy(op = "unbind", params = emptyMap())
             dev.epiphy.audio.v7.AudioV7Executor.applyStatic(unbindStep)
             assertEquals(0, AudioServerScheduler.activeBlockBindingCount(), "V7 audio.field op=unbind must unbind block")
+
+            // 缺失 sound/soundId 或无效方块 ID 时必须抛出异常，禁止静默报告成功
+            val missingSoundStep = bindStep.copy(params = mapOf("range" to "24 block"))
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+                dev.epiphy.audio.v7.AudioV7Executor.applyStatic(missingSoundStep)
+            }
+            val invalidBlockStep = bindStep.copy(target = "Invalid Block!!")
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+                dev.epiphy.audio.v7.AudioV7Executor.applyStatic(invalidBlockStep)
+            }
         } finally {
             AudioServerScheduler.clearAllRuntimeState()
         }

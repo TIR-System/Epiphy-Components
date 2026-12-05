@@ -192,16 +192,25 @@ object Surface2DHudV7Executor : V7CapabilityExecutor {
 object Surface2DBlockV7Executor : V7CapabilityExecutor {
     override fun applyStatic(step: V7ResolvedStep) {
         val targetBlockId = step.target?.trim().orEmpty()
-        if (targetBlockId.isEmpty()) return
+        if (targetBlockId.isEmpty()) {
+            throw IllegalArgumentException("Program '${step.programId}': surface2d.block '${step.op}' requires a non-empty target block id")
+        }
         when (step.op) {
-            "bind" -> Surface2DBlockTracker.bindBlock(
-                programId = step.programId,
-                owner = step.owner,
-                rawBlockId = targetBlockId,
-                namespace = step.common.namespace,
-                defaultGroup = step.common.group,
-                params = step.params
-            )
+            "bind" -> {
+                val bound = Surface2DBlockTracker.bindBlock(
+                    programId = step.programId,
+                    owner = step.owner,
+                    rawBlockId = targetBlockId,
+                    namespace = step.common.namespace,
+                    defaultGroup = step.common.group,
+                    params = step.params
+                )
+                if (!bound) {
+                    throw IllegalArgumentException(
+                        "Program '${step.programId}': failed to bind surface2d.block target '$targetBlockId' (invalid block ResourceLocation)"
+                    )
+                }
+            }
             "unbind" -> Surface2DBlockTracker.unbindBlock(targetBlockId)
         }
     }

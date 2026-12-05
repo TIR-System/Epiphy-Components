@@ -124,6 +124,35 @@ public final class DefaultEomEngine implements EomEngineSpi {
     }
 
     @Override
+    public boolean restoreRevokedUnit(String unitId) {
+        if (unitId == null) {
+            return false;
+        }
+        synchronized (lock) {
+            String uid = unitId.trim().toLowerCase(Locale.ROOT);
+            if (uid.isEmpty()) {
+                return false;
+            }
+            boolean wasRevoked = revokedUnits.remove(uid);
+            faultCounts.remove(uid);
+            boolean exists = false;
+            for (Map<String, EomUnitSpec> bucket : unitsByTarget.values()) {
+                if (bucket.containsKey(uid)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (wasRevoked && exists) {
+                for (String tp : new ArrayList<>(unitsByTarget.keySet())) {
+                    recompileTargetLocked(tp);
+                }
+                rebuildGlobalAggregatesLocked();
+            }
+            return wasRevoked;
+        }
+    }
+
+    @Override
     public int revokeOwner(String owner) {
         synchronized (lock) {
             String own = owner.trim().toLowerCase(Locale.ROOT);

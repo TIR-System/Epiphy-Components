@@ -30,19 +30,28 @@ object AudioV7Executor : V7CapabilityExecutor {
     override fun applyStatic(step: V7ResolvedStep) {
         when (step.op.trim().lowercase(Locale.ROOT)) {
             "bind", "bind_block" -> {
-                val blockId = step.target ?: text(step.params["blockId"])?.trim().orEmpty()
+                val blockId = (step.target ?: text(step.params["blockId"]))?.trim().orEmpty()
                 val soundId = text(step.params["sound"] ?: step.params["soundId"])?.trim().orEmpty()
                 val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString().orEmpty()
-                if (normBlockId.isNotEmpty() && soundId.isNotEmpty()) {
-                    val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
-                    AudioServerScheduler.bindBlock(binding)
+                if (normBlockId.isEmpty()) {
+                    throw IllegalArgumentException(
+                        "Program '${step.programId}': invalid block ResourceLocation '$blockId' for audio.field bind"
+                    )
                 }
+                if (soundId.isEmpty()) {
+                    throw IllegalArgumentException(
+                        "Program '${step.programId}': audio.field bind for '$normBlockId' requires non-empty 'sound' or 'soundId'"
+                    )
+                }
+                val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
+                AudioServerScheduler.bindBlock(binding)
             }
             "unbind" -> {
-                val blockId = step.target ?: text(step.params["blockId"])?.trim().orEmpty()
-                if (blockId.isNotEmpty()) {
-                    AudioServerScheduler.unbindBlock(blockId)
+                val blockId = (step.target ?: text(step.params["blockId"]))?.trim().orEmpty()
+                if (blockId.isEmpty()) {
+                    throw IllegalArgumentException("Program '${step.programId}': audio.field unbind requires a non-empty block id")
                 }
+                AudioServerScheduler.unbindBlock(blockId)
             }
         }
     }

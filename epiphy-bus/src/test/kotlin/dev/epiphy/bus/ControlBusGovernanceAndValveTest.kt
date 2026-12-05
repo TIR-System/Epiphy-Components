@@ -431,4 +431,38 @@ class ControlBusGovernanceAndValveTest {
             parsed.targets
         )
     }
+
+    @Test
+    fun `BusMixinPanelContributor filters static arrays by dist side and merges runtime targets with ASM without dropping dynamic mixins`() {
+        val json = """
+            {
+              "package": "com.example.demo.mixin",
+              "mixins": ["CommonMixin"],
+              "client": ["ClientOnlyMixin"],
+              "server": ["ServerOnlyMixin"]
+            }
+        """.trimIndent()
+
+        val (pkgClient, clientEntries) = dev.epiphy.bus.audit.BusMixinPanelContributor.extractActiveMixinEntriesFromJson(json, isClientSide = true)
+        assertEquals("com.example.demo.mixin", pkgClient)
+        assertEquals(listOf("CommonMixin", "ClientOnlyMixin"), clientEntries)
+
+        val (_, serverEntries) = dev.epiphy.bus.audit.BusMixinPanelContributor.extractActiveMixinEntriesFromJson(json, isClientSide = false)
+        assertEquals(listOf("CommonMixin", "ServerOnlyMixin"), serverEntries)
+
+        // 运行时目标包含插件动态提供的 TargetDynamic 与普通目标 TargetAsm；ASM 额外扫出被插件否决的 TargetDenied
+        val merged = dev.epiphy.bus.audit.BusMixinPanelContributor.mergeRuntimeTargetClassesForTest(
+            cfgName = "demo.mixins.json",
+            cleanPkg = "com.example.demo.mixin",
+            runtimeTargets = listOf("net.minecraft.TargetAsm", "net.minecraft.TargetDynamic"),
+            runtimeMixinsByTarget = emptyMap(),
+            asmMixinsByTarget = mapOf(
+                "net.minecraft.TargetAsm" to listOf("com.example.demo.mixin.AsmResolvedMixin"),
+                "net.minecraft.TargetDenied" to listOf("com.example.demo.mixin.DeniedByPluginMixin")
+            )
+        )
+        assertEquals(listOf("com.example.demo.mixin.AsmResolvedMixin"), merged["net.minecraft.TargetAsm"])
+        assertEquals(listOf("com.example.demo.mixin.*"), merged["net.minecraft.TargetDynamic"])
+        assertFalse(merged.containsKey("net.minecraft.TargetDenied"), "Plugin-rejected static target must not appear when runtime targets are known")
+    }
 }

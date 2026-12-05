@@ -443,4 +443,70 @@ class V7ProgramBaseTest {
         assertTrue("old_id:pack_old:tool" in liveBindings)
         assertFalse("new_id:pack_new:tool" in liveBindings)
     }
+
+    @Test
+    fun `concurrent failing loadBatch cannot overwrite another concurrent committed batch and invalid ResourceLocation target fails precheck`() {
+        val catalog = stubCatalog(
+            mapOf(
+                "fx3d.item" to ("epiphy_fx3d" to setOf(2)),
+                "surface2d.block" to ("epiphy_surface2d" to setOf(1))
+            )
+        )
+        val runtime = V7ProgramRuntime(catalog)
+        val enteredSlowFail = java.util.concurrent.CountDownLatch(1)
+        val allowSlowFailToThrow = java.util.concurrent.CountDownLatch(1)
+        val liveBindings = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        runtime.registerExecutor("fx3d.item", object : V7CapabilityExecutor {
+            override fun applyStatic(step: V7ResolvedStep) {
+                if (step.programId == "batch_fail") {
+                    enteredSlowFail.countDown()
+                    allowSlowFailToThrow.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    throw IllegalStateException("simulated failure in batch_fail")
+                }
+                liveBindings.add("${step.programId}:${step.target}")
+            }
+
+            override fun onProgramRevoked(programId: String) {
+                liveBindings.removeIf { it.startsWith("$programId:") }
+            }
+        })
+        runtime.registerExecutor("surface2d.block", object : V7CapabilityExecutor {})
+
+        // 1. 非法 ResourceLocation 静态目标在 Phase 2 预检即被拒绝
+        val badTargetProg = V7Program.create("pack_bad", "bad_target") {
+            step("surface2d.block", "bind", target = "Invalid Block ID!!")
+        }
+        val badReport = runtime.loadBatch(listOf(badTargetProg))
+        assertFalse(badReport.valid)
+        assertTrue(badReport.errors.any { it.contains("invalid ResourceLocation target") })
+        assertTrue(runtime.activeProgramIds().isEmpty())
+
+        // 2. 并发写事务：batch_fail 进入 Phase 2 后，batch_ok 并发提交必须串行等待，绝不被 batch_fail 的旧快照抹除
+        val failProg = V7Program.create("pack_a", "batch_fail") {
+            step("fx3d.item", "bind", target = "pack_a:bad_item")
+        }
+        val okProg = V7Program.create("pack_b", "batch_ok") {
+            step("fx3d.item", "bind", target = "pack_b:good_item")
+        }
+
+        val executorPool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val f1 = executorPool.submit(java.util.concurrent.Callable { runtime.loadBatch(listOf(failProg)) })
+            assertTrue(enteredSlowFail.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val f2 = executorPool.submit(java.util.concurrent.Callable { runtime.loadBatch(listOf(okProg)) })
+            Thread.sleep(60)
+            allowSlowFailToThrow.countDown()
+
+            val r1 = f1.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val r2 = f2.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertFalse(r1.valid)
+            assertTrue(r2.valid)
+            assertEquals(listOf("batch_ok"), runtime.activeProgramIds())
+            assertTrue("batch_ok:pack_b:good_item" in liveBindings)
+            assertFalse("batch_fail:pack_a:bad_item" in liveBindings)
+        } finally {
+            executorPool.shutdownNow()
+        }
+    }
 }

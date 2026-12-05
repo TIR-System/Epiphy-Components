@@ -775,4 +775,69 @@ class Fx3DModuleRegressionTest {
             runtime.revokeProgram("multi_pass_orbital_test")
         }
     }
+
+    @Test
+    fun `revoking an earlier FX3D program does not unbind an item or material taken over by a newer program`() {
+        NativeItem3DBridge.renderTypeFactoryOverrideForTest = { _, texStr, blendMode, _, _, _, _ ->
+            DummyRenderType("v7_own|$texStr|${blendMode.wireName}")
+        }
+        val catalog = object : dev.epiphy.api.v7.V7CapabilityCatalog {
+            override fun supportedMajors(capabilityId: String): Set<Int> = setOf(2)
+            override fun providerModuleId(capabilityId: String): String = "epiphy_fx3d"
+        }
+        val runtime = dev.epiphy.api.v7.V7ProgramRuntime(catalog)
+        runtime.registerExecutor(dev.epiphy.api.v7.V7Capability.FX3D_ITEM, dev.epiphy.fx3d.item.Fx3DItemV7Executor)
+
+        fun itemManifest(progId: String, speed: Double): dev.epiphy.api.v7.V7ProgramManifest =
+            dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(
+                mapOf(
+                    "format" to 7,
+                    "owner" to "fx3d_owner",
+                    "programId" to progId,
+                    "run" to listOf(
+                        mapOf(
+                            "on" to "fx3d.item@2",
+                            "op" to "bind",
+                            "target" to "minecraft:diamond_sword",
+                            "params" to mapOf(
+                                "materials" to mapOf(
+                                    "shared_mat" to mapOf("texture" to "epiphy:textures/effect/glow_ribbon.png", "blend" to "additive")
+                                ),
+                                "motion" to mapOf("speed" to speed),
+                                "layers" to listOf(
+                                    mapOf(
+                                        "id" to "ring_main",
+                                        "type" to "ribbon_ring",
+                                        "material" to "fx3d_owner:shared_mat",
+                                        "geometry" to mapOf("radius" to 12.0, "width" to 0.5, "segments" to 16, "color" to 0xFFFFFF)
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+
+        try {
+            val rA = runtime.loadBatch(listOf(itemManifest("fx3d_prog_a", 1.25)))
+            assertTrue(rA.valid, "Expected prog A to load cleanly: ${rA.errors}")
+            val rB = runtime.loadBatch(listOf(itemManifest("fx3d_prog_b", 2.50)))
+            assertTrue(rB.valid, "Expected prog B to load cleanly: ${rB.errors}")
+            assertEquals(2.50f, NativeItem3DEngine.peekCompiledModelForTest("minecraft:diamond_sword")?.speedMul)
+
+            // 撤销先绑定的 prog_a 不得移除 prog_b 正在生效的物品模型与材质
+            assertTrue(runtime.revokeProgram("fx3d_prog_a"))
+            val afterRevokeA = NativeItem3DEngine.peekCompiledModelForTest("minecraft:diamond_sword")
+            assertNotNull(afterRevokeA, "Revoking superseded program A must keep program B's active model")
+            assertEquals(2.50f, afterRevokeA!!.speedMul)
+            assertNotNull(dev.epiphy.fx3d.client.material.Fx3DRenderTypePool.getMaterialSpec("fx3d_owner:shared_mat"))
+
+            // 撤销当前所有者 prog_b 时才真正解绑
+            assertTrue(runtime.revokeProgram("fx3d_prog_b"))
+            assertEquals(null, NativeItem3DEngine.peekCompiledModelForTest("minecraft:diamond_sword"))
+        } finally {
+            runtime.revokeProgram("fx3d_prog_a")
+            runtime.revokeProgram("fx3d_prog_b")
+        }
+    }
 }

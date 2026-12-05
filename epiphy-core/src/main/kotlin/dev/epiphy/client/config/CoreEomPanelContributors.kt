@@ -572,7 +572,18 @@ object CoreEomPanelContributors {
                 val report = latestSnapshot.targetPoints().firstOrNull { it.targetPoint() == targetId } ?: return null
                 val admitted = report.admittedNodes()
                 val rejected = report.rejectedNodes()
-                val selAdmitted = admitted.firstOrNull { it.unitId() == selectedNodeId } ?: admitted.firstOrNull()
+                val selRejected = rejected.firstOrNull {
+                    selectedNodeId == "rejected:${it.unitId()}" || selectedNodeId == it.unitId()
+                } ?: if (selectedNodeId == null && admitted.isEmpty()) {
+                    rejected.firstOrNull { (EomFastGate.slotIdForUnit(it.unitId()) ?: -1) > 0 } ?: rejected.firstOrNull()
+                } else {
+                    null
+                }
+                val selAdmitted = if (selRejected != null) {
+                    null
+                } else {
+                    admitted.firstOrNull { it.unitId() == selectedNodeId } ?: admitted.firstOrNull()
+                }
 
                 val nodes = ArrayList<PanelTopologyNode>(10)
                 val edges = ArrayList<PanelTopologyEdge>(12)
@@ -640,36 +651,54 @@ object CoreEomPanelContributors {
                 )
 
                 if (rejected.isNotEmpty()) {
-                    val rejNodeId = "rejected:${report.targetPoint()}"
-                    val firstRej = rejected.first()
-                    nodes.add(
-                        PanelTopologyNode(
-                            nodeId = rejNodeId,
-                            columnIndex = 1,
-                            rowOrder = 1,
-                            headerKey = null,
-                            primaryText = "epiphy.panel.eom.rejectedBadge",
-                            primaryIsKey = true,
-                            primaryArgs = listOf(rejected.size),
-                            secondaryText = firstRej.reasonCode(),
-                            tone = PanelMetricTone.FAULT_CRIMSON,
-                            rawTooltip = "${firstRej.unitId()}: ${firstRej.detail()}"
+                    val visibleRejected = rejected.take(8)
+                    for ((rIdx, rej) in visibleRejected.withIndex()) {
+                        val rejNodeId = "rejected:${rej.unitId()}"
+                        val isRejSelected = selRejected?.unitId() == rej.unitId()
+                        val rejSlotId = EomFastGate.slotIdForUnit(rej.unitId()) ?: -1
+                        val rejFaults = if (rejSlotId > 0) EomFastGate.faultCountForSlot(rejSlotId) else 0
+                        val rejThreshold = if (rejSlotId > 0) EomFastGate.faultThresholdForSlot(rejSlotId) else 3
+                        val rejPivotMod = PanelTopologyPivotLink(
+                            targetProviderId = providerId,
+                            targetViewMode = PanelTopologyViewMode.MOD_FOOTPRINT,
+                            targetEntityId = rej.owner(),
+                            labelKey = "epiphy.panel.eom.pivotModFootprint",
+                            labelArgs = listOf(rej.owner())
                         )
-                    )
-                    edges.add(
-                        PanelTopologyEdge(
-                            fromNodeId = gateAId,
-                            toNodeId = rejNodeId,
-                            tone = PanelMetricTone.FAULT_CRIMSON,
-                            dashed = true,
-                            animatedFlow = false,
-                            verticalChain = true
+                        val shortRejUnit = rej.unitId().substringAfterLast('/').substringAfterLast(':')
+                        val tooltipSuffix = if (rejSlotId > 0) " [slot#$rejSlotId $rejFaults/$rejThreshold]" else ""
+                        nodes.add(
+                            PanelTopologyNode(
+                                nodeId = rejNodeId,
+                                columnIndex = 1,
+                                rowOrder = rIdx + 1,
+                                headerKey = if (rIdx == 0) "epiphy.panel.eom.rejectedBadge" else null,
+                                headerArgs = if (rIdx == 0) listOf(rejected.size) else emptyList(),
+                                primaryText = shortRejUnit,
+                                secondaryText = "${rej.reasonCode()} · ${rej.owner()}",
+                                tone = PanelMetricTone.FAULT_CRIMSON,
+                                selectable = true,
+                                selected = isRejSelected,
+                                rawTooltip = "${rej.unitId()} (${rej.reasonCode()}): ${rej.detail()}$tooltipSuffix",
+                                pivotLinks = listOf(rejPivotMod),
+                                doubleClickPivot = rejPivotMod
+                            )
                         )
-                    )
+                        edges.add(
+                            PanelTopologyEdge(
+                                fromNodeId = gateAId,
+                                toNodeId = rejNodeId,
+                                tone = PanelMetricTone.FAULT_CRIMSON,
+                                dashed = true,
+                                animatedFlow = false,
+                                verticalChain = true
+                            )
+                        )
+                    }
                 }
 
                 // Col 2: 阶段 B 拓扑执行链节点（支持一键跳转「查看此 Mod 全部改动」）
-                val visibleNodes = admitted.take(3)
+                val visibleNodes = admitted.take(16)
                 var prevChainNodeId: String? = null
                 for ((idx, n) in visibleNodes.withIndex()) {
                     val isSelected = selectedNodeId == n.unitId() || (selectedNodeId == null && n.unitId() == selAdmitted?.unitId())
@@ -825,7 +854,9 @@ object CoreEomPanelContributors {
                 val activeSelectedVisual = nodes.firstOrNull { it.selected }
                 val inspectorPivots = activeSelectedVisual?.pivotLinks.orEmpty()
                 val explicitNonAdmitted = activeSelectedVisual != null &&
-                    (activeSelectedVisual.nodeId.startsWith("host:") || activeSelectedVisual.nodeId.startsWith("shared:"))
+                    (activeSelectedVisual.nodeId.startsWith("host:") ||
+                        activeSelectedVisual.nodeId.startsWith("shared:") ||
+                        activeSelectedVisual.nodeId.startsWith("rejected:"))
                 val secondaryDisplay = if (explicitNonAdmitted && !activeSelectedVisual?.rawTooltip.isNullOrBlank()) {
                     activeSelectedVisual!!.rawTooltip!!.replace('\n', ' ')
                 } else {
@@ -833,6 +864,11 @@ object CoreEomPanelContributors {
                         "${it.mixinClassName().substringAfterLast('.')}#${it.methodName()}  (${it.unitId()})"
                     }.orEmpty()
                 }
+                val selRejectedSlotId = selRejected?.let { EomFastGate.slotIdForUnit(it.unitId()) } ?: -1
+                val selRejectedFaults = if (selRejectedSlotId > 0) EomFastGate.faultCountForSlot(selRejectedSlotId) else 0
+                val selRejectedThreshold = if (selRejectedSlotId > 0) EomFastGate.faultThresholdForSlot(selRejectedSlotId) else 3
+                val selRejectedTripped = selRejectedSlotId > 0 &&
+                    (selRejectedFaults >= selRejectedThreshold || !EomFastGate.isSlotActive(selRejectedSlotId))
                 val toggleCtrl = if (writeLocked) {
                     null
                 } else {
@@ -846,22 +882,28 @@ object CoreEomPanelContributors {
                         )
                     }
                 }
-                val resetCtrl = if (writeLocked) {
-                    null
+                val resetTargetSlotId = when {
+                    writeLocked -> -1
+                    selAdmitted != null && selAdmitted.fastGateSlotId() > 0 &&
+                        (selAdmitted.faultCount() > 0 || selAdmitted.isFaultTripped) -> selAdmitted.fastGateSlotId()
+                    selRejected != null && selRejectedSlotId > 0 &&
+                        (selRejectedFaults > 0 || selRejectedTripped || selRejected.reasonCode() == "REVOKED_BY_BUS") -> selRejectedSlotId
+                    else -> -1
+                }
+                val resetCtrl = if (resetTargetSlotId > 0) {
+                    val sid = resetTargetSlotId
+                    PanelTopologyActionControl(
+                        actionId = "eom.rst.$sid",
+                        labelKey = "epiphy.panel.eom.resetFaultBtn",
+                        dangerous = true,
+                        onInvoke = {
+                            val ok = EomFastGate.resetSlotFaultAndSetActive(sid, true)
+                            refreshSnapshot()
+                            PanelActionFeedback(ok, "epiphy.panel.eom.toastSlotReset", listOf(sid))
+                        }
+                    )
                 } else {
-                    selAdmitted?.takeIf { it.fastGateSlotId() > 0 && (it.faultCount() > 0 || it.isFaultTripped) }?.let { sn ->
-                        val sid = sn.fastGateSlotId()
-                        PanelTopologyActionControl(
-                            actionId = "eom.rst.$sid",
-                            labelKey = "epiphy.panel.eom.resetFaultBtn",
-                            dangerous = true,
-                            onInvoke = {
-                                val ok = EomFastGate.resetSlotFaultAndSetActive(sid, true)
-                                refreshSnapshot()
-                                PanelActionFeedback(ok, "epiphy.panel.eom.toastSlotReset", listOf(sid))
-                            }
-                        )
-                    }
+                    null
                 }
 
                 return PanelTopologyGraphView(
@@ -869,9 +911,13 @@ object CoreEomPanelContributors {
                     totalColumns = 4,
                     nodes = nodes,
                     edges = edges,
-                    inspectorPrimaryKey = if (selAdmitted != null) "epiphy.panel.eom.inspectorMeta" else null,
-                    inspectorPrimaryArgs = if (selAdmitted != null) {
-                        listOf(
+                    inspectorPrimaryKey = when {
+                        selAdmitted != null -> "epiphy.panel.eom.inspectorMeta"
+                        selRejected != null -> "epiphy.panel.eom.inspectorMeta"
+                        else -> null
+                    },
+                    inspectorPrimaryArgs = when {
+                        selAdmitted != null -> listOf(
                             selAdmitted.owner(),
                             intrusivenessKeyOrRaw(selAdmitted.intrusiveness()),
                             selAdmitted.scope(),
@@ -879,14 +925,21 @@ object CoreEomPanelContributors {
                             selAdmitted.faultCount(),
                             selAdmitted.faultThreshold()
                         )
-                    } else {
-                        emptyList()
+                        selRejected != null -> listOf(
+                            selRejected.owner(),
+                            selRejected.reasonCode(),
+                            selRejected.stage(),
+                            selRejectedSlotId.coerceAtLeast(0),
+                            selRejectedFaults,
+                            selRejectedThreshold
+                        )
+                        else -> emptyList()
                     },
                     inspectorSecondaryRaw = secondaryDisplay,
                     inspectorToggle = toggleCtrl,
                     inspectorAction = resetCtrl,
                     inspectorPivots = inspectorPivots,
-                    interactiveCamera = false
+                    interactiveCamera = visibleNodes.size > 3 || rejected.size > 1
                 )
             }
 

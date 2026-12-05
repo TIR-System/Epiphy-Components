@@ -40,7 +40,7 @@ public final class ExternalOpenAlPlayer {
         public int alBufferId = 0;
         public int alSourceId = 0;
         public boolean started = false;
-        public boolean disposed = false;
+        public volatile boolean disposed = false;
 
         public boolean isActive() {
             return !disposed && alSourceId != 0;

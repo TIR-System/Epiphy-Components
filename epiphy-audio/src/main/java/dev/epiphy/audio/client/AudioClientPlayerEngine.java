@@ -109,7 +109,7 @@ public final class AudioClientPlayerEngine {
 
     private final Map<Integer, ActiveEntry> entries = new LinkedHashMap<>();
     private final RandomSource random = RandomSource.create();
-    private long activeSessionId = 0L;
+    private volatile long activeSessionId = 0L;
     private long clientTicks = 0L;
     private boolean vanillaMusicCurrentlyDucked = false;
 
@@ -424,20 +424,38 @@ public final class AudioClientPlayerEngine {
         entry.is2D = (entry.anchorKind == AudioAnchorKind.NONE || entry.falloff == AudioFalloff.FLAT || isSelfEntity);
 
         String sid = entry.soundId == null ? "" : entry.soundId.trim();
-        if (sid.startsWith("file:") || sid.startsWith("server:")) {
+        String sidLower = sid.toLowerCase(java.util.Locale.ROOT);
+        if (sidLower.startsWith("file:") || sidLower.startsWith("server:")) {
             entry.isExternal = true;
             ExternalOpenAlPlayer.ExternalSourceHandle handle = new ExternalOpenAlPlayer.ExternalSourceHandle();
             entry.externalHandle = handle;
             boolean downmixMono = !entry.is2D;
-            if (sid.startsWith("file:")) {
+            if (sidLower.startsWith("file:")) {
                 String rel = EpiphyAssetDistributionService.INSTANCE.normalizeSafeRelPath(sid.substring(5));
                 if (rel == null) {
                     handle.decodeFailed = true;
                     return false;
                 }
-                Path localRoot = EpiphyRuntime.INSTANCE.getDataManager().getDataRoot().resolve("local-audio").toAbsolutePath().normalize();
-                Path target = localRoot.resolve(rel).toAbsolutePath().normalize();
-                if (!target.startsWith(localRoot) || !Files.isRegularFile(target)) {
+                int dotIdx = rel.lastIndexOf('.');
+                String ext = dotIdx >= 0 ? rel.substring(dotIdx + 1).toLowerCase(java.util.Locale.ROOT) : "";
+                if (!("wav".equals(ext) || "ogg".equals(ext) || "mp3".equals(ext) || "flac".equals(ext))) {
+                    handle.decodeFailed = true;
+                    return false;
+                }
+                Path localRoot = EpiphyRuntime.INSTANCE.getDataManager().getDataRoot().resolve("local-audio");
+                Path target = EpiphyAssetDistributionService.INSTANCE.resolveRealFileUnder(localRoot, rel);
+                if (target == null) {
+                    handle.decodeFailed = true;
+                    return false;
+                }
+                long fileSize;
+                try {
+                    fileSize = Files.size(target);
+                } catch (Exception ex) {
+                    handle.decodeFailed = true;
+                    return false;
+                }
+                if (fileSize <= 0L || fileSize > EpiphyAssetDistributionService.MAX_SHARED_ASSET_BYTES) {
                     handle.decodeFailed = true;
                     return false;
                 }
@@ -449,8 +467,11 @@ public final class AudioClientPlayerEngine {
                     handle.decodeFailed = true;
                     return false;
                 }
+                long capturedSessionId = activeSessionId;
                 Path cached = EpiphyAssetDistributionService.INSTANCE.resolveOrAwaitClientAsset(rel, readyPath -> {
-                    ExternalOpenAlPlayer.startDecodeAsync(readyPath, downmixMono, handle);
+                    if (!handle.disposed && activeSessionId == capturedSessionId) {
+                        ExternalOpenAlPlayer.startDecodeAsync(readyPath, downmixMono, handle);
+                    }
                     return kotlin.Unit.INSTANCE;
                 });
                 if (cached != null) {

@@ -16,6 +16,7 @@ import dev.epiphy.api.panel.PanelTopologyTargetEntry
 import dev.epiphy.api.panel.PanelTopologyViewMode
 import com.google.gson.JsonParser
 import net.minecraftforge.fml.ModList
+import net.minecraftforge.fml.loading.FMLEnvironment
 import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
@@ -137,12 +138,13 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
     private fun captureMixinSnapshotNow() {
         runCatching {
+            val isClientSide = runCatching { FMLEnvironment.dist.isClient }.getOrDefault(true)
             val modLookup = buildModAttributionIndex()
             val map = LinkedHashMap<String, MutableList<AppliedMixinItem>>()
             val seenConfigNames = LinkedHashSet<String>()
             var ownCount = 0
 
-            // 1. 优先采集当前 Mixin 运行时可见的配置目标
+            // 1. 优先采集当前 Mixin 运行时可见的配置目标，并按目标级与 ASM 静态类名合并（既不丢弃插件动态目标，也不把被插件否决的条目混入）
             for (imCfg in ForeignMixinAuditor.readMixinConfigs()) {
                 val cfgName = imCfg.name.orEmpty().trim()
                 if (cfgName.isEmpty()) continue
@@ -153,50 +155,51 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                 val rawTargets = ForeignMixinAuditor.extractTargetsFromMixinConfig(imCfg)
 
                 if (rawTargets.isNotEmpty()) {
-                    // 优先用物理 .mixins.json + ASM 零反射解析真实 Mixin 类名，避免 MixinBooster 下退化为 pkg..* 通配符
-                    val (asmTotal, asmOwn) = parseMixinConfigViaAsm(cfgName, sourceMod, modLookup, map)
-                    if (asmTotal > 0) {
-                        ownCount += asmOwn
-                    } else {
-                        if (owned) ownCount += rawTargets.size
-                        val cleanPkg = pkg.trim().trimEnd('.')
-                        for (rawT in rawTargets) {
-                            if (rawT.isBlank()) continue
-                            val dotTarget = rawT.replace('/', '.')
-                            val bucket = map.computeIfAbsent(dotTarget) { ArrayList() }
-                            val infos: Set<IMixinInfo> = runCatching { Mixins.getMixinsForClass(dotTarget) }.getOrDefault(emptySet())
-                            val matched = infos.filter { info ->
-                                runCatching { info.config?.name == cfgName }.getOrDefault(false)
-                            }
-                            if (matched.isNotEmpty()) {
-                                for (info in matched) {
-                                    val mCls = runCatching { info.className }.getOrDefault(info.name)
-                                    val prio = runCatching { info.priority }.getOrDefault(imCfg.priority)
-                                    val nid = "$cfgName::$mCls"
-                                    if (bucket.none { it.nodeId == nid }) {
-                                        bucket.add(AppliedMixinItem(nid, cfgName, mCls, prio, owned, sourceMod))
-                                    }
-                                }
-                            } else {
-                                val fallbackCls = if (cleanPkg.isNotEmpty()) "$cleanPkg.*" else cfgName
-                                val nid = "$cfgName::$fallbackCls"
-                                if (bucket.none { it.nodeId == nid }) {
-                                    val prio = runCatching { imCfg.priority }.getOrDefault(1000)
-                                    bucket.add(AppliedMixinItem(nid, cfgName, fallbackCls, prio, owned, sourceMod))
-                                }
+                    val asmByTarget = collectAsmTargetsByHost(cfgName, sourceMod, modLookup, isClientSide)
+                    val cleanPkg = pkg.trim().trimEnd('.')
+                    val cfgPriority = runCatching { imCfg.priority }.getOrDefault(1000)
+                    val dotTargets = rawTargets.asSequence()
+                        .map { it.trim().replace('/', '.') }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .toList()
+                    val runtimeDetailsByTarget = LinkedHashMap<String, List<AppliedMixinItem>>(dotTargets.size)
+                    for (dotTarget in dotTargets) {
+                        val infos: Set<IMixinInfo> = runCatching { Mixins.getMixinsForClass(dotTarget) }.getOrDefault(emptySet())
+                        val matched = infos.filter { info ->
+                            runCatching { info.config?.name == cfgName }.getOrDefault(false)
+                        }
+                        if (matched.isNotEmpty()) {
+                            runtimeDetailsByTarget[dotTarget] = matched.map { info ->
+                                val mCls = runCatching { info.className }.getOrDefault(info.name)
+                                val prio = runCatching { info.priority }.getOrDefault(cfgPriority)
+                                AppliedMixinItem("$cfgName::$mCls", cfgName, mCls, prio, owned, sourceMod)
                             }
                         }
                     }
+                    ownCount += mergeRuntimeTargetsWithAsm(
+                        cfgName = cfgName,
+                        cleanPkg = cleanPkg,
+                        cfgPriority = cfgPriority,
+                        owned = owned,
+                        sourceMod = sourceMod,
+                        runtimeTargets = dotTargets,
+                        runtimeDetailsByTarget = runtimeDetailsByTarget,
+                        asmByTarget = asmByTarget,
+                        outMap = map
+                    )
                 } else {
-                    // MixinBooster / 队列已清空导致 Config.create 未 prepare() 时，直接通过 Mod 文件 JSON + ASM 零反射解析真实 @Mixin 目标
-                    ownCount += parseMixinConfigViaAsm(cfgName, sourceMod, modLookup, map).second
+                    // MixinBooster / 队列已清空导致 Config.create 未 prepare() 时，按当前运行端静态解析真实 @Mixin 目标
+                    val asmByTarget = collectAsmTargetsByHost(cfgName, sourceMod, modLookup, isClientSide)
+                    ownCount += appendAsmTargets(asmByTarget, map)
                 }
             }
 
-            // 2. 补充扫描 ModList 中通过 MANIFEST.MF MixinConfigs 声明但未出现在运行时待处理队列中的配置（零反射、兼容一切 Mixin 运行时）
+            // 2. 补充扫描 ModList 中通过 MANIFEST.MF MixinConfigs 声明但未出现在运行时待处理队列中的配置（按当前运行端过滤）
             for ((cfgName, attr) in modLookup.byConfigName) {
                 if (seenConfigNames.add(cfgName)) {
-                    ownCount += parseMixinConfigViaAsm(cfgName, attr, modLookup, map).second
+                    val asmByTarget = collectAsmTargetsByHost(cfgName, attr, modLookup, isClientSide)
+                    ownCount += appendAsmTargets(asmByTarget, map)
                 }
             }
 
@@ -225,15 +228,103 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         }
     }
 
+    internal fun activeMixinArrayKeysForSide(isClientSide: Boolean): List<String> =
+        if (isClientSide) listOf("mixins", "client") else listOf("mixins", "server")
+
+    internal fun extractActiveMixinEntriesFromJson(jsonText: String, isClientSide: Boolean): Pair<String, List<String>> {
+        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return "" to emptyList()
+        val pkg = root.get("package")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.trimEnd('.').orEmpty()
+        val entries = ArrayList<String>(16)
+        for (arrayKey in activeMixinArrayKeysForSide(isClientSide)) {
+            val arr = root.getAsJsonArray(arrayKey) ?: continue
+            for (elem in arr) {
+                val rel = runCatching { elem.asString.trim() }.getOrDefault("")
+                if (rel.isNotEmpty()) entries.add(rel)
+            }
+        }
+        return pkg to entries
+    }
+
+    private fun mergeRuntimeTargetsWithAsm(
+        cfgName: String,
+        cleanPkg: String,
+        cfgPriority: Int,
+        owned: Boolean,
+        sourceMod: ModAttribution,
+        runtimeTargets: List<String>,
+        runtimeDetailsByTarget: Map<String, List<AppliedMixinItem>>,
+        asmByTarget: Map<String, List<AppliedMixinItem>>,
+        outMap: MutableMap<String, MutableList<AppliedMixinItem>>
+    ): Int {
+        var ownAdded = 0
+        for (dotTarget in runtimeTargets) {
+            val bucket = outMap.computeIfAbsent(dotTarget) { ArrayList() }
+            val runtimeItems = runtimeDetailsByTarget[dotTarget].orEmpty()
+            val asmItems = asmByTarget[dotTarget].orEmpty()
+            val chosen = when {
+                runtimeItems.isNotEmpty() -> runtimeItems
+                asmItems.isNotEmpty() -> asmItems
+                else -> {
+                    val fallbackCls = if (cleanPkg.isNotEmpty()) "$cleanPkg.*" else cfgName
+                    listOf(AppliedMixinItem("$cfgName::$fallbackCls", cfgName, fallbackCls, cfgPriority, owned, sourceMod))
+                }
+            }
+            for (item in chosen) {
+                if (bucket.none { it.nodeId == item.nodeId }) {
+                    bucket.add(item)
+                    if (item.ownedByEpiphy) ownAdded++
+                }
+            }
+        }
+        return ownAdded
+    }
+
+    private fun appendAsmTargets(
+        asmByTarget: Map<String, List<AppliedMixinItem>>,
+        outMap: MutableMap<String, MutableList<AppliedMixinItem>>
+    ): Int {
+        var ownAdded = 0
+        for ((dotTarget, items) in asmByTarget) {
+            val bucket = outMap.computeIfAbsent(dotTarget) { ArrayList() }
+            for (item in items) {
+                if (bucket.none { it.nodeId == item.nodeId }) {
+                    bucket.add(item)
+                    if (item.ownedByEpiphy) ownAdded++
+                }
+            }
+        }
+        return ownAdded
+    }
+
+    internal fun mergeRuntimeTargetClassesForTest(
+        cfgName: String,
+        cleanPkg: String,
+        runtimeTargets: List<String>,
+        runtimeMixinsByTarget: Map<String, List<String>>,
+        asmMixinsByTarget: Map<String, List<String>>
+    ): Map<String, List<String>> {
+        val dummyMod = ModAttribution("test", "Test", "1.0", "test.jar")
+        val rtDetails = runtimeMixinsByTarget.mapValues { (_, list) ->
+            list.map { cls -> AppliedMixinItem("$cfgName::$cls", cfgName, cls, 1000, false, dummyMod) }
+        }
+        val asmDetails = asmMixinsByTarget.mapValues { (_, list) ->
+            list.map { cls -> AppliedMixinItem("$cfgName::$cls", cfgName, cls, 1000, false, dummyMod) }
+        }
+        val out = LinkedHashMap<String, MutableList<AppliedMixinItem>>()
+        mergeRuntimeTargetsWithAsm(cfgName, cleanPkg, 1000, false, dummyMod, runtimeTargets, rtDetails, asmDetails, out)
+        return out.mapValues { (_, items) -> items.map { it.mixinClassName } }
+    }
+
     /**
-     * 零反射、零触发类加载：直接读取 `*.mixins.json` 物理资源并用 ASM [ClassReader]（`SKIP_CODE`）提取每个 Mixin 类的 `@Mixin` 真实目标类。
+     * 零反射、零触发类加载：按当前运行端（Client / Dedicated Server）读取 `*.mixins.json` 对应声明组，
+     * 并用 ASM [ClassReader]（`SKIP_CODE`）提取每个 Mixin 类的 `@Mixin` 真实目标类。
      */
-    private fun parseMixinConfigViaAsm(
+    private fun collectAsmTargetsByHost(
         cfgName: String,
         sourceMod: ModAttribution,
         modLookup: ModIndexData,
-        outMap: MutableMap<String, MutableList<AppliedMixinItem>>
-    ): Pair<Int, Int> {
+        isClientSide: Boolean
+    ): Map<String, List<AppliedMixinItem>> {
         val ownerFile = modLookup.byConfigFile[cfgName]
             ?: modLookup.modFileInfos.firstOrNull { (mf, _) ->
                 runCatching {
@@ -251,29 +342,20 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     ?.getResourceAsStream(cfgName)
                     ?.use { it.readBytes().toString(StandardCharsets.UTF_8) }
             }
-        }.getOrNull() ?: return 0 to 0
+        }.getOrNull() ?: return emptyMap()
 
-        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return 0 to 0
-        val pkg = root.get("package")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.trimEnd('.').orEmpty()
+        val (pkg, mixinEntries) = extractActiveMixinEntriesFromJson(jsonText, isClientSide)
+        if (mixinEntries.isEmpty()) return emptyMap()
+
         val owned = cfgName in ForeignMixinAuditor.OWN_MIXIN_CONFIGS || pkg.startsWith("dev.epiphy.")
         val resolvedMod = if (sourceMod.version == "?" && pkg.isNotBlank()) {
             resolveAttributionByPackageOnly(cfgName, pkg, modLookup)
         } else {
             sourceMod
         }
-        val mixinEntries = ArrayList<String>(16)
-        for (arrayKey in listOf("mixins", "client", "server")) {
-            val arr = root.getAsJsonArray(arrayKey) ?: continue
-            for (elem in arr) {
-                val rel = runCatching { elem.asString.trim() }.getOrDefault("")
-                if (rel.isNotEmpty()) mixinEntries.add(rel)
-            }
-        }
-        if (mixinEntries.isEmpty()) return 0 to 0
 
         val cl = BusMixinPanelContributor::class.java.classLoader
-        var totalAdded = 0
-        var ownAdded = 0
+        val byTarget = LinkedHashMap<String, MutableList<AppliedMixinItem>>()
         for (relCls in mixinEntries) {
             val fullCls = if (pkg.isNotEmpty()) "$pkg.$relCls" else relCls
             val resRel = fullCls.replace('.', '/') + ".class"
@@ -288,17 +370,15 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
             val parsed = extractMixinAnnotationTargets(bytes)
             if (parsed.targets.isEmpty()) continue
-            totalAdded += parsed.targets.size
-            if (owned) ownAdded += parsed.targets.size
             for (dotTarget in parsed.targets) {
-                val bucket = outMap.computeIfAbsent(dotTarget) { ArrayList() }
+                val bucket = byTarget.computeIfAbsent(dotTarget) { ArrayList() }
                 val nid = "$cfgName::$fullCls"
                 if (bucket.none { it.nodeId == nid }) {
                     bucket.add(AppliedMixinItem(nid, cfgName, fullCls, parsed.priority, owned, resolvedMod))
                 }
             }
         }
-        return totalAdded to ownAdded
+        return byTarget
     }
 
     internal data class ParsedMixinHeader(val targets: List<String>, val priority: Int)

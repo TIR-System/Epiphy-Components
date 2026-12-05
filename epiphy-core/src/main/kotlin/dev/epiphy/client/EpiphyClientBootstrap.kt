@@ -251,6 +251,6 @@ object EpiphyClientBootstrap {
     }
 
     private fun onClientLoggingOut(@Suppress("UNUSED_PARAMETER") event: ClientPlayerNetworkEvent.LoggingOut) {
-        // 客户端音频会话清理由 epiphy-audio 自行监听处理
+        dev.epiphy.core.network.EpiphyAssetDistributionService.resetClientSession()
     }
 }

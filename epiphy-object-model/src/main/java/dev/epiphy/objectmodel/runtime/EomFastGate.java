@@ -266,6 +266,7 @@ public final class EomFastGate {
         if (slotId <= 0) {
             return false;
         }
+        List<String> unitsToRestore = Collections.emptyList();
         synchronized (REGISTRY_LOCK) {
             if (slotId >= activeFlags.length) {
                 return false;
@@ -275,14 +276,27 @@ public final class EomFastGate {
                 counter.set(0);
             }
             CopyOnWriteArrayList<String> bound = unitIdsBySlot.get(slotId);
-            if (bound != null) {
+            if (bound != null && !bound.isEmpty()) {
                 for (String uid : bound) {
                     unitActiveByUnitId.put(uid, active);
                 }
+                if (active) {
+                    unitsToRestore = new ArrayList<>(bound);
+                }
             }
             setSlotActiveInternalLocked(slotId, active);
-            return true;
         }
+        if (active && !unitsToRestore.isEmpty()) {
+            for (EomEngineSpi engine : boundEngines) {
+                for (String uid : unitsToRestore) {
+                    try {
+                        engine.restoreRevokedUnit(uid);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     public static EomEngineSpi primaryOrLatestEngine() {

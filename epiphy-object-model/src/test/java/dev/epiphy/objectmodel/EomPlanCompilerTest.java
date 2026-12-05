@@ -441,4 +441,45 @@ class EomPlanCompilerTest {
         EomFastGate.onMethodFault(headSlot, new RuntimeException("fault 5"));
         assertFalse(EomFastGate.isSlotActive(headSlot));
     }
+
+    @Test
+    void resetSlotFaultRestoresRevokedUnitInBoundEngineAndPersistsAcrossRecompile() {
+        String unitId = "mod_reset_test:prog/hook_a";
+        String target = "test.reset.target_point";
+        int slot = EomFastGate.allocateOrGetSlot(unitId, "mod_reset_test:slot_a", 2, true);
+
+        DefaultEomEngine engine = new DefaultEomEngine(false);
+        EomFastGate.bindEngine(engine);
+        try {
+            EomUnitSpec spec = EomUnitSpec.builder(unitId, "mod_reset_test", target)
+                    .scope(EomScope.COMPOSABLE)
+                    .build();
+            engine.registerUnit(spec);
+            assertTrue(engine.isUnitActive(target, unitId));
+
+            // 连续 2 次异常触发熔断并撤销节点
+            EomFastGate.onMethodFault(slot, new RuntimeException("boom 1"));
+            EomFastGate.onMethodFault(slot, new RuntimeException("boom 2"));
+            assertFalse(EomFastGate.isSlotActive(slot));
+            assertFalse(engine.isUnitActive(target, unitId));
+            assertTrue(engine.getPlan(target).rejectedUnits().stream()
+                    .anyMatch(r -> unitId.equalsIgnoreCase(r.unitId())));
+
+            // 复位槽位必须清零计数、恢复槽位并解除底层撤销记录
+            assertTrue(EomFastGate.resetSlotFaultAndSetActive(slot, true));
+            assertTrue(EomFastGate.isSlotActive(slot));
+            assertEquals(0, EomFastGate.faultCountForSlot(slot));
+            assertTrue(engine.isUnitActive(target, unitId));
+
+            // 触发另一次目标重编译后，已复位节点不得再次被旧撤销记录拒绝
+            EomUnitSpec peer = EomUnitSpec.builder("mod_reset_test:prog/hook_b", "mod_reset_test", target)
+                    .scope(EomScope.COMPOSABLE)
+                    .build();
+            engine.registerUnit(peer);
+            assertTrue(engine.isUnitActive(target, unitId));
+            assertTrue(engine.isUnitActive(target, "mod_reset_test:prog/hook_b"));
+        } finally {
+            EomFastGate.unbindEngine(engine);
+        }
+    }
 }
