@@ -383,7 +383,8 @@ Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/
 
 | Common scenario | Allowed? | Key notes |
 | :--- | :--- | :--- |
-| **Include this mod in a free modpack** | **Yes** | Distribute the unmodified release package with original attribution and license intact; do not resell this mod itself as a standalone product (§6.2). |
+| **Include in a modpack or mirror/redistribute files** | **Yes** (with conditions) | Distribute the unmodified release package with original attribution and license intact; do not resell this mod as a standalone product (§6.2); **except on GitHub, distribution channels must not directly or indirectly require payment, account registration, or login to download or view RAL-licensed files** (§13.2). |
+| **Showcase or demonstrate this mod on video platforms** | **Yes** (link required) | **Include a direct link to the original project**; requiring likes, follows/subscriptions, private-group funneling, or similar engagement gates before revealing the project or link is prohibited (§13.2). |
 | **Write datapacks, configs, or modpack scripts** | **Yes** | Normal configuration, recipes, and datapacks count as ordinary use; standalone programs or extensions that cannot run without this mod fall under "Technical Dependency" below. |
 | **Extract textures, models, icons, or audio for reuse or derivatives** | **No** (unless separately authorized in writing) | **Open-source licensing covers source code only; art assets remain All Rights Reserved (§3.2).** You may bundle the unmodified mod for play, but not unpack, modify, or repurpose its art assets. |
 | **Run on private or non-commercial servers** | **Yes** | Ordinary server operation does not require publishing private internal server configs (§5.6). |
@@ -402,9 +403,10 @@ Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/
 | **Parallel integration (soft compat) — closed-source or non-free mod** | **Runs independently without this project**, but your mod is closed-source, proprietary, or restricts modification/forking | **Prior written permission from the author required** | **No** | Permitted within the non-dependent boundary once authorized; if it later becomes a hard dependency, §5.2 applies (§5.3.2–3). |
 | **Data exchange only / independent reimplementation** | Exchanging standard data formats or implementing similar functionality independently from scratch | No permission needed | **No** | Does not constitute substantive reference or technical dependency (§2.7, §5.2). |
 
-#### Four-Point Summary
+#### Five-Point Summary
 
 1. **Downward-only copyleft:** Reciprocity applies only to modifications, derivatives, and hard downstream dependencies that cannot run without this project — never upstream, and never to non-dependent parallel integrations.
 2. **Parallel integration depends on freedom:** Source-visible, free programs may integrate in parallel without permission; closed-source or non-free programs need prior written permission from the author. Neither triggers copyleft while remaining independently runnable.
 3. **Source code only; art assets All Rights Reserved:** Textures, models, icons, and audio are not open-sourced; modifications and forks may keep using original art assets strictly within fork/competitive development, and nowhere else without permission.
 4. **Commercial integration & servers allowed; standalone resale prohibited:** Integration into independent commercial products and use on commercial servers are allowed (operators are solely responsible for Mojang EULA compliance); standalone resale is prohibited and managed SaaS offerings require an open stack.
+5. **No download gates or video funneling:** Except on GitHub, distribution channels may not require or indirectly require payment, registration, or login to view or download RAL files; video showcases must attach a direct project link without gating it behind likes, follows, or private-group funneling.
