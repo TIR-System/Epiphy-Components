@@ -549,6 +549,191 @@ val verifyModularArchitectureAndBundle by tasks.registering {
                 throw GradleException("Bundle metadata.json missing nested module declarations!")
             }
         }
+
+        // 5. 打包产物全量内部 ABI 字节码链接守卫（杜绝 Kotlin 增量编译或签名变动导致运行期 NoSuchMethodError / NoSuchFieldError）
+        data class ParsedClassMeta(
+            val internalName: String,
+            val superName: String?,
+            val interfaces: List<String>,
+            val methods: Set<String>,
+            val fields: Set<String>,
+            val methodRefs: List<Triple<String, String, String>>,
+            val fieldRefs: List<Triple<String, String, String>>
+        )
+
+        fun parseClassMeta(bytes: ByteArray): ParsedClassMeta {
+            val dis = java.io.DataInputStream(java.io.ByteArrayInputStream(bytes))
+            val magic = dis.readInt()
+            if (magic != 0xCAFEBABE.toInt()) {
+                throw GradleException("Invalid classfile magic: 0x${Integer.toHexString(magic)}")
+            }
+            dis.readUnsignedShort() // minor
+            dis.readUnsignedShort() // major
+            val cpCount = dis.readUnsignedShort()
+            val cpTags = IntArray(cpCount)
+            val cpUtf8 = arrayOfNulls<String>(cpCount)
+            val cpInt1 = IntArray(cpCount)
+            val cpInt2 = IntArray(cpCount)
+            var idx = 1
+            while (idx < cpCount) {
+                val tag = dis.readUnsignedByte()
+                cpTags[idx] = tag
+                when (tag) {
+                    1 -> cpUtf8[idx] = dis.readUTF()
+                    3, 4 -> dis.readInt()
+                    5, 6 -> {
+                        dis.readLong()
+                        idx++
+                    }
+                    7, 8, 16, 19, 20 -> cpInt1[idx] = dis.readUnsignedShort()
+                    9, 10, 11, 12, 17, 18 -> {
+                        cpInt1[idx] = dis.readUnsignedShort()
+                        cpInt2[idx] = dis.readUnsignedShort()
+                    }
+                    15 -> {
+                        dis.readUnsignedByte()
+                        dis.readUnsignedShort()
+                    }
+                    else -> throw GradleException("Unsupported constant pool tag $tag")
+                }
+                idx++
+            }
+            fun classNameAt(ci: Int): String = if (ci in 1 until cpCount) cpUtf8[cpInt1[ci]].orEmpty() else ""
+
+            dis.readUnsignedShort() // accessFlags
+            val thisClass = classNameAt(dis.readUnsignedShort())
+            val superIdx = dis.readUnsignedShort()
+            val superClass = if (superIdx == 0) null else classNameAt(superIdx)
+            val ifaceCount = dis.readUnsignedShort()
+            val ifaces = ArrayList<String>(ifaceCount)
+            repeat(ifaceCount) { ifaces.add(classNameAt(dis.readUnsignedShort())) }
+
+            fun skipAttrs() {
+                val ac = dis.readUnsignedShort()
+                repeat(ac) {
+                    dis.readUnsignedShort()
+                    val len = dis.readInt()
+                    var rem = len.toLong()
+                    while (rem > 0L) {
+                        val skipped = dis.skip(rem)
+                        if (skipped <= 0L) break
+                        rem -= skipped
+                    }
+                }
+            }
+
+            val fCount = dis.readUnsignedShort()
+            val fields = HashSet<String>(fCount * 2)
+            repeat(fCount) {
+                dis.readUnsignedShort()
+                val fn = cpUtf8[dis.readUnsignedShort()].orEmpty()
+                val fd = cpUtf8[dis.readUnsignedShort()].orEmpty()
+                fields.add("$fn:$fd")
+                skipAttrs()
+            }
+            val mCount = dis.readUnsignedShort()
+            val methods = HashSet<String>(mCount * 2)
+            repeat(mCount) {
+                dis.readUnsignedShort()
+                val mn = cpUtf8[dis.readUnsignedShort()].orEmpty()
+                val md = cpUtf8[dis.readUnsignedShort()].orEmpty()
+                methods.add("$mn$md")
+                skipAttrs()
+            }
+
+            val mRefs = ArrayList<Triple<String, String, String>>()
+            val fRefs = ArrayList<Triple<String, String, String>>()
+            for (i in 1 until cpCount) {
+                val t = cpTags[i]
+                if (t == 10 || t == 11 || t == 9) {
+                    val owner = classNameAt(cpInt1[i])
+                    if (!owner.startsWith("dev/epiphy/")) continue
+                    val nat = cpInt2[i]
+                    val name = cpUtf8[cpInt1[nat]].orEmpty()
+                    val desc = cpUtf8[cpInt2[nat]].orEmpty()
+                    if (t == 9) fRefs.add(Triple(owner, name, desc)) else mRefs.add(Triple(owner, name, desc))
+                }
+            }
+            return ParsedClassMeta(thisClass, superClass, ifaces, methods, fields, mRefs, fRefs)
+        }
+
+        val bundleAllClasses = LinkedHashMap<String, ParsedClassMeta>()
+        fun collectAllEpiphyClassesFromJarStream(jarBytes: ByteArray) {
+            java.util.jar.JarInputStream(java.io.ByteArrayInputStream(jarBytes)).use { jis ->
+                while (true) {
+                    val entry = jis.nextJarEntry ?: break
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    if (name.startsWith("dev/epiphy/") && name.endsWith(".class")) {
+                        val raw = jis.readBytes()
+                        val meta = parseClassMeta(raw)
+                        bundleAllClasses[meta.internalName] = meta
+                    } else if (name.startsWith("META-INF/jarjar/epiphy-") && name.endsWith(".jar")) {
+                        collectAllEpiphyClassesFromJarStream(jis.readBytes())
+                    }
+                }
+            }
+        }
+        collectAllEpiphyClassesFromJarStream(bundleJar.readBytes())
+        if (bundleAllClasses.size < 100) {
+            throw GradleException("ABI linkage guard scanned too few dev/epiphy classes in bundle: ${bundleAllClasses.size}")
+        }
+
+        val objectMethods = setOf(
+            "<init>()V", "toString()Ljava/lang/String;", "equals(Ljava/lang/Object;)Z",
+            "hashCode()I", "getClass()Ljava/lang/Class;", "notify()V", "notifyAll()V",
+            "wait()V", "wait(J)V", "wait(JI)V", "clone()Ljava/lang/Object;", "finalize()V"
+        )
+        fun hasMemberInHierarchy(owner: String, sig: String, isField: Boolean): Boolean {
+            val visited = HashSet<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(owner)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                if (cur == "java/lang/Object") {
+                    if (!isField && sig in objectMethods) return true
+                    continue
+                }
+                if (!cur.startsWith("dev/epiphy/")) {
+                    // 继承自外部库/JDK/MC 类时，成员可能由外部父类或接口提供
+                    return true
+                }
+                val meta = bundleAllClasses[cur] ?: return false
+                if (isField) {
+                    if (sig in meta.fields) return true
+                } else {
+                    if (sig in meta.methods) return true
+                }
+                meta.superName?.let { queue.add(it) }
+                meta.interfaces.forEach { queue.add(it) }
+            }
+            return false
+        }
+
+        val abiViolations = ArrayList<String>()
+        for ((caller, meta) in bundleAllClasses) {
+            for ((owner, name, desc) in meta.methodRefs) {
+                if (owner !in bundleAllClasses) {
+                    abiViolations.add("$caller -> missing class $owner (for method $name$desc)")
+                } else if (!hasMemberInHierarchy(owner, "$name$desc", isField = false)) {
+                    abiViolations.add("$caller -> NoSuchMethod: $owner.$name$desc")
+                }
+            }
+            for ((owner, name, desc) in meta.fieldRefs) {
+                if (owner !in bundleAllClasses) {
+                    abiViolations.add("$caller -> missing class $owner (for field $name:$desc)")
+                } else if (!hasMemberInHierarchy(owner, "$name:$desc", isField = true)) {
+                    abiViolations.add("$caller -> NoSuchField: $owner.$name:$desc")
+                }
+            }
+        }
+        if (abiViolations.isNotEmpty()) {
+            throw GradleException(
+                "Internal ABI linkage violation(s) detected in ${bundleJar.name} (${abiViolations.size}):\n  - " +
+                    abiViolations.take(25).joinToString("\n  - ")
+            )
+        }
     }
 }
 

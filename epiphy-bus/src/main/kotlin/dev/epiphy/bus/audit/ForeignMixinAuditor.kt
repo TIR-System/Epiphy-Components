@@ -189,10 +189,15 @@ object ForeignMixinAuditor {
     /**
      * Mixin 从待处理队列移除已选中的配置，但每个环境仍保留已注册的名称。
      * 两种受支持的 Mixin 版本都按该名称从缓存返回同一个 Config，已准备的目标可以经公开接口读取。
+     *
+     * 说明：显式保留无参重载与带参重载（避免 Kotlin 默认参数 `$default` 抹除无参二进制签名导致增量编译 ABI 失配）。
      */
     @Synchronized
+    internal fun readMixinConfigs(): List<IMixinConfig> = readMixinConfigs(true)
+
+    @Synchronized
     @Suppress("DEPRECATION")
-    internal fun readMixinConfigs(allowConfigCreate: Boolean = true): List<IMixinConfig> {
+    internal fun readMixinConfigs(allowConfigCreate: Boolean): List<IMixinConfig> {
         val defaultEnvironment = MixinEnvironment.getDefaultEnvironment()
         val registered = listOf(
             MixinEnvironment.getEnvironment(MixinEnvironment.Phase.PREINIT),

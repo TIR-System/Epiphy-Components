@@ -80,20 +80,32 @@ object V7DataPackReloadListener : SimpleJsonResourceReloadListener(
         }
 
         if (parsed.isEmpty()) return
-        val report = bus?.upsertV7Batch(parsed) ?: EpiphyRuntime.v7Runtime.upsertBatch(parsed)
-        if (report.valid) {
-            loadedProgramIds.clear()
-            loadedProgramIds.addAll(nextIds)
+        var loadedCount = 0
+        var staticTotal = 0
+        var runtimeTotal = 0
+        val acceptedIds = LinkedHashSet<String>()
+        for (manifest in parsed) {
+            val report = bus?.upsertV7Batch(listOf(manifest)) ?: EpiphyRuntime.v7Runtime.upsertBatch(listOf(manifest))
+            if (report.valid) {
+                loadedCount++
+                staticTotal += report.staticStepCount
+                runtimeTotal += report.runtimeTemplateCount
+                acceptedIds.add(manifest.programId)
+            } else {
+                EpiphyRuntime.logEngine.warn(
+                    "EpiphyV7",
+                    "DataPackReject:${manifest.programId}",
+                    "Rejected V7 datapack '${manifest.programId}': ${report.errors.take(5).joinToString("; ")}"
+                )
+            }
+        }
+        loadedProgramIds.clear()
+        loadedProgramIds.addAll(acceptedIds)
+        if (loadedCount > 0) {
             EpiphyRuntime.logEngine.info(
                 "EpiphyV7",
                 "DataPackLoaded",
-                "Loaded ${parsed.size} V7 datapack program(s) (staticSteps=${report.staticStepCount}, runtimeTemplates=${report.runtimeTemplateCount})"
-            )
-        } else {
-            EpiphyRuntime.logEngine.warn(
-                "EpiphyV7",
-                "DataPackReject",
-                "Rejected V7 datapack batch (${parsed.size} program(s)): ${report.errors.take(5).joinToString("; ")}"
+                "Loaded $loadedCount/${parsed.size} V7 datapack program(s) (staticSteps=$staticTotal, runtimeTemplates=$runtimeTotal)"
             )
         }
     }

@@ -34,14 +34,17 @@ class SurfaceFboCompositor(val pool: FboCachePool) {
         alpha: Float = 1.0f,
         backingWidth: Int = logicalWidth,
         backingHeight: Int = logicalHeight,
+        beforeOffscreenBind: (() -> Unit)? = null,
+        directRenderer: (() -> Unit)? = null,
         subtreeRenderer: () -> Unit
     ) {
         if (!Surface2DConfig.fboCacheEnabled || cacheKey.isBlank() || logicalWidth <= 0 || logicalHeight <= 0 || !RenderSystem.isOnRenderThread()) {
             directFallbacks.incrementAndGet()
-            subtreeRenderer()
+            (directRenderer ?: subtreeRenderer)()
             return
         }
 
+        beforeOffscreenBind?.invoke()
         var bakedThisFrame = false
         val surface = pool.acquireOrRender(
             cacheKey,

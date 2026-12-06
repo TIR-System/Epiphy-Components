@@ -308,6 +308,11 @@ public final class AudioClientPlayerEngine {
                 long fadeOutRem = e.fadeOutStartMs >= 0L
                     ? Math.max(0L, e.fadeOutDurationMs - (nowMs - e.fadeOutStartMs))
                     : -1L;
+                if (e.fadeOutStartMs >= 0L && fadeOutRem == 0L) {
+                    stopInstanceQuietly(e);
+                    it.remove();
+                    continue;
+                }
                 float fadeFactor = AudioAttenuationMath.computeFadeFactor(
                     nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
                 );

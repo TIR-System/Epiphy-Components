@@ -1081,9 +1081,15 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                         drawY = drawY,
                         alpha = nodeAlpha,
                         backingWidth = backingW,
-                        backingHeight = backingH
+                        backingHeight = backingH,
+                        beforeOffscreenBind = { graphics.flush() },
+                        directRenderer = {
+                            Surface2DPrimitiveRenderer.renderNodeList(graphics, font, env.nodes, evalCtx)
+                        }
                     ) {
                         this.withPose {
+                            last().pose().identity()
+                            last().normal().identity()
                             scale(guiScale, guiScale, 1.0f)
                             translate((-drawX).toDouble(), (-drawY).toDouble(), 0.0)
                             Surface2DPrimitiveRenderer.renderNodeList(graphics, font, env.nodes, fboEvalCtx)
