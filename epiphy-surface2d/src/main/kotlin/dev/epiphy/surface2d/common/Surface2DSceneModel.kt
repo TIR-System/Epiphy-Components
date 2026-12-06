@@ -571,8 +571,22 @@ object Surface2DEnvelopeParser {
         PureDataGuard.assertPureDataTree(rawInput, "surface2d.envelope")
 
         val stringKeyed = LinkedHashMap<String, Any?>(rawInput.size)
+        val warnDeprecated = dev.epiphy.core.config.EpiphyConfig.deprecationWarnings
         for ((k, v) in rawInput) {
-            if (k != null) stringKeyed[k.toString()] = unwrapV7TypedForEnvelope(v)
+            if (k != null) {
+                val keyStr = k.toString()
+                if (warnDeprecated) {
+                    val canonical = EpiphyProtocolSpec.OFFICIAL_ENVELOPE_ALIASES[keyStr]
+                    if (canonical != null && canonical != keyStr) {
+                        EpiphyRuntime.warnDeprecatedOnce(
+                            "Surface2D",
+                            "alias:$keyStr",
+                            "Field alias '$keyStr' is deprecated; prefer canonical key '$canonical'."
+                        )
+                    }
+                }
+                stringKeyed[keyStr] = unwrapV7TypedForEnvelope(v)
+            }
         }
 
         val presetName = stringKeyed["preset"]?.toString()?.trim().orEmpty()

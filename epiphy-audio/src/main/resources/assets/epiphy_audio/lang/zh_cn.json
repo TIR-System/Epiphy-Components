@@ -49,5 +49,6 @@
   "epiphy_audio.studio.param.volume": "基础音量",
   "epiphy_audio.studio.param.loop": "循环播放",
   "epiphy_audio.studio.param.duck": "自动避让原版 BGM",
-  "epiphy_audio.studio.param.sound": "音源 ID、file: 或 server:"
+  "epiphy_audio.studio.param.sound": "音源 ID、file: 或 server:",
+  "epiphy_audio.cmd.unknown_opts": "§e[EpiphyAudio] 忽略了未识别参数键：%s"
 }

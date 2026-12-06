@@ -10,6 +10,8 @@ import java.util.Set;
 
 /**
  * 冷路径类间继承与连接关系图编译结果快照。
+ *
+ * <p>已知边界：为不可变冷路径编译快照，供诊断导出、拓扑检视与外围查询使用，不包含热路径字节码槽位引用。</p>
  */
 public final class CompiledObjectGraph {
 

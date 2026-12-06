@@ -73,6 +73,9 @@ public final class EomFastGate {
     private static final ConcurrentHashMap<Integer, CopyOnWriteArrayList<String>> unitIdsBySlot = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Integer> slotByUnitId = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Boolean> unitActiveByUnitId = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Integer> unitOrderRankByUnitId = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, String> activeInjectionRedirects = new ConcurrentHashMap<>();
+    private static final ThreadLocal<Map<String, Object>> threadSharedState = ThreadLocal.withInitial(LinkedHashMap::new);
     private static final ConcurrentHashMap<String, CopyOnWriteArrayList<EomManagedNodeDescriptor>> nodesByMixinBinaryName = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<EomManagedNodeDescriptor> allNodes = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<EomEngineSpi> boundEngines = new CopyOnWriteArrayList<>();
@@ -247,6 +250,62 @@ public final class EomFastGate {
     public static int faultCountForSlot(int slotId) {
         AtomicInteger counter = faultCounters.get(slotId);
         return counter != null ? counter.get() : 0;
+    }
+
+    /**
+     * 同步指定 EOM 单元经 Stage B 拓扑编译后的顺序秩（-1 表示未准入）。
+     */
+    public static void syncUnitOrderRank(String unitId, int rank) {
+        if (unitId == null || unitId.isBlank()) return;
+        String clean = unitId.trim().toLowerCase(Locale.ROOT);
+        if (rank < 0) {
+            unitOrderRankByUnitId.remove(clean);
+        } else {
+            unitOrderRankByUnitId.put(clean, rank);
+        }
+    }
+
+    public static int getUnitOrderRank(String unitId) {
+        if (unitId == null || unitId.isBlank()) return -1;
+        return unitOrderRankByUnitId.getOrDefault(unitId.trim().toLowerCase(Locale.ROOT), -1);
+    }
+
+    /**
+     * 同步运行期活跃的宿主目标点重定向表（由引擎重编译后推送）。
+     */
+    public static void syncInjectionRedirects(Map<String, String> redirects) {
+        activeInjectionRedirects.clear();
+        if (redirects != null && !redirects.isEmpty()) {
+            activeInjectionRedirects.putAll(redirects);
+        }
+    }
+
+    public static String resolveActiveInjectionRedirect(String targetPoint) {
+        if (targetPoint == null || targetPoint.isBlank()) return targetPoint;
+        String clean = targetPoint.trim();
+        return activeInjectionRedirects.getOrDefault(clean, clean);
+    }
+
+    /**
+     * 面向 `@EomNode(sharedStateKeys = ...)` 的线程隔离运行期共享状态槽读写接口。
+     */
+    public static void putSharedState(String key, Object value) {
+        if (key == null || key.isBlank()) return;
+        Map<String, Object> map = threadSharedState.get();
+        if (value == null) {
+            map.remove(key);
+        } else if (map.size() < 256 || map.containsKey(key)) {
+            map.put(key, value);
+        }
+    }
+
+    public static Object getSharedState(String key) {
+        if (key == null || key.isBlank()) return null;
+        return threadSharedState.get().get(key);
+    }
+
+    public static void clearSharedState() {
+        threadSharedState.remove();
     }
 
     public static int faultThresholdForSlot(int slotId) {

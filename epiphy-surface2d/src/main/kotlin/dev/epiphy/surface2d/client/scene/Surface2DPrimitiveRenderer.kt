@@ -810,8 +810,41 @@ object Surface2DPrimitiveRenderer {
         val ratio = evaluateClipRatio(node.clip, ctx)
         if (ratio <= 0.001f) return
 
-        val drawW = (if (node.clip != null && (node.clip.dir == ClipDir.LEFT || node.clip.dir == ClipDir.RIGHT)) fullW * ratio else fullW).roundToInt()
-        val drawH = (if (node.clip != null && (node.clip.dir == ClipDir.TOP || node.clip.dir == ClipDir.BOTTOM)) fullH * ratio else fullH).roundToInt()
+        var drawX = orig.first
+        var drawY = orig.second
+        var drawWf = fullW
+        var drawHf = fullH
+        var uOff = node.u
+        var vOff = node.v
+        var uw = node.uw
+        var vh = node.vh
+
+        if (node.clip != null && ratio < 0.999f) {
+            when (node.clip.dir) {
+                ClipDir.LEFT -> {
+                    drawWf = fullW * ratio
+                    uw = node.uw * ratio
+                }
+                ClipDir.RIGHT -> {
+                    drawWf = fullW * ratio
+                    drawX = orig.first + (fullW - drawWf)
+                    uw = node.uw * ratio
+                    uOff = node.u + (node.uw - uw)
+                }
+                ClipDir.TOP -> {
+                    drawHf = fullH * ratio
+                    vh = node.vh * ratio
+                }
+                ClipDir.BOTTOM -> {
+                    drawHf = fullH * ratio
+                    drawY = orig.second + (fullH - drawHf)
+                    vh = node.vh * ratio
+                    vOff = node.v + (node.vh - vh)
+                }
+            }
+        }
+        val drawW = drawWf.roundToInt()
+        val drawH = drawHf.roundToInt()
         if (drawW <= 0 || drawH <= 0) return
 
         val c = mulAlpha(node.tintArgb, effAlpha)
@@ -822,21 +855,38 @@ object Surface2DPrimitiveRenderer {
             (c and 0xFF) / 255f,
             ((c ushr 24) and 0xFF) / 255f
         )
+        val useScissor = node.clip != null && node.clip.mode == ClipMode.SCISSOR && !ctx.inWorldPlane
+        var scissorActive = false
         try {
+            if (useScissor) {
+                val mat = graphics.pose().last().pose()
+                scratchVecA.set(drawX, drawY, 0f, 1f).mul(mat)
+                scratchVecB.set(drawX + drawWf, drawY + drawHf, 0f, 1f).mul(mat)
+                val sx0 = min(scratchVecA.x, scratchVecB.x).roundToInt()
+                val sy0 = min(scratchVecA.y, scratchVecB.y).roundToInt()
+                val sx1 = max(scratchVecA.x, scratchVecB.x).roundToInt()
+                val sy1 = max(scratchVecA.y, scratchVecB.y).roundToInt()
+                if (sx1 <= sx0 || sy1 <= sy0) return
+                graphics.enableScissor(sx0, sy0, sx1, sy1)
+                scissorActive = true
+            }
             graphics.blit(
                 rl,
-                orig.first.roundToInt(),
-                orig.second.roundToInt(),
+                drawX.roundToInt(),
+                drawY.roundToInt(),
                 drawW,
                 drawH,
-                node.u,
-                node.v,
-                (node.uw * (drawW.toFloat() / fullW)).roundToInt().coerceAtLeast(1),
-                (node.vh * (drawH.toFloat() / fullH)).roundToInt().coerceAtLeast(1),
+                uOff,
+                vOff,
+                uw.roundToInt().coerceAtLeast(1),
+                vh.roundToInt().coerceAtLeast(1),
                 node.texW.roundToInt().coerceAtLeast(1),
                 node.texH.roundToInt().coerceAtLeast(1)
             )
         } finally {
+            if (scissorActive) {
+                graphics.disableScissor()
+            }
             RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
         }
     }
@@ -914,7 +964,16 @@ object Surface2DPrimitiveRenderer {
         val stack = resolveCachedItemStack(node.itemId)
         if (stack.isEmpty) return
         val orig = resolveAnchoredOrigin(node.anchor, 16f, 16f)
-        graphics.renderItem(stack, orig.first.roundToInt(), orig.second.roundToInt())
+        val depthWasEnabled = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_DEPTH_TEST)
+        try {
+            graphics.renderItem(stack, orig.first.roundToInt(), orig.second.roundToInt())
+        } finally {
+            if (!depthWasEnabled) {
+                RenderSystem.disableDepthTest()
+            } else {
+                RenderSystem.enableDepthTest()
+            }
+        }
     }
 
     private fun renderTextNode(
@@ -931,6 +990,38 @@ object Surface2DPrimitiveRenderer {
         val orig = resolveAnchoredOrigin(node.anchor, w, 9f)
         val col = mulAlpha(node.colorArgb, effAlpha)
         if (((col ushr 24) and 0xFF) < 4) return
+
+        val quality = dev.epiphy.surface2d.config.Surface2DConfig.outlineQualityLevel
+        val outMode = node.outlineMode
+        if (quality > 0 && outMode != dev.epiphy.surface2d.common.TextOutlineMode.NONE) {
+            val isGlow = outMode == dev.epiphy.surface2d.common.TextOutlineMode.GLOW
+            val outBaseRgb = if (node.outlineColor >= 0) node.outlineColor else (if (isGlow) (node.colorArgb and 0xFFFFFF) else 0x050A10)
+            val outAlphaMul = if (isGlow) 0.42f else 0.85f
+            val outArgb = mulAlpha((0xFF shl 24) or (outBaseRgb and 0xFFFFFF), effAlpha * outAlphaMul)
+            if (((outArgb ushr 24) and 0xFF) >= 6) {
+                val radius = node.outlineWidth.coerceIn(0.35f, 2.5f)
+                val offsets: Array<FloatArray> = if (quality >= 2 && !isGlow) {
+                    arrayOf(
+                        floatArrayOf(-radius, 0f), floatArrayOf(radius, 0f),
+                        floatArrayOf(0f, -radius), floatArrayOf(0f, radius),
+                        floatArrayOf(-radius * 0.707f, -radius * 0.707f), floatArrayOf(radius * 0.707f, -radius * 0.707f),
+                        floatArrayOf(-radius * 0.707f, radius * 0.707f), floatArrayOf(radius * 0.707f, radius * 0.707f)
+                    )
+                } else {
+                    arrayOf(
+                        floatArrayOf(-radius, 0f), floatArrayOf(radius, 0f),
+                        floatArrayOf(0f, -radius), floatArrayOf(0f, radius)
+                    )
+                }
+                val pose = graphics.pose()
+                for (off in offsets) {
+                    pose.withPose {
+                        translate(off[0].toDouble(), off[1].toDouble(), 0.0)
+                        graphics.drawString(activeFont, resolved, orig.first.roundToInt(), orig.second.roundToInt(), outArgb, false)
+                    }
+                }
+            }
+        }
         graphics.drawString(activeFont, resolved, orig.first.roundToInt(), orig.second.roundToInt(), col, node.shadow)
     }
 

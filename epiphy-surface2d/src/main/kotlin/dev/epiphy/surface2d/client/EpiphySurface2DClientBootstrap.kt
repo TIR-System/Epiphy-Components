@@ -72,6 +72,10 @@ import java.util.ServiceLoader
  */
 object EpiphySurface2DClientBootstrap {
     private val LOGGER = LogUtils.getLogger()
+    private const val REMOTE_PANEL_OPEN_COOLDOWN_MS = 1_000L
+
+    @Volatile
+    private var lastRemotePanelOpenMs: Long = 0L
 
     private val fboPoolLazy = lazy { FboCachePool() }
     val sharedFboPool: FboCachePool get() = fboPoolLazy.value
@@ -85,7 +89,7 @@ object EpiphySurface2DClientBootstrap {
         "epiphy_surface2d.key.openPanel",
         KeyConflictContext.IN_GAME,
         InputConstants.Type.KEYSYM,
-        GLFW.GLFW_KEY_NUM_LOCK,
+        GLFW.GLFW_KEY_F8,
         "epiphy_surface2d.key.category"
     )
 
@@ -325,6 +329,9 @@ object EpiphySurface2DClientBootstrap {
         }
 
         EpiphyNetwork.registerS2CHandler("surface2d/open_panel") { _, payload ->
+            val now = System.currentTimeMillis()
+            if (now - lastRemotePanelOpenMs < REMOTE_PANEL_OPEN_COOLDOWN_MS) return@registerS2CHandler
+            lastRemotePanelOpenMs = now
             val rawTab = String(payload, Charsets.UTF_8).trim().lowercase(Locale.ROOT)
             val resolvedTab = when (rawTab) {
                 "controls", "config" -> PanelWorkspaceTab.MODULE_CONTROLS
@@ -334,7 +341,12 @@ object EpiphySurface2DClientBootstrap {
             }
             val mc = Minecraft.getInstance()
             mc.execute {
-                mc.setScreen(EpiphyControlPanelScreen(mc.screen, initialTab = resolvedTab))
+                val cur = mc.screen
+                // 严禁在玩家暂停菜单或已打开本控制台时强行覆盖屏幕
+                if (cur is net.minecraft.client.gui.screens.PauseScreen || cur is EpiphyControlPanelScreen) {
+                    return@execute
+                }
+                mc.setScreen(EpiphyControlPanelScreen(cur, initialTab = resolvedTab))
             }
         }
 
@@ -499,8 +511,12 @@ object EpiphySurface2DClientBootstrap {
         Surface2DClientEngine.clearAll()
         GuiInterceptionHooks.clearAllTextureRemaps()
         NativeSurface2DAccelerator.INSTANCE.clearResourceCache()
-        if (fboPoolLazy.isInitialized() && RenderSystem.isOnRenderThread()) {
-            sharedFboPool.destroyAll()
+        if (fboPoolLazy.isInitialized()) {
+            if (RenderSystem.isOnRenderThread()) {
+                sharedFboPool.destroyAll()
+            } else {
+                Minecraft.getInstance().execute { runCatching { sharedFboPool.destroyAll() } }
+            }
         }
     }
 
@@ -514,7 +530,7 @@ object EpiphySurface2DClientBootstrap {
 
         private val params = listOf(
             StudioParamSpec.Text("target", "epiphy_surface2d.studio.block.param.target", "minecraft:stone"),
-            StudioParamSpec.Text("title", "epiphy_surface2d.studio.block.param.title", ""),
+            StudioParamSpec.Text("title", "epiphy_surface2d.studio.block.param.title", "BLOCK STATUS"),
             StudioParamSpec.Choice(
                 paramId = "face",
                 labelKey = "epiphy_surface2d.studio.block.param.face",
@@ -547,7 +563,7 @@ object EpiphySurface2DClientBootstrap {
                 )
             )
             val programId = "studio:surface2d/${target.replace(':', '/')}"
-            val kjs = """EpiphyNative.submitV7Program({ owner: "studio", programId: "$programId", run: [$v7] });"""
+            val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: "$programId", run: [$v7] });"""
             return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs)
         }
     }

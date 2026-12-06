@@ -73,15 +73,24 @@ object Surface2DBlockTracker {
                 override fun onBlockRemoved(level: ServerLevel?, pos: NativeBlockTrackerService.TrackedBlockPos) {
                     val binding = bindingsByBlockId[pos.blockId] ?: return
                     if (level != null && binding.clearOnBreak) {
-                        Surface2DServerDispatcher.deactivateNear(
-                            level = level,
-                            x = pos.x + 0.5,
-                            y = pos.y + 0.5,
-                            z = pos.z + 0.5,
-                            radius = binding.radius + 8.0,
-                            namespace = binding.namespace,
-                            group = binding.group
-                        )
+                        val dimKey = level.dimension().location().toString()
+                        val remainingNearby = NativeBlockTrackerService.snapshotPositionsByDimension(pos.blockId, dimKey).any { other ->
+                            val dx = (other.x - pos.x).toDouble()
+                            val dy = (other.y - pos.y).toDouble()
+                            val dz = (other.z - pos.z).toDouble()
+                            dx * dx + dy * dy + dz * dz <= binding.radius * binding.radius
+                        }
+                        if (!remainingNearby) {
+                            Surface2DServerDispatcher.deactivateNear(
+                                level = level,
+                                x = pos.x + 0.5,
+                                y = pos.y + 0.5,
+                                z = pos.z + 0.5,
+                                radius = binding.radius + 8.0,
+                                namespace = binding.namespace,
+                                group = binding.group
+                            )
+                        }
                     }
                 }
             }
@@ -222,6 +231,17 @@ object Surface2DBlockTracker {
                     val clusters = SphereClusterMerger.mergeClusters(spheres)
                     for (cluster in clusters) {
                         val members = cluster.members()
+                        var cx = 0.0
+                        var cy = 0.0
+                        var cz = 0.0
+                        for (bp in members) {
+                            cx += bp.x + 0.5
+                            cy += bp.y + 0.5
+                            cz += bp.z + 0.5
+                        }
+                        cx /= members.size
+                        cy /= members.size
+                        cz /= members.size
                         val recipients = level.players().filter { pl ->
                             !pl.isRemoved && members.any { bp ->
                                 val dx = pl.x - (bp.x + 0.5)
@@ -231,19 +251,22 @@ object Surface2DBlockTracker {
                             }
                         }
                         if (recipients.isNotEmpty()) {
-                            val env = buildEmissionEnvelope(binding, onlineNames)
+                            val env = buildEmissionEnvelope(binding, onlineNames, level, cx, cy, cz)
                             Surface2DServerDispatcher.sendToPlayers(recipients, env)
                         }
                     }
                 }
             } else {
                 for ((level, bp) in emitters) {
-                    val env = buildEmissionEnvelope(binding, onlineNames)
+                    val bx = bp.x + 0.5
+                    val by = bp.y + 0.5
+                    val bz = bp.z + 0.5
+                    val env = buildEmissionEnvelope(binding, onlineNames, level, bx, by, bz)
                     Surface2DServerDispatcher.sendNear(
                         level = level,
-                        x = bp.x + 0.5,
-                        y = bp.y + 0.5,
-                        z = bp.z + 0.5,
+                        x = bx,
+                        y = by,
+                        z = bz,
                         radius = binding.radius,
                         envelope = env
                     )
@@ -252,24 +275,56 @@ object Surface2DBlockTracker {
         }
     }
 
-    private fun buildEmissionEnvelope(binding: BlockSurfaceBinding, onlinePlayerNames: List<String>): Surface2DFrameEnvelope {
-        if (binding.prebuiltStaticEnvelope != null) {
-            return binding.prebuiltStaticEnvelope
-        }
-        val map = LinkedHashMap<String, Any?>(binding.baseEnvelopeParams)
-        if (binding.textPool.isNotEmpty()) {
-            var chosen = binding.textPool[ThreadLocalRandom.current().nextInt(binding.textPool.size)]
-            if (chosen.contains("{random_player}")) {
-                val pName = if (onlinePlayerNames.isNotEmpty()) {
-                    onlinePlayerNames[ThreadLocalRandom.current().nextInt(onlinePlayerNames.size)]
-                } else {
-                    "Someone"
+    private fun buildEmissionEnvelope(
+        binding: BlockSurfaceBinding,
+        onlinePlayerNames: List<String>,
+        level: ServerLevel,
+        worldX: Double,
+        worldY: Double,
+        worldZ: Double
+    ): Surface2DFrameEnvelope {
+        val baseEnv = if (binding.prebuiltStaticEnvelope != null) {
+            binding.prebuiltStaticEnvelope
+        } else {
+            val map = LinkedHashMap<String, Any?>(binding.baseEnvelopeParams)
+            if (binding.textPool.isNotEmpty()) {
+                var chosen = binding.textPool[ThreadLocalRandom.current().nextInt(binding.textPool.size)]
+                if (chosen.contains("{random_player}")) {
+                    val pName = if (onlinePlayerNames.isNotEmpty()) {
+                        onlinePlayerNames[ThreadLocalRandom.current().nextInt(onlinePlayerNames.size)]
+                    } else {
+                        "Someone"
+                    }
+                    chosen = chosen.replace("{random_player}", pName)
                 }
-                chosen = chosen.replace("{random_player}", pName)
+                map["title"] = chosen
             }
-            map["title"] = chosen
+            Surface2DEnvelopeParser.parsePureEnvelope(map)
         }
-        return Surface2DEnvelopeParser.parsePureEnvelope(map)
+        if (baseEnv.surface != dev.epiphy.surface2d.common.SurfaceCarrier.WORLD_PLANE) {
+            return baseEnv
+        }
+        val hasExplicitWorldCoords = binding.baseEnvelopeParams.containsKey("worldX") ||
+            binding.baseEnvelopeParams.containsKey("worldY") ||
+            binding.baseEnvelopeParams.containsKey("worldZ") ||
+            binding.baseEnvelopeParams.containsKey("pos")
+        val offsetY = (binding.baseEnvelopeParams["offsetY"] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: 1.15
+        val dimKey = baseEnv.worldDimension.ifEmpty { level.dimension().location().toString() }
+        val resolvedSlot = baseEnv.slotId.ifEmpty {
+            "blk:${binding.blockId}@${worldX.roundToInt()}_${worldY.roundToInt()}_${worldZ.roundToInt()}"
+        }
+        return if (hasExplicitWorldCoords) {
+            baseEnv.copy(worldDimension = dimKey, slotId = resolvedSlot, key = baseEnv.key.ifEmpty { resolvedSlot })
+        } else {
+            baseEnv.copy(
+                worldDimension = dimKey,
+                worldX = worldX,
+                worldY = worldY + offsetY,
+                worldZ = worldZ,
+                slotId = resolvedSlot,
+                key = baseEnv.key.ifEmpty { resolvedSlot }
+            )
+        }
     }
 
     private fun onServerStopped(@Suppress("UNUSED_PARAMETER") event: ServerStoppedEvent) {

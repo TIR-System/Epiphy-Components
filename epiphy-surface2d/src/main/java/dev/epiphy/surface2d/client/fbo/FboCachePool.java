@@ -177,6 +177,7 @@ public final class FboCachePool {
             Minecraft mc = Minecraft.getInstance();
             RenderTarget mainTarget = mc.getMainRenderTarget();
             boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+            boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
             Matrix4f savedProjection = new Matrix4f(RenderSystem.getProjectionMatrix());
             VertexSorting savedSorting = RenderSystem.getVertexSorting();
             try {
@@ -207,6 +208,9 @@ public final class FboCachePool {
                     GL11.glEnable(GL11.GL_SCISSOR_TEST);
                 }
                 RenderSystem.defaultBlendFunc();
+                if (!blendWasEnabled) {
+                    RenderSystem.disableBlend();
+                }
                 RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
             }
         }
@@ -232,6 +236,7 @@ public final class FboCachePool {
         float uMax = (float) surface.logicalWidth / (float) surface.bucketWidth;
         float vMin = 1.0f - ((float) surface.logicalHeight / (float) surface.bucketHeight);
 
+        boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         RenderSystem.enableBlend();
         RenderSystem.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         RenderSystem.setShader(GameRenderer::getPositionTexShader);
@@ -251,6 +256,9 @@ public final class FboCachePool {
         } finally {
             RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
             RenderSystem.defaultBlendFunc();
+            if (!blendWasEnabled) {
+                RenderSystem.disableBlend();
+            }
         }
     }
 

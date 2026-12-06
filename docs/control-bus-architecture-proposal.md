@@ -240,7 +240,8 @@ sequenceDiagram
 1. **准备完成后的已注册 Mixin 配置反向审计 + Java 23 强封装兼容 + 逃生舱**：
    - Mixin 会把选中的配置从 `Mixins.getConfigs()` 待处理队列移除。宿主图和反向审计共用采集入口，从各阶段的注册名称取得已缓存的配置，并合并仍在队列中的配置。
    - **严防「0 行空集静默通过」**：Mixin 配置的 `getTargets()` 集合仅在 `MixinConfig.prepare()` 之后才会填充；反向审计必须在 Mixin 准备阶段完成后（如 `FMLCommonSetupEvent` 或首次运行期握手时）执行，且须经由公开接口 `IMixinConfig.getTargets()`（或公开父接口/公开类方法分派，严禁直接对包级私有实现类做反射 `invoke` 或强开私有字段以兼容 Java 21/23 JPMS 强封装），**首先断言 Epiphy 自身已知配置（如 `epiphy.mixins.json`）的 `getTargets()` 非空**——若连自身配置都读到空集，立即上报探针时序失效错误（并在单测中强制拦截空集输入），防止守卫静默空转；
-   - **默认 `WARN` + `/epiphy debug` 明细披露 + 逃生舱**：当检测到非本底座配置将 `dev.epiphy.core.*`、`dev.epiphy.bus.*` 或 `dev.epiphy.api.*` 列为注入目标时，若未列入 `allowForeignMixin` 豁免名单，默认输出 `WARN` 级审计日志并在 `/epiphy debug` 的总线诊断段完整列出 `configName + targets`（仅当显式开启严格模式 `-Depiphy.strictForeignMixin=true` 时才升级为阻断异常）。
+   - **默认 `WARN` + `/epiphy debug` 明细披露 + 逃生舱**：当检测到非本底座配置将 `dev.epiphy.core.*`、`dev.epiphy.bus.*`、`dev.epiphy.api.*` 或 `dev.epiphy.objectmodel.*` 列为注入目标时，若未列入 `allowForeignMixin` 豁免名单，默认输出 `WARN` 级审计日志并在 `/epiphy debug` 的总线诊断段完整列出 `configName + targets`（仅当显式开启严格模式 `-Depiphy.strictForeignMixin=true` 时才升级为阻断异常）。
+   - **脚本网关收口与权限阀强化**：面向 KubeJS 的 `EpiphyControlBus` 仅暴露受限网关 `KubeJsControlBusGateway`（严禁注册裸 `GovernedControlBus` 实例）；内建功能模块子命令统一采用 `PermissionPolicy.AUTHORIZED` 打通 `/epiphy auth grant` 细粒度作用域；多人专用服下的 `PermissionPolicy.CHEATS` 强制要求真实管理员权限，防止 0 级普通玩家越权；外置 `AtomicJsonStore` 损坏隔离锁同步落盘 `.corrupt.lock`，防止重启清空撤销墓碑。
 2. **关键仲裁类的 Mixin 织入特征自检（可观测健康检查）**：
    - 对权限阀、墓碑校验器、特权窗口签发器及 EOM 拓扑编译器执行方法表自检，扫描是否存在 Mixin 织入合成方法前缀（`handler$`、`redirect$`、`wrapOperation$`、`md$`）；检出时写入总线安全健康检查告警，供管理员通过 `/epiphy debug` 即时定位。
 3. **加载器层级隔离（独立平台期物理隔离）**：

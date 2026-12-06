@@ -111,7 +111,10 @@ object EpiphySubcommandRegistry {
     }
 
     private fun isTrustedDirectAdmin(source: CommandSourceStack): Boolean {
-        val ent = source.entity ?: return true
+        val ent = source.entity
+        if (ent == null) {
+            return source.hasPermission(2)
+        }
         val sp = ent as? ServerPlayer ?: return false
         val srv = source.server
         return sp.hasPermissions(2) || srv.playerList.isOp(sp.gameProfile)

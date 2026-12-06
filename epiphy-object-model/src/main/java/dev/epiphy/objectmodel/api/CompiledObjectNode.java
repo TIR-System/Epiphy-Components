@@ -11,6 +11,8 @@ import java.util.Set;
 
 /**
  * 冷路径对象关系图编译产出的单节点静态快照。
+ *
+ * <p>已知边界：所有集合字段在构造时完成防御性不可变复制；字段值仅保留编译期声明的纯数据视图，不支持运行期原地修改。</p>
  */
 public record CompiledObjectNode(
         String objectId,

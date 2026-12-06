@@ -51,16 +51,21 @@ object EpiphyAssetDistributionService {
 
     const val CHUNK_SIZE_BYTES = 65_536
     const val MAX_CHUNKS_PER_TICK_PER_PLAYER = 4
+    const val MAX_TOTAL_CHUNKS_PER_TICK = 48
     const val MAX_SHARED_ASSET_BYTES: Long = 16L * 1024L * 1024L
 
     const val MAX_PENDING_TRANSFERS_PER_PLAYER = 4
     const val MAX_TOTAL_PENDING_TRANSFERS = 64
     const val MAX_AUTHORIZED_OFFERS_PER_PLAYER = 128
+    const val MAX_DOWNLOADS_PER_OFFER = 2
     const val OFFER_TTL_MS: Long = 120_000L
 
     const val MAX_CLIENT_CONCURRENT_ASSEMBLIES = 16
     const val CLIENT_ASSEMBLY_TTL_MS: Long = 45_000L
     const val MAX_CLIENT_EXPECTED_OFFERS = 128
+    const val MAX_CLIENT_READY_LISTENER_KEYS = 256
+    const val MAX_CLIENT_READY_LISTENERS_PER_KEY = 32
+    const val MAX_CLIENT_CACHE_BYTES: Long = 256L * 1024L * 1024L
     private const val CLIENT_REQUEST_RETRY_MS = 2_000L
     private const val MAX_CLIENT_REQUESTS_PER_TICK = 4
 
@@ -87,7 +92,8 @@ object EpiphyAssetDistributionService {
         val relPath: String,
         val sha256: String,
         val sizeBytes: Long,
-        val offeredAtMs: Long
+        val offeredAtMs: Long,
+        var remainingDownloads: Int = MAX_DOWNLOADS_PER_OFFER
     )
 
     private data class ExpectedClientOffer(
@@ -137,19 +143,22 @@ object EpiphyAssetDistributionService {
     private val clientAssetShaCache = ConcurrentHashMap<String, String>()
 
     @Volatile
-    private var ioExecutor: ExecutorService = createBoundedIoExecutor()
+    private var ioExecutor: ExecutorService = createBoundedIoExecutor("Epiphy-AssetReadIO")
+
+    @Volatile
+    private var clientIoExecutor: ExecutorService = createBoundedIoExecutor("Epiphy-ClientAssetIO")
 
     @Volatile
     private var eventsRegistered = false
 
-    private fun createBoundedIoExecutor(): ExecutorService = ThreadPoolExecutor(
+    private fun createBoundedIoExecutor(threadName: String): ExecutorService = ThreadPoolExecutor(
         1,
         1,
         30L,
         TimeUnit.SECONDS,
         ArrayBlockingQueue(MAX_TOTAL_PENDING_TRANSFERS),
         { r ->
-            Thread(r, "Epiphy-AssetReadIO").apply { isDaemon = true }
+            Thread(r, threadName).apply { isDaemon = true }
         },
         ThreadPoolExecutor.AbortPolicy()
     ).apply {
@@ -269,7 +278,13 @@ object EpiphyAssetDistributionService {
                 return cached
             }
         }
-        clientReadyListeners.computeIfAbsent(rel) { CopyOnWriteArrayList() }.add(onReady)
+        if (clientReadyListeners.size >= MAX_CLIENT_READY_LISTENER_KEYS && !clientReadyListeners.containsKey(rel)) {
+            return null
+        }
+        val list = clientReadyListeners.computeIfAbsent(rel) { CopyOnWriteArrayList() }
+        if (list.size < MAX_CLIENT_READY_LISTENERS_PER_KEY) {
+            list.add(onReady)
+        }
         return null
     }
 
@@ -354,10 +369,15 @@ object EpiphyAssetDistributionService {
         val dedupKey = "$playerUuid#$rel#$reqSha"
         val reservation = Any()
         synchronized(transferLock) {
+            val currentAuth = offers[rel] ?: return false
+            if (!currentAuth.sha256.equals(reqSha, ignoreCase = true) || currentAuth.remainingDownloads <= 0) {
+                return false
+            }
             val playerCount = inFlightCountByPlayer.getOrDefault(playerUuid, 0)
             if (inFlightTransfers.size >= MAX_TOTAL_PENDING_TRANSFERS || playerCount >= MAX_PENDING_TRANSFERS_PER_PLAYER ||
                 inFlightTransfers.containsKey(dedupKey)
             ) return false
+            currentAuth.remainingDownloads--
             inFlightTransfers[dedupKey] = reservation
             inFlightCountByPlayer[playerUuid] = playerCount + 1
         }
@@ -413,7 +433,15 @@ object EpiphyAssetDistributionService {
     }
 
     private fun handleClientOffer(payload: ByteArray) {
-        handleClientOfferInternal(payload, sendRequest = true)
+        val submitted = runCatching {
+            clientIoExecutor.execute {
+                handleClientOfferInternal(payload, sendRequest = true)
+            }
+            true
+        }.getOrDefault(false)
+        if (!submitted) {
+            LOGGER.warn("[EpiphyAssetDist] Client IO queue saturated; dropped asset offer.")
+        }
     }
 
     internal fun handleClientOfferInternal(
@@ -509,12 +537,13 @@ object EpiphyAssetDistributionService {
     }
 
     private fun handleClientChunk(payload: ByteArray) {
-        handleClientChunkInternal(payload)
+        handleClientChunkInternal(payload, asyncDiskWrite = true)
     }
 
     internal fun handleClientChunkInternal(
         payload: ByteArray,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        asyncDiskWrite: Boolean = false
     ): Boolean {
         val rel: String
         val sha: String
@@ -587,26 +616,69 @@ object EpiphyAssetDistributionService {
                 System.arraycopy(part, 0, merged, off, part.size)
                 off += part.size
             }
-            val actualSha = computeSha256Hex(merged)
-            if (!actualSha.equals(sha, ignoreCase = true)) {
-                LOGGER.warn("[EpiphyAssetDist] SHA-256 mismatch for '{}' (expected {}, got {}), discarded.", rel, sha, actualSha)
-                return false
+            val finishAssembly = Runnable {
+                val actualSha = computeSha256Hex(merged)
+                if (!actualSha.equals(sha, ignoreCase = true)) {
+                    LOGGER.warn("[EpiphyAssetDist] SHA-256 mismatch for '{}' (expected {}, got {}), discarded.", rel, sha, actualSha)
+                    return@Runnable
+                }
+                val cacheDir = clientCacheRoot()
+                val dest = cacheDir.resolve("$sha.$ext")
+                val tmp = cacheDir.resolve("$sha.$ext.${System.nanoTime()}.tmp")
+                val written = runCatching {
+                    Files.write(tmp, merged)
+                    runCatching {
+                        Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                    }.getOrElse {
+                        Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                    true
+                }.getOrElse {
+                    runCatching { Files.deleteIfExists(tmp) }
+                    false
+                }
+                if (written && Files.isRegularFile(dest)) {
+                    pruneClientCacheToQuota(cacheDir, keepFile = dest)
+                    if (expectedClientOffers.remove(rel, expected)) {
+                        notifyClientAssetReady(rel, sha, dest)
+                    }
+                }
             }
-            val dest = clientCacheRoot().resolve("$sha.$ext")
-            val tmp = clientCacheRoot().resolve("$sha.$ext.tmp")
-            runCatching {
-                Files.write(tmp, merged)
-                Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            }.onFailure {
-                runCatching { Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING) }
-            }
-            if (Files.isRegularFile(dest)) {
-                expectedClientOffers.remove(rel, expected)
-                notifyClientAssetReady(rel, sha, dest)
+            if (asyncDiskWrite) {
+                runCatching { clientIoExecutor.execute(finishAssembly) }
                 return true
+            } else {
+                finishAssembly.run()
+                return clientAssetPathCache[rel] != null
             }
         }
         return true
+    }
+
+    internal fun pruneClientCacheToQuota(cacheDir: Path, keepFile: Path? = null, maxBytes: Long = MAX_CLIENT_CACHE_BYTES) {
+        runCatching {
+            if (!Files.isDirectory(cacheDir)) return
+            val entries = ArrayList<Triple<Path, Long, Long>>()
+            var total = 0L
+            Files.list(cacheDir).use { stream ->
+                stream.forEach { p ->
+                    if (!Files.isRegularFile(p)) return@forEach
+                    val size = runCatching { Files.size(p) }.getOrDefault(0L)
+                    val mtime = runCatching { Files.getLastModifiedTime(p).toMillis() }.getOrDefault(0L)
+                    total += size
+                    entries.add(Triple(p, size, mtime))
+                }
+            }
+            if (total <= maxBytes) return
+            entries.sortBy { it.third }
+            for ((path, size, _) in entries) {
+                if (total <= maxBytes) break
+                if (keepFile != null && path == keepFile) continue
+                if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) {
+                    total -= size
+                }
+            }
+        }
     }
 
     private fun notifyClientAssetReady(relPath: String, sha256: String, file: Path) {
@@ -624,6 +696,7 @@ object EpiphyAssetDistributionService {
         val srv = serverRef ?: return
 
         val sentPerPlayer = HashMap<UUID, Int>()
+        var sentGlobal = 0
         val requeue = ArrayList<PendingTransfer>()
         while (true) {
             val t = pendingTransfers.poll() ?: break
@@ -633,7 +706,10 @@ object EpiphyAssetDistributionService {
                 continue
             }
             var sent = sentPerPlayer.getOrDefault(t.playerUuid, 0)
-            while (sent < MAX_CHUNKS_PER_TICK_PER_PLAYER && t.nextChunkIndex < t.totalChunks) {
+            while (sent < MAX_CHUNKS_PER_TICK_PER_PLAYER &&
+                sentGlobal < MAX_TOTAL_CHUNKS_PER_TICK &&
+                t.nextChunkIndex < t.totalChunks
+            ) {
                 val idx = t.nextChunkIndex
                 val start = idx * CHUNK_SIZE_BYTES
                 val len = minOf(CHUNK_SIZE_BYTES, t.bytes.size - start)
@@ -650,6 +726,7 @@ object EpiphyAssetDistributionService {
                 EpiphyNetwork.sendToPlayer(player, SUBCHANNEL_CHUNK, baos.toByteArray())
                 t.nextChunkIndex++
                 sent++
+                sentGlobal++
             }
             sentPerPlayer[t.playerUuid] = sent
             if (t.nextChunkIndex < t.totalChunks) {

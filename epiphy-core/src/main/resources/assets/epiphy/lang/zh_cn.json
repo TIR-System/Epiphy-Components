@@ -82,6 +82,7 @@
   "epiphy.config.button.exportReport": "导出报告",
   "epiphy.config.button.exportedOk": "已导出至 logs/",
   "epiphy.config.button.exportFailed": "导出失败",
+  "epiphy.perf.exported": "§a[Epiphy 渲染遥测] 已导出报告 ➔ %s",
 
   "epiphy.core.error.missing_mixin_booster": "[Epiphy] 缺少必需的前置模组 Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)，请安装适用于 Forge 1.20.1 的 MixinBooster。",
 

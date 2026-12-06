@@ -104,7 +104,19 @@ class EpiphyLogEngine(
     fun switchLogDirectory(targetDir: Path) {
         val norm = targetDir.toAbsolutePath().normalize()
         currentLogDir = norm
-        queue.offer(QueueCommand.SwitchDir(norm))
+        val cmd = QueueCommand.SwitchDir(norm)
+        // 控制命令不得因普通日志背压被丢弃：若队列满载则腾出一位再入队，保证严格按序切换目录
+        while (!closed.get() && !queue.offer(cmd)) {
+            val evicted = queue.poll()
+            if (evicted is QueueCommand.Entry) {
+                pendingDroppedNotices.incrementAndGet()
+                totalDroppedEntries.incrementAndGet()
+            } else if (evicted is QueueCommand.FlushBarrier) {
+                evicted.done.countDown()
+            } else if (evicted == null) {
+                break
+            }
+        }
     }
 
     fun resetToRootDirectory() {
@@ -137,7 +149,14 @@ class EpiphyLogEngine(
     fun warnOnce(module: String, onceKey: String, message: String): Boolean {
         val composite = "${module.trim().lowercase()}|$onceKey"
         if (onceKeys.size >= MAX_ONCE_KEYS && !onceKeys.contains(composite)) {
-            onceKeys.clear()
+            // 保留近期一半键而非清空全部，避免边界处反复抖动触发重复告警
+            var removeBudget = onceKeys.size / 2
+            val it = onceKeys.iterator()
+            while (it.hasNext() && removeBudget > 0) {
+                it.next()
+                it.remove()
+                removeBudget--
+            }
         }
         if (!onceKeys.add(composite)) return false
         emit(Level.WARN, module, onceKey, message, rateLimitMs = 0L)
@@ -267,12 +286,6 @@ class EpiphyLogEngine(
                     if (closed.get() && queue.isEmpty()) break
                     continue
                 }
-                val desiredDir = currentLogDir
-                if (desiredDir != activeDir) {
-                    closeWriterQuietly()
-                    activeDir = desiredDir
-                    activeDate = null
-                }
                 when (cmd) {
                     is QueueCommand.Entry -> {
                         if (!fileLoggingEnabled) {
@@ -298,7 +311,7 @@ class EpiphyLogEngine(
                     }
 
                     is QueueCommand.SwitchDir -> {
-                        val target = currentLogDir
+                        val target = cmd.newDir
                         if (target != activeDir) {
                             closeWriterQuietly()
                             activeDir = target

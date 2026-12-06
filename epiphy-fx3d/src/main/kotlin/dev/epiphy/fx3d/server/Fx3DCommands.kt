@@ -158,7 +158,10 @@ object Fx3DCommands {
     ): LiteralArgumentBuilder<CommandSourceStack> {
         val specSuggest = EpiphySubcommandRegistry.suggestFlatSpec(SPEC_SCHEMA)
         val presetSuggest = { _: com.mojang.brigadier.context.CommandContext<CommandSourceStack>, b: com.mojang.brigadier.suggestion.SuggestionsBuilder ->
-            SharedSuggestionProvider.suggest(PresetRegistry.domain<Map<String, Any?>>("fx3d.world").listIds(), b)
+            SharedSuggestionProvider.suggest(
+                EpiphyRuntime.listPresetIds("fx3d.world", V7Capability.FX3D_WORLD, V7Capability.FX3D_POINT_INSTANCE),
+                b
+            )
         }
 
         fun buildHereOrEmit(literal: String) = Commands.literal(literal)
@@ -402,6 +405,12 @@ object Fx3DCommands {
 
     private fun executePreset(source: CommandSourceStack, presetName: String, range: Double): Int {
         val rawMap = EpiphyRuntime.resolvePresetMap("fx3d.world", V7Capability.FX3D_WORLD, presetName)
+            ?: EpiphyRuntime.resolvePresetMap("fx3d.world", V7Capability.FX3D_POINT_INSTANCE, presetName)?.let { pt ->
+                // 将 fx3d.point_instance 独立预设自动包装为世界 3D point_instance 封包以便直接预览播放
+                val shapeMap = LinkedHashMap<String, Any?>(pt)
+                shapeMap.putIfAbsent("kind", "point_instance")
+                mapOf("shapes" to listOf(shapeMap), "stay" to "5s")
+            }
         if (rawMap == null) {
             source.sendFailure(BusMessages.ui("epiphy_fx3d.cmd.preset.missing", presetName))
             return 0
@@ -420,7 +429,7 @@ object Fx3DCommands {
     }
 
     private fun executeListPresets(source: CommandSourceStack): Int {
-        val presets = PresetRegistry.domain<Map<String, Any?>>("fx3d.world").listIds()
+        val presets = EpiphyRuntime.listPresetIds("fx3d.world", V7Capability.FX3D_WORLD, V7Capability.FX3D_POINT_INSTANCE)
         source.sendSuccess({ BusMessages.ui("epiphy_fx3d.cmd.presets.shapes", SHAPE_SUGGESTIONS.joinToString(", ")) }, false)
         if (presets.isEmpty()) {
             source.sendSuccess({ BusMessages.ui("epiphy_fx3d.cmd.presets.empty") }, false)
@@ -452,7 +461,10 @@ object Fx3DCommands {
             priority = 10,
             fadeOutMs = 500
         )
-        val sent = Fx3DWorldServerDispatcher.sendInDimension(source.level, env)
+        var sent = 0
+        for (lvl in source.server.allLevels) {
+            sent += Fx3DWorldServerDispatcher.sendInDimension(lvl, env)
+        }
         source.sendSuccess({ BusMessages.ui("epiphy_fx3d.cmd.stop.ok", clean, sent) }, false)
         return sent
     }
@@ -468,7 +480,9 @@ object Fx3DCommands {
                 group = "*",
                 priority = 10
             )
-            Fx3DWorldServerDispatcher.sendInDimension(source.level, env)
+            for (lvl in source.server.allLevels) {
+                Fx3DWorldServerDispatcher.sendInDimension(lvl, env)
+            }
             source.sendSuccess({ BusMessages.ui("epiphy_fx3d.cmd.clear.all") }, false)
             1
         } else {
@@ -479,7 +493,10 @@ object Fx3DCommands {
                 group = "*",
                 priority = 10
             )
-            val sent = Fx3DWorldServerDispatcher.sendInDimension(source.level, env)
+            var sent = 0
+            for (lvl in source.server.allLevels) {
+                sent += Fx3DWorldServerDispatcher.sendInDimension(lvl, env)
+            }
             source.sendSuccess({ BusMessages.ui("epiphy_fx3d.cmd.clear.ns", ns, sent) }, false)
             1
         }

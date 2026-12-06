@@ -569,8 +569,10 @@ class NativePermissionValve(
                         player = player
                     )
                 }
-                if (policy.requireOp) {
-                    val isAdmin = isPlayerRealAdmin(srv, player, policy.opLevel)
+                val enforceDedicatedServerAuth = policy.requireCheats && !policy.requireOp && srv?.isDedicatedServer == true
+                if (policy.requireOp || enforceDedicatedServerAuth) {
+                    val reqOpLevel = if (policy.requireOp) policy.opLevel else 2
+                    val isAdmin = isPlayerRealAdmin(srv, player, reqOpLevel)
                     val isAuth = policy.allowAuthorized && store.checkPlayerAuthorized(
                         uuid = player.stringUUID,
                         playerName = player.gameProfile.name,
@@ -592,6 +594,7 @@ class NativePermissionValve(
                                 allowed = false,
                                 sourceKind = SourceKind.PLAYER,
                                 reasonKey = "epiphy_bus.valve.deny.require_op_only",
+                                reasonArgs = emptyList(),
                                 player = player
                             )
                         }
@@ -970,6 +973,13 @@ class NativePermissionValve(
                         scope = "debug.action"
                     ),
                     dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+                        syntax = "/epiphy debug log <module|*> <on|off>",
+                        descKey = "epiphy_bus.help.debug.cmd.log",
+                        clickCommand = "/epiphy debug log * on",
+                        runDirectly = false,
+                        scope = "debug.action"
+                    ),
+                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
                         syntax = "/epiphy debug renderperf <on|off|dump|reset> [players]",
                         descKey = "epiphy_bus.help.debug.cmd.renderperf",
                         clickCommand = "/epiphy debug renderperf dump",
@@ -1006,7 +1016,7 @@ class NativePermissionValve(
         val externalMounted = HashSet<String>()
         for (ext in dev.epiphy.core.command.EpiphySubcommandRegistry.snapshotEntries()) {
             if (ext.name == "debug" || ext.name == "auth" || ext.name == "help") continue
-            val scopePolicy = PermissionPolicy.ADMIN.copy(allowSubScopes = true)
+            val scopePolicy = PermissionPolicy.AUTHORIZED.copy(allowSubScopes = true)
             registerSubcommandMeta(
                 RegisteredSubcommandMeta(
                     name = ext.name,
@@ -1020,7 +1030,7 @@ class NativePermissionValve(
                 )
             )
             val built = ext.nodeBuilder { src, reqScope ->
-                checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
+                checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, scopePolicy)
             }
             if (built.command == null) {
                 built.executes { ctx -> sendAggregatedHelp(ctx.source, ext.name) }
@@ -1031,7 +1041,7 @@ class NativePermissionValve(
             for (alias in ext.aliases) {
                 if (alias == "debug" || alias == "auth" || alias == "help") continue
                 val aliasBuilt = ext.nodeBuilder { src, reqScope ->
-                    checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, PermissionPolicy.ADMIN)
+                    checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, scopePolicy)
                 }
                 val aliasNode = Commands.literal(alias)
                     .requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }

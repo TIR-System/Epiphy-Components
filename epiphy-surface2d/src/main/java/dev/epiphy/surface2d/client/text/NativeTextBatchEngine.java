@@ -599,11 +599,12 @@ public final class NativeTextBatchEngine {
 
         boolean isBlurFade = inFade && "blur".equals(fadeStyleStr);
         boolean isSplitFade = inFade && "split".equals(fadeStyleStr);
-        if ((isBlurFade || isSplitFade) && fadeProgress >= 0.97f) {
+        boolean isShatterFade = inFade && "shatter".equals(fadeStyleStr);
+        if ((isBlurFade || isSplitFade || isShatterFade) && fadeProgress >= 0.97f) {
             return true;
         }
         float invP = inFade ? Math.max(0.0f, Math.min(1.0f, 1.0f - fadeProgress)) : 1.0f;
-        float baseA = (isBlurFade || isSplitFade) ? (invP * invP) : 1.0f;
+        float baseA = (isBlurFade || isSplitFade || isShatterFade) ? (invP * invP) : 1.0f;
         if (baseA <= 0.025f) {
             return true;
         }
@@ -623,7 +624,7 @@ public final class NativeTextBatchEngine {
         float blurGlowOutAlpha = 1.0f;
         boolean blurAllowShadow = false;
 
-        if (isSplitFade) {
+        if (isSplitFade || isShatterFade) {
             float clampedFp = Math.max(0.05f, Math.min(0.95f, fadeProgress));
             float haloBellS = (float) Math.sin(clampedFp * Math.PI);
             splitHaloAlpha = clampInt(Math.round((invP * 0.72f + haloBellS * 0.28f) * 72.0f), 5, 96);
@@ -690,7 +691,7 @@ public final class NativeTextBatchEngine {
                 || Math.abs(myy - 1.0f) > 1e-3f
                 || Math.abs(baseItemMat.m01()) > 1e-4f
                 || Math.abs(baseItemMat.m10()) > 1e-4f;
-        boolean preferSdfGlobal = backend != null && (hasItemTransform || defOutCode != OUT_NONE || isBlurFade || isSplitFade || (isPerCharShake && scene.rotDegAmp > 0.0f));
+        boolean preferSdfGlobal = backend != null && (hasItemTransform || defOutCode != OUT_NONE || isBlurFade || isSplitFade || isShatterFade || (isPerCharShake && scene.rotDegAmp > 0.0f));
 
         PassBucketBuffer pass0Buckets = scratch.pass0Buckets;
         PassBucketBuffer pass1Buckets = scratch.pass1Buckets;
@@ -703,7 +704,7 @@ public final class NativeTextBatchEngine {
 
         for (int uIdx = lo; uIdx < hi; uIdx++) {
             if (scene.isMerged[uIdx]) {
-                if (startSkipVis <= scene.visStart[uIdx] && keepEndVis >= scene.visEnd[uIdx]) {
+                if (!isShatterFade && startSkipVis <= scene.visStart[uIdx] && keepEndVis >= scene.visEnd[uIdx]) {
                     lastVisNodeIdx = uIdx;
                     float uw = scene.width[uIdx];
                     if (!isOutOfViewport(scene.baseX[uIdx] + uw * 0.5f, scene.baseY[uIdx] + 4.0f, uw * 0.5f + 4.0f, 6.0f, px, py, mxx, mxy, myx, myy, screenW, screenH, offPadPx)) {
@@ -727,16 +728,29 @@ public final class NativeTextBatchEngine {
                         if (vIdx >= keepEndVis) break;
                         lastVisNodeIdx = sIdx;
                         if (scene.isBlank[sIdx]) continue;
+                        float sDx = 0.0f;
+                        float sDy = 0.0f;
+                        float sRot = 0.0f;
+                        if (isShatterFade) {
+                            double seed = scene.cSeed[sIdx];
+                            float fp = Math.max(0.0f, Math.min(1.0f, fadeProgress));
+                            float ease = fp * fp;
+                            double ang = hashUnit(seed * 19.31 + 3.1) * Math.PI * 2.0;
+                            float spd = 14.0f + (float) hashUnit(seed * 37.17 + 7.9) * 26.0f;
+                            sDx = (float) Math.cos(ang) * spd * ease;
+                            sDy = (float) Math.sin(ang) * spd * ease + ease * 14.0f;
+                            sRot = (float) ((hashUnit(seed * 53.71 + 11.3) * 2.0 - 1.0) * 140.0 * fp);
+                        }
                         float sw = scene.width[sIdx];
-                        if (isOutOfViewport(scene.baseX[sIdx] + sw * 0.5f, scene.baseY[sIdx] + 4.0f, sw * 0.5f + 4.0f, 6.0f, px, py, mxx, mxy, myx, myy, screenW, screenH, offPadPx)) {
+                        if (isOutOfViewport(scene.baseX[sIdx] + sDx + sw * 0.5f, scene.baseY[sIdx] + sDy + 4.0f, sw * 0.5f + 4.0f, 6.0f, px, py, mxx, mxy, myx, myy, screenW, screenH, offPadPx)) {
                             continue;
                         }
                         if (!emitSingleNodeToBuckets(
-                                scratch, scene, sIdx, scene.baseX[sIdx], scene.baseY[sIdx], 0.0f,
+                                scratch, scene, sIdx, scene.baseX[sIdx] + sDx, scene.baseY[sIdx] + sDy, sRot,
                                 font, backend, seeThrough, preferSdfGlobal,
                                 qualityLevel, defOutCode, defOutlineColor, defOutlineWidth,
-                                shadow, baseA, isSplitFade, isBlurFade,
-                                splitHaloAlpha, splitCoreByte, splitSpreadPx, splitCoreShd,
+                                shadow, baseA, isSplitFade || isShatterFade, isBlurFade,
+                                splitHaloAlpha, splitCoreByte, isShatterFade ? splitSpreadPx * 0.55f : splitSpreadPx, splitCoreShd,
                                 blurRad, blurY, blurMistByte, blurCoreByte, blurGlowOutAlpha, blurAllowShadow
                         )) {
                             return false;
@@ -857,12 +871,23 @@ public final class NativeTextBatchEngine {
                 offRot = Float.isFinite(rawRot) ? rawRot : 0.0f;
             }
 
+            if (isShatterFade) {
+                double seed = scene.cSeed[uIdx];
+                float fp = Math.max(0.0f, Math.min(1.0f, fadeProgress));
+                float ease = fp * fp;
+                double ang = hashUnit(seed * 19.31 + 3.1) * Math.PI * 2.0;
+                float spd = 14.0f + (float) hashUnit(seed * 37.17 + 7.9) * 26.0f;
+                offDx += (float) Math.cos(ang) * spd * ease;
+                offDy += (float) Math.sin(ang) * spd * ease + ease * 14.0f;
+                offRot += (float) ((hashUnit(seed * 53.71 + 11.3) * 2.0 - 1.0) * 140.0 * fp);
+            }
+
             if (!emitSingleNodeToBuckets(
                     scratch, scene, uIdx, scene.baseX[uIdx] + offDx, scene.baseY[uIdx] + offDy, offRot,
                     font, backend, seeThrough, preferSdfGlobal,
                     qualityLevel, defOutCode, defOutlineColor, defOutlineWidth,
-                    shadow, baseA, isSplitFade, isBlurFade,
-                    splitHaloAlpha, splitCoreByte, splitSpreadPx, splitCoreShd,
+                    shadow, baseA, isSplitFade || isShatterFade, isBlurFade,
+                    splitHaloAlpha, splitCoreByte, isShatterFade ? splitSpreadPx * 0.55f : splitSpreadPx, splitCoreShd,
                     blurRad, blurY, blurMistByte, blurCoreByte, blurGlowOutAlpha, blurAllowShadow
             )) {
                 return false;
@@ -1021,14 +1046,14 @@ public final class NativeTextBatchEngine {
         int cG = (rgbColor >>> 8) & 0xFF;
         int cB = rgbColor & 0xFF;
 
-        // 计算局部 2D 仿射矩阵:
+        // 计算局部 2D 仿射矩阵（split/shatter 淡出期间同样保留字符缩放与旋转，避免跳变）:
         //   lx = a00 * (qx + gx) + a01 * (qy + gy) + atx
         //   ly = a10 * (qx + gx) + a11 * (qy + gy) + aty
         float a00 = 1.0f, a01 = 0.0f, a10 = 0.0f, a11 = 1.0f;
         float atx = 0.0f, aty = 0.0f;
         float gx = floatX, gy = floatY;
 
-        if (!isSplitFade && needTransform) {
+        if (needTransform) {
             atx = floatX + pivotHalfW;
             aty = floatY + 4.0f;
             gx = -pivotHalfW;
@@ -1049,16 +1074,16 @@ public final class NativeTextBatchEngine {
 
         if (isSplitFade) {
             if (splitHaloAlpha >= OUTLINE_ALPHA_CUTOFF) {
-                pass0Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX - splitSpreadPx, floatY, -0.024f, cR, cG, cB, splitHaloAlpha, false);
-                pass0Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX + splitSpreadPx, floatY, -0.024f, cR, cG, cB, splitHaloAlpha, false);
-                pass0Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX, floatY - splitSpreadPx * 0.78f, -0.024f, cR, cG, cB, splitHaloAlpha, false);
-                pass0Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX, floatY + splitSpreadPx * 0.78f, -0.024f, cR, cG, cB, splitHaloAlpha, false);
+                pass0Buckets.appendGlyph(unit, a00, a01, a10, a11, atx - splitSpreadPx, aty, gx, gy, -0.024f, cR, cG, cB, splitHaloAlpha, false);
+                pass0Buckets.appendGlyph(unit, a00, a01, a10, a11, atx + splitSpreadPx, aty, gx, gy, -0.024f, cR, cG, cB, splitHaloAlpha, false);
+                pass0Buckets.appendGlyph(unit, a00, a01, a10, a11, atx, aty - splitSpreadPx * 0.78f, gx, gy, -0.024f, cR, cG, cB, splitHaloAlpha, false);
+                pass0Buckets.appendGlyph(unit, a00, a01, a10, a11, atx, aty + splitSpreadPx * 0.78f, gx, gy, -0.024f, cR, cG, cB, splitHaloAlpha, false);
             }
             if (splitCoreShd) {
-                pass1Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX + 1.0f, floatY + 1.0f, 0.0f, cR >>> 2, cG >>> 2, cB >>> 2, splitCoreByte, false);
-                pass2Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX, floatY, 0.03f, cR, cG, cB, splitCoreByte, false);
+                pass1Buckets.appendGlyph(unit, a00, a01, a10, a11, atx + 1.0f, aty + 1.0f, gx, gy, 0.0f, cR >>> 2, cG >>> 2, cB >>> 2, splitCoreByte, false);
+                pass2Buckets.appendGlyph(unit, a00, a01, a10, a11, atx, aty, gx, gy, 0.03f, cR, cG, cB, splitCoreByte, false);
             } else {
-                pass2Buckets.appendGlyph(unit, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, floatX, floatY, 0.0f, cR, cG, cB, splitCoreByte, false);
+                pass2Buckets.appendGlyph(unit, a00, a01, a10, a11, atx, aty, gx, gy, 0.0f, cR, cG, cB, splitCoreByte, false);
             }
             return true;
         }

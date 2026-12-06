@@ -90,11 +90,14 @@ class BytecodeSafetyGuardTest {
     }
 
     @Test
-    fun `EpiphyMod and EpiphyConfig classes contain zero direct references to client-only classes for Dedicated Server safety`() {
+    fun `EpiphyMod and core shared classes contain zero direct references to client-only classes for Dedicated Server safety`() {
         assertZeroClientReferences("dev/epiphy/EpiphyMod.class")
         assertZeroClientReferences("dev/epiphy/core/config/EpiphyConfig.class")
         assertZeroClientReferences("dev/epiphy/core/kernel/CoreKernelBridge.class")
         assertZeroClientReferences("dev/epiphy/core/network/EpiphyNetwork.class")
+        assertZeroClientReferences("dev/epiphy/core/network/EpiphyAssetDistributionService.class")
+        assertZeroClientReferences("dev/epiphy/core/command/EpiphySubcommandRegistry.class")
+        assertZeroClientReferences("dev/epiphy/core/world/NativeBlockTrackerService.class")
     }
 
     @Test
@@ -133,9 +136,12 @@ class BytecodeSafetyGuardTest {
         val compatDirs = File("build/classes/kotlin/compat").takeIf { it.isDirectory }
         val targets = mutableListOf(findMainClassFile("dev/epiphy/client/EpiphyClientBootstrap.class"))
         if (compatDirs != null) {
-            val kjsPluginClass = compatDirs.toPath().resolve("dev/epiphy/compat/kubejs/EpiphyKubeJSPlugin.class")
-            if (Files.isRegularFile(kjsPluginClass)) {
-                targets.add(kjsPluginClass)
+            val kjsPkgDir = compatDirs.toPath().resolve("dev/epiphy/compat/kubejs")
+            if (Files.isDirectory(kjsPkgDir)) {
+                Files.walk(kjsPkgDir).use { stream ->
+                    stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".class") }
+                        .forEach { targets.add(it) }
+                }
             }
         }
 

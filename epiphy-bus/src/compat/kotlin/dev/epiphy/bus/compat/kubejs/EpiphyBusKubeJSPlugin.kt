@@ -46,6 +46,11 @@ import java.util.function.Function
 class EpiphyBusKubeJSPlugin : KubeJSPlugin() {
     private val logger = LogUtils.getLogger()
 
+    override fun init() {
+        val bus = EpiphyBusBootstrap.activeGovernedBus ?: return
+        BuiltinKubeJSPlugin.GLOBAL["EpiphyControlBus"] = KubeJsControlBusGateway(bus)
+    }
+
     override fun registerBindings(event: BindingsEvent) {
         val bus = EpiphyBusBootstrap.activeGovernedBus ?: return
         val facade = KubeJsControlBusGateway(bus)
@@ -68,7 +73,8 @@ class KubeJsControlBusGateway(
     fun getDiagnostics(): Map<String, Any> = bus.diagnosticsSnapshot()
 
     fun validateV7(rawManifest: Map<*, *>): Map<String, Any> {
-        val parsed = runCatching { V7ProgramParser.parseUntrusted(rawManifest) }.getOrElse { err ->
+        val mat = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawManifest)
+        val parsed = runCatching { V7ProgramParser.parseUntrusted(mat) }.getOrElse { err ->
             return linkedMapOf("valid" to false, "errors" to listOf(err.message ?: err.toString()))
         }
         val r = bus.validateV7(listOf(parsed))
@@ -76,10 +82,20 @@ class KubeJsControlBusGateway(
     }
 
     fun submitV7(rawManifest: Map<*, *>): Map<String, Any> {
-        val parsed = runCatching { V7ProgramParser.parseUntrusted(rawManifest) }.getOrElse { err ->
+        val mat = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawManifest)
+        val parsed = runCatching { V7ProgramParser.parseUntrusted(mat) }.getOrElse { err ->
             return linkedMapOf("valid" to false, "errors" to listOf(err.message ?: err.toString()))
         }
         val r = bus.submitV7Batch(listOf(parsed))
+        return linkedMapOf("valid" to r.valid, "errors" to r.errors, "stepCount" to r.stepCount)
+    }
+
+    fun upsertV7(rawManifest: Map<*, *>): Map<String, Any> {
+        val mat = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawManifest)
+        val parsed = runCatching { V7ProgramParser.parseUntrusted(mat) }.getOrElse { err ->
+            return linkedMapOf("valid" to false, "errors" to listOf(err.message ?: err.toString()))
+        }
+        val r = bus.upsertV7Batch(listOf(parsed))
         return linkedMapOf("valid" to r.valid, "errors" to r.errors, "stepCount" to r.stepCount)
     }
 
@@ -90,7 +106,10 @@ class KubeJsControlBusGateway(
         programId: String,
         runtimeContext: Map<String, Any?> = emptyMap(),
         capabilityFilter: String? = null
-    ): Int = bus.triggerV7Runtime(programId, runtimeContext, capabilityFilter)
+    ): Int {
+        val matCtx = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeStringMap(runtimeContext)
+        return bus.triggerV7Runtime(programId, matCtx, capabilityFilter)
+    }
 
     fun parsePolicy(rawPolicy: Any?): NativePermissionValve.PermissionPolicy = when (rawPolicy) {
         null -> NativePermissionValve.PermissionPolicy.ADMIN

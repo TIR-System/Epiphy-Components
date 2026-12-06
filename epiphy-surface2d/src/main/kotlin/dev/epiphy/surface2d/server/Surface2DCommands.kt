@@ -666,7 +666,10 @@ object Surface2DCommands {
             fadeMs = fadeOutMs,
             priority = maxPriority
         )
-        val sent = Surface2DServerDispatcher.sendInDimension(source.level, env)
+        var sent = 0
+        for (lvl in source.server.allLevels) {
+            sent += Surface2DServerDispatcher.sendInDimension(lvl, env)
+        }
         source.sendSuccess({ BusMessages.ui("epiphy_surface2d.cmd.stop.ok", clean, sent) }, false)
         return sent
     }
@@ -682,7 +685,9 @@ object Surface2DCommands {
                 group = "*",
                 priority = 10
             )
-            Surface2DServerDispatcher.sendInDimension(source.level, env)
+            for (lvl in source.server.allLevels) {
+                Surface2DServerDispatcher.sendInDimension(lvl, env)
+            }
             source.sendSuccess({ BusMessages.ui("epiphy_surface2d.cmd.clear.all") }, false)
             1
         } else {
@@ -693,7 +698,10 @@ object Surface2DCommands {
                 group = "*",
                 priority = 10
             )
-            val sent = Surface2DServerDispatcher.sendInDimension(source.level, env)
+            var sent = 0
+            for (lvl in source.server.allLevels) {
+                sent += Surface2DServerDispatcher.sendInDimension(lvl, env)
+            }
             source.sendSuccess({ BusMessages.ui("epiphy_surface2d.cmd.clear.ns", ns, sent) }, false)
             1
         }

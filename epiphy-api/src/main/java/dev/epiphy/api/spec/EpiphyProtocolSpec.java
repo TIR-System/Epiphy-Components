@@ -62,7 +62,7 @@ public final class EpiphyProtocolSpec {
     public static final Set<String> VALID_ACTIONS = Set.of("push", "patch", "deactivate", "clear");
     public static final Set<String> VALID_SURFACES = Set.of("screen", "gui", "slot", "world_plane");
     public static final Set<String> VALID_TIERS = Set.of("system", "player");
-    public static final Set<String> VALID_LIFE_MODES = Set.of("once", "active", "screen_session");
+    public static final Set<String> VALID_LIFE_MODES = Set.of("once", "timed", "active", "persistent", "screen_session", "manual", "channel");
     public static final Set<String> VALID_NODE_TYPES = Set.of("rect", "sprite", "nine_slice", "item", "text", "group");
     public static final Set<String> VALID_FILL_MODES = Set.of("solid", "outline", "gradient", "parallax", "shader", "mask");
     public static final Set<String> VALID_CLIP_MODES = Set.of("local", "scissor");

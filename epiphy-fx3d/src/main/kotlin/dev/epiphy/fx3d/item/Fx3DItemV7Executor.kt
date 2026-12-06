@@ -41,7 +41,8 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
         val renderType: RenderType,
         val shaderId: String?,
         val depthTest: Boolean,
-        val flushAfter: Boolean
+        val flushAfter: Boolean,
+        val vertexFormat: Fx3DRenderTypePool.MaterialVertexFormat = Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
     )
 
     override fun additionalStaticResources(step: V7ResolvedStep): Set<String> {
@@ -100,26 +101,58 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
             else -> matMap["preset"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { if (':' in it) it else "$owner:$it" }
         }
         val preset = Fx3DRenderTypePool.getMaterialSpec(presetRef)
+        val v7MatBody = if (preset == null && presetRef != null) {
+            runCatching {
+                dev.epiphy.core.EpiphyRuntime.v7Runtime.getDefined(dev.epiphy.api.v7.V7DefineKind.MATERIAL, presetRef)?.body
+            }.getOrNull()
+        } else {
+            null
+        }
 
-        val shaderId = (matMap["shader"] ?: layerMap?.get("shader"))?.toString()?.takeIf { it.isNotBlank() } ?: preset?.shaderId()
+        val shaderId = (matMap["shader"] ?: layerMap?.get("shader"))?.toString()?.takeIf { it.isNotBlank() }
+            ?: preset?.shaderId()
+            ?: v7MatBody?.get("shader")?.toString()?.takeIf { it.isNotBlank() }
+        if (shaderId != null) {
+            val qualifiedShaderId = if (':' in shaderId) shaderId else "$owner:$shaderId"
+            val v7ShaderDef = runCatching {
+                dev.epiphy.core.EpiphyRuntime.v7Runtime.getDefined(dev.epiphy.api.v7.V7DefineKind.SHADER, qualifiedShaderId)?.body
+                    ?: dev.epiphy.core.EpiphyRuntime.v7Runtime.getDefined(dev.epiphy.api.v7.V7DefineKind.SHADER, shaderId)?.body
+            }.getOrNull()
+            if (v7ShaderDef != null) {
+                val fmt = v7ShaderDef["vertexFormat"]?.toString() ?: "POSITION_COLOR_TEX"
+                val uniforms = (v7ShaderDef["uniforms"] as? List<*>) ?: emptyList<Any?>()
+                NativeItem3DBridge.registerShader(shaderId, fmt, uniforms)
+            }
+        }
         val texStr = (matMap["texture"] ?: layerMap?.get("texture"))?.toString()?.takeIf { it.isNotBlank() }
             ?: preset?.texture()
+            ?: v7MatBody?.get("texture")?.toString()?.takeIf { it.isNotBlank() }
             ?: defaultTexture
         val defaultBlend = if (isOverlay) Fx3DBlendMode.TRANSLUCENT else Fx3DBlendMode.ADDITIVE
-        val explicitBlendRaw = (matMap["blend"] ?: layerMap?.get("blend"))?.toString()
+        val explicitBlendRaw = (matMap["blend"] ?: layerMap?.get("blend") ?: v7MatBody?.get("blend"))?.toString()
         val blendMode = if (!explicitBlendRaw.isNullOrBlank()) {
             Fx3DBlendMode.parseOrWarn(explicitBlendRaw, "$cleanItemId/$passId", defaultBlend)
         } else {
             preset?.blendMode() ?: defaultBlend
         }
-        val blur = ((matMap["blur"] ?: layerMap?.get("blur")) as? Boolean) ?: preset?.blur() ?: !isOverlay
-        val cull = ((matMap["cull"] ?: layerMap?.get("cull")) as? Boolean) ?: preset?.cull() ?: false
-        val depthTest = ((matMap["depthTest"] ?: layerMap?.get("depthTest")) as? Boolean) ?: preset?.depthTest() ?: true
-        val depthWrite = ((matMap["depthWrite"] ?: layerMap?.get("depthWrite")) as? Boolean) ?: preset?.depthWrite() ?: isOverlay
-        val flushAfter = ((matMap["flushAfter"] ?: layerMap?.get("flushAfter")) as? Boolean) ?: (isOverlay && (shaderId != null || depthWrite))
+        val blur = ((matMap["blur"] ?: layerMap?.get("blur") ?: v7MatBody?.get("blur")) as? Boolean) ?: preset?.blur() ?: !isOverlay
+        val cull = ((matMap["cull"] ?: layerMap?.get("cull") ?: v7MatBody?.get("cull")) as? Boolean) ?: preset?.cull() ?: false
+        val depthTest = ((matMap["depthTest"] ?: layerMap?.get("depthTest") ?: v7MatBody?.get("depthTest")) as? Boolean) ?: preset?.depthTest() ?: true
+        val depthWrite = ((matMap["depthWrite"] ?: layerMap?.get("depthWrite") ?: v7MatBody?.get("depthWrite")) as? Boolean) ?: preset?.depthWrite() ?: isOverlay
+        val flushAfter = ((matMap["flushAfter"] ?: layerMap?.get("flushAfter") ?: v7MatBody?.get("flushAfter")) as? Boolean) ?: (isOverlay && (shaderId != null || depthWrite))
 
-        val rt = NativeItem3DBridge.resolvePassRenderType(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest)
-        return ResolvedPassMaterial(rt, shaderId, depthTest, flushAfter)
+        val vertexFmtRaw = (matMap["vertexFormat"] ?: layerMap?.get("vertexFormat") ?: v7MatBody?.get("vertexFormat"))?.toString()?.trim()
+        val vertexFormat = when {
+            vertexFmtRaw.equals("NEW_ENTITY", ignoreCase = true) || vertexFmtRaw.equals("ENTITY", ignoreCase = true) ->
+                Fx3DRenderTypePool.MaterialVertexFormat.NEW_ENTITY
+            !vertexFmtRaw.isNullOrBlank() ->
+                Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
+            else ->
+                preset?.vertexFormat() ?: Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
+        }
+
+        val rt = NativeItem3DBridge.resolvePassRenderType(shaderId, texStr, blendMode, blur, cull, depthWrite, depthTest, vertexFormat)
+        return ResolvedPassMaterial(rt, shaderId, depthTest, flushAfter, vertexFormat)
     }
 
     private fun applyItemBind(
@@ -248,7 +281,8 @@ object Fx3DItemV7Executor : V7CapabilityExecutor {
                     uniforms = uniforms,
                     transform = trSpec,
                     vertexXyzUv = mesh.vertexXyzUv,
-                    vertexRgba = mesh.vertexRgba
+                    vertexRgba = mesh.vertexRgba,
+                    vertexFormat = mat.vertexFormat
                 )
             )
             totalVerts += mesh.vertexCount

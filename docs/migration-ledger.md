@@ -1,6 +1,7 @@
 # Epiphy 移植与重构能力变更留档台账 (Migration & Refactor Ledger)
 
 > **制度依据**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) §6.4。  
+> **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。  
 > **强制门禁**：`EngineeringCharterGuardTest` 每次执行 `./gradlew check` 时强制校验本台账的表格结构与字段完整性。  
 > **状态取值**：`VERIFIED`（已对齐恢复或完成替代并通过测试）、`APPROVED_REMOVED`（经审查批准永久移除）、`IN_PROGRESS`（正在恢复/重构中）。
 
@@ -19,3 +20,8 @@
 | MIG-GUI-006 | epiphy-api / epiphy-bus / epiphy-surface2d | CHANGED | 全景只取部分宿主并折叠低连接度节点，明细徽标文本参与 UI 分类 | 全景保留来源、宿主及连线，缩放只控制绘制细节。面板贡献器用明细字段声明高亮与本地化键，`PanelTopologyGraphView` 的明细参数位于末尾。旧二进制贡献器需重新编译 | 全景信息完整，展示与业务语义分离 | VERIFIED |
 | MIG-EOM-001 | epiphy-object-model / epiphy-core | CHANGED | 槽位复位可清除单位撤销，游戏内共存面板独立读取槽状态 | 按治理撤销与运行故障分别维护准入状态。游戏内与离线导出共享 `eom.inspect@1` 新增的 `managedHooks` 字段 | 复位保持治理授权边界，统一挂钩标识与槽位证据 | VERIFIED |
 | MIG-V7-001 | epiphy-api / epiphy-audio | CHANGED | 静态目标规则部分由运行时白名单判断，音频绑定的必填声音字段到派发时才检查 | 目标类型和必填字段组写入 `V7OperationRule`。音频绑定声明应具有非空的 `sound` 或 `soundId` | 预检与实际加载共用操作语义 | VERIFIED |
+| MIG-SEC-001 | `epiphy-core` / `epiphy-bus` | CHANGED | `EpiphyControlBus` 裸实例可覆盖受限网关、`openRawJsonStore` 无路径边界、专用服 `CHEATS` 放行 0 级玩家、`AtomicJsonStore` 隔离锁仅存内存 | 收口为 `KubeJsControlBusGateway`、强制目录沙盒与盘符校验、专用服 `CHEATS` 鉴权及内建子命令切换 `PermissionPolicy.AUTHORIZED`、持久化 `.corrupt.lock` 隔离标记 | 封堵沙盒逃逸、提权与重启清空撤销墓碑风险 | VERIFIED |
+| MIG-V7-002 | `epiphy-api` / `epiphy-core` / `epiphy-fx3d` | CHANGED | V7 `$locals` 展开无节点预算、仅支持 `loadBatch`/`reloadAll` 无热更新、缺少原版数据包加载、顶层 `define.shaders` 零消费 | 增加 `$locals` 节点预算、`upsertBatch`/`upsertV7Program` 幂等热更新、原版 `data/<ns>/epiphy_v7/*.json` 加载器，并打通 `define.materials`/`define.shaders` 与统一 `lifeMode` | 防御指数展开 DoS 并补齐数据包/脚本热重载与着色器定义链路 | VERIFIED |
+| MIG-EOM-002 | `epiphy-object-model` / `epiphy-core` | CHANGED | 跨目标同名 `unitId` 可复活已撤销槽位、外部 Map 可传 `isHostBaseline=true`、Stage B 排序与重定向缺运行期查询载体 | 强制全局 `unitId` 唯一、不可信输入强制 `isHostBaseline=false` 校验，并补齐 `EomFastGate` 排序/重定向/线程局部共享态运行期载体 | 防止门禁槽复活与主权伪造并补齐 Stage B 运行期接口 | VERIFIED |
+| MIG-AUD-002 | `epiphy-audio` / `epiphy-core` | CHANGED | OGG 一次性原生堆解压、未监听 `SoundEngineLoadEvent`、外置音频跳过淡出、客户端缓存无配额与单报价可无限重放 | 改为流式带上限 OGG 解码与多声道混音、接入 `SoundEngineLoadEvent` 清理句柄、修复外置淡出与跨维预解码，并增加单报价配额、全服发片上限与 256 MB 客户端 LRU 缓存 | 消除资源重载悬空句柄、压缩炸弹与带宽放大隐患 | VERIFIED |
+| MIG-GUI-007 | `epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio` | CHANGED | 面板默认快捷键为 `Num Lock`、`GLOBAL_GRAPH` 隐藏恢复按钮缺失、`fx3d`/`audio` 维护双份配置草稿、`surface2d` 硬编码 `"mxmod:"`/`"mxtgt:"` 前缀 | 默认快捷键调整为 `F8`、全视图恢复隐藏与搜索快捷键补齐、`fx3d`/`audio` 收敛至 `EpiphyPanelHostBridge` 单一事实源并清除跨模块私有前缀耦合 | 兼容无小键盘配列、修复交互回归并满足工程宪章 §7.1/§7.2 约束 | VERIFIED |

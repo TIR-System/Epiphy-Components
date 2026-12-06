@@ -444,4 +444,68 @@ class CoreInfrastructureRobustnessTest {
             svc.resetAllForTest()
         }
     }
+
+    @Test
+    fun `EpiphyDataManager blocks malicious save anchor folderName traversal and enforces script json sandbox`(
+        @TempDir tempDir: Path
+    ) {
+        val dm = EpiphyDataManager(tempDir)
+        val saveDir = tempDir.resolve("saves").resolve("UntrustedMap")
+        Files.createDirectories(saveDir.resolve("data"))
+        Files.writeString(
+            saveDir.resolve("data").resolve("epiphy_world_id.json"),
+            """{"worldId":"evil-id","slug":"evil","folderName":"../../escape_dir"}""",
+            StandardCharsets.UTF_8
+        )
+
+        val ctx = dm.bindWorld(saveDir, "UntrustedMap")
+        assertTrue(ctx.externalWorldDir.startsWith(dm.worldsDir), "External world dir must stay strictly under worldsDir")
+        assertEquals(dm.worldsDir, ctx.externalWorldDir.parent)
+        assertTrue(ctx.forkedOnThisLoad, "Untrusted folderName traversal must trigger clean fork")
+        assertFalse(Files.exists(tempDir.resolve("escape_dir")))
+
+        // resolveGlobalConfigFile 必须拦截盘符冒号与越界路径
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            dm.resolveGlobalConfigFile("D:/outside.json")
+        }
+
+        // requireSafeScriptJsonPath 放行受控目录数据文件，拦截权限文件与外部目录
+        val safeTarget = dm.requireSafeScriptJsonPath(dm.configDir.resolve("custom_state.json"))
+        assertTrue(safeTarget.startsWith(dm.configDir))
+        org.junit.jupiter.api.Assertions.assertThrows(SecurityException::class.java) {
+            dm.requireSafeScriptJsonPath(ctx.externalWorldDir.resolve("permissions.json"))
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(SecurityException::class.java) {
+            dm.requireSafeScriptJsonPath(tempDir.resolve("ops.json"))
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(SecurityException::class.java) {
+            dm.requireSafeScriptJsonPath(tempDir.parent.resolve("outside_host.json"))
+        }
+    }
+
+    @Test
+    fun `AtomicJsonStore retains CorruptLocked state across store re-instantiation until manually unlocked`(
+        @TempDir tempDir: Path
+    ) {
+        val target = tempDir.resolve("revocations.json")
+        Files.writeString(target, "{corrupted_json_without_backup", StandardCharsets.UTF_8)
+
+        val firstStore = AtomicJsonStore(target, kotlinx.serialization.json.JsonElement.serializer(), lockOnCorrupt = true)
+        val firstOut = firstStore.load()
+        assertTrue(firstOut is AtomicJsonStore.LoadOutcome.CorruptLocked)
+        assertTrue(firstStore.isCorruptLocked)
+
+        // 模拟服务端重启或 /epiphy auth reload 后重新构造 AtomicJsonStore
+        val restartedStore = AtomicJsonStore(target, kotlinx.serialization.json.JsonElement.serializer(), lockOnCorrupt = true)
+        val secondOut = restartedStore.load()
+        assertTrue(
+            secondOut is AtomicJsonStore.LoadOutcome.CorruptLocked,
+            "Restarted store must stay CorruptLocked instead of silently resetting to Missing"
+        )
+        assertTrue(restartedStore.isCorruptLocked)
+
+        restartedStore.unlockAfterManualRecovery()
+        val afterUnlock = restartedStore.load()
+        assertTrue(afterUnlock is AtomicJsonStore.LoadOutcome.Missing)
+    }
 }

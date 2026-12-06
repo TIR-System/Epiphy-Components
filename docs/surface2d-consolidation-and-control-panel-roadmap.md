@@ -25,8 +25,8 @@
 4. **主次分层定位（常用控制面板为主，创作调试台为进阶功能）**：
    - **主形态（日常高频控制面板）**：作为使用 Epiphy 组件时的常规交互中枢，打开即呈现清晰直接的日常管控入口；
    - **高级功能（可视化创作与 V7 调试工作台）**：作为面板内的进阶页签/工作模式按需切入，提供屏幕空间鼠标拖拽/旋转摆放、RGB/Alpha 可视化调色、双轨预览广播与标准 V7 参数反向导出，并在契约层为非 2D 能力预留扩展接口。
-5. **四大运行期治理支柱全部纳入标准面板**：
-   - 除玩家分层权限管理与模块/能力开关外，控制面板原生集成：**① 熔断与异常复位**、**② 活跃实例与 `owner` 紧急清理/封禁**、**③ 预设映射（`PresetRegistry`）在线切换**、**④ 五元组性能遥测与健康自检面板**。
+5. **四大运行期治理支柱规划与当前落地状态**：
+   - 规划集成：**① 熔断与异常复位**（已落地）、**② 性能遥测与健康自检面板**（已落地）、**③ 玩家分层权限管理与 `owner` 紧急封禁 UI**（当前通过 `/epiphy auth` 指令中心与服务端权限阀完成，面板交互页签留待后续阶段）、**④ 预设映射（`PresetRegistry`）在线下拉切换**（规划中，当前通过 V7 清单与指令操作）。
 6. **严守客户端不可信与外置存储红线**：
    - 客户端 GUI 仅承担「状态快照渲染、客户端本地配置修改、本地沙盒演练」以及「向服务端发送纯数据变更意图」；
    - 一切涉及玩家权限授予/撤销、跨玩家空间广播、服务端能力开关与 `owner` 封禁的请求，必须在服务端经 `NativePermissionValve` 核验真实 `ServerPlayer` 身份与作用域策略，安全文件始终落盘于 `<gameDir>/epiphy-data/`，严禁落入 `saves/<world>/` 或客户端信任缓存。
@@ -106,10 +106,10 @@ flowchart TB
   - 在独立纯 Java 17 前置库 `:epiphy-object-model` 内建立零外部子模块依赖、零游戏类依赖的 `EomInspectionSnapshot` 与 `EomInspectionJsonExporter`，汇总所有已发现的 `@V7Envelope` / `@EomNode` 方法级织入描述符、`EomFastGate` 整数槽编号与实时开闭/异常计数、阶段 A 准入胜负与淘汰原因（`EomRejectionRecord`）、阶段 B Kahn DAG 前驱/后继边、预设与注入点重定向表及冷对象图节点；
   - **`epiphy-surface2d` 严格保持纯通用 GUI 宿主基座**：严禁直接引用 `EomInspectionSnapshot` 或 Sponge `Mixins.getConfigs()`；由 `epiphy-core` 内部的 [`CoreEomPanelContributors`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/CoreEomPanelContributors.kt) 与 `epiphy-bus` 内部的 [`BusMixinPanelContributor`](../epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/BusMixinPanelContributor.kt) 各自实现 `PanelTopologyContributor` 向 `ControlPanelRegistry` 注册纯数据节点与连线视图，经由宿主 [`TopologyGraphRenderer`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/TopologyGraphRenderer.kt) 渲染，并支持按需一键导出 JSON（落盘至 `<gameDir>/epiphy-data/diagnostics/eom-inspection-snapshot.json`），供未来游戏外 CLI 或 IDE 插件直接复用。
 - **终末地工业层次 × 《星空》NASA 朋克视觉、亚像素矢量抗锯齿与交互动效（`dev.epiphy.surface2d.client.panel`）**：
-  - 融合终末地精密工业模切层次与《星空》NASA 朋克材质（外层钨钢双层边框与四角扣件、单一深墨 `CONSOLE` 顶栏、右下 `45°` 斜切选中块、冷钛渐变微凹底槽 `#ECEAE2 -> #E0DDD3`、暖白工程纸分层卡片 `#FAF9F5` + 顶白高光倒角 + 底部投影 + 双段 `[━━━━━ ▪]` 顶锚条、低对比度双环旋转天体测绘仪背景弧与游标刻度），**严禁使用终末地高饱和明黄色系（`#FFFA00` / `#FFD800`）**，主强调色严格收敛为国际宇航橙（`#D65A31`）；
+  - 融合终末地精密工业模切层次与《星空》NASA 朋克材质（外层钨钢双层边框与四角扣件、单一深墨 `CONSOLE` 顶栏、右下 `45°` 斜切选中块、冷钛渐变微凹底槽 `#ECEAE2 -> #E0DDD3`、暖白工程纸分层卡片 `#FAF9F5` + 顶白高光倒角 + 底部投影 + 双段 `[━━━━━ ▪]` 顶锚条、低对比度双环旋转天体测绘仪背景弧与游标刻度），**严禁使用终末地高饱和明黄色系（`#FFFA00` / `#FFD800`）**，主强调色收敛为国际宇航橙（`#D65A31`），并按工程宪章 §7.3 允许以克制的低饱和雾钢浅蓝（`#4F7DA8` / `#6798C8`）作为拓扑连线与技术标识辅助点缀；
   - 所有斜切几何块、描边、圆点、工业斜纹与拓扑连线均由纯 Java 17 亚像素羽化矢量渲染器 [`SmoothVectorRenderer`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/SmoothVectorRenderer.java) 绘制，所有嵌套视口与交互热区均经 [`ScissorStack.pushRect`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java) 精确裁剪配对；
   - 将 `TrackInterpolator`、`SmoothVectorRenderer` 与 `PoseStack.withPose` 动效绑定在真实交互动作上（界面开合滑入、顶栏斜切块追随、跨页聚焦高亮、按钮悬停/按压形变、分段滑块、拨片开关与拓扑信号脉冲）；
-  - **当前底座阶段范围**：已完成控制面板纯基座并接入 **`Core`、`EOM`、`Bus`、`Surface2D`** 四大基础组件（`FX3D` / `Audio` 已完成目标点与模块名自注册），其余业务模块专属管理页留待后续里程碑按同一契约挂载。
+  - **当前底座阶段范围**：已完成控制面板纯基座，并按单一事实源接入 **`Core`、`EOM`、`Bus`、`Surface2D`、`FX3D`、`Audio`** 全量模块的配置分区、自检与跨模块 Studio 导出表单（各模块均经 `EpiphyPanelHostBridge.createBestConfigScreen` 自动升级至控制台）。
 - **已知边界**：
   - 类加载期静态 Mixin 字节码织入结构在游戏内仅作只读拓扑检视，运行期仅对已织入的 `EomFastGate` 整数槽提供热开关或故障计数清零，不动态重转换已加载 JVM 类字节码。
 
@@ -119,10 +119,10 @@ flowchart TB
 
 面板的所有入口与子分页必须严格按运行期探针确定性展示或降级，不在界面上残留点击无效的悬空按钮：
 
-| 环境组合状态 | 日常配置与模块本地开关 | 服务端权限阀 / `owner` 封禁 / 广播审批 | 熔断复位 / 实例清理 / 预设映射 / 遥测 | 高级调试台（画布拖拽 + 本地预览 + V7 导出） |
+| 环境组合状态 | 日常配置与模块本地开关 | 服务端权限阀 / `owner` 封禁 / 广播审批 | 熔断复位 / 实例清理 / 预设映射 / 遥测 | 高级调试台（Studio 参数导出与本地沙盒） |
 | :--- | :--- | :--- | :--- | :--- |
-| **`core-bus` + `surface2d`（OP / 获权管理员）** | 完整可用 | **完整可用**（读写外置权限树、撤销墓碑、审批范围广播） | **双端完整可用**（含客户端与服务端状态复位/清理） | **完整可用**（支持本地预览 + 向周围玩家受控广播 + V7 导出） |
-| **`core-bus` + `surface2d`（普通未授权玩家）** | 完整可用（仅限本人客户端配置） | **只读提示本机授权摘要**（隐藏管理修改入口；服务端二次拦截越权包） | **仅限客户端本机域**（清理本机沙盒、查看本机帧耗时与健康状态） | **本地沙盒预览 + V7 导出完整可用**；广播按钮按服务端公开策略开放或置灰提示所需作用域 |
+| **`core-bus` + `surface2d`（OP / 获权管理员）** | 完整可用 | 当前经 `/epiphy auth` 指令中心操作；面板内在线授权页签规划中 | 熔断复位、拓扑检视与五元组遥测可用（`PresetRegistry` 下拉切换规划中） | 2D 本地沙盒与跨模块 Studio 四格式导出可用（拖拽画布见 Stage S4） |
+| **`core-bus` + `surface2d`（普通未授权玩家）** | 完整可用（仅限本人客户端配置） | **只读提示本机授权摘要**（服务端二次拦截越权包） | **仅限客户端本机域**（查看本机帧耗时与健康状态） | **本地沙盒预览 + V7 导出可用** |
 | **`core-lite` + `surface2d`（极简直通底座）** | 完整可用 | **自动折叠隐藏**，顶部状态栏明示当前为 `core-lite` 无权限阀模式 | **可用**（管理本地模块开关、熔断复位、预设重定向与遥测） | **完整可用**（本地预览、V7 导出，单机/直通环境下按无权限阀规则运行） |
 | **`FAULT_QUARANTINED` + `surface2d`（握手故障隔离态）** | **锁定只读** | **锁定封禁**（Fail-Closed） | **仅开放只读故障诊断页**（展示握手异常堆栈与审计告警） | **锁定禁用**（禁止任何动态提交） |
 | **未安装 `surface2d`（仅 `core-bus` 或 `core-lite`）** | 回退至 `epiphy-core` 原生 [`EpiphyConfigScreen`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) | 通过 `/epiphy auth` 指令中心完整操作 | 通过 `/epiphy debug` 指令中心完整操作 | 不可用（按需安装 `epiphy-surface2d` 解锁） |
@@ -195,12 +195,12 @@ flowchart LR
 - **阶段目标**：在 `epiphy-surface2d` 客户端落地默认打开的「常用控制面板」，并通过横向契约接入 `epiphy-bus`、`epiphy-core` 与 `epiphy-fx3d` 的治理与配置项。
 - **核心工作项**：
   1. **`epiphy-surface2d` 自绘面板容器与基础控件集（`dev.epiphy.surface2d.client.panel`）**：
-     - 实现响应式分栏容器、键盘快捷键呼出（默认绑定小键盘 `Num Lock` / `GLFW_KEY_NUM_LOCK`，配合 `KeyConflictContext.IN_GAME` 与 `InputEvent.Key` 直通响应，并兼容模组列表「配置」按钮与 `/epiphy surface2d panel` 指令直达）、关键词过滤框、开关、分段选择与精度滑块；
-  2. **四大标准治理分区实现**：
-     - **分区 A · 模块与功能开关**：自动聚合所有已安装模块的 `CLIENT_LOCAL` 与 `SERVER_GOVERNED` 开关及快捷动作（`epiphy-fx3d` 与 `epiphy-surface2d` 各自通过 `ControlPanelRegistry` 横向注册）；
-     - **分区 B · 玩家权限与作用域管理（`core-bus` 专属）**：`epiphy-bus` 在服务端监听治理查询/变更包，校验真实 `STRICT_OP / ADMIN` 身份后返回在线/历史玩家授权快照、可用作用域树与 `allowNameGrant` 状态；支持勾选授予（`grant`）、单节点/子树撤销（`revoke`，同步写入外置 `revocations.json` 墓碑）及 8 位口令二次确认开启按名授权；
-     - **分区 C · 熔断复位、活跃实例/`owner` 清理与预设切换**：展示客户端/服务端熔断器状态、EOM 决策树与 Mixin 织入状态（加载期织入结构在游戏内为只读查看，运行期仅控制已织入的 `@EomNode` 开关槽与熔断复位）、外部 Mixin 审计摘要，提供一键复位；列出按 `owner` / `programId` / `u:<uuid>` 聚合的活跃实例计数并提供一键清理（`revoke`）与封禁（`denyOwner`）；提供 `PresetRegistry` 预设重定向下拉切换与复原；
-     - **分区 D · 性能遥测与健康自检**：实时渲染五元组上下文（当前分辨率、`GUI Scale`、ModernUI / 光影状态、活跃实例/字素负载）与各子系统 `Avg / P50 / P95 / P99 / Max` 耗时指标，以及一键运行健康自检列表。
+     - 实现响应式分栏容器、键盘快捷键呼出（默认绑定 `F8` / `GLFW_KEY_F8`，兼顾 60%/75%/TKL 配列并避免翻转系统 NumLock 状态灯，配合 `KeyConflictContext.IN_GAME` 与 `InputEvent.Key` 直通响应，并兼容模组列表「配置」按钮与 `/epiphy surface2d panel` 指令直达）、关键词过滤框、开关、分段选择与精度滑块；
+  2. **四大标准治理分区实现状态**：
+     - **分区 A · 模块与功能开关（已落地）**：自动聚合所有已安装模块的 `CLIENT_LOCAL` 与 `SERVER_GOVERNED` 开关及快捷动作（`Core`、`Surface2D`、`FX3D`、`Audio` 均通过 `ControlPanelRegistry` 单一事实源横向注册）；
+     - **分区 B · 玩家权限与作用域管理（规划中，现行以 `/epiphy auth` 为准）**：待后续接入服务端治理查询/变更协议，校验真实 `STRICT_OP / ADMIN` 身份后展示在线/历史玩家授权快照、可用作用域树与 `allowNameGrant` 状态；现行版本统一由 `/epiphy auth` 指令中心执行授予（`grant`）、撤销（`revoke`，写入外置 `revocations.json` 墓碑）与口令确认；
+     - **分区 C · 熔断复位、EOM / Mixin 拓扑与预设切换（拓扑与熔断复位已落地，`owner` 面板清理与 `PresetRegistry` 下拉规划中）**：展示客户端/服务端熔断器状态、EOM 决策树与 Mixin 宿主共存图（加载期织入结构在游戏内为只读查看，运行期控制已织入 `@EomNode` 开关槽与独立于治理撤销的熔断复位）、外部 Mixin 审计摘要；
+     - **分区 D · 性能遥测与健康自检（已落地）**：实时渲染五元组上下文（当前分辨率、`GUI Scale`、ModernUI / 光影状态、活跃实例/字素负载）与各子系统 `Avg / P95 / Max` 耗时指标，以及一键运行健康自检列表与后台异步报告导出。
 - **准出验收门禁**：
   - 伪造非 OP 普通玩家身份向服务端发送权限修改、`denyOwner` 或全局开关 C2S 报文的无头安全单测：断言服务端 `NativePermissionValve` 逐一拒绝全部越权测试向量，且外置 JSON 文件字节未发生任何改动；
   - 校验 `core-bus`、`core-lite` 与 `FAULT_QUARANTINED` 三种模式下面板可见分区与只读锁定的状态机单测；
@@ -252,7 +252,7 @@ flowchart LR
 - **纯基座契约演进（零反向耦合）**：
   1. 在 `:epiphy-api` 的 `ControlPanelContracts.kt` 中新增 `PanelTopologyViewMode { LIST_LEDGER, GLOBAL_GRAPH, FOCUSED_CHAIN, MOD_FOOTPRINT }` 与抽象枢轴跳转描述符 `PanelTopologyPivotLink(targetProviderId, targetViewMode, targetEntityId, labelKey)`；
   2. `PanelTopologyContributor` 保留向后兼容并扩展 `buildGlobalGraphView(...)`、`buildFocusedChainView(...)` 与 `buildModFootprintView(modId, ...)`，节点可携带 `pivotLinks: List<PanelTopologyPivotLink>`；
-  3. `TopologyGraphRenderer` 增加 `GraphCamera2D(panX, panY, zoom)`（仅在 `GLOBAL_GRAPH` 下启用拖拽平移、滚轮缩放 `0.55x ~ 1.6x`、`Fit` 复位与悬停链路高亮），并与纯 Java 17 `EomInspectionSnapshot` 导出结构保持同构，方便未来游戏外 / IDE 工具直接消费同一份 JSON 渲染全部视图。
+  3. `TopologyGraphRenderer` 提供 `GraphCamera2D(panX, panY, zoom)`（在 `GLOBAL_GRAPH`、`MOD_FOOTPRINT` 及多节点 `FOCUSED_CHAIN` 均支持拖拽平移、滚轮缩放 `min(0.30x, fitZoom) .. 2.60x`、`Fit` 复位、窗口缩放重适配、单节点拖拽、右键隐藏与全视图「恢复隐藏」及悬停链路高亮），并与纯 Java 17 `EomInspectionSnapshot` 导出结构保持同构，方便未来游戏外 / IDE 工具直接消费同一份 JSON 渲染全部视图。
 
 #### C. 全模块能力覆盖面与声明式导出
 
@@ -289,8 +289,8 @@ Studio 已注册方块绑定、世界特效、点实例预设和音频播放表�
   3. **双轨触发（「仅自己可见」vs「受控范围生成」）**：
      - **本地预览模式**：参数改动即时驱动本机沙盒图层，支持重播入场/淡出动画，无需任何管理员或作弊权限；
      - **场景派发模式**：配置目标选择器（仅自己 / 周围半径 $R$ 方块内玩家 / 当前维度）并提交服务端；服务端按权限阀策略裁决——具备管理员或 `surface2d.broadcast` 授权时直接向目标玩家屏幕下发，普通玩家则按服务端当前预设策略（如允许受限自用或驳回广播）执行；
-  4. **一键导出标准 V7 与本地外置草稿箱**：
-     - 底部代码抽屉实时预览 `V7CanonicalExporter` 产出的精简标准 V7 JSON 或 KubeJS 调用片段，支持一键复制到系统剪贴板、从剪贴板粘贴反向载入画布，或保存至 `<gameDir>/epiphy-data/studio-drafts/*.json`（调用 `EpiphyDataManager.isPathInsideWorldSave` 守卫确保存储位于存档外部）。
+  4. **一键导出标准 V7 与本地外置草稿箱（剪贴板四格式导出已落地，磁盘草稿箱为 Stage S4 待实现项）**：
+     - 当前版本支持实时编辑内存草稿并通过 `V7CanonicalExporter` 一键复制到系统剪贴板（不支持的格式自动置灰禁用）；Stage S4 将进一步支持从剪贴板反向载入画布，并将草稿持久化至 `<gameDir>/epiphy-data/studio-drafts/*.json`（调用 `EpiphyDataManager.isPathInsideWorldSave` 守卫确保存储位于存档外部）。
 - **准出验收门禁**：
   - 画布坐标正逆投影单测：在不同窗口宽高与 `GUI Scale` 下，验证鼠标屏幕坐标 ➔ 归一化 `(rx, ry)` / 旋转角 `deg` ➔ `V7CanonicalExporter` 导出文本 ➔ 重新解析回画布的数值精度与量纲一致性；
   - 服务端广播权限与配额限流单测：验证未授权玩家请求大半径周围广播时被服务端拦截，获权玩家或合规预设请求按半径准确筛选目标并受 `u:<uuid>` 同屏条数上限约束；

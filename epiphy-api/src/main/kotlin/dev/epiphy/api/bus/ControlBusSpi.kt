@@ -206,6 +206,8 @@ interface ControlBusSpi {
 
     fun submitV7Batch(programs: List<V7ProgramManifest>): V7ValidationReport
 
+    fun upsertV7Batch(programs: List<V7ProgramManifest>): V7ValidationReport = submitV7Batch(programs)
+
     fun reloadV7All(programs: List<V7ProgramManifest>): V7ValidationReport
 
     fun revokeV7Program(programId: String): Boolean

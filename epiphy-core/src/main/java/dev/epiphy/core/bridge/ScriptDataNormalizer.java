@@ -39,6 +39,26 @@ public final class ScriptDataNormalizer {
         return materializeMapInternal(raw, 0);
     }
 
+    public static Map<String, Object> materializeStringMap(Map<?, ?> raw) {
+        if (raw == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>(raw.size());
+        for (Map.Entry<?, ?> e : raw.entrySet()) {
+            if (e.getKey() == null) continue;
+            String k = e.getKey() instanceof String s ? s : e.getKey().toString();
+            out.put(k, materializeValue(e.getValue(), 1));
+        }
+        return out;
+    }
+
+    public static List<Object> materializeList(List<?> raw) {
+        if (raw == null) return null;
+        List<Object> out = new ArrayList<>(raw.size());
+        for (Object item : raw) {
+            out.add(materializeValue(item, 1));
+        }
+        return out;
+    }
+
     private static Map<Object, Object> materializeMapInternal(Map<?, ?> raw, int depth) {
         if (depth > PureDataGuard.MAX_TREE_DEPTH) {
             Map<Object, Object> passthrough = new LinkedHashMap<>(raw.size());

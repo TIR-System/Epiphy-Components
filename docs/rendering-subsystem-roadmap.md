@@ -328,7 +328,7 @@
 
 ## 6. 测试验证方案与性能帧预算（Verification & Performance Budget）
 
-所有新增能力必须同步扩展 [`tests/run.js`](../tests/run.js) 下对应的 `tests/suites/*.test.js` 套件（具体用例数以 `npm test` 汇总输出为准，首次执行前须先 `npm install` 安装 `acorn`）并通过 [`scripts/rhino-check.js`](../scripts/rhino-check.js) 校验（自动接入 `npm test`；缺 `acorn` 直接硬失败，有本地 `rhino-forge` Jar 与 JDK 时执行真实 `Context.compileString`，仅 Jar/JDK 缺失时降级为 `local-acorn-ast`），并在实机通过 `/epiphy debug renderperf on|dump` 输出 `epiphy-data/logs/client_render_perf.json` 核验帧耗时预算：
+> 注：以下 `npm test` 条目为 KubeJS 原型期历史验收记录；现行原生模组统一通过 `./gradlew check` 执行全量单测与门禁，并在实机通过 `/epiphy debug renderperf on|dump` 或配置界面在后台守护线程异步输出 512 帧窗口五元组 Markdown 报告 `render-perf-report.md`（世界内位于 `<gameDir>/epiphy-data/worlds/<worldSlug>/logs/render-perf-report.md`）核验帧耗时：
 
 ### 6.1 沙盒单元测试必测项（`npm test` 新增用例清单）
 1. **`adaptV5ToV6` 无损往返与等价性测试**：遍历全部 45 个 `v5` 字段输入，断言转换后的 `v6` 包在顶层 Envelope 与 `nodes[0]` 上逐字段数值对齐，且 `ScreenDanmakuClient` 对 `proto: 5` 与 `proto: 6` 包产生一致的内部 Overlay 状态与渲染调用序列；

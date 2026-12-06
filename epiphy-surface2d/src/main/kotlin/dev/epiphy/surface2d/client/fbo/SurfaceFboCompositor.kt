@@ -32,6 +32,8 @@ class SurfaceFboCompositor(val pool: FboCachePool) {
         drawX: Float,
         drawY: Float,
         alpha: Float = 1.0f,
+        backingWidth: Int = logicalWidth,
+        backingHeight: Int = logicalHeight,
         subtreeRenderer: () -> Unit
     ) {
         if (!Surface2DConfig.fboCacheEnabled || cacheKey.isBlank() || logicalWidth <= 0 || logicalHeight <= 0 || !RenderSystem.isOnRenderThread()) {
@@ -43,8 +45,8 @@ class SurfaceFboCompositor(val pool: FboCachePool) {
         var bakedThisFrame = false
         val surface = pool.acquireOrRender(
             cacheKey,
-            logicalWidth,
-            logicalHeight,
+            backingWidth.coerceAtLeast(1),
+            backingHeight.coerceAtLeast(1),
             revision
         ) {
             bakedThisFrame = true

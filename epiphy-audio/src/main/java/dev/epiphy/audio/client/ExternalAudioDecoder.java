@@ -10,6 +10,7 @@ import org.jflac.PCMProcessor;
 import org.jflac.metadata.StreamInfo;
 import org.jflac.util.ByteData;
 import org.lwjgl.stb.STBVorbis;
+import org.lwjgl.stb.STBVorbisInfo;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -89,6 +90,9 @@ public final class ExternalAudioDecoder {
         if (downmixToMono && decoded.channels > 1) {
             return downmix16BitToMono(decoded);
         }
+        if (!downmixToMono && decoded.channels > 2) {
+            return downmix16BitToStereo(decoded);
+        }
         return decoded;
     }
 
@@ -114,7 +118,7 @@ public final class ExternalAudioDecoder {
     private static DecodedPcm decodeWav(byte[] raw) throws IOException {
         try (AudioInputStream rawStream = AudioSystem.getAudioInputStream(new BufferedInputStream(new ByteArrayInputStream(raw)))) {
             AudioFormat base = rawStream.getFormat();
-            int ch = Math.max(1, Math.min(2, base.getChannels()));
+            int ch = Math.max(1, base.getChannels());
             AudioFormat target = new AudioFormat(
                 AudioFormat.Encoding.PCM_SIGNED,
                 base.getSampleRate(),
@@ -129,7 +133,7 @@ public final class ExternalAudioDecoder {
                 byte[] buf = new byte[16_384];
                 int read;
                 while ((read = pcmStream.read(buf)) > 0) {
-                    if (out.size() + read > MAX_DECODED_PCM_BYTES) {
+                    if ((long) out.size() + read > MAX_DECODED_PCM_BYTES) {
                         throw new IOException("Decoded WAV exceeds PCM memory cap");
                     }
                     out.write(buf, 0, read);
@@ -147,26 +151,47 @@ public final class ExternalAudioDecoder {
         ByteBuffer nativeBuf = MemoryUtil.memAlloc(raw.length);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             nativeBuf.put(raw).flip();
-            IntBuffer channelsBuf = stack.mallocInt(1);
-            IntBuffer rateBuf = stack.mallocInt(1);
-            ShortBuffer pcm = STBVorbis.stb_vorbis_decode_memory(nativeBuf, channelsBuf, rateBuf);
-            if (pcm == null) {
-                throw new IOException("STBVorbis failed to decode OGG stream");
+            IntBuffer errorBuf = stack.mallocInt(1);
+            long decoder = STBVorbis.stb_vorbis_open_memory(nativeBuf, errorBuf, null);
+            if (decoder == 0L) {
+                throw new IOException("STBVorbis failed to open OGG stream (error=" + errorBuf.get(0) + ")");
             }
             try {
-                int samples = pcm.remaining();
-                int byteLen = samples * 2;
-                if (byteLen > MAX_DECODED_PCM_BYTES) {
-                    throw new IOException("Decoded OGG exceeds PCM memory cap");
+                STBVorbisInfo info = STBVorbisInfo.malloc(stack);
+                STBVorbis.stb_vorbis_get_info(decoder, info);
+                int channels = info.channels();
+                int sampleRate = info.sample_rate();
+                if (channels <= 0 || channels > 16 || sampleRate <= 0) {
+                    throw new IOException("Invalid OGG stream metadata (channels=" + channels + ", rate=" + sampleRate + ")");
                 }
-                byte[] bytes = new byte[byteLen];
-                ByteBuffer bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-                for (int i = 0; i < samples; i++) {
-                    bb.putShort(pcm.get(i));
+                int chunkShorts = 4096 * channels;
+                ShortBuffer shortBuf = MemoryUtil.memAllocShort(chunkShorts);
+                byte[] chunkBytesBuf = new byte[chunkShorts * 2];
+                ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(raw.length * 4, 4 * 1024 * 1024));
+                try {
+                    while (true) {
+                        shortBuf.clear();
+                        int frames = STBVorbis.stb_vorbis_get_samples_short_interleaved(decoder, channels, shortBuf);
+                        if (frames <= 0) break;
+                        int totalShorts = frames * channels;
+                        long byteLen = (long) totalShorts * 2L;
+                        if ((long) out.size() + byteLen > MAX_DECODED_PCM_BYTES) {
+                            throw new IOException("Decoded OGG exceeds PCM memory cap");
+                        }
+                        int outIdx = 0;
+                        for (int i = 0; i < totalShorts; i++) {
+                            short s = shortBuf.get(i);
+                            chunkBytesBuf[outIdx++] = (byte) (s & 0xFF);
+                            chunkBytesBuf[outIdx++] = (byte) ((s >>> 8) & 0xFF);
+                        }
+                        out.write(chunkBytesBuf, 0, outIdx);
+                    }
+                    return new DecodedPcm(out.toByteArray(), sampleRate, channels);
+                } finally {
+                    MemoryUtil.memFree(shortBuf);
                 }
-                return new DecodedPcm(bytes, rateBuf.get(0), channelsBuf.get(0));
             } finally {
-                MemoryUtil.memFree(pcm);
+                STBVorbis.stb_vorbis_close(decoder);
             }
         } finally {
             MemoryUtil.memFree(nativeBuf);
@@ -207,7 +232,7 @@ public final class ExternalAudioDecoder {
             } catch (Exception ignored) {
             }
         }
-        return new DecodedPcm(out.toByteArray(), sampleRate, Math.max(1, Math.min(2, channels)));
+        return new DecodedPcm(out.toByteArray(), sampleRate, Math.max(1, channels));
     }
 
     private static DecodedPcm decodeFlac(byte[] raw) throws IOException {
@@ -258,7 +283,38 @@ public final class ExternalAudioDecoder {
         } catch (UncheckedIOException e) {
             throw e.getCause();
         }
-        return new DecodedPcm(out.toByteArray(), meta[0], Math.max(1, Math.min(2, meta[1])));
+        return new DecodedPcm(out.toByteArray(), meta[0], Math.max(1, meta[1]));
+    }
+
+    public static DecodedPcm downmix16BitToStereo(DecodedPcm src) {
+        if (src.channels <= 2) return src;
+        int ch = src.channels;
+        int frameBytes = ch * 2;
+        int frames = src.pcmBytes.length / frameBytes;
+        byte[] stereo = new byte[frames * 4];
+        ByteBuffer in = ByteBuffer.wrap(src.pcmBytes).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = ByteBuffer.wrap(stereo).order(ByteOrder.LITTLE_ENDIAN);
+        for (int f = 0; f < frames; f++) {
+            int leftSum = 0;
+            int rightSum = 0;
+            int leftCount = 0;
+            int rightCount = 0;
+            for (int c = 0; c < ch; c++) {
+                int s = in.getShort();
+                if (c % 2 == 0) {
+                    leftSum += s;
+                    leftCount++;
+                } else {
+                    rightSum += s;
+                    rightCount++;
+                }
+            }
+            int l = leftCount > 0 ? leftSum / leftCount : 0;
+            int r = rightCount > 0 ? rightSum / rightCount : l;
+            out.putShort((short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, l)));
+            out.putShort((short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, r)));
+        }
+        return new DecodedPcm(stereo, src.sampleRate, 2);
     }
 
     public static DecodedPcm downmix16BitToMono(DecodedPcm src) {

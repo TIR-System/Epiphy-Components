@@ -174,7 +174,10 @@ public final class AudioClientPlayerEngine {
     private void stopHandle(int handleId, int fadeOutMs) {
         ActiveEntry entry = entries.get(handleId);
         if (entry == null) return;
-        if (fadeOutMs <= 0 || entry.instance == null) {
+        boolean notPlaying = entry.isExternal
+            ? (entry.externalHandle == null || !entry.externalHandle.started)
+            : (entry.instance == null);
+        if (fadeOutMs <= 0 || notPlaying) {
             entries.remove(handleId);
             stopInstanceQuietly(entry);
             return;
@@ -191,7 +194,10 @@ public final class AudioClientPlayerEngine {
         while (it.hasNext()) {
             ActiveEntry e = it.next().getValue();
             if (e.priority > maxPriority) continue;
-            if (fadeOutMs <= 0 || e.instance == null) {
+            boolean notPlaying = e.isExternal
+                ? (e.externalHandle == null || !e.externalHandle.started)
+                : (e.instance == null);
+            if (fadeOutMs <= 0 || notPlaying) {
                 stopInstanceQuietly(e);
                 it.remove();
             } else if (e.fadeOutStartMs < 0L) {
@@ -315,9 +321,13 @@ public final class AudioClientPlayerEngine {
 
                 if (!eh.started) {
                     if (eh.pendingPcm != null) {
-                        ExternalOpenAlPlayer.uploadAndPlayOnMainThread(
+                        boolean uploaded = ExternalOpenAlPlayer.uploadAndPlayOnMainThread(
                             eh, e.is2D, e.loop, e.x, e.y, e.z, finalAlGain, e.pitch
                         );
+                        if (!uploaded) {
+                            stopInstanceQuietly(e);
+                            it.remove();
+                        }
                     }
                     continue;
                 }
@@ -418,6 +428,12 @@ public final class AudioClientPlayerEngine {
     private boolean tryStartEntry(ActiveEntry entry) {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null || mc.player == null) return false;
+
+        // 跨维度到达的音频推迟至进入匹配维度后再解码或起播，避免未消费的 PCM 长期驻留堆内存
+        String currentDim = mc.level.dimension().location().toString();
+        if (!entry.dimension.isEmpty() && !entry.dimension.equals(currentDim)) {
+            return false;
+        }
 
         boolean isSelfEntity = entry.anchorKind == AudioAnchorKind.ENTITY
             && entry.followEntityId == mc.player.getId();
@@ -527,6 +543,28 @@ public final class AudioClientPlayerEngine {
         if (mc != null && mc.getSoundManager() != null) {
             mc.getSoundManager().stop(inst);
         }
+    }
+
+    public synchronized void onSoundEngineReloaded() {
+        Iterator<Map.Entry<Integer, ActiveEntry>> it = entries.entrySet().iterator();
+        while (it.hasNext()) {
+            ActiveEntry e = it.next().getValue();
+            if (e.externalHandle != null) {
+                ExternalOpenAlPlayer.invalidateWithoutDeleteOnContextReset(e.externalHandle);
+                e.externalHandle = null;
+            }
+            e.instance = null;
+            e.pausedByMute = false;
+            if (e.loop && e.fadeOutStartMs < 0L) {
+                e.isExternal = false;
+                e.nextResumeTick = clientTicks + 5L;
+                e.resumeDelayTicks = RESUME_MIN_DELAY_TICKS;
+            } else {
+                it.remove();
+            }
+        }
+        NativeAudioClientAccess.INSTANCE.resetSessionState();
+        vanillaMusicCurrentlyDucked = false;
     }
 
     public synchronized void resetSession() {

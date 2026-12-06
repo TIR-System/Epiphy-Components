@@ -114,6 +114,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private var lastClickedNodeId: String? = null
     private var lastClickedNodeMs: Long = 0L
     private var searchInputFocused: Boolean = false
+    private var searchSelectionAll: Boolean = false
     private var studioSelectionAll = false
     private var studioTextField: Pair<String, dev.epiphy.api.panel.StudioParamSpec.Text>? = null
     private var topologyDrawerExpanded: Boolean = true
@@ -186,6 +187,11 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             motion.triggerScreenEntrance()
             motion.triggerTabTransition(direction = 1, snapScrollZero = true)
         }
+    }
+
+    override fun resize(minecraft: Minecraft, width: Int, height: Int) {
+        super.resize(minecraft, width, height)
+        graphCamera.pendingInitialFit = true
     }
 
     private fun shellWidth(): Int = (this.width - 20).coerceIn(340, 720)
@@ -1293,7 +1299,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         }
 
         val activeGraphPreview = if (curViewMode != PanelTopologyViewMode.LIST_LEDGER) viewModel.buildActiveTopologyGraph() else null
-        if (activeGraphPreview != null && activeGraphPreview.interactiveCamera && curViewMode != PanelTopologyViewMode.GLOBAL_GRAPH) {
+        if (activeGraphPreview != null && activeGraphPreview.interactiveCamera) {
             val hiddenCnt = graphCamera.hiddenCount()
             if (hiddenCnt > 0) {
                 val resLabel = tr("epiphy_surface2d.panel.topo.restoreHiddenBtn", hiddenCnt)
@@ -2124,12 +2130,23 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                                     primary = false,
                                     tooltipKey = "epiphy_surface2d.panel.topo.pinIntoGraphTip"
                                 ) {
-                                    graphCamera.pinNode(tid)
-                                    if (entry.ownerModId.isNotBlank()) {
-                                        graphCamera.pinNode(entry.ownerModId)
+                                    val graphNow = viewModel.buildActiveTopologyGraph()
+                                    val matchedTargetNode = graphNow?.nodes?.firstOrNull { n ->
+                                        n.nodeId == tid || n.nodeId.endsWith(":$tid") || n.rawTooltip == tid
+                                    }?.nodeId
+                                    val matchedOwnerNode = if (entry.ownerModId.isNotBlank()) {
+                                        val oid = entry.ownerModId
+                                        graphNow?.nodes?.firstOrNull { n ->
+                                            n.nodeId == oid || n.nodeId.endsWith(":$oid")
+                                        }?.nodeId
+                                    } else {
+                                        null
                                     }
+                                    graphCamera.pinNodes(listOfNotNull(matchedTargetNode ?: tid, matchedOwnerNode))
                                     viewModel.selectTopologyTarget(tid)
-                                    viewModel.selectTopologyNode("mxtgt:$tid")
+                                    if (matchedTargetNode != null) {
+                                        viewModel.selectTopologyNode(matchedTargetNode)
+                                    }
                                     motion.triggerGuidedFocus("topology.canvas")
                                 }
                             }
@@ -2681,7 +2698,11 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         }
                         is dev.epiphy.api.panel.StudioParamSpec.Range -> {
                             val dVal = (curVal as? Number)?.toDouble() ?: spec.defaultValue
-                            val fmt = if (spec.step >= 1.0) "%.0f%s" else "%.1f%s"
+                            val fmt = when {
+                                spec.step >= 1.0 -> "%.0f%s"
+                                spec.step >= 0.1 -> "%.1f%s"
+                                else -> "%.2f%s"
+                            }
                             renderPrecisionSlider(
                                 g = g,
                                 sliderId = "st.rg.${activeStudio.targetId}.${spec.paramId}",
@@ -2711,11 +2732,34 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             val expBtnY = studioTopY + studioCardH - 25
             val expGap = 6
             val expW = (w - 20 - expGap * 3) / 4
+            val previewBundle = viewModel.exportActiveStudioBundle()
             val captions = listOf("copyV7Btn", "copyDefineBtn", "copyCmdBtn", "copyKjsBtn")
             for ((i, caption) in captions.withIndex()) {
+                val previewContent = when (i) {
+                    0 -> previewBundle?.v7StepJson
+                    1 -> previewBundle?.definePresetJson
+                    2 -> previewBundle?.flatCommand
+                    else -> previewBundle?.kubeJsSnippet
+                }
+                val supported = !previewContent.isNullOrBlank()
+                val tipKey = when {
+                    supported -> null
+                    previewBundle == null -> "epiphy_surface2d.panel.studio.invalidInput"
+                    else -> "epiphy_surface2d.panel.studio.unsupportedFormat"
+                }
                 drawInteractiveChamferButton(
-                    g, "studio.$caption", tr("epiphy_surface2d.panel.studio.$caption"),
-                    x + 10 + i * (expW + expGap), expBtnY, expW, 18, mouseX, mouseY, primary = i == 0
+                    g = g,
+                    id = "studio.$caption",
+                    label = tr("epiphy_surface2d.panel.studio.$caption"),
+                    x = x + 10 + i * (expW + expGap),
+                    y = expBtnY,
+                    w = expW,
+                    h = 18,
+                    mouseX = mouseX,
+                    mouseY = mouseY,
+                    primary = i == 0 && supported,
+                    enabled = supported,
+                    tooltipKey = tipKey
                 ) {
                     val bundle = viewModel.exportActiveStudioBundle()
                     val content = when (i) {
@@ -3051,7 +3095,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             outlineColor = borderCol
         )
 
-        // 2. 穿出式擦入/退场填充 + 前沿雾钢浅蓝扫描光刃 + 3 道深度扫描细纹（纯几何，零 scissor）
+        // 2. 穿出式擦入/退场填充 + 前沿航天橙扫描光刃 + 3 道深度扫描细纹（纯几何，零 scissor）
         if (enabled && wipeSpan > 0.012f) {
             val wipeFill = if (pressAmt > 0.15f) PanelTheme.lerpArgb(wipeBg, PanelTheme.INK_CONSOLE, 0.20f) else wipeBg
             SmoothVectorRenderer.drawSmoothChamferedPassThroughWipe(
@@ -3125,24 +3169,27 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val btnH = 20
         val btnY = y + (h - btnH) / 2
 
+        val onControlsTab = viewModel.activeTab == PanelWorkspaceTab.MODULE_CONTROLS
         val saveX = x + w - saveW - 10
         val cancelX = saveX - cancelW - 6
         val resetX = cancelX - resetW - 6
 
-        drawInteractiveChamferButton(
-            g = g,
-            id = "footer.reset",
-            label = resetLabel,
-            x = resetX,
-            y = btnY,
-            w = resetW,
-            h = btnH,
-            mouseX = mouseX,
-            mouseY = mouseY,
-            primary = false,
-            enabled = !locked
-        ) {
-            viewModel.resetActiveSectionDrafts()
+        if (onControlsTab) {
+            drawInteractiveChamferButton(
+                g = g,
+                id = "footer.reset",
+                label = resetLabel,
+                x = resetX,
+                y = btnY,
+                w = resetW,
+                h = btnH,
+                mouseX = mouseX,
+                mouseY = mouseY,
+                primary = false,
+                enabled = !locked
+            ) {
+                viewModel.resetActiveSectionDrafts()
+            }
         }
 
         drawInteractiveChamferButton(
@@ -3193,7 +3240,8 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 statusText = tr("epiphy_surface2d.panel.footer.synced")
             }
         }
-        val maxStatusW = max(60, resetX - (x + 22))
+        val statusRightEdge = if (onControlsTab) resetX else cancelX
+        val maxStatusW = max(60, statusRightEdge - (x + 22))
         PanelTheme.drawStatusDot(g, (x + 12).toFloat(), (y + h * 0.5f), radius = 2.4f, color = dotCol)
         g.drawString(this.font, ellipsize(statusText, maxStatusW), x + 19, y + (h - 8) / 2, PanelTheme.TEXT_BODY, false)
     }
@@ -3376,6 +3424,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         }
         if (button == 0) {
             searchInputFocused = false
+            searchSelectionAll = false
             studioTextField = null
             studioSelectionAll = false
             draggingGraphCanvas = false
@@ -3412,6 +3461,8 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         motion.triggerWidgetPress(hit.widgetId)
                     }
                     hit.onClick.invoke()
+                } else if (viewModel.isReadOnlyLocked) {
+                    viewModel.postToast(false, "epiphy_surface2d.panel.toast.quarantineLocked")
                 }
                 return true
             }
@@ -3526,7 +3577,9 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             return true
         }
         if (searchInputFocused && SharedConstants.isAllowedChatCharacter(codePoint)) {
-            viewModel.updateTopologyFilter(viewModel.topologyFilterQuery + codePoint)
+            val base = if (searchSelectionAll) "" else viewModel.topologyFilterQuery
+            searchSelectionAll = false
+            viewModel.updateTopologyFilter((base + codePoint).take(128))
             return true
         }
         return super.charTyped(codePoint, modifiers)
@@ -3554,16 +3607,31 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             return true
         }
         if (searchInputFocused) {
-            when (keyCode) {
-                GLFW.GLFW_KEY_BACKSPACE -> {
+            when {
+                keyCode == GLFW.GLFW_KEY_BACKSPACE -> {
                     val cur = viewModel.topologyFilterQuery
-                    if (cur.isNotEmpty()) {
+                    if (searchSelectionAll) {
+                        viewModel.updateTopologyFilter("")
+                        searchSelectionAll = false
+                    } else if (cur.isNotEmpty()) {
                         viewModel.updateTopologyFilter(cur.dropLast(1))
                     }
                     return true
                 }
-                GLFW.GLFW_KEY_ESCAPE, GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
+                Screen.isSelectAll(keyCode) -> {
+                    searchSelectionAll = true
+                    return true
+                }
+                Screen.isPaste(keyCode) -> {
+                    val pasted = Minecraft.getInstance().keyboardHandler.clipboard.filter(SharedConstants::isAllowedChatCharacter)
+                    val prefix = if (searchSelectionAll) "" else viewModel.topologyFilterQuery
+                    searchSelectionAll = false
+                    viewModel.updateTopologyFilter((prefix + pasted).take(128))
+                    return true
+                }
+                keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER -> {
                     searchInputFocused = false
+                    searchSelectionAll = false
                     return true
                 }
             }

@@ -112,9 +112,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         var hovered: Boolean = false
         var hoverLocalX: Float = 0f
         var hoverLocalY: Float = 0f
+        var fboCacheKey: String? = null
+        var hasDynamicNodes: Boolean = containsDynamicNodeBindings(env.nodes)
 
         fun refreshNodeBounds() {
             cachedNodeBounds = Surface2DPrimitiveRenderer.estimateNodeTreeBounds(env.nodes)
+            hasDynamicNodes = containsDynamicNodeBindings(env.nodes)
         }
 
         fun rebuildTracks() {
@@ -138,6 +141,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     private var carrierBucketsDirty: Boolean = false
     private var spreadCursor: Int = 0
     private val scratchOrientMat = Matrix4f()
+    private val appliedSessionRemapKeys = HashSet<net.minecraft.resources.ResourceLocation>()
 
     private var clockWindow: DirectCoreWindow<CoreFrameClockView>? = null
     private var telemetryWindow: DirectCoreWindow<CoreTelemetryWriteView>? = null
@@ -184,7 +188,35 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
     }
 
+    private fun releaseInstanceFbo(inst: ActiveSurfaceInstance) {
+        val key = inst.fboCacheKey ?: return
+        inst.fboCacheKey = null
+        if (com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) {
+            runCatching { EpiphySurface2DClientBootstrap.sharedFboPool.release(key) }
+        }
+    }
+
+    private fun containsDynamicNodeBindings(nodes: List<dev.epiphy.surface2d.common.SurfaceNode>): Boolean {
+        for (n in nodes) {
+            val b = n.bind
+            if (b != null && (b.rotSpeedDegPerSec != 0f || b.stepHz > 0f || b.vibHz > 0f || b.impulseVar.isNotEmpty())) {
+                return true
+            }
+            when (n) {
+                is dev.epiphy.surface2d.common.SurfaceNode.Group -> if (containsDynamicNodeBindings(n.children)) return true
+                is dev.epiphy.surface2d.common.SurfaceNode.Rect -> {
+                    if (n.fill is dev.epiphy.surface2d.common.FillSpec.Parallax || n.fill is dev.epiphy.surface2d.common.FillSpec.Shader) {
+                        return true
+                    }
+                }
+                else -> {}
+            }
+        }
+        return false
+    }
+
     private fun unindexInstance(inst: ActiveSurfaceInstance) {
+        releaseInstanceFbo(inst)
         if (inst.resolvedKey.isNotEmpty()) {
             activeBySlot.remove(SlotIndexKey(inst.env.namespace, inst.resolvedKey), inst)
         }
@@ -328,6 +360,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             return
         }
         synchronized(pendingQueue) { pendingQueue.clear() }
+        for (inst in activeInstances) {
+            releaseInstanceFbo(inst)
+        }
         activeInstances.clear()
         activeBySlot.clear()
         screenInstances.clear()
@@ -335,6 +370,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         slotInstances.clear()
         worldPlaneInstances.clear()
         carrierBucketsDirty = false
+        clearManagedSessionRemaps()
         circuitBreaker.reset()
     }
 
@@ -461,6 +497,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             } else {
                 indexInstance(existing)
             }
+            activeInstances.sortWith(compareBy<ActiveSurfaceInstance> { it.env.renderPriority }.thenBy { it.bornMs })
             carrierBucketsDirty = true
             return
         }
@@ -861,7 +898,15 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     }
 
     private fun renderScreenPass(graphics: GuiGraphics, isPostPass: Boolean) {
-        if (!Surface2DConfig.surface2DEnabled || circuitBreaker.isTripped) return
+        if (!Surface2DConfig.surface2DEnabled) {
+            if (!isPostPass) {
+                // 总开关关闭期间保持排空待处理队列并清理过期实例，避免重新开启时堆积的陈旧弹幕瞬间爆发
+                synchronized(pendingQueue) { pendingQueue.clear() }
+                pruneExpiredInstances(readMonotonicNowMs())
+            }
+            return
+        }
+        if (circuitBreaker.isTripped) return
         val mc = Minecraft.getInstance() ?: return
         val screenW = graphics.guiWidth()
         val screenH = graphics.guiHeight()
@@ -1002,14 +1047,30 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     inWorldPlane = inWorldPlane,
                     hoverActive = inst.hovered
                 )
-                if (!inWorldPlane && (env.cachePolicy == SurfaceCachePolicy.STATIC || env.cachePolicy == SurfaceCachePolicy.SUBTREE_ON_PATCH)) {
-                    val cacheKey = "${env.namespace}:${inst.resolvedKey.ifEmpty { inst.bornMs.toString() }}"
+                val canUseStaticFbo = !inWorldPlane &&
+                    (env.cachePolicy == SurfaceCachePolicy.STATIC || env.cachePolicy == SurfaceCachePolicy.SUBTREE_ON_PATCH) &&
+                    env.tracks.isEmpty() &&
+                    !inst.hasDynamicNodes
+                if (canUseStaticFbo) {
+                    val cacheKey = "${env.namespace}:${inst.resolvedKey.ifEmpty { "anon" }}:${inst.bornMs.toLong()}"
+                    inst.fboCacheKey = cacheKey
                     val b = inst.cachedNodeBounds
                     val pad = 8f
                     val drawX = b.minX - pad
                     val drawY = b.minY - pad
                     val fboW = (b.width + pad * 2f).roundToInt().coerceIn(32, 1024)
                     val fboH = (b.height + pad * 2f).roundToInt().coerceIn(32, 1024)
+                    val guiScale = runCatching { Minecraft.getInstance().window.guiScale.toFloat() }.getOrDefault(1f).coerceIn(1f, 4f)
+                    val backingW = (fboW * guiScale).roundToInt().coerceIn(32, 2048)
+                    val backingH = (fboH * guiScale).roundToInt().coerceIn(32, 2048)
+                    val fboEvalCtx = Surface2DPrimitiveRenderer.EvalContext(
+                        vars = inst.vars,
+                        tracks = inst.tracks,
+                        ageSeconds = ageMs * 0.001,
+                        parentAlpha = 1.0f,
+                        inWorldPlane = false,
+                        hoverActive = inst.hovered
+                    )
                     EpiphySurface2DClientBootstrap.sharedFboCompositor.renderCachedOrDirect(
                         cacheKey = cacheKey,
                         logicalWidth = fboW,
@@ -1018,11 +1079,15 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                         poseStack = this,
                         drawX = drawX,
                         drawY = drawY,
-                        alpha = nodeAlpha
+                        alpha = nodeAlpha,
+                        backingWidth = backingW,
+                        backingHeight = backingH
                     ) {
                         this.withPose {
+                            scale(guiScale, guiScale, 1.0f)
                             translate((-drawX).toDouble(), (-drawY).toDouble(), 0.0)
-                            Surface2DPrimitiveRenderer.renderNodeList(graphics, font, env.nodes, evalCtx)
+                            Surface2DPrimitiveRenderer.renderNodeList(graphics, font, env.nodes, fboEvalCtx)
+                            graphics.flush()
                         }
                     }
                 } else {
@@ -1082,14 +1147,14 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             }
         }
 
-        val mappedFadeStyle = if (env.fadeStyle == "shatter") "split" else env.fadeStyle
+        val mappedFadeStyle = env.fadeStyle
         val outlineWire = env.outlineMode.wireName
         val hasBlinkCursor = phase.showCursor && env.cursor.isNotEmpty()
         val cursorOnMain = hasBlinkCursor && (compiled.subScene == null || phase.visibleMainChars < mainTotal || compiled.subVisCount <= 0)
         val cursorOnSub = hasBlinkCursor && !cursorOnMain && compiled.subScene != null
 
         if (compiled.mainScene != null && (keepEnd > startSkip || cursorOnMain)) {
-            NativeTextBatchEngine.INSTANCE.renderScene(
+            val mainRendered = NativeTextBatchEngine.INSTANCE.renderScene(
                 compiled.mainScene,
                 mat,
                 bufferSource,
@@ -1114,6 +1179,20 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 64f,
                 if (cursorOnMain) env.cursor else null
             )
+            if (!mainRendered && font != null) {
+                renderPlainRichTextFallback(
+                    graphics = graphics,
+                    font = font,
+                    rawText = env.title,
+                    startSkip = startSkip,
+                    keepEnd = keepEnd,
+                    rgbColor = env.colorRgb,
+                    fadeAlpha = if (phase.inFade) (1.0f - phase.fadeProgress).coerceIn(0f, 1f) else 1.0f,
+                    shadow = env.shadow,
+                    seeThrough = inWorldPlane && env.seeThrough,
+                    cursor = if (cursorOnMain) env.cursor else null
+                )
+            }
         }
 
         if (compiled.subScene != null && (phase.visibleSubChars > 0 || cursorOnSub)) {
@@ -1121,7 +1200,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 translate(0.0, compiled.subOffsetY.toDouble(), 0.0)
                 scale(0.82f, 0.82f, 1.0f)
                 val subMat = last().pose()
-                NativeTextBatchEngine.INSTANCE.renderScene(
+                val subRendered = NativeTextBatchEngine.INSTANCE.renderScene(
                     compiled.subScene,
                     subMat,
                     bufferSource,
@@ -1146,9 +1225,59 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     64f,
                     if (cursorOnSub) env.cursor else null
                 )
+                if (!subRendered && font != null) {
+                    renderPlainRichTextFallback(
+                        graphics = graphics,
+                        font = font,
+                        rawText = env.sub,
+                        startSkip = 0,
+                        keepEnd = phase.visibleSubChars,
+                        rgbColor = env.subColorRgb,
+                        fadeAlpha = if (phase.inFade) (1.0f - phase.fadeProgress).coerceIn(0f, 1f) else 1.0f,
+                        shadow = env.shadow,
+                        seeThrough = inWorldPlane && env.seeThrough,
+                        cursor = if (cursorOnSub) env.cursor else null
+                    )
+                }
             }
         }
         graphics.flush()
+    }
+
+    private fun renderPlainRichTextFallback(
+        graphics: GuiGraphics,
+        font: Font,
+        rawText: String,
+        startSkip: Int,
+        keepEnd: Int,
+        rgbColor: Int,
+        fadeAlpha: Float,
+        shadow: Boolean,
+        seeThrough: Boolean,
+        cursor: String?
+    ) {
+        val alphaByte = (fadeAlpha * 255f).roundToInt().coerceIn(0, 255)
+        if (alphaByte < 5) return
+        val stripped = rawText.replace(Regex("§."), "")
+        val safeStart = startSkip.coerceIn(0, stripped.length)
+        val safeEnd = keepEnd.coerceIn(safeStart, stripped.length)
+        var text = stripped.substring(safeStart, safeEnd)
+        if (!cursor.isNullOrEmpty()) text += cursor
+        if (text.isEmpty()) return
+        val lines = text.split('\n')
+        val lineH = font.lineHeight + 2
+        val totalH = lines.size * lineH
+        val argb = (alphaByte shl 24) or (rgbColor and 0xFFFFFF)
+        val mat = graphics.pose().last().pose()
+        val buf = graphics.bufferSource()
+        val mode = if (seeThrough) Font.DisplayMode.SEE_THROUGH else Font.DisplayMode.NORMAL
+        for (idx in lines.indices) {
+            val line = lines[idx]
+            if (line.isEmpty()) continue
+            val lx = -font.width(line) * 0.5f
+            val ly = -totalH * 0.5f + idx * lineH
+            font.drawInBatch(line, lx, ly, argb, shadow, mat, buf, mode, 0, 15728880)
+        }
     }
 
     // ==================== GUI & Slot 四相位夹心回调 ====================
@@ -1161,9 +1290,21 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         return clsName.contains(p) || titleStr.contains(p)
     }
 
+    private fun clearManagedSessionRemaps() {
+        if (appliedSessionRemapKeys.isEmpty()) return
+        for (rl in appliedSessionRemapKeys) {
+            GuiInterceptionHooks.clearTextureRemap(rl)
+        }
+        appliedSessionRemapKeys.clear()
+    }
+
     private fun applySessionTextureRemaps(screen: Screen) {
+        if (!Surface2DConfig.guiTextureRemapEnabled) {
+            clearManagedSessionRemaps()
+            return
+        }
         ensureCarrierBucketsFresh()
-        if (guiInstances.isEmpty()) return
+        val activeNow = HashSet<net.minecraft.resources.ResourceLocation>()
         for (i in guiInstances.indices) {
             val inst = guiInstances[i]
             if (inst.env.replaceTextures.isNotEmpty() && screenMatches(screen, inst.env.targetScreenMatch)) {
@@ -1172,10 +1313,22 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     val rRl = LevelLookup.parseResourceLocationCached(rep)
                     if (oRl != null && rRl != null) {
                         GuiInterceptionHooks.setTextureRemap(oRl, rRl)
+                        activeNow.add(oRl)
                     }
                 }
             }
         }
+        if (appliedSessionRemapKeys.isNotEmpty()) {
+            val staleIter = appliedSessionRemapKeys.iterator()
+            while (staleIter.hasNext()) {
+                val old = staleIter.next()
+                if (old !in activeNow) {
+                    GuiInterceptionHooks.clearTextureRemap(old)
+                    staleIter.remove()
+                }
+            }
+        }
+        appliedSessionRemapKeys.addAll(activeNow)
     }
 
     override fun onAfterBackground(screen: AbstractContainerScreen<*>, graphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -1224,10 +1377,27 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             if (!screenMatches(screen, env.targetScreenMatch)) continue
             val targetNodes = if (isForeground) env.fgNodes.ifEmpty { env.nodes } else env.bgNodes
             if (targetNodes.isEmpty()) continue
+            val phase = evaluateTimingInto(inst, nowMs, timingScratch)
+            if (phase.expired) continue
+            val alpha = if (phase.inFade) (1.0f - phase.fadeProgress).coerceIn(0f, 1f) else 1.0f
+            if (alpha <= 0.005f) continue
             inst.tracks.step(nowMs)
-            val ctx = Surface2DPrimitiveRenderer.EvalContext(inst.vars, inst.tracks, max(0.0, nowMs - inst.bornMs) * 0.001)
+            val ctx = Surface2DPrimitiveRenderer.EvalContext(
+                vars = inst.vars,
+                tracks = inst.tracks,
+                ageSeconds = max(0.0, nowMs - inst.bornMs) * 0.001,
+                parentAlpha = alpha
+            )
             graphics.pose().withPose {
                 translate((originX + env.ox).toDouble(), (originY + env.oy).toDouble(), if (isForeground) 280.0 else 0.0)
+                if (abs(inst.angleDeg) > 0.01f) {
+                    val rad = Math.toRadians(inst.angleDeg.toDouble()).toFloat()
+                    last().pose().rotateZ(rad)
+                    last().normal().rotateZ(rad)
+                }
+                if (abs(inst.scale - 1.0f) > 0.005f) {
+                    scale(inst.scale, inst.scale, 1.0f)
+                }
                 Surface2DPrimitiveRenderer.renderNodeList(graphics, font, targetNodes, ctx)
             }
         }
@@ -1251,10 +1421,27 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             }
             val targetNodes = if (isOverlay) env.fgNodes.ifEmpty { env.nodes } else env.bgNodes
             if (targetNodes.isEmpty()) continue
+            val phase = evaluateTimingInto(inst, nowMs, timingScratch)
+            if (phase.expired) continue
+            val alpha = if (phase.inFade) (1.0f - phase.fadeProgress).coerceIn(0f, 1f) else 1.0f
+            if (alpha <= 0.005f) continue
             inst.tracks.step(nowMs)
-            val ctx = Surface2DPrimitiveRenderer.EvalContext(inst.vars, inst.tracks, max(0.0, nowMs - inst.bornMs) * 0.001)
+            val ctx = Surface2DPrimitiveRenderer.EvalContext(
+                vars = inst.vars,
+                tracks = inst.tracks,
+                ageSeconds = max(0.0, nowMs - inst.bornMs) * 0.001,
+                parentAlpha = alpha
+            )
             graphics.pose().withPose {
-                translate(slot.x.toDouble(), slot.y.toDouble(), if (isOverlay) 260.0 else 0.0)
+                translate((slot.x + env.ox).toDouble(), (slot.y + env.oy).toDouble(), if (isOverlay) 260.0 else 0.0)
+                if (abs(inst.angleDeg) > 0.01f) {
+                    val rad = Math.toRadians(inst.angleDeg.toDouble()).toFloat()
+                    last().pose().rotateZ(rad)
+                    last().normal().rotateZ(rad)
+                }
+                if (abs(inst.scale - 1.0f) > 0.005f) {
+                    scale(inst.scale, inst.scale, 1.0f)
+                }
                 Surface2DPrimitiveRenderer.renderNodeList(graphics, font, targetNodes, ctx)
             }
         }
@@ -1335,22 +1522,53 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             }
 
             if (env.interactive) {
+                val effSc = inst.scale.coerceAtLeast(0.08f)
+                val rad = Math.toRadians(inst.angleDeg.toDouble())
+                val cosR = cos(rad).toFloat()
+                val sinR = sin(rad).toFloat()
+                val padMinX = (minLX - 4f) * effSc
+                val padMaxX = (maxLX + 4f) * effSc
+                val padMinY = (minLY - 4f) * effSc
+                val padMaxY = (maxLY + 4f) * effSc
+                val cornersX = floatArrayOf(padMinX, padMaxX, padMinX, padMaxX)
+                val cornersY = floatArrayOf(padMinY, padMinY, padMaxY, padMaxY)
+                var rotMinX = Float.POSITIVE_INFINITY
+                var rotMaxX = Float.NEGATIVE_INFINITY
+                var rotMinY = Float.POSITIVE_INFINITY
+                var rotMaxY = Float.NEGATIVE_INFINITY
+                for (ci in 0 until 4) {
+                    val rxC = cornersX[ci] * cosR - cornersY[ci] * sinR + env.ox
+                    val ryC = cornersX[ci] * sinR + cornersY[ci] * cosR + env.oy
+                    if (rxC < rotMinX) rotMinX = rxC
+                    if (rxC > rotMaxX) rotMaxX = rxC
+                    if (ryC < rotMinY) rotMinY = ryC
+                    if (ryC > rotMaxY) rotMaxY = ryC
+                }
                 val hit = WorldPlaneInteraction.raycastFromClientCamera(
                     planeX = env.worldX, planeY = env.worldY, planeZ = env.worldZ,
                     mode = env.billboard,
                     yawDeg = env.yawDeg.toDouble(), pitchDeg = env.pitchDeg.toDouble(), rollDeg = env.rollDeg.toDouble(),
-                    minLocalX = (minLX - 4f).toDouble(), maxLocalX = (maxLX + 4f).toDouble(),
-                    minLocalY = (minLY - 4f).toDouble(), maxLocalY = (maxLY + 4f).toDouble(),
+                    minLocalX = rotMinX.toDouble(), maxLocalX = rotMaxX.toDouble(),
+                    minLocalY = rotMinY.toDouble(), maxLocalY = rotMaxY.toDouble(),
                     blocksPerPixel = bpp.toDouble(),
                     maxDistance = env.maxDistance.toDouble(),
                     seeThrough = env.seeThrough,
                     doubleSided = env.doubleSided,
                     partialTick = partialTick
                 )
-                inst.hovered = hit != null
                 if (hit != null) {
-                    inst.hoverLocalX = hit.localX.toFloat()
-                    inst.hoverLocalY = hit.localY.toFloat()
+                    val shiftedX = hit.localX.toFloat() - env.ox
+                    val shiftedY = hit.localY.toFloat() - env.oy
+                    val unrotX = (shiftedX * cosR + shiftedY * sinR) / effSc
+                    val unrotY = (-shiftedX * sinR + shiftedY * cosR) / effSc
+                    val inside = unrotX in (minLX - 4f)..(maxLX + 4f) && unrotY in (minLY - 4f)..(maxLY + 4f)
+                    inst.hovered = inside
+                    if (inside) {
+                        inst.hoverLocalX = unrotX
+                        inst.hoverLocalY = unrotY
+                    }
+                } else {
+                    inst.hovered = false
                 }
             }
 

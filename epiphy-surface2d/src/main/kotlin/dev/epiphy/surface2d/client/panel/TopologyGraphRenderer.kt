@@ -165,12 +165,24 @@ class GraphCamera2D {
         pendingInitialFit = true
     }
 
-    fun pinNode(nodeIdOrEntity: String) {
-        val id = nodeIdOrEntity.trim()
+    fun pinNode(nodeId: String) {
+        val id = nodeId.trim()
         if (id.isEmpty()) return
         unhideNode(id)
-        unhideNode("mxmod:$id")
-        unhideNode("mxtgt:$id")
+        val suffix = ":$id"
+        val matched = hiddenNodes.filter { it.endsWith(suffix) }
+        for (m in matched) {
+            unhideNode(m)
+        }
+    }
+
+    fun pinNodes(nodeIds: Iterable<String>) {
+        for (raw in nodeIds) {
+            val id = raw.trim()
+            if (id.isNotEmpty()) {
+                unhideNode(id)
+            }
+        }
     }
 
     fun reset() {

@@ -82,6 +82,7 @@
   "epiphy.config.button.exportReport": "Export Report",
   "epiphy.config.button.exportedOk": "Saved to logs/",
   "epiphy.config.button.exportFailed": "Export Failed",
+  "epiphy.perf.exported": "§a[Epiphy RenderPerf] Exported report ➔ %s",
 
   "epiphy.core.error.missing_mixin_booster": "[Epiphy] Missing required dependency Sinytra MixinBooster (org.sinytra.mixinbooster:mixin-booster)! Install MixinBooster for Forge 1.20.1.",
 

@@ -471,7 +471,13 @@ object Fx3DWorldClientEngine {
 
     private fun onRenderLevelStage(event: RenderLevelStageEvent) {
         if (event.stage != RenderLevelStageEvent.Stage.AFTER_PARTICLES) return
-        if (!Fx3DConfig.world3DEnabled || circuitBreaker.isTripped) return
+        if (!Fx3DConfig.world3DEnabled) {
+            // 关闭期间持续排空待处理队列并清理过期实例，避免重新开启时爆发陈旧特效
+            synchronized(pendingQueue) { pendingQueue.clear() }
+            pruneExpired(readMonotonicNowMs())
+            return
+        }
+        if (circuitBreaker.isTripped) return
         val mc = Minecraft.getInstance() ?: return
         val level = mc.level ?: return
 
@@ -538,7 +544,15 @@ object Fx3DWorldClientEngine {
                 val shAlpha = (envAlpha * inst.readVarOrTrack(sh.alphaVar, sh.alpha)).coerceIn(0f, 1f)
                 if (shAlpha <= 0.004f) continue
                 val shRadius = inst.readVarOrTrack(sh.radiusVar, sh.radius).coerceAtLeast(0.05f)
-                val rt = NativeWorld3DBatchRenderer.resolveWorldRenderType(sh.texture, sh.blendMode, sh.seeThrough)
+                val rt = NativeWorld3DBatchRenderer.resolveWorldRenderType(
+                    sh.shaderId,
+                    sh.texture,
+                    sh.blendMode,
+                    sh.seeThrough,
+                    sh.blur,
+                    sh.cull,
+                    sh.depthWrite
+                )
                 val bucket = frameDrawBuckets.getOrPut(rt) { ArrayList(16) }
                 bucket.add(
                     QueuedShapeDraw(

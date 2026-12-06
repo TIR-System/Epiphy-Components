@@ -20,12 +20,14 @@ object V7Format {
     const val MAX_RUN_STEPS: Int = 256
     const val MAX_DEFINES_PER_PROGRAM: Int = 128
 
+    const val MAX_LOCAL_EXPANSION_NODES: Int = 16_384
+
     /** 对齐 V6 协议的静态配额上限（单步运行期操作成本与单清单累计运行期成本）。 */
     const val SINGLE_STEP_MAX_COST: Int = 24
     const val PROGRAM_TOTAL_RUNTIME_MAX_COST: Int = 600
 
     val VALID_TIERS: Set<String> = setOf("low", "normal", "high", "critical", "system")
-    val VALID_LIFE_MODES: Set<String> = setOf("timed", "persistent", "manual", "channel")
+    val VALID_LIFE_MODES: Set<String> = setOf("timed", "once", "active", "persistent", "screen_session", "manual", "channel")
 
     internal val OWNER_REGEX = Regex("""^[a-z0-9_.-]{1,64}$""")
     internal val NAMESPACED_ID_REGEX = Regex("""^([a-z0-9_.-]{1,64}):([a-z0-9_./-]{1,128})$""")
@@ -312,8 +314,8 @@ data class V7CommonDefaults(
 data class V7RuntimeDefaults(
     val tier: String = "normal",
     val lifeMode: String = "timed",
-    val priority: Int = 50,
-    val renderPriority: Int = 50,
+    val priority: Int? = null,
+    val renderPriority: Int? = null,
     val includeOnce: Boolean = false,
     val restart: Boolean = false,
     val cost: Int = 1

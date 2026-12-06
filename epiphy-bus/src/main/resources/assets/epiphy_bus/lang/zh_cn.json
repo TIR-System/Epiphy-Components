@@ -80,6 +80,7 @@
   "epiphy_bus.help.debug.cmd.checks": "运行各子系统健康自检并报告异常项",
   "epiphy_bus.help.debug.cmd.module": "查看指定诊断模块（如 core / bus / audio / surface2d）的详细指标",
   "epiphy_bus.help.debug.cmd.action": "执行指定模块暴露的诊断动作（如 clear / reset）",
+  "epiphy_bus.help.debug.cmd.log": "切换指定模块（或 * 全局）的运行期 DEBUG 日志开关",
   "epiphy_bus.help.debug.cmd.renderperf": "控制客户端渲染性能统计面板（on/off/dump/reset）",
   "epiphy_bus.help.param_guides_header": "§6【V7 扁平词条速查】§7（无需大括号包裹，输入时支持 Tab 补全）：",
 

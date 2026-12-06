@@ -119,6 +119,7 @@ object AudioServerScheduler {
 
     private val sessionId = System.nanoTime()
     private val nextHandleId = AtomicInteger(1)
+    private val handleLock = Any()
     private val handles = ConcurrentHashMap<Int, AudioHandle>()
     private val keyIndex = ConcurrentHashMap<String, Int>()
     private val blockBindings = ConcurrentHashMap<String, BlockAudioBinding>()
@@ -167,51 +168,58 @@ object AudioServerScheduler {
         val cleanSound = req.soundId.trim()
         if (cleanSound.isEmpty()) return -1
 
-        // 同 key 替换
         val cleanKey = req.key.trim()
-        if (cleanKey.isNotEmpty()) {
-            val prevId = keyIndex[cleanKey]
-            if (prevId != null) {
-                stopById(prevId, fadeOutMs = 0)
+        val replacedHandles = ArrayList<AudioHandle>(2)
+        val handle: AudioHandle = synchronized(handleLock) {
+            if (cleanKey.isNotEmpty()) {
+                val prevId = keyIndex[cleanKey]
+                if (prevId != null) {
+                    removeHandleLocked(prevId)?.let { replacedHandles.add(it) }
+                }
             }
+            if (!ensureCapacityLocked(req.isPlayerTier, req.priority, replacedHandles)) {
+                return -1
+            }
+
+            val id = nextHandleId.getAndIncrement()
+            val (dim, ax, ay, az) = when (val anc = req.anchor) {
+                is AudioAnchor.Global2D -> Quad("", 0.0, 0.0, 0.0)
+                is AudioAnchor.FixedPos -> Quad(anc.dimension, anc.x, anc.y, anc.z)
+                is AudioAnchor.EntityFollow -> Quad(anc.dimension, 0.0, 0.0, 0.0)
+            }
+            val ttlTicks = when {
+                req.durationTicks > 0L -> req.durationTicks
+                req.loop -> Long.MAX_VALUE / 4L
+                else -> DEFAULT_ONE_SHOT_TICKS
+            }
+            val expiresAt = if (ttlTicks >= Long.MAX_VALUE / 4L) Long.MAX_VALUE else tickCounter + ttlTicks
+            val created = AudioHandle(
+                id = id,
+                request = req,
+                createdTick = tickCounter,
+                expiresAtTick = expiresAt,
+                x = ax,
+                y = ay,
+                z = az,
+                dimension = dim,
+                volume = req.volume.coerceIn(0f, 2f),
+                pitch = req.pitch.coerceIn(0.5f, 2f),
+                range = req.range.coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
+            )
+            handles[id] = created
+            if (cleanKey.isNotEmpty()) {
+                keyIndex[cleanKey] = id
+            }
+            created
         }
 
-        if (!ensureCapacityFor(req.isPlayerTier, req.priority)) {
-            return -1
-        }
-
-        val id = nextHandleId.getAndIncrement()
-        val (dim, ax, ay, az) = when (val anc = req.anchor) {
-            is AudioAnchor.Global2D -> Quad("", 0.0, 0.0, 0.0)
-            is AudioAnchor.FixedPos -> Quad(anc.dimension, anc.x, anc.y, anc.z)
-            is AudioAnchor.EntityFollow -> Quad(anc.dimension, 0.0, 0.0, 0.0)
-        }
-        val ttlTicks = when {
-            req.durationTicks > 0L -> req.durationTicks
-            req.loop -> Long.MAX_VALUE / 4L
-            else -> DEFAULT_ONE_SHOT_TICKS
-        }
-        val expiresAt = if (ttlTicks >= Long.MAX_VALUE / 4L) Long.MAX_VALUE else tickCounter + ttlTicks
-        val handle = AudioHandle(
-            id = id,
-            request = req,
-            createdTick = tickCounter,
-            expiresAtTick = expiresAt,
-            x = ax,
-            y = ay,
-            z = az,
-            dimension = dim,
-            volume = req.volume.coerceIn(0f, 2f),
-            pitch = req.pitch.coerceIn(0.5f, 2f),
-            range = req.range.coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
-        )
-        handles[id] = handle
-        if (cleanKey.isNotEmpty()) {
-            keyIndex[cleanKey] = id
+        for (evicted in replacedHandles) {
+            val fade = if (evicted.request.key == cleanKey && cleanKey.isNotEmpty()) 0 else 200
+            notifyStopToListeners(evicted, fade)
         }
 
         serverRef?.let { srv -> syncHandleAudience(srv, handle) }
-        return id
+        return handle.id
     }
 
     fun update(handleId: Int, volume: Float? = null, pitch: Float? = null, range: Float? = null, x: Double? = null, y: Double? = null, z: Double? = null): Boolean {
@@ -243,11 +251,16 @@ object AudioServerScheduler {
         return true
     }
 
-    fun stopById(handleId: Int, fadeOutMs: Int = 600): Boolean {
-        val h = handles.remove(handleId) ?: return false
+    private fun removeHandleLocked(handleId: Int): AudioHandle? {
+        val h = handles.remove(handleId) ?: return null
         if (h.request.key.isNotEmpty()) {
             keyIndex.remove(h.request.key, handleId)
         }
+        return h
+    }
+
+    fun stopById(handleId: Int, fadeOutMs: Int = 600): Boolean {
+        val h = synchronized(handleLock) { removeHandleLocked(handleId) } ?: return false
         notifyStopToListeners(h, fadeOutMs)
         return true
     }
@@ -418,8 +431,8 @@ object AudioServerScheduler {
             return
         }
 
-        // 计算目标声场簇中心点列表 (dim, cx, cy, cz)
-        val desiredClusters = ArrayList<Quad>()
+        // 计算目标声场簇中心点与包含簇跨度的有效半径 (dim, cx, cy, cz, effRange)
+        val desiredClusters = ArrayList<ClusterTarget>()
         val byDim = positions.groupBy { it.dimensionKey }
         for ((dim, list) in byDim) {
             if (binding.mergeClusters && list.size > 1) {
@@ -437,16 +450,29 @@ object AudioServerScheduler {
                         cy += m.y + 0.5
                         cz += m.z + 0.5
                     }
-                    desiredClusters.add(Quad(dim, cx / members.size, cy / members.size, cz / members.size))
+                    cx /= members.size
+                    cy /= members.size
+                    cz /= members.size
+                    var maxSpreadSq = 0.0
+                    for (m in members) {
+                        val dx = (m.x + 0.5) - cx
+                        val dy = (m.y + 0.5) - cy
+                        val dz = (m.z + 0.5) - cz
+                        val dSq = dx * dx + dy * dy + dz * dz
+                        if (dSq > maxSpreadSq) maxSpreadSq = dSq
+                    }
+                    val effRange = (binding.range + kotlin.math.sqrt(maxSpreadSq).toFloat())
+                        .coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
+                    desiredClusters.add(ClusterTarget(dim, cx, cy, cz, effRange))
                 }
             } else {
                 for (tp in list) {
-                    desiredClusters.add(Quad(dim, tp.x + 0.5, tp.y + 0.5, tp.z + 0.5))
+                    desiredClusters.add(ClusterTarget(dim, tp.x + 0.5, tp.y + 0.5, tp.z + 0.5, binding.range))
                 }
             }
         }
 
-        // 局部差量更新：复用位置与参数未变的既有簇句柄，避免跨维度或远端加载方块打断正在播放的循环声场
+        // 局部差量更新：复用位置与半径未变的既有簇句柄，避免跨维度或远端加载方块打断正在播放的循环声场
         val keptIds = ArrayList<Int>(desiredClusters.size)
         val reusable = LinkedHashMap<Int, AudioHandle>()
         for (eid in existingIds) {
@@ -455,13 +481,14 @@ object AudioServerScheduler {
                 reusable[eid] = h
             }
         }
-        val toCreate = ArrayList<Quad>()
+        val toCreate = ArrayList<ClusterTarget>()
         for (target in desiredClusters) {
             val matchEntry = reusable.entries.firstOrNull { (_, h) ->
-                h.dimension == target.a &&
-                    kotlin.math.abs(h.x - target.b) < 0.01 &&
-                    kotlin.math.abs(h.y - target.c) < 0.01 &&
-                    kotlin.math.abs(h.z - target.d) < 0.01
+                h.dimension == target.dim &&
+                    kotlin.math.abs(h.x - target.x) < 0.01 &&
+                    kotlin.math.abs(h.y - target.y) < 0.01 &&
+                    kotlin.math.abs(h.z - target.z) < 0.01 &&
+                    kotlin.math.abs(h.range - target.range) < 0.05f
             }
             if (matchEntry != null) {
                 keptIds.add(matchEntry.key)
@@ -482,11 +509,11 @@ object AudioServerScheduler {
                     ownerProgramId = binding.ownerProgramId,
                     category = binding.category,
                     falloff = binding.falloff,
-                    anchor = AudioAnchor.FixedPos(q.a, q.b, q.c, q.d),
+                    anchor = AudioAnchor.FixedPos(q.dim, q.x, q.y, q.z),
                     audience = AudienceMode.NEAR,
                     volume = binding.volume,
                     pitch = binding.pitch,
-                    range = binding.range,
+                    range = q.range,
                     loop = binding.loop,
                     fadeInMs = binding.fadeInMs,
                     fadeOutMs = binding.fadeOutMs,
@@ -504,23 +531,40 @@ object AudioServerScheduler {
     }
 
     internal fun ensureCapacityFor(incomingPlayerTier: Boolean, incomingPriority: Int): Boolean {
+        val evicted = ArrayList<AudioHandle>(2)
+        val ok = synchronized(handleLock) {
+            ensureCapacityLocked(incomingPlayerTier, incomingPriority, evicted)
+        }
+        for (h in evicted) {
+            notifyStopToListeners(h, fadeOutMs = 200)
+        }
+        return ok
+    }
+
+    private fun ensureCapacityLocked(
+        incomingPlayerTier: Boolean,
+        incomingPriority: Int,
+        evictedOut: MutableList<AudioHandle>
+    ): Boolean {
         if (incomingPlayerTier) {
             val playerCount = handles.values.count { it.request.isPlayerTier }
             if (playerCount >= AudioConstants.MAX_PLAYER_HANDLES_SERVER) {
-                if (!evictOneHandle(onlyPlayerTier = true, maxPriority = incomingPriority)) {
-                    return false
-                }
+                val victim = evictOneHandleLocked(onlyPlayerTier = true, maxPriority = incomingPriority)
+                    ?: return false
+                evictedOut.add(victim)
             }
         }
         while (handles.size >= AudioConstants.MAX_HANDLES_SERVER) {
-            if (!evictOneHandle(onlyPlayerTier = incomingPlayerTier, maxPriority = if (incomingPlayerTier) incomingPriority else 10)) {
-                return false
-            }
+            val victim = evictOneHandleLocked(
+                onlyPlayerTier = incomingPlayerTier,
+                maxPriority = if (incomingPlayerTier) incomingPriority else 10
+            ) ?: return false
+            evictedOut.add(victim)
         }
         return true
     }
 
-    private fun evictOneHandle(onlyPlayerTier: Boolean, maxPriority: Int): Boolean {
+    private fun evictOneHandleLocked(onlyPlayerTier: Boolean, maxPriority: Int): AudioHandle? {
         var victim: AudioHandle? = null
         var minScore = Long.MAX_VALUE
         for (h in handles.values) {
@@ -533,8 +577,8 @@ object AudioServerScheduler {
                 victim = h
             }
         }
-        if (victim == null) return false
-        return stopById(victim.id, fadeOutMs = 200)
+        if (victim == null) return null
+        return removeHandleLocked(victim.id)
     }
 
     private fun syncHandleAudience(server: MinecraftServer, h: AudioHandle) {
@@ -746,13 +790,17 @@ object AudioServerScheduler {
         val uid = sp.uuid
         for (h in handles.values) {
             h.activeListeners.remove(uid)
+            h.request.excludedPlayerUuids.remove(uid)
+            h.deliveredOneShotListeners.remove(uid)
         }
     }
 
     fun clearAllRuntimeState() {
-        handles.clear()
-        keyIndex.clear()
-        activeBlockClusterHandles.clear()
+        synchronized(handleLock) {
+            handles.clear()
+            keyIndex.clear()
+            activeBlockClusterHandles.clear()
+        }
         serverRef = null
         tickCounter = 0L
     }
@@ -800,4 +848,5 @@ object AudioServerScheduler {
     }
 
     private data class Quad(val a: String, val b: Double, val c: Double, val d: Double)
+    private data class ClusterTarget(val dim: String, val x: Double, val y: Double, val z: Double, val range: Float)
 }

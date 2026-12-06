@@ -319,12 +319,6 @@ public final class NativeAudioClientAccess {
                     }
                 }
             }
-            if (duckedVanillaMusic.isEmpty()) {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc != null && mc.getMusicManager() != null) {
-                    mc.getMusicManager().stopPlaying();
-                }
-            }
         } else {
             Iterator<SoundInstance> iter = duckedVanillaMusic.iterator();
             while (iter.hasNext()) {

@@ -332,6 +332,9 @@ class LitePassthroughControlBus internal constructor(
     override fun submitV7Batch(programs: List<V7ProgramManifest>): V7ValidationReport =
         EpiphyRuntime.v7Runtime.loadBatch(programs)
 
+    override fun upsertV7Batch(programs: List<V7ProgramManifest>): V7ValidationReport =
+        EpiphyRuntime.v7Runtime.upsertBatch(programs)
+
     override fun reloadV7All(programs: List<V7ProgramManifest>): V7ValidationReport =
         EpiphyRuntime.v7Runtime.reloadAll(programs)
 

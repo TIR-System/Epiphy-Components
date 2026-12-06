@@ -117,9 +117,9 @@ object AudioCommands {
                     scope = "audio.play"
                 ),
                 EpiphySubcommandRegistry.CommandHelpItem(
-                    syntax = "/epiphy audio at <x y z> <sound|file:|server:> [opts...]",
+                    syntax = "/epiphy audio at <x y z> \"<sound|file:|server:>\" [opts...]",
                     descKey = "epiphy_audio.cmd.help.at",
-                    clickCommand = "/epiphy audio at ~ ~ ~ minecraft:music_disc.otherside loop range=30 falloff=smooth fadeIn=1s",
+                    clickCommand = "/epiphy audio at ~ ~ ~ \"minecraft:music_disc.otherside\" loop range=30 falloff=smooth fadeIn=1s",
                     runDirectly = false,
                     scope = "audio.play"
                 ),
@@ -176,11 +176,12 @@ object AudioCommands {
         val optsSuggest = EpiphySubcommandRegistry.suggestFlatSpec(SPEC_SCHEMA)
         val soundSuggest = SuggestionProvider<CommandSourceStack> { _, builder ->
             val candidates = LinkedHashSet<String>()
-            candidates.add("minecraft:music_disc.otherside")
-            candidates.add("minecraft:block.bell.resonate")
-            candidates.add("file:")
-            candidates.add("server:")
-            sharedAudioCandidatesProvider?.invoke()?.forEach { candidates.add("server:$it") }
+            // StringArgumentType.string() 遇到冒号需双引号包裹，自动给所有含冒号候选加引号避免 Brigadier 解析中断
+            candidates.add("\"minecraft:music_disc.otherside\"")
+            candidates.add("\"minecraft:block.bell.resonate\"")
+            candidates.add("\"file:\"")
+            candidates.add("\"server:\"")
+            sharedAudioCandidatesProvider?.invoke()?.forEach { candidates.add("\"server:$it\"") }
             SharedSuggestionProvider.suggest(candidates, builder)
         }
         val handleSuggest = SuggestionProvider<CommandSourceStack> { _, builder ->
@@ -664,6 +665,12 @@ object AudioCommands {
         rawOpts: String
     ): Int {
         val parsed = V7FlatSpecParser.parse(rawOpts, SPEC_SCHEMA)
+        if (parsed.unknownKeys().isNotEmpty()) {
+            source.sendSuccess(
+                { BusMessages.ui("epiphy_audio.cmd.unknown_opts", parsed.unknownKeys().joinToString(", ")) },
+                false
+            )
+        }
         val loop = parsed.getBoolean("loop", false)
         val category = AudioCategory.parse(parsed.getString("category", "records"))
         val falloff = AudioFalloff.parse(
@@ -725,6 +732,12 @@ object AudioCommands {
             return 0
         }
         val parsed = V7FlatSpecParser.parse(rawOpts, SPEC_SCHEMA)
+        if (parsed.unknownKeys().isNotEmpty()) {
+            source.sendSuccess(
+                { BusMessages.ui("epiphy_audio.cmd.unknown_opts", parsed.unknownKeys().joinToString(", ")) },
+                false
+            )
+        }
         val vol = if (parsed.has("volume")) parsed.getDouble("volume", h.volume.toDouble()).toFloat().coerceIn(0f, 2f) else null
         val pit = if (parsed.has("pitch")) parsed.getDouble("pitch", h.pitch.toDouble()).toFloat().coerceIn(0.5f, 2f) else null
         val rng = if (parsed.has("range")) parsed.getDouble("range", h.range.toDouble()).toFloat().coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE) else null

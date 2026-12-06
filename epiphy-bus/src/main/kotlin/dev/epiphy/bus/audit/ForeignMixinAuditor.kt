@@ -16,7 +16,7 @@ import java.util.Locale
  *    本审计器首先核验 Epiphy 自身已知配置（`epiphy.mixins.json`）的目标集合必须非空，若读到空集则立即标记
  *    `probeReady = false` 并记录告警（单测对空集输入强制断言报警，杜绝“0 行静默通过”）；
  * 2. **默认 `WARN` + `/epiphy debug` 披露 + `allowForeignMixin` 逃生舱**：
- *    外部 Mixin 配置命中 `dev.epiphy.(core|bus|api).*` 时，默认仅输出 `WARN` 审计日志并记录完整 `configName -> targets`
+ *    外部 Mixin 配置命中 `dev.epiphy.(core|bus|api|objectmodel).*` 时，默认仅输出 `WARN` 审计日志并记录完整 `configName -> targets`
  *    供 `/epiphy debug` 查看，避免误伤整合包兼容补丁或玩家 `mixin.debug`；仅在显式开启 `-Depiphy.strictForeignMixin=true` 时抛阻断异常；
  * 3. **已知边界**：只收集 Mixin 环境已登记的配置和待处理队列。其他字节码转换器需要独立取证。
  */
@@ -190,8 +190,9 @@ object ForeignMixinAuditor {
      * Mixin 从待处理队列移除已选中的配置，但每个环境仍保留已注册的名称。
      * 两种受支持的 Mixin 版本都按该名称从缓存返回同一个 Config，已准备的目标可以经公开接口读取。
      */
+    @Synchronized
     @Suppress("DEPRECATION")
-    internal fun readMixinConfigs(): List<IMixinConfig> {
+    internal fun readMixinConfigs(allowConfigCreate: Boolean = true): List<IMixinConfig> {
         val defaultEnvironment = MixinEnvironment.getDefaultEnvironment()
         val registered = listOf(
             MixinEnvironment.getEnvironment(MixinEnvironment.Phase.PREINIT),
@@ -200,7 +201,7 @@ object ForeignMixinAuditor {
             MixinEnvironment.getCurrentEnvironment()
         ).distinct().flatMap { it.mixinConfigs.toList() }
         return mergeRegisteredMixinConfigs(Mixins.getConfigs().map { it.config }, registered) { name ->
-            Config.create(name, defaultEnvironment)?.config
+            if (allowConfigCreate) Config.create(name, defaultEnvironment)?.config else null
         }
     }
 

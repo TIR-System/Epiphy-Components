@@ -101,8 +101,8 @@ class V7ProgramBuilder(
     fun runtimeDefaults(
         tier: String = "normal",
         lifeMode: String = "timed",
-        priority: Int = 50,
-        renderPriority: Int = 50,
+        priority: Int? = null,
+        renderPriority: Int? = null,
         includeOnce: Boolean = false,
         restart: Boolean = false,
         cost: Int = 1
@@ -248,8 +248,8 @@ object V7ProgramParser {
             V7RuntimeDefaults(
                 tier = rtMap["tier"]?.toString()?.trim()?.ifEmpty { "normal" } ?: "normal",
                 lifeMode = rtMap["lifeMode"]?.toString()?.trim()?.ifEmpty { "timed" } ?: "timed",
-                priority = (rtMap["priority"] as? Number)?.toInt() ?: 50,
-                renderPriority = (rtMap["renderPriority"] as? Number)?.toInt() ?: 50,
+                priority = (rtMap["priority"] as? Number)?.toInt(),
+                renderPriority = (rtMap["renderPriority"] as? Number)?.toInt(),
                 includeOnce = (rtMap["includeOnce"] as? Boolean) ?: false,
                 restart = (rtMap["restart"] as? Boolean) ?: false,
                 cost = ((rtMap["cost"] as? Number)?.toInt() ?: 1).coerceAtLeast(0)

@@ -76,15 +76,28 @@ public final class NativeWorld3DBatchRenderer {
             Fx3DBlendMode blendMode,
             boolean seeThrough
     ) {
+        return resolveWorldRenderType(null, texturePath, blendMode, seeThrough, true, false, false);
+    }
+
+    public static RenderType resolveWorldRenderType(
+            String shaderId,
+            String texturePath,
+            Fx3DBlendMode blendMode,
+            boolean seeThrough,
+            boolean blur,
+            boolean cull,
+            boolean depthWrite
+    ) {
         String tex = (texturePath != null && !texturePath.isBlank()) ? texturePath.trim() : DEFAULT_WHITE_TEX;
+        String cleanShader = (shaderId != null && !shaderId.isBlank()) ? shaderId.trim() : null;
         Fx3DBlendMode mode = (blendMode != null) ? blendMode : Fx3DBlendMode.ADDITIVE;
         return Fx3DRenderTypePool.getOrCreateRenderType(
-                null,
+                cleanShader,
                 tex,
                 mode,
-                true,
-                false,
-                false,
+                blur,
+                cull,
+                depthWrite,
                 !seeThrough,
                 Fx3DRenderTypePool.MaterialVertexFormat.NEW_ENTITY
         );

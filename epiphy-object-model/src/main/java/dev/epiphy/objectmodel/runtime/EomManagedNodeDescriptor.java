@@ -8,6 +8,8 @@ import java.util.Objects;
 
 /**
  * 编译期由 {@code @V7Envelope} 与方法级 {@code @EomNode} 生成并在极早期类转换阶段加载的单个方法节点描述符。
+ *
+ * <p>已知边界：为注解处理器静态生成的不可变元数据载体，仅描述声明式织入契约，不持有 Minecraft 或 Forge 运行时对象引用。</p>
  */
 public final class EomManagedNodeDescriptor {
 

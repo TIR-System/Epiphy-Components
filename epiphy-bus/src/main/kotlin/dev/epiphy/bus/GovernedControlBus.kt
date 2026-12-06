@@ -107,12 +107,17 @@ class GovernedControlBus(
     }
 
     override fun submitV7Batch(programs: List<V7ProgramManifest>): V7ValidationReport =
-        governAndDispatchV7(programs, reloadAll = false)
+        governAndDispatchV7(programs, mode = V7BatchWriteMode.LOAD)
+
+    override fun upsertV7Batch(programs: List<V7ProgramManifest>): V7ValidationReport =
+        governAndDispatchV7(programs, mode = V7BatchWriteMode.UPSERT)
 
     override fun reloadV7All(programs: List<V7ProgramManifest>): V7ValidationReport =
-        governAndDispatchV7(programs, reloadAll = true)
+        governAndDispatchV7(programs, mode = V7BatchWriteMode.RELOAD_ALL)
 
-    private fun governAndDispatchV7(programs: List<V7ProgramManifest>, reloadAll: Boolean): V7ValidationReport {
+    private enum class V7BatchWriteMode { LOAD, UPSERT, RELOAD_ALL }
+
+    private fun governAndDispatchV7(programs: List<V7ProgramManifest>, mode: V7BatchWriteMode): V7ValidationReport {
         val preErrors = ArrayList<String>()
         val filteredPrograms = ArrayList<V7ProgramManifest>(programs.size)
 
@@ -154,10 +159,10 @@ class GovernedControlBus(
             return V7ValidationReport(false, preErrors, emptySet(), 0, 0, 0)
         }
 
-        return if (reloadAll) {
-            EpiphyRuntime.v7Runtime.reloadAll(filteredPrograms)
-        } else {
-            EpiphyRuntime.v7Runtime.loadBatch(filteredPrograms)
+        return when (mode) {
+            V7BatchWriteMode.RELOAD_ALL -> EpiphyRuntime.v7Runtime.reloadAll(filteredPrograms)
+            V7BatchWriteMode.UPSERT -> EpiphyRuntime.v7Runtime.upsertBatch(filteredPrograms)
+            V7BatchWriteMode.LOAD -> EpiphyRuntime.v7Runtime.loadBatch(filteredPrograms)
         }
     }
 
@@ -236,10 +241,12 @@ class GovernedControlBus(
             epoch = epoch,
             reason = cleanReason
         )
-        if (windowAuditHistory.size >= 256) {
-            windowAuditHistory.removeAt(0)
+        synchronized(windowAuditHistory) {
+            while (windowAuditHistory.size >= 256) {
+                windowAuditHistory.removeAt(0)
+            }
+            windowAuditHistory.add(auditEntry)
         }
-        windowAuditHistory.add(auditEntry)
 
         // 强制输出特权直连窗口审计日志（架构推荐书 §3.1 准入硬约束）
         kernelHandle.writeAuditLog(

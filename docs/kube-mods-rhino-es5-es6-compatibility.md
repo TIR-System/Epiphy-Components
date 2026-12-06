@@ -1,5 +1,6 @@
 # `kube-mods/rhino` ES5 / ES6 兼容性与语义偏移说明
 
+> **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。  
 > 分析依据：`kube-mods/rhino` 架构与实包 `<mc-instance>/mods/rhino-forge-2001.2.3-build.10.jar`（共 446 个 `.class` 文件）的字节码结构检查（`javap`）与解释器实测结果。
 
 ---

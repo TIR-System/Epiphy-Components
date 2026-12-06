@@ -25,9 +25,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * 物品 3D 自定义图层挂载与可重入单物品局部缓冲隔离受管信封（{@link V7Envelope} + 方法级 {@link EomNode}）。
  *
- * <p>选型与边界说明（工程宪章 §5）：Forge {@code IClientItemExtensions} 仅能在物品自身构造期覆写，无法为任意原版或第三方已注册物品动态追加 3D 图层；
+ * <p>选型与已知边界（工程宪章 §5）：Forge {@code IClientItemExtensions} 仅能在物品自身构造期覆写，无法为任意原版或第三方已注册物品动态追加 3D 图层；
  * 此处将缓冲借还（{@code WRAP}）、原模型条件跳过（{@code REPLACE}）与尾部图层追加（{@code APPEND}）下沉为三个独立的方法级 {@code @EomNode}，
- * 拥有各自独立的槽位声明与独立异常熔断计数，互不连坐。</p>
+ * 拥有各自独立的槽位声明与独立异常熔断计数，互不连坐；仅拦截标准 {@code ItemRenderer#render} 入口，绕过该入口的第三方纯自定义渲染器不会被本钩子捕获。</p>
  */
 @V7Envelope(
     format = 7,

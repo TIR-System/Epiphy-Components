@@ -35,6 +35,7 @@ class AtomicJsonStore<T : Any>(
 ) {
     val filePath: Path = rawFilePath.toAbsolutePath().normalize()
     val backupPath: Path = filePath.resolveSibling("${filePath.fileName}.bak")
+    val corruptLockMarkerPath: Path = filePath.resolveSibling("${filePath.fileName}.corrupt.lock")
 
     @Volatile
     var isCorruptLocked: Boolean = false
@@ -64,6 +65,7 @@ class AtomicJsonStore<T : Any>(
     @Synchronized
     fun unlockAfterManualRecovery() {
         isCorruptLocked = false
+        runCatching { Files.deleteIfExists(corruptLockMarkerPath) }
     }
 
     @Synchronized
@@ -71,9 +73,20 @@ class AtomicJsonStore<T : Any>(
         val mainExists = Files.isRegularFile(filePath)
         val bakExists = Files.isRegularFile(backupPath)
 
-        // 铁律：正本缺失时不从残留 .bak 复活已删除文件
+        // 铁律：正本缺失时不从残留 .bak 复活已删除文件；但若此前触发了持久化损坏隔离锁，重启/重载后必须维持 Fail-Closed 拒写锁定，防止墓碑静默归零
         if (!mainExists) {
             lastSerializedSnapshot = null
+            if (lockOnCorrupt && Files.isRegularFile(corruptLockMarkerPath)) {
+                isCorruptLocked = true
+                val recordedQuarantine = runCatching {
+                    Files.readString(corruptLockMarkerPath, StandardCharsets.UTF_8).trim().takeIf { it.isNotEmpty() }?.let { Path.of(it) }
+                }.getOrNull()
+                lastCorruptQuarantinePath = recordedQuarantine
+                return LoadOutcome.CorruptLocked(
+                    recordedQuarantine,
+                    IOException("Store remains corrupt-locked after quarantine (marker present): $filePath")
+                )
+            }
             return LoadOutcome.Missing
         }
 
@@ -86,6 +99,7 @@ class AtomicJsonStore<T : Any>(
             val (raw, parsed) = mainAttempt.getOrThrow()
             lastSerializedSnapshot = raw
             isCorruptLocked = false
+            runCatching { Files.deleteIfExists(corruptLockMarkerPath) }
             return LoadOutcome.Loaded(parsed)
         }
 
@@ -108,6 +122,7 @@ class AtomicJsonStore<T : Any>(
                 if (restoreAttempt.isSuccess) {
                     lastSerializedSnapshot = bakRaw
                     isCorruptLocked = false
+                    runCatching { Files.deleteIfExists(corruptLockMarkerPath) }
                     return LoadOutcome.RecoveredFromBackup(bakParsed, quarantined)
                 }
                 finalErr = restoreAttempt.exceptionOrNull() ?: mainErr
@@ -116,6 +131,17 @@ class AtomicJsonStore<T : Any>(
 
         if (lockOnCorrupt) {
             isCorruptLocked = true
+            runCatching {
+                ensureParentDirectory(corruptLockMarkerPath)
+                Files.writeString(
+                    corruptLockMarkerPath,
+                    quarantined?.toString().orEmpty(),
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    StandardOpenOption.WRITE
+                )
+            }
         }
         lastCorruptQuarantinePath = quarantined
         return LoadOutcome.CorruptLocked(quarantined, finalErr)

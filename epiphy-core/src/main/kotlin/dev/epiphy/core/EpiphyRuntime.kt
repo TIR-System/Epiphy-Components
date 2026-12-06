@@ -106,10 +106,12 @@ object EpiphyRuntime {
                     override fun applyStatic(step: V7ResolvedStep) {
                         val bridge = ControlBusHolder.currentOrNull()?.eomBridge ?: return
                         val rawTarget = step.target?.trim().orEmpty()
-                        val unitId = (if (':' in rawTarget) rawTarget else "${step.owner}:$rawTarget").lowercase(Locale.ROOT)
+                        val explicitUnitId = step.params["unitId"]?.toString()?.trim().orEmpty()
+                        val effectiveId = explicitUnitId.ifEmpty { rawTarget }
+                        val unitId = (if (':' in effectiveId) effectiveId else "${step.owner}:$effectiveId").lowercase(Locale.ROOT)
                         when (step.op) {
                             "register" -> {
-                                val decisionTree = bridge.registerUnitFromMap(step.owner, rawTarget, step.params)
+                                val decisionTree = bridge.registerUnitFromMap(step.owner, effectiveId, step.params)
                                 unitsByProgram.computeIfAbsent(step.programId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(unitId)
                                 val warnings = decisionTree["warnings"] as? Iterable<*>
                                 if (warnings != null) {
@@ -190,6 +192,39 @@ object EpiphyRuntime {
         } else {
             LOGGER.warn("[{}/{}] {}", category, tag, message)
         }
+    }
+
+    @JvmStatic
+    fun warnDeprecatedOnce(module: String, onceKey: String, message: String) {
+        if (!EpiphyConfig.deprecationWarnings) return
+        if (initialized) {
+            logEngine.warnDeprecatedOnce(module, onceKey, message)
+        } else {
+            warnOnce("deprecated:$module:$onceKey", message)
+        }
+    }
+
+    /**
+     * 汇总 [PresetRegistry] 命名域与 V7 `define.presets` 中归属指定能力集合的全部预设 ID（排重排序）。
+     */
+    @JvmStatic
+    fun listPresetIds(presetDomain: String, vararg v7Capabilities: V7Capability): List<String> {
+        val merged = LinkedHashSet<String>()
+        merged.addAll(PresetRegistry.domain<Any>(presetDomain).listIds())
+        val allowedCapIds = v7Capabilities.map { it.id }.toSet()
+        for (id in v7Runtime.listDefinedIds(V7DefineKind.PRESET)) {
+            val entry = v7Runtime.getDefined(V7DefineKind.PRESET, id) ?: continue
+            val rawCap = entry.body["capability"]?.toString()?.trim().orEmpty()
+            if (allowedCapIds.isEmpty() || rawCap.isEmpty()) {
+                merged.add(id)
+                continue
+            }
+            val parsedCap = try { V7CapabilityRef.parse(rawCap) } catch (_: IllegalArgumentException) { null }
+            if (parsedCap != null && parsedCap.capabilityId in allowedCapIds) {
+                merged.add(id)
+            }
+        }
+        return merged.sorted()
     }
 
     /**

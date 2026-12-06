@@ -37,6 +37,10 @@ import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent
  */
 object EpiphyClientBootstrap {
     private val LOGGER = LogUtils.getLogger()
+    private const val REMOTE_PERF_DUMP_COOLDOWN_MS = 5_000L
+
+    @Volatile
+    private var lastRemotePerfDumpMs: Long = 0L
 
     private object CorePanelContributor : PanelSectionContributor {
         override val sectionId: String = "core_debug"
@@ -203,24 +207,29 @@ object EpiphyClientBootstrap {
         dev.epiphy.core.network.EpiphyNetwork.registerS2CHandler("core/renderperf_cmd") { _, payload ->
             val op = String(payload, Charsets.UTF_8).trim().lowercase()
             when (op) {
-                "on" -> {
-                    EpiphyConfig.debugPerfSamplingEnabled = true
-                    if (EpiphyConfig.CLIENT_SPEC.isLoaded) EpiphyConfig.CLIENT.debugPerfSampling.set(true)
-                }
-                "off" -> {
-                    EpiphyConfig.debugPerfSamplingEnabled = false
-                    if (EpiphyConfig.CLIENT_SPEC.isLoaded) EpiphyConfig.CLIENT.debugPerfSampling.set(false)
-                }
+                // 服务端远端指令仅切换运行期内存态，绝不污染玩家本地持久化配置文件
+                "on" -> EpiphyConfig.debugPerfSamplingEnabled = true
+                "off" -> EpiphyConfig.debugPerfSamplingEnabled = false
                 "reset" -> {
                     for (p in EpiphyRenderPerfReporter.snapshotProvidersSorted()) {
                         runCatching { p.resetBaseline() }
                     }
                 }
                 "dump" -> {
-                    val path = runCatching { EpiphyRenderPerfReporter.exportMarkdownReport() }.getOrNull()
+                    val now = System.currentTimeMillis()
+                    if (now - lastRemotePerfDumpMs < REMOTE_PERF_DUMP_COOLDOWN_MS) return@registerS2CHandler
+                    lastRemotePerfDumpMs = now
                     val mc = net.minecraft.client.Minecraft.getInstance()
-                    if (path != null) {
-                        mc.player?.sendSystemMessage(Component.literal("§a[Epiphy RenderPerf] Exported -> $path"))
+                    mc.execute {
+                        EpiphyRenderPerfReporter.exportMarkdownReportAsync { path ->
+                            if (path != null) {
+                                mc.execute {
+                                    mc.player?.sendSystemMessage(
+                                        Component.translatable("epiphy.perf.exported", path.toString())
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

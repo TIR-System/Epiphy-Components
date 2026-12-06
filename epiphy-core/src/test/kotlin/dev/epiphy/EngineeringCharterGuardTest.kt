@@ -147,6 +147,8 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramModel.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramBuilder.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramRuntime.kt",
+            "epiphy-api/src/main/java/dev/epiphy/api/v7/V7FlatSpecParser.java",
+            "epiphy-api/src/main/kotlin/dev/epiphy/api/perf/PerfSubsystemProvider.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/CapabilityGovernance.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/DirectCoreWindow.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/ControlBusSpi.kt",
@@ -168,13 +170,16 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelRegistry.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7CanonicalExporter.kt",
             "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java",
+            "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/SmoothVectorRenderer.java",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/PanelTheme.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/PanelMotionController.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/TopologyGraphRenderer.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/ControlPanelViewModel.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/EpiphyControlPanelScreen.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/EpiphyMod.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/EpiphyRuntime.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/bridge/EpiphyBridgeRegistry.kt",
+            "epiphy-core/src/main/java/dev/epiphy/core/bridge/ScriptDataNormalizer.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/command/EpiphySubcommandRegistry.kt",
             "epiphy-core/src/main/java/dev/epiphy/core/i18n/BusMessages.java",
             "epiphy-core/src/main/java/dev/epiphy/core/world/LevelLookup.java",
@@ -188,11 +193,16 @@ class EngineeringCharterGuardTest {
             "epiphy-core/src/main/java/dev/epiphy/core/kernel/EomOptionalIntegration.java",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/kernel/CoreKernelBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/AtomicJsonStore.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/RawJsonFileStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/storage/EpiphyDataManager.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/log/EpiphyLogEngine.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/debug/EpiphyDebugHub.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/config/EpiphyConfig.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyNetwork.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyAssetDistributionService.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/client/config/CoreEomPanelContributors.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt",
+            "epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyPanelHostBridge.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/client/debug/EpiphyRenderPerfReporter.kt",
             "epiphy-core/src/main/java/dev/epiphy/client/util/PoseStackWatermark.java",
             "epiphy-core/src/main/java/dev/epiphy/client/util/RenderFaultCircuitBreaker.java",
@@ -205,6 +215,8 @@ class EngineeringCharterGuardTest {
             "epiphy-audio/src/main/java/dev/epiphy/audio/common/AudioBinaryCodec.java",
             "epiphy-audio/src/main/java/dev/epiphy/audio/client/NativeAudioClientAccess.java",
             "epiphy-audio/src/main/java/dev/epiphy/audio/client/AudioClientPlayerEngine.java",
+            "epiphy-audio/src/main/java/dev/epiphy/audio/client/ExternalAudioDecoder.java",
+            "epiphy-audio/src/main/java/dev/epiphy/audio/client/ExternalOpenAlPlayer.java",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioServerScheduler.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioCommands.kt",
@@ -222,6 +234,7 @@ class EngineeringCharterGuardTest {
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/common/Surface2DBinaryCodec.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/server/Surface2DServerDispatcher.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/server/Surface2DBlockTracker.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/server/Surface2DCommands.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/scene/RichTextLayoutCompiler.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/scene/Surface2DPrimitiveRenderer.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/scene/Surface2DClientEngine.kt",
@@ -239,11 +252,13 @@ class EngineeringCharterGuardTest {
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/common/Fx3DWorldSceneModel.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/common/Fx3DWorldBinaryCodec.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/server/Fx3DWorldServerDispatcher.kt",
+            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/server/Fx3DCommands.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/client/world/Fx3DWorldClientEngine.kt",
             "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/v7/Fx3DWorldV7Executor.kt",
             "epiphy-bus/src/main/kotlin/dev/epiphy/bus/GovernedControlBus.kt",
             "epiphy-bus/src/main/kotlin/dev/epiphy/bus/EpiphyBusBootstrap.kt",
             "epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/ForeignMixinAuditor.kt",
+            "epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/BusMixinPanelContributor.kt",
             "epiphy-bus/src/main/kotlin/dev/epiphy/bus/valve/PermissionValveStore.kt",
             "epiphy-bus/src/main/kotlin/dev/epiphy/bus/valve/NativePermissionValve.kt",
             "epiphy-bus/src/compat/kotlin/dev/epiphy/bus/compat/kubejs/EpiphyBusKubeJSPlugin.kt"
@@ -395,6 +410,9 @@ class EngineeringCharterGuardTest {
             "黑科" + "技",
             "连根" + "拔除",
             "极" + "速",
+            "极" + "致",
+            "丝" + "滑",
+            "永" + "不",
             "零损" + "耗",
             "零开" + "销",
             "零全局" + "污染",
@@ -410,13 +428,18 @@ class EngineeringCharterGuardTest {
             "100%" + " 零",
             "100%" + " 移除",
             "100%" + " 原版",
+            "100%" + " 纯",
             "bullet" + "proof",
+            "flaw" + "less",
             "blazingly" + " fast",
             "zero-" + "overhead",
             "zero-" + "pollution"
         )
+        // 单独用负向回顾正则拦截“完美”，避免误伤宪章的“默认不完美原则 / 并不完美”
+        val bannedPerfectionRegex = Regex("""(?<!不)完""" + """美""")
 
         val unmeasuredLatencyClaimRegex = Regex("""(?:<=?|<)\s*\d+(?:\.\d+)?\s*(?:ns|us|µs|ms)\b""", RegexOption.IGNORE_CASE)
+        val nonPromotionalThresholdHintRegex = Regex("""(?:阈值|下限|上限|截断|间隔|预算|timeout|threshold|budget|clamp|interval|truncat)""", RegexOption.IGNORE_CASE)
 
         val violations = ArrayList<String>()
 
@@ -448,8 +471,11 @@ class EngineeringCharterGuardTest {
                                     violations.add("$relPath:${idx + 1} [persuasive/absolute phrase '$phrase']: $trimmed")
                                 }
                             }
+                            if (bannedPerfectionRegex.containsMatchIn(rawLine)) {
+                                violations.add("$relPath:${idx + 1} [persuasive phrase '完美']: $trimmed")
+                            }
                             val m = unmeasuredLatencyClaimRegex.find(rawLine)
-                            if (m != null) {
+                            if (m != null && !nonPromotionalThresholdHintRegex.containsMatchIn(rawLine)) {
                                 violations.add("$relPath:${idx + 1} [unmeasured latency claim '${m.value}']: $trimmed")
                             }
                         }
@@ -471,6 +497,8 @@ class EngineeringCharterGuardTest {
             root.resolve("docs/surface2d-consolidation-and-control-panel-roadmap.md"),
             root.resolve("docs/eom-guide-and-examples.md"),
             root.resolve("docs/audio-assets.md"),
+            root.resolve("docs/migration-ledger.md"),
+            root.resolve("docs/kube-mods-rhino-es5-es6-compatibility.md"),
             root.resolve("epiphy-core/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-surface2d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-fx3d/src/main/resources/META-INF/mods.toml"),
@@ -508,8 +536,11 @@ class EngineeringCharterGuardTest {
                         violations.add("$relPath:${idx + 1} [persuasive/absolute phrase '$phrase']: ${rawLine.trim()}")
                     }
                 }
+                if (bannedPerfectionRegex.containsMatchIn(rawLine)) {
+                    violations.add("$relPath:${idx + 1} [persuasive phrase '完美']: ${rawLine.trim()}")
+                }
                 val m = unmeasuredLatencyClaimRegex.find(rawLine)
-                if (m != null) {
+                if (m != null && !nonPromotionalThresholdHintRegex.containsMatchIn(rawLine)) {
                     violations.add("$relPath:${idx + 1} [unmeasured latency claim '${m.value}']: ${rawLine.trim()}")
                 }
             }
@@ -1399,6 +1430,16 @@ class EngineeringCharterGuardTest {
             "Charter §6.1 / §7.1 upstream purity violation: epiphy-api must remain strictly host, renderer, and script-engine agnostic:\n  - " +
                 apiLeakViolations.joinToString("\n  - ")
         )
+
+        // 15. 安全红线门禁：严禁在 EpiphyBusBootstrap 将裸 GovernedControlBus 实例直接注入全局脚本桥接表
+        val busBootstrapSrc = Files.readString(
+            root.resolve("epiphy-bus/src/main/kotlin/dev/epiphy/bus/EpiphyBusBootstrap.kt"),
+            StandardCharsets.UTF_8
+        )
+        assertFalse(
+            Regex("""registerGlobalComponent\s*\(\s*"EpiphyControlBus"""").containsMatchIn(busBootstrapSrc),
+            "Security violation: EpiphyBusBootstrap must not expose raw GovernedControlBus via registerGlobalComponent (bind KubeJsControlBusGateway in EpiphyBusKubeJSPlugin only)"
+        )
     }
 
     @Test
@@ -1477,7 +1518,12 @@ class EngineeringCharterGuardTest {
             "saveAndSync(",
             "commitAndSave("
         )
-        val i18nLiteralRegex = Regex(""""((?:epiphy|epiphy_surface2d|epiphy_bus)\.[a-zA-Z0-9_.-]+)"""")
+        val i18nLiteralRegex = Regex(""""((?:epiphy|epiphy_surface2d|epiphy_bus|epiphy_fx3d|epiphy_audio)\.[a-zA-Z0-9_.-]+)"""")
+        val ignoredNonI18nPanelTokens = setOf(
+            "epiphy.devMode",
+            "epiphy.allowForeignMixin",
+            "epiphy.strictForeignMixin"
+        )
 
         val coreEn = BusTextCatalog.parseFlatLangJson(
             Files.readString(root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/en_us.json"), StandardCharsets.UTF_8)
@@ -1496,6 +1542,18 @@ class EngineeringCharterGuardTest {
         )
         val busZh = BusTextCatalog.parseFlatLangJson(
             Files.readString(root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/zh_cn.json"), StandardCharsets.UTF_8)
+        )
+        val fx3dEn = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val fx3dZh = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/zh_cn.json"), StandardCharsets.UTF_8)
+        )
+        val audioEn = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val audioZh = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/zh_cn.json"), StandardCharsets.UTF_8)
         )
 
         val panelViolations = ArrayList<String>()
@@ -1537,11 +1595,13 @@ class EngineeringCharterGuardTest {
                         }
                         for (m in i18nLiteralRegex.findAll(codeOnly)) {
                             val key = m.groupValues[1]
-                            if (key.endsWith(".")) continue
+                            if (key.endsWith(".") || key in ignoredNonI18nPanelTokens) continue
                             val exists = when {
                                 key.startsWith("epiphy.") -> coreEn.containsKey(key) && coreZh.containsKey(key)
                                 key.startsWith("epiphy_surface2d.") -> s2dEn.containsKey(key) && s2dZh.containsKey(key)
                                 key.startsWith("epiphy_bus.") -> busEn.containsKey(key) && busZh.containsKey(key)
+                                key.startsWith("epiphy_fx3d.") -> fx3dEn.containsKey(key) && fx3dZh.containsKey(key)
+                                key.startsWith("epiphy_audio.") -> audioEn.containsKey(key) && audioZh.containsKey(key)
                                 else -> true
                             }
                             if (!exists) {
@@ -1602,11 +1662,43 @@ class EngineeringCharterGuardTest {
             "dev.epiphy.objectmodel.",
             "org.spongepowered.asm.mixin.",
             "EpiphyRenderPerfReporter",
-            "debugHub"
+            "debugHub",
+            "\"mxmod:",
+            "\"mxtgt:"
         )
         for (forbiddenSym in forbiddenHostCouplings) {
             if (allPanelSrc.contains(forbiddenSym)) {
                 panelViolations.add("Charter §7.1 GUI base-host boundary violation: Surface2D panel package directly couples to '$forbiddenSym' instead of consuming epiphy-api contributors")
+            }
+        }
+
+        // 宪章 §7.2 单一事实源守卫：功能模块客户端引导必须使用 adaptToLegacySection + createBestConfigScreen，不再双份手写配置贡献者
+        val singleSourceBootstraps = listOf(
+            "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/client/EpiphyFx3DClientBootstrap.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt"
+        )
+        for (rel in singleSourceBootstraps) {
+            val f = root.resolve(rel)
+            if (Files.isRegularFile(f)) {
+                val src = Files.readString(f, StandardCharsets.UTF_8)
+                if (!src.contains("EpiphyPanelHostBridge.adaptToLegacySection")) {
+                    panelViolations.add("$rel must bridge PanelSectionContributor via EpiphyPanelHostBridge.adaptToLegacySection (Charter §7.2 single source of truth)")
+                }
+                if (!src.contains("EpiphyPanelHostBridge.createBestConfigScreen")) {
+                    panelViolations.add("$rel must register ConfigScreenFactory via EpiphyPanelHostBridge.createBestConfigScreen")
+                }
+                if (src.contains("EpiphyConfigSectionContributor")) {
+                    panelViolations.add("$rel duplicates legacy EpiphyConfigSectionContributor alongside PanelSectionContributor")
+                }
+            }
+        }
+
+        // OpenAL 上下文生命周期守卫：epiphy-audio 必须监听 SoundEngineLoadEvent 防止切输出设备/重载资源后 OpenAL 句柄悬垂
+        val audioBoot = root.resolve("epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt")
+        if (Files.isRegularFile(audioBoot)) {
+            val src = Files.readString(audioBoot, StandardCharsets.UTF_8)
+            if (!src.contains("SoundEngineLoadEvent")) {
+                panelViolations.add("EpiphyAudioClientBootstrap.kt must listen to SoundEngineLoadEvent to invalidate stale OpenAL handles on context reload")
             }
         }
 

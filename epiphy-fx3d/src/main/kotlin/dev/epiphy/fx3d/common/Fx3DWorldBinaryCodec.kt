@@ -229,35 +229,76 @@ object Fx3DWorldBinaryCodec {
         out.writeInt(s.seed)
         BinaryWire.writeBoundedUtf8(out, s.radiusVar, 64)
         BinaryWire.writeBoundedUtf8(out, s.alphaVar, 64)
+        BinaryWire.writeBoundedUtf8(out, s.shaderId, 128)
+        var matFlags = 0
+        if (s.blur) matFlags = matFlags or 1
+        if (s.cull) matFlags = matFlags or 2
+        if (s.depthWrite) matFlags = matFlags or 4
+        out.writeByte(matFlags)
     }
 
-    private fun readShape(inp: DataInputStream): Fx3DWorldShapeSpec = Fx3DWorldShapeSpec(
-        id = BinaryWire.readBoundedUtf8(inp, 256),
-        kind = Fx3DShapeKind.fromCode(inp.readByte()),
-        radius = BinaryWire.readClampedFloat(inp, 0.05f, 128f, 1.5f),
-        height = BinaryWire.readClampedFloat(inp, 0f, 256f, 0.25f),
-        width = BinaryWire.readClampedFloat(inp, 0.02f, 32f, 0.14f),
-        colorRgb = inp.readInt() and 0x00FFFFFF,
-        alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.85f),
-        speed = BinaryWire.readClampedFloat(inp, -32f, 32f, 1.0f),
-        tiltXDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f),
-        tiltYDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f),
-        tiltZDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f),
-        segments = inp.readUnsignedShort().coerceIn(4, 64),
-        turns = BinaryWire.readClampedFloat(inp, 0.25f, 16f, 2.0f),
-        offsetX = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f),
-        offsetY = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f),
-        offsetZ = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f),
-        texture = BinaryWire.readBoundedUtf8(inp, 512),
-        blendMode = Fx3DBlendMode.fromCode(inp.readByte()),
-        seeThrough = inp.readBoolean(),
-        expandFromRatio = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.15f),
-        polySides = inp.readByte().toInt().coerceIn(3, 24),
-        starStep = inp.readByte().toInt().coerceIn(0, 11),
-        pointShape = PointInstanceShape.fromCode(inp.readByte()),
-        pointCount = inp.readByte().toInt().coerceIn(1, 64),
-        seed = inp.readInt(),
-        radiusVar = BinaryWire.readBoundedUtf8(inp, 256),
-        alphaVar = BinaryWire.readBoundedUtf8(inp, 256)
-    )
+    private fun readShape(inp: DataInputStream): Fx3DWorldShapeSpec {
+        val id = BinaryWire.readBoundedUtf8(inp, 256)
+        val kind = Fx3DShapeKind.fromCode(inp.readByte())
+        val radius = BinaryWire.readClampedFloat(inp, 0.05f, 128f, 1.5f)
+        val height = BinaryWire.readClampedFloat(inp, 0f, 256f, 0.25f)
+        val width = BinaryWire.readClampedFloat(inp, 0.02f, 32f, 0.14f)
+        val colorRgb = inp.readInt() and 0x00FFFFFF
+        val alpha = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.85f)
+        val speed = BinaryWire.readClampedFloat(inp, -32f, 32f, 1.0f)
+        val tiltXDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f)
+        val tiltYDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f)
+        val tiltZDeg = BinaryWire.readClampedFloat(inp, -180f, 180f, 0f)
+        val segments = inp.readUnsignedShort().coerceIn(4, 64)
+        val turns = BinaryWire.readClampedFloat(inp, 0.25f, 16f, 2.0f)
+        val offsetX = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f)
+        val offsetY = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f)
+        val offsetZ = BinaryWire.readClampedFloat(inp, -64f, 64f, 0f)
+        val texture = BinaryWire.readBoundedUtf8(inp, 512)
+        val blendMode = Fx3DBlendMode.fromCode(inp.readByte())
+        val seeThrough = inp.readBoolean()
+        val expandFromRatio = BinaryWire.readClampedFloat(inp, 0f, 1f, 0.15f)
+        val polySides = inp.readByte().toInt().coerceIn(3, 24)
+        val starStep = inp.readByte().toInt().coerceIn(0, 11)
+        val pointShape = PointInstanceShape.fromCode(inp.readByte())
+        val pointCount = inp.readByte().toInt().coerceIn(1, 64)
+        val seed = inp.readInt()
+        val radiusVar = BinaryWire.readBoundedUtf8(inp, 256)
+        val alphaVar = BinaryWire.readBoundedUtf8(inp, 256)
+        val shaderId = BinaryWire.readBoundedUtf8(inp, 256)
+        val matFlags = inp.readUnsignedByte()
+        return Fx3DWorldShapeSpec(
+            id = id,
+            kind = kind,
+            radius = radius,
+            height = height,
+            width = width,
+            colorRgb = colorRgb,
+            alpha = alpha,
+            speed = speed,
+            tiltXDeg = tiltXDeg,
+            tiltYDeg = tiltYDeg,
+            tiltZDeg = tiltZDeg,
+            segments = segments,
+            turns = turns,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            offsetZ = offsetZ,
+            texture = texture,
+            blendMode = blendMode,
+            seeThrough = seeThrough,
+            expandFromRatio = expandFromRatio,
+            polySides = polySides,
+            starStep = starStep,
+            pointShape = pointShape,
+            pointCount = pointCount,
+            seed = seed,
+            radiusVar = radiusVar,
+            alphaVar = alphaVar,
+            shaderId = shaderId,
+            blur = (matFlags and 1) != 0,
+            cull = (matFlags and 2) != 0,
+            depthWrite = (matFlags and 4) != 0
+        )
+    }
 }

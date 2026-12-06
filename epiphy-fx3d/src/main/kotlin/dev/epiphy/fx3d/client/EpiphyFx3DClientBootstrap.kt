@@ -18,10 +18,8 @@ import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.v7.V7Values
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
-import dev.epiphy.client.config.EpiphyConfigScreen
-import dev.epiphy.client.config.EpiphyConfigSectionBuilder
-import dev.epiphy.client.config.EpiphyConfigSectionContributor
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
+import dev.epiphy.client.config.EpiphyPanelHostBridge
 import dev.epiphy.client.debug.EpiphyRenderPerfReporter
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
@@ -52,7 +50,7 @@ import java.util.Locale
  *
  * 已知边界：
  * - 本对象仅在物理客户端 `Dist.CLIENT` 经 `runForDist` 隔离加载；
- * - `fx3d` 尚未接入 `StudioTargetDescriptor` 声明式控制面板编排，当前在控制面板中仅注册模块短名与健康检查本地化标签。
+ * - 已向控制面板单一事实源注册 `fx3d` 参数分区、`fx3d.world` / `fx3d.point_instance` 声明式工作台目标、五元组遥测源与 3 处 `@EomNode` 标题。
  */
 object EpiphyFx3DClientBootstrap {
     private val LOGGER = LogUtils.getLogger()
@@ -112,54 +110,6 @@ object EpiphyFx3DClientBootstrap {
             radius: Float, segments: Int,
             rgbHex: Int, alpha: Float
         ) = NativeWorld3DBatchRenderer.emitSphere(poseStack, vc, ox, oy, oz, tiltX, rotY, tiltZ, radius, segments, rgbHex, alpha)
-    }
-
-    private object Fx3DConfigContributor : EpiphyConfigSectionContributor {
-        override val sectionId: String = "fx3d"
-        override val sortOrder: Int = 200
-        override val categoryTitleKey: String = "epiphy_fx3d.config.category"
-
-        private var draftItem3D: Boolean = true
-        private var draftItem3DOverlays: Boolean = true
-        private var draftItem3DGeometry: Boolean = true
-        private var draftItem3DGuiScale: Double = 1.0
-        private var draftWorld3D: Boolean = true
-
-        override fun loadDrafts() {
-            draftItem3D = Fx3DConfig.item3DEnabled
-            draftItem3DOverlays = Fx3DConfig.item3DOverlaysEnabled
-            draftItem3DGeometry = Fx3DConfig.item3DGeometryEnabled
-            draftItem3DGuiScale = Fx3DConfig.item3DGuiScale.toDouble()
-            draftWorld3D = Fx3DConfig.world3DEnabled
-        }
-
-        override fun resetDraftsToDefault() {
-            draftItem3D = true
-            draftItem3DOverlays = true
-            draftItem3DGeometry = true
-            draftItem3DGuiScale = 1.0
-            draftWorld3D = true
-        }
-
-        override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy_fx3d.config.enableItem3D", { draftItem3D }) { draftItem3D = it }
-            builder.addBoolean("epiphy_fx3d.config.enableItem3DOverlays", { draftItem3DOverlays }) { draftItem3DOverlays = it }
-            builder.addBoolean("epiphy_fx3d.config.enableItem3DGeometry", { draftItem3DGeometry }) { draftItem3DGeometry = it }
-            builder.addRangeSlider(
-                translationKey = "epiphy_fx3d.config.item3DGuiScale",
-                minVal = 0.25,
-                maxVal = 2.0,
-                step = 0.05,
-                initial = draftItem3DGuiScale,
-                formatter = { v -> String.format(Locale.ROOT, "%.2fx", v) },
-                onChange = { draftItem3DGuiScale = it }
-            )
-            builder.addBoolean("epiphy_fx3d.config.enableWorld3D", { draftWorld3D }) { draftWorld3D = it }
-        }
-
-        override fun commitAndSave() {
-            applyFxSettings(draftItem3D, draftItem3DOverlays, draftItem3DGeometry, draftItem3DGuiScale, draftWorld3D)
-        }
     }
 
     private object Fx3DPanelSectionContributor : PanelSectionContributor {
@@ -356,7 +306,7 @@ object EpiphyFx3DClientBootstrap {
                     add("presets", com.google.gson.JsonObject().apply { add("studio:$name", preset) })
                 })
             }.toString()
-            return StudioExportBundle("", "", "EpiphyNative.submitV7Program($manifest);", manifest)
+            return StudioExportBundle("", "", "EpiphyNative.upsertV7Program($manifest);", manifest)
         }
     }
 
@@ -367,17 +317,21 @@ object EpiphyFx3DClientBootstrap {
 
         private val sampler = RollingNanoSampler(512)
         private var prevCalls: Long = 0L
+        private var prevTotalNanos: Long = 0L
 
         override fun resetBaseline() {
             prevCalls = NativeItem3DEngine.renderCallsCount()
+            prevTotalNanos = NativeItem3DEngine.totalRenderNanosCount()
         }
 
         override fun onRenderFrameEnd() {
             val curCalls = NativeItem3DEngine.renderCallsCount()
+            val curTotalNanos = NativeItem3DEngine.totalRenderNanosCount()
             if (curCalls > prevCalls) {
-                val deltaCalls = curCalls - prevCalls
+                val deltaNanos = (curTotalNanos - prevTotalNanos).coerceAtLeast(0L)
                 prevCalls = curCalls
-                sampler.recordNanos((NativeItem3DEngine.lastRenderMicros() * 1_000L * deltaCalls).coerceAtLeast(0L))
+                prevTotalNanos = curTotalNanos
+                sampler.recordNanos(deltaNanos)
             }
         }
 
@@ -459,8 +413,8 @@ object EpiphyFx3DClientBootstrap {
         Fx3DWorldClientEngine.initClient(forgeBus)
         forgeBus.addListener(::onRenderTick)
 
-        EpiphyConfigSectionRegistry.register(Fx3DConfigContributor)
         ControlPanelRegistry.registerSection(Fx3DPanelSectionContributor)
+        EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(Fx3DPanelSectionContributor))
         ControlPanelRegistry.registerStudioTarget(Fx3DWorldStudioTarget)
         ControlPanelRegistry.registerStudioTarget(Fx3DPointPresetStudioTarget)
         ControlPanelRegistry.registerDomainStatus(
@@ -491,7 +445,9 @@ object EpiphyFx3DClientBootstrap {
         ControlPanelRegistry.registerTargetPointTitleKey("minecraft.item_renderer.tail_overlay", "epiphy_fx3d.eom.hook.tail_overlay")
 
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
-            ConfigScreenHandler.ConfigScreenFactory { _, parent -> EpiphyConfigScreen(parent, focusSectionId = "fx3d") }
+            ConfigScreenHandler.ConfigScreenFactory { _, parent ->
+                EpiphyPanelHostBridge.createBestConfigScreen(parent, focusSectionId = "fx3d")
+            }
         }
 
         Fx3DConfig.addSyncListener(::applyConfigNow)

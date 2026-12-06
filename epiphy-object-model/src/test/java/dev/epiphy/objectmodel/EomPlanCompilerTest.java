@@ -502,4 +502,54 @@ class EomPlanCompilerTest {
             EomFastGate.unbindEngine(engine);
         }
     }
+
+    @Test
+    void rejectsCrossTargetUnitIdHijackUntrustedHostSpoofAndNonPureColdFieldsAndSyncsStageBFastGate() {
+        // 1. 外部 V7 Map 严禁伪造 hostBaseline 且严禁混入非纯数据对象到 coldFields
+        EomUnitSpec parsed = EomV7Codec.parseUnitFromMap(
+                "ext_pack",
+                "spoof_unit",
+                Map.of(
+                        "targetPoint", "tp.stage_b",
+                        "isHostBaseline", true,
+                        "hostBaseline", true,
+                        "coldFields", Map.of("nested", Map.of("k", "v"), "nums", List.of(1, 2, 3))
+                )
+        );
+        assertFalse(parsed.isEffectiveHost(), "Untrusted map must never obtain hostBaseline authority");
+        assertThrows(IllegalArgumentException.class, () ->
+                EomV7Codec.parseUnitFromMap(
+                        "ext_pack",
+                        "bad_cold",
+                        Map.of(
+                                "targetPoint", "tp.stage_b",
+                                "coldFields", Map.of("poison", new Object())
+                        )
+                )
+        );
+
+        // 2. 同 unitId 严禁跨 targetPoint 抢注以复活已熔断槽位；同时 Stage B 顺序秩、注入重定向与线程共享态同步到 FastGate
+        DefaultEomEngine engine = new DefaultEomEngine(false);
+        EomFastGate.setPrimaryEngine(engine);
+        EomUnitSpec first = EomUnitSpec.builder("pack_b:u1", "pack_b", "tp.stage_b")
+                .before(Set.of("pack_b:u2"))
+                .injectionRedirects(Map.of("vanilla.old.hook", "pack_b.new.hook"))
+                .build();
+        EomUnitSpec second = EomUnitSpec.builder("pack_b:u2", "pack_b", "tp.stage_b")
+                .build();
+        engine.registerUnitsBatch(List.of(second, first));
+
+        assertEquals(0, EomFastGate.getUnitOrderRank("pack_b:u1"));
+        assertEquals(1, EomFastGate.getUnitOrderRank("pack_b:u2"));
+        assertEquals("pack_b.new.hook", EomFastGate.resolveActiveInjectionRedirect("vanilla.old.hook"));
+
+        EomFastGate.putSharedState("pack_b.key", 77);
+        assertEquals(77, EomFastGate.getSharedState("pack_b.key"));
+        EomFastGate.clearSharedState();
+        assertEquals(null, EomFastGate.getSharedState("pack_b.key"));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                engine.registerUnit(EomUnitSpec.builder("pack_b:u1", "pack_b", "tp.other_target").build())
+        );
+    }
 }

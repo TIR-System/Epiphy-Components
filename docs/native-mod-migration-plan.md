@@ -241,6 +241,9 @@ side = "BOTH"
 
 ## 3. 多模块 Gradle 工程与编译期硬隔离布局
 
+> [!NOTE]
+> **历史演进快照提示**：以下 §3–§6 保留了 Phase 4 初期设计快照（含旧 `PROTO v6`、`:epiphy-showcase` 与早期单主模组布局）。现行仓库已演进为 8 个子工程（`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-bundle`）并以 **V7** 为唯一声明式协议，最新结构与变更记录请以 [`README.md`](../README.md) 及 [`docs/migration-ledger.md`](migration-ledger.md) 为准。
+
 为同时实现 **「纯契约秒级单测」、「核心引擎零第三方依赖编译期硬锁死」、「可选软兼容桥接单 Jar 统一 SRG/RefMap 重映射（规避 ForgeGradle 6 跨子工程合并重映射丢失问题）」**，采用如下 `epiphy-mod/` 工程结构：
 
 ```text
@@ -492,7 +495,7 @@ flowchart LR
 ### 9.1 分层职责与 `epiphy-api` 扩张边界
 1. **五层受控总线与同级功能模块解耦（详见 [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md)）**：
    - `epiphy-core` 收敛为纯基础设施底座（外置存储、配置框架、异步日志、诊断遥测、全服唯一 `NativeBlockTrackerService`、栈水位线与异常熔断、单次认领内核桥）；
-   - `epiphy-object-model` 为 100% 纯 Java 17 零前置（零子工程依赖、零 Kotlin 依赖）独立库，自包含 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`）** 声明契约、五级准入仲裁、Kahn DAG 拓扑编译与冷路径多继承展平内核；
+   - `epiphy-object-model` 为纯 Java 17 零前置（零子工程依赖、零 Kotlin 依赖）独立库，自包含 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`）** 声明契约、五级准入仲裁、Kahn DAG 拓扑编译与冷路径多继承展平内核；
    - `epiphy-bus` 作为独立编译的控制总线子模块（原生化权限阀 + 控制治理 + `EOM` 编排），在打包期与 `epiphy-core` + `epiphy-object-model` 嵌合产出标准底座 `core-bus`（另提供不含控制总线的极简 `core-lite` JAR，两者共用 `modId = "epiphy"` 互斥）；
    - 2D 平面渲染（`epiphy-surface2d`）、3D 物品与空间特效（`epiphy-fx3d`）、空间音频（`epiphy-audio`）作为单向面向 `epiphy-api` / `epiphy-object-model` / `epiphy-core` 契约与受控窗口的独立功能模块，彼此间及对 `epiphy-bus` 保持零横向依赖。
 2. **`epiphy-api` 的零游戏依赖薄契约策略**：
@@ -502,7 +505,7 @@ flowchart LR
 ```mermaid
 flowchart BT
     API["epiphy-api<br/>(纯 JVM 薄契约 / V7 / ControlBusSpi / BusTextCatalog / EomGovernanceBridge)"]
-    EOM["epiphy-object-model<br/>(100% 纯 Java 17 零前置 EOM 独立库)"]
+    EOM["epiphy-object-model<br/>(纯 Java 17 零前置 EOM 独立库)"]
     CORE_BUS["core-bus (epiphy-core + epiphy-object-model + epiphy-bus 嵌合, modId: epiphy)<br/>(外置存储 / 方块追踪 / 日志 / 诊断 + 三态权限阀 / V7 治理 / EOM 编排)"]
     CORE_LITE["core-lite (epiphy-core + epiphy-object-model + 直通桩, modId: epiphy)<br/>(无权限治理极简底座，与 core-bus 互斥二选一)"]
 

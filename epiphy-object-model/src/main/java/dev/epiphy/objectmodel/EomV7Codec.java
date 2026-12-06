@@ -215,7 +215,7 @@ public final class EomV7Codec {
         if (raw.get("coldFields") instanceof Map<?, ?> cfMap) {
             for (Map.Entry<?, ?> e : cfMap.entrySet()) {
                 if (e.getKey() != null) {
-                    fieldsMap.put(e.getKey().toString(), e.getValue());
+                    fieldsMap.put(e.getKey().toString(), sanitizePureColdValue(e.getValue(), 0));
                 }
             }
         }
@@ -283,7 +283,8 @@ public final class EomV7Codec {
             }
         }
 
-        boolean isHost = (raw.get("isHostBaseline") instanceof Boolean b) && b;
+        // 安全红线：外部不可信 Map 声明严禁伪造 HOST_BASELINE 最高主权层（仅内部 Java 宿主构建器可赋予）
+        boolean isHost = false;
 
         return new EomUnitSpec(
                 unitId,
@@ -334,6 +335,41 @@ public final class EomV7Codec {
             }
         }
         return out;
+    }
+
+    private static Object sanitizePureColdValue(Object value, int depth) {
+        if (depth > 8) {
+            throw new IllegalArgumentException("EOM coldFields nesting depth exceeds limit (8)");
+        }
+        if (value == null || value instanceof String || value instanceof Boolean) {
+            return value;
+        }
+        if (value instanceof Number num) {
+            double d = num.doubleValue();
+            if (!Double.isFinite(d)) {
+                throw new IllegalArgumentException("Non-finite number rejected in EOM coldFields");
+            }
+            return value;
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> copy = new LinkedHashMap<>(map.size());
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() != null) {
+                    copy.put(entry.getKey().toString(), sanitizePureColdValue(entry.getValue(), depth + 1));
+                }
+            }
+            return java.util.Collections.unmodifiableMap(copy);
+        }
+        if (value instanceof Iterable<?> iter) {
+            List<Object> copy = new ArrayList<>();
+            for (Object elem : iter) {
+                copy.add(sanitizePureColdValue(elem, depth + 1));
+            }
+            return java.util.Collections.unmodifiableList(copy);
+        }
+        throw new IllegalArgumentException(
+                "Untrusted non-pure object '" + value.getClass().getName() + "' rejected in EOM coldFields"
+        );
     }
 
     private static String nullableString(Object obj) {

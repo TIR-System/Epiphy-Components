@@ -48,9 +48,17 @@ object Surface2DServerDispatcher {
         val updatedAtMs: Long
     ) {
         fun isExpiredAt(nowMs: Long): Boolean {
-            if (env.lifeMode != SurfaceLifeMode.ACTIVE) return false
-            val ttlMs = max(env.activeHoldMs.toLong() * 3L, 5_000L)
-            return (nowMs - updatedAtMs) > ttlMs
+            return when (env.lifeMode) {
+                SurfaceLifeMode.ACTIVE -> {
+                    val ttlMs = max(env.activeHoldMs.toLong() * 3L, 5_000L)
+                    (nowMs - updatedAtMs) > ttlMs
+                }
+                SurfaceLifeMode.TIMED -> {
+                    val ttlMs = max(env.stayMs.toLong() + env.fadeMs.toLong() + 2_000L, 5_000L)
+                    (nowMs - updatedAtMs) > ttlMs
+                }
+                else -> false
+            }
         }
     }
 
@@ -268,10 +276,12 @@ object Surface2DServerDispatcher {
                 }
             }
             SurfaceAction.PUSH -> {
-                if (env.surface == SurfaceCarrier.WORLD_PLANE &&
+                val shouldTrack = env.surface == SurfaceCarrier.WORLD_PLANE &&
                     slotKey.isNotEmpty() &&
-                    (env.lifeMode == SurfaceLifeMode.PERSISTENT || env.lifeMode == SurfaceLifeMode.ACTIVE)
-                ) {
+                    (env.lifeMode == SurfaceLifeMode.PERSISTENT ||
+                        env.lifeMode == SurfaceLifeMode.ACTIVE ||
+                        (env.lifeMode == SurfaceLifeMode.TIMED && env.interactive))
+                if (shouldTrack) {
                     val mapKey = "${env.namespace}::$slotKey"
                     if (activeWorldPlanes.containsKey(mapKey) || activeWorldPlanes.size < MAX_TRACKED_WORLD_PLANES) {
                         val dimId = env.worldDimension.ifEmpty { level?.dimension()?.location()?.toString().orEmpty() }

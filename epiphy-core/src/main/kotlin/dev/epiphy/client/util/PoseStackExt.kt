@@ -8,6 +8,9 @@ import com.mojang.blaze3d.vertex.PoseStack
  *
  * 严禁使用 `kfflib` 自带的 `PoseStackUtilKt.use`（非 `inline` 分配闭包且无 `try / finally` 异常表）。
  * 本函数在编译期直接展开为无分配的 `pushPose()` + `try / finally { popPose() }`。
+ *
+ * 已知边界：
+ * - 仅限物理客户端渲染线程内使用，不承担跨帧矩阵持久化或自动错误恢复。
  */
 inline fun PoseStack.withPose(block: PoseStack.() -> Unit) {
     this.pushPose()

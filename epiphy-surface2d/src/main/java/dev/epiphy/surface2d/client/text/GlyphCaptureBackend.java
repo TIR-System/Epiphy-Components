@@ -6,6 +6,8 @@ import net.minecraft.client.renderer.MultiBufferSource;
 
 /**
  * 可选自定义字形捕获与排版度量后端 SPI（例如由 `src/compat` 下的 ModernUI SDF 适配实现）。
+ *
+ * <p>已知边界：仅应在客户端渲染线程调用；当可选字形捕获后端未就绪或返回 {@code false} 时，调用方必须回退至原版 {@link Font} 路径。</p>
  */
 public interface GlyphCaptureBackend {
 

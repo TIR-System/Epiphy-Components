@@ -4,13 +4,18 @@ package dev.epiphy.api
 import dev.epiphy.api.v7.QuantityDimension
 import dev.epiphy.api.v7.V7CapabilityCatalog
 import dev.epiphy.api.v7.V7CapabilityExecutor
+import dev.epiphy.api.v7.V7CapabilityRef
+import dev.epiphy.api.v7.V7CommonDefaults
 import dev.epiphy.api.v7.V7ConflictPolicy
+import dev.epiphy.api.v7.V7Defaults
 import dev.epiphy.api.v7.V7DefineKind
 import dev.epiphy.api.v7.V7Format
 import dev.epiphy.api.v7.V7Program
+import dev.epiphy.api.v7.V7ProgramManifest
 import dev.epiphy.api.v7.V7ProgramParser
 import dev.epiphy.api.v7.V7ProgramRuntime
 import dev.epiphy.api.v7.V7ResolvedStep
+import dev.epiphy.api.v7.V7RunStep
 import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.v7.V7Values
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -554,4 +559,68 @@ class V7ProgramBaseTest {
         assertTrue(runtime.loadBatch(listOf(valid)).valid)
     }
 
+    @Test
+    fun `V7 blocks billion-laughs locals expansion bomb and supports idempotent upsertBatch without clobbering default priority`() {
+        val runtime = V7ProgramRuntime(
+            stubCatalog(
+                mapOf(
+                    "surface2d.hud" to ("epiphy_surface2d" to setOf(1)),
+                    "audio.field" to ("epiphy_audio" to setOf(1))
+                )
+            )
+        )
+        val registeredRuntimeSteps = ArrayList<V7ResolvedStep>()
+        runtime.registerExecutor(
+            "surface2d.hud",
+            object : V7CapabilityExecutor {
+                override fun registerRuntimeTemplate(step: V7ResolvedStep) {
+                    registeredRuntimeSteps.add(step)
+                }
+            }
+        )
+        runtime.registerExecutor("audio.field", object : V7CapabilityExecutor {})
+
+        // 1. 构造 10 层无环 6 叉本地展开炸弹（6^10 > 60,000,000 >> 16,384），必须快速被节点预算拦截
+        val bombLocals = LinkedHashMap<String, Any?>()
+        for (lvl in 0 until 10) {
+            val nextRef = if (lvl == 9) "leaf" else "\$locals.l${lvl + 1}"
+            bombLocals["l$lvl"] = List(6) { nextRef }
+        }
+        val bombManifest = V7ProgramManifest(
+            owner = "pack_bomb",
+            programId = "pack_bomb:dag",
+            locals = bombLocals,
+            defaults = V7Defaults(common = V7CommonDefaults(namespace = "pack_bomb")),
+            run = listOf(
+                V7RunStep(
+                    on = V7CapabilityRef("surface2d.hud"),
+                    op = "push",
+                    params = mapOf("payload" to "\$locals.l0")
+                )
+            )
+        )
+        val bombReport = runtime.validateBatch(listOf(bombManifest))
+        assertFalse(bombReport.valid, "Billion-laughs locals DAG bomb must be rejected")
+        assertTrue(bombReport.errors.any { it.contains("budget") || it.contains("depth") })
+
+        // 2. upsertBatch 仅替换同 programId 且保留其他脚本程序；未声明 priority 时 runtimeMeta 不注入魔法 50
+        val progA = V7Program.create("pack_a", "prog_a") {
+            step("surface2d.hud", "push", params = mapOf("title" to "v1"))
+        }
+        val progB = V7Program.create("pack_b", "prog_b") {
+            step("audio.field", "bind", target = "pack_b:block", params = mapOf("sound" to "pack_b:tone"))
+        }
+        assertTrue(runtime.loadBatch(listOf(progA, progB)).valid)
+        assertFalse(registeredRuntimeSteps.last().runtimeMeta.containsKey("priority"))
+        assertFalse(registeredRuntimeSteps.last().runtimeMeta.containsKey("renderPriority"))
+
+        val progA2 = V7Program.create("pack_a", "prog_a") {
+            runtimeDefaults(lifeMode = "active")
+            step("surface2d.hud", "push", params = mapOf("title" to "v2"))
+        }
+        val upsertReport = runtime.upsertBatch(listOf(progA2))
+        assertTrue(upsertReport.valid, "upsertBatch must replace existing programId cleanly: ${upsertReport.errors}")
+        assertEquals(listOf("prog_a", "prog_b"), runtime.activeProgramIds())
+        assertEquals("v2", runtime.getRuntimeTemplates("prog_a").single().params["title"])
+    }
 }

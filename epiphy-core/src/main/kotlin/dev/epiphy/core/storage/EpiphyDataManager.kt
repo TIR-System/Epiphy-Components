@@ -122,23 +122,40 @@ class EpiphyDataManager(rawGameDir: Path) {
         val currentIndexMap = LinkedHashMap(loadIndexMap())
 
         if (existingAnchor != null && existingAnchor.worldId.isNotBlank()) {
-            val knownFolder = currentIndexMap[existingAnchor.worldId]
-                ?.takeIf { it.isNotBlank() }
-                ?: existingAnchor.folderName.takeIf { it.isNotBlank() }
+            val indexedFolder = currentIndexMap[existingAnchor.worldId]?.takeIf { isSafeSingleFolderName(it) }
+            val anchorFolder = existingAnchor.folderName.takeIf { isSafeSingleFolderName(it) }
+            val untrustedAnchorFolder = existingAnchor.folderName.isNotBlank() && anchorFolder == null
+            val knownFolder = indexedFolder
+                ?: anchorFolder
                 ?: buildFolderName(existingAnchor.slug.ifBlank { slug }, existingAnchor.worldId)
 
             val extDir = worldsDir.resolve(knownFolder).normalize()
+            val extDirSafe = extDir.parent == worldsDir && !untrustedAnchorFolder
             val metaStore = AtomicJsonStore(extDir.resolve("meta.json"), ExternalWorldMeta.serializer(), lockOnCorrupt = false)
-            val existingMeta = when (val m = metaStore.load()) {
-                is AtomicJsonStore.LoadOutcome.Loaded -> m.value
-                is AtomicJsonStore.LoadOutcome.RecoveredFromBackup -> m.value
-                else -> null
+            val existingMeta = if (extDirSafe) {
+                when (val m = metaStore.load()) {
+                    is AtomicJsonStore.LoadOutcome.Loaded -> m.value
+                    is AtomicJsonStore.LoadOutcome.RecoveredFromBackup -> m.value
+                    else -> null
+                }
+            } else {
+                null
             }
+            val foreignAnchorReuseAttempt = indexedFolder == null && (
+                !extDirSafe ||
+                    (existingMeta != null && existingMeta.worldId != existingAnchor.worldId) ||
+                    (existingMeta == null && (
+                        Files.exists(extDir.resolve("permissions.json")) ||
+                            Files.exists(extDir.resolve("revocations.json")) ||
+                            Files.exists(extDir.resolve("auth_mode.json"))
+                        ))
+                )
 
-            // 检测是否因复制存档导致物理路径变更 -> 触发安全自动分叉
-            if (existingMeta != null &&
-                existingMeta.lastWorldPath.isNotBlank() &&
-                normalizePathKeyString(existingMeta.lastWorldPath) != canonicalSavePathStr
+            // 检测是否因复制存档导致物理路径变更、或外部存档携带越界/伪造 folderName -> 触发安全自动分叉至全新洁净外部目录
+            if (foreignAnchorReuseAttempt ||
+                (existingMeta != null &&
+                    existingMeta.lastWorldPath.isNotBlank() &&
+                    normalizePathKeyString(existingMeta.lastWorldPath) != canonicalSavePathStr)
             ) {
                 val newWorldId = UUID.randomUUID().toString()
                 val newFolder = buildFolderName(slug, newWorldId)
@@ -175,7 +192,7 @@ class EpiphyDataManager(rawGameDir: Path) {
                     WorldForkNotice(
                         previousWorldId = existingAnchor.worldId,
                         previousFolderName = knownFolder,
-                        previousWorldPath = existingMeta.lastWorldPath,
+                        previousWorldPath = existingMeta?.lastWorldPath ?: "untrusted-anchor",
                         newWorldId = newWorldId,
                         newFolderName = newFolder,
                         currentWorldPath = canonicalSavePathStr,
@@ -329,9 +346,66 @@ class EpiphyDataManager(rawGameDir: Path) {
      */
     fun resolveGlobalConfigFile(fileName: String): Path {
         ensureSkeletonDirectories()
-        val safeName = fileName.trim().trimStart('/', '\\')
-        require(safeName.isNotEmpty() && !safeName.contains("..")) { "Invalid global config filename: $fileName" }
-        return requireExternalSecurityPath(configDir.resolve(safeName).normalize())
+        val safeName = sanitizeRelativeDataFileName(fileName)
+            ?: throw IllegalArgumentException("Invalid global config filename: $fileName")
+        val resolved = configDir.resolve(safeName).normalize()
+        require(resolved.startsWith(configDir)) { "Global config path escapes configDir: $fileName" }
+        return requireExternalSecurityPath(resolved)
+    }
+
+    /**
+     * 校验脚本层请求读写的 JSON 文件路径严格处于受控沙盒（`epiphy-data/` 非安全子目录或当前世界存档数据路径）内，
+     * 阻断任意宿主文件系统读写与权限安全文件（`permissions.json` / `revocations.json` / `auth_mode.json` / `ops.json` 等）篡改。
+     */
+    fun requireSafeScriptJsonPath(rawTarget: Path): Path {
+        ensureSkeletonDirectories()
+        val clean = normalizeCleanPath(rawTarget)
+        val fileNameLower = clean.fileName?.toString()?.lowercase().orEmpty()
+        if (fileNameLower.isEmpty() || !fileNameLower.endsWith(".json")) {
+            throw SecurityException("[EpiphySecurity] Script JSON store target must end with .json: $clean")
+        }
+        if (fileNameLower in PROTECTED_SECURITY_FILENAMES) {
+            throw SecurityException("[EpiphySecurity] Script JSON store cannot access protected security/anchor file: $clean")
+        }
+        val realResolved = resolveExistingAncestorRealPath(clean)
+        val realDataRoot = resolveExistingAncestorRealPath(dataRoot)
+        val realSavesRoot = resolveExistingAncestorRealPath(gameDir.resolve("saves").normalize())
+        val realActiveSave = activeWorldContext?.saveRootPath?.let(::resolveExistingAncestorRealPath)
+
+        val underDataRoot = realResolved.startsWith(realDataRoot)
+        val underWorldSave = realResolved.startsWith(realSavesRoot) ||
+            (realActiveSave != null && realResolved.startsWith(realActiveSave))
+        if (!underDataRoot && !underWorldSave) {
+            throw SecurityException("[EpiphySecurity] Script JSON store path escapes allowed sandbox roots: $clean")
+        }
+        val realUnboundSec = resolveExistingAncestorRealPath(configDir.resolve("_unbound_security"))
+        if (realResolved.startsWith(realUnboundSec)) {
+            throw SecurityException("[EpiphySecurity] Script JSON store cannot access security directory: $clean")
+        }
+        return clean
+    }
+
+    private fun resolveExistingAncestorRealPath(target: Path): Path {
+        var cur: Path? = target.toAbsolutePath().normalize()
+        val tail = ArrayDeque<Path>()
+        while (cur != null && !Files.exists(cur)) {
+            cur.fileName?.let { tail.addFirst(it) }
+            cur = cur.parent
+        }
+        var base = if (cur != null) runCatching { cur.toRealPath() }.getOrDefault(cur) else target.toAbsolutePath().normalize()
+        for (part in tail) {
+            base = base.resolve(part).normalize()
+        }
+        return base
+    }
+
+    private fun isSafeSingleFolderName(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return false
+        if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':') || trimmed.contains("..") || trimmed.contains('\u0000')) {
+            return false
+        }
+        return worldsDir.resolve(trimmed).normalize().parent == worldsDir
     }
 
     /**
@@ -416,6 +490,18 @@ class EpiphyDataManager(rawGameDir: Path) {
     }
 
     companion object {
+        private val PROTECTED_SECURITY_FILENAMES = setOf(
+            "permissions.json",
+            "revocations.json",
+            "auth_mode.json",
+            "worlds_index.json",
+            "epiphy_world_id.json",
+            "ops.json",
+            "whitelist.json",
+            "banned-players.json",
+            "banned-ips.json"
+        )
+
         /**
          * 消除 Windows `LevelResource.ROOT` 常见的末尾 `/.` 与混合斜杠问题。
          */

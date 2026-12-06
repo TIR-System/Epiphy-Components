@@ -16,7 +16,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -43,6 +47,18 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
     @Volatile
     private var lastSamplingActive: Boolean = false
     private var autoExportCounter: Int = 0
+
+    private val exportExecutor: ExecutorService = ThreadPoolExecutor(
+        1,
+        1,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(2),
+        { r -> Thread(r, "Epiphy-PerfReportIO").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardPolicy()
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     fun registerSubsystem(provider: PerfSubsystemProvider) {
         providers.removeIf { it.subsystemId.equals(provider.subsystemId, ignoreCase = true) }
@@ -82,7 +98,7 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
         autoExportCounter++
         if (autoExportCounter >= 1200) {
             autoExportCounter = 0
-            runCatching { exportMarkdownReport() }
+            exportMarkdownReportAsync()
         }
     }
 
@@ -156,11 +172,38 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
         )
     }
 
+    fun exportMarkdownReportAsync(onComplete: ((Path?) -> Unit)? = null) {
+        val env = collectEnvironmentTuple()
+        val snaps = snapshotProvidersSorted().map { it.captureSnapshot() }
+        val modulesStr = EpiphyModuleRegistry.snapshotAll().joinToString(", ") { "${it.moduleId}@${it.version}" }
+        val samplingActive = EpiphyConfig.debugPerfSamplingEnabled
+        val totalFrames = sampledFramesTotal.get()
+        exportExecutor.execute {
+            val out = runCatching {
+                writeMarkdownReport(env, snaps, modulesStr, samplingActive, totalFrames)
+            }.getOrNull()
+            if (onComplete != null) {
+                runCatching { onComplete(out) }
+            }
+        }
+    }
+
     fun exportMarkdownReport(): Path {
         EpiphyRuntime.ensureInitialized()
         val env = collectEnvironmentTuple()
         val snaps = snapshotProvidersSorted().map { it.captureSnapshot() }
         val modulesStr = EpiphyModuleRegistry.snapshotAll().joinToString(", ") { "${it.moduleId}@${it.version}" }
+        return writeMarkdownReport(env, snaps, modulesStr, EpiphyConfig.debugPerfSamplingEnabled, sampledFramesTotal.get())
+    }
+
+    private fun writeMarkdownReport(
+        env: Map<String, Any?>,
+        snaps: List<dev.epiphy.api.perf.SubsystemLatencySnapshot>,
+        modulesStr: String,
+        samplingActive: Boolean,
+        totalFrames: Long
+    ): Path {
+        EpiphyRuntime.ensureInitialized()
         val nowStr = TIME_FMT.format(Instant.now().atZone(ZoneId.systemDefault()))
 
         val md = buildString {
@@ -168,7 +211,7 @@ object EpiphyRenderPerfReporter : EpiphyDebugProvider {
             appendLine()
             appendLine("- **Generated At**: `$nowStr`")
             appendLine("- **Active Modules**: `${modulesStr.ifEmpty { "epiphy-core" }}`")
-            appendLine("- **Sampling Active**: `${EpiphyConfig.debugPerfSamplingEnabled}` (Total sampled frames: `${sampledFramesTotal.get()}`)")
+            appendLine("- **Sampling Active**: `$samplingActive` (Total sampled frames: `$totalFrames`)")
             appendLine()
             appendLine("## 1. Measurement 5-Tuple Context")
             appendLine("| Dimension | Value |")

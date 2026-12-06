@@ -107,6 +107,29 @@ object EpiphyMathConstants {
 }
 
 /**
+ * 面向脚本层的受限日志门面：允许按模块写日志与查询状态，禁止篡改底层日志目录或关闭写盘线程。
+ */
+class JsSafeLogEngineFacade(private val backing: EpiphyLogEngine) {
+    fun isDebugEnabledFor(module: String): Boolean = backing.isDebugEnabledFor(module)
+    fun debug(module: String, tag: String, message: String) = backing.debug(module, tag, message)
+    fun info(module: String, tag: String, message: String) = backing.info(module, tag, message)
+    @JvmOverloads
+    fun warn(module: String, tag: String, message: String, rateLimitMs: Long = 5_000L) =
+        backing.warn(module, tag, message, rateLimitMs)
+    @JvmOverloads
+    fun error(module: String, tag: String, message: String, throwable: Throwable? = null, rateLimitMs: Long = 5_000L) =
+        backing.error(module, tag, message, throwable, rateLimitMs)
+    fun catchWarn(module: String, tag: String, throwable: Throwable, rateLimitMs: Long = 5_000L) =
+        backing.catchWarn(module, tag, throwable, rateLimitMs)
+    fun warnOnce(module: String, onceKey: String, message: String): Boolean = backing.warnOnce(module, onceKey, message)
+    fun warnDeprecatedOnce(module: String, onceKey: String, message: String): Boolean = backing.warnDeprecatedOnce(module, onceKey, message)
+    @JvmOverloads
+    fun createModuleLogger(module: String, moduleRateLimitMs: Long = 5_000L): EpiphyLogEngine.ModuleLogger =
+        backing.createModuleLogger(module, moduleRateLimitMs)
+    fun statsSnapshot(): Map<String, Any> = backing.statsSnapshot()
+}
+
+/**
  * 面向脚本层暴露的有界缓存适配器（包装原生 [BoundedCache]）。
  */
 class JsBoundedCacheAdapter(
@@ -219,7 +242,7 @@ object EpiphyNativeJsFacade {
     fun createBoundedCache(maxSize: Int, mode: String = "lru"): JsBoundedCacheAdapter {
         val isFifo = mode.equals("fifo", ignoreCase = true)
         val policy = if (isFifo) EvictionPolicy.FIFO else EvictionPolicy.LRU
-        val safeMax = maxSize.coerceAtLeast(1)
+        val safeMax = maxSize.coerceIn(1, 65_536)
         return JsBoundedCacheAdapter(safeMax, if (isFifo) "fifo" else "lru", BoundedCache(safeMax, policy))
     }
 
@@ -231,14 +254,23 @@ object EpiphyNativeJsFacade {
 
     fun openPresetDomain(domain: String): JsPresetDomainAdapter = JsPresetDomainAdapter(PresetRegistry.domain(domain))
 
-    fun getLogEngine() = run {
+    fun getLogEngine(): Any {
         EpiphyRuntime.ensureInitialized()
-        EpiphyRuntime.logEngine
+        return if (dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.isDirectEngineAccessAllowed == true) {
+            EpiphyRuntime.logEngine
+        } else {
+            JsSafeLogEngineFacade(EpiphyRuntime.logEngine)
+        }
     }
 
-    fun getDataManager() = run {
+    fun getDataManager(): EpiphyDataManager {
         EpiphyRuntime.ensureInitialized()
-        EpiphyRuntime.dataManager
+        if (dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.isDirectEngineAccessAllowed != true) {
+            throw SecurityException(
+                "Direct EpiphyDataManager access is disabled under GovernedControlBus; use EpiphyNative.resolveWorldSaveFile / isPathInsideWorldSave or enable -Depiphy.devMode=true."
+            )
+        }
+        return EpiphyRuntime.dataManager
     }
 
     fun getDebugHub() = run {
@@ -255,7 +287,8 @@ object EpiphyNativeJsFacade {
     @JvmOverloads
     fun openRawJsonStore(rawPath: String, lockOnCorrupt: Boolean = true, maxQuarantineBackups: Int = 5): RawJsonFileStore {
         EpiphyRuntime.ensureInitialized()
-        return RawJsonFileStore(Path.of(rawPath.trim()), lockOnCorrupt, maxQuarantineBackups)
+        val safeTarget = EpiphyRuntime.dataManager.requireSafeScriptJsonPath(Path.of(rawPath.trim()))
+        return RawJsonFileStore(safeTarget, lockOnCorrupt, maxQuarantineBackups.coerceIn(0, 32))
     }
 
     @JvmOverloads
@@ -473,10 +506,10 @@ object EpiphyNativeJsFacade {
         NativeSectionScanner.scanSection(section, sx, sy, sz, targetBlockIds)
 
     fun normalizeEnvelope(raw: Map<String, Any?>): Map<String, Any?> =
-        EpiphyProtocolSpec.normalizeEnvelopeMap(raw)
+        EpiphyProtocolSpec.normalizeEnvelopeMap(dev.epiphy.core.bridge.ScriptDataNormalizer.materializeStringMap(raw))
 
     fun normalizeNode(raw: Map<String, Any?>): Map<String, Any?> =
-        EpiphyProtocolSpec.normalizeNodeMap(raw)
+        EpiphyProtocolSpec.normalizeNodeMap(dev.epiphy.core.bridge.ScriptDataNormalizer.materializeStringMap(raw))
 
     fun hasAccelerator(domain: String): Boolean = EpiphyBridgeRegistry.hasAccelerator(domain)
 
@@ -526,26 +559,41 @@ object EpiphyNativeJsFacade {
     fun readCoordSnapshot(key: String): Any? =
         dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.coordinationBroker?.readSnapshot(key)
 
-    fun publishCoord(owner: String, channelKey: String, payload: Map<String, Any?>): Boolean =
-        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.coordinationBroker?.publish(owner, channelKey, payload) ?: false
+    fun publishCoord(owner: String, channelKey: String, payload: Map<String, Any?>): Boolean {
+        val mat = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeStringMap(payload)
+        return dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.coordinationBroker?.publish(owner, channelKey, mat) ?: false
+    }
 
     fun registerEomUnit(owner: String, id: String, rawSpec: Map<*, *>): Map<String, Any> {
         val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
             ?: throw IllegalStateException("ControlBus is not initialized")
+        val cleanOwner = owner.trim().lowercase()
+        if (!isDirectEngineAccessAllowed() && (cleanOwner == "epiphy" || cleanOwner.startsWith("epiphy_") || cleanOwner.startsWith("epiphy-"))) {
+            throw SecurityException("KubeJS scripts may not spoof host baseline owner '$owner' outside devMode")
+        }
         val bridge = bus.eomBridge ?: return linkedMapOf("available" to false)
-        return bridge.registerUnitFromMap(owner, id, rawSpec)
+        val matSpec = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(rawSpec)
+        return bridge.registerUnitFromMap(owner, id, matSpec)
     }
 
-    fun revokeEomUnit(unitId: String): Boolean =
-        dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomBridge?.revokeUnit(unitId) ?: false
+    fun revokeEomUnit(unitId: String): Boolean {
+        val cleanUnit = unitId.trim().lowercase()
+        if (!isDirectEngineAccessAllowed() && (cleanUnit.startsWith("epiphy:") || cleanUnit.startsWith("epiphy_"))) {
+            throw SecurityException("KubeJS scripts may not revoke host baseline EOM unit '$unitId' outside devMode")
+        }
+        return dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomBridge?.revokeUnit(unitId) ?: false
+    }
 
     fun getEomDecisionTrees(): Map<String, Map<String, Any>> =
         dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.eomBridge?.exportAllDecisionTrees() ?: emptyMap()
 
     fun submitV7Program(raw: Map<*, *>): Map<String, Any> = loadV7Programs(listOf(raw))
 
+    fun upsertV7Program(raw: Map<*, *>): Map<String, Any> = upsertV7Programs(listOf(raw))
+
     fun validateV7Program(raw: Map<*, *>): Map<String, Any> {
-        val manifest = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(raw) }
+        val mat = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeMap(raw)
+        val manifest = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(mat) }
             .getOrElse { err ->
                 return linkedMapOf("valid" to false, "errors" to listOf(err.message ?: err.toString()))
             }
@@ -555,35 +603,45 @@ object EpiphyNativeJsFacade {
     }
 
     fun loadV7Programs(rawPrograms: List<*>): Map<String, Any> {
-        val parsed = ArrayList<dev.epiphy.api.v7.V7ProgramManifest>(rawPrograms.size)
-        for ((idx, item) in rawPrograms.withIndex()) {
-            val map = item as? Map<*, *>
-                ?: return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx] must be a map"))
-            val m = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(map) }
-                .getOrElse { err ->
-                    return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx]: ${err.message ?: err}"))
-                }
-            parsed.add(m)
-        }
+        val parsed = parseUntrustedV7List(rawPrograms)
+            ?: return linkedMapOf("valid" to false, "errors" to listOf("Invalid V7 program manifest list"))
+        if (parsed.second != null) return linkedMapOf("valid" to false, "errors" to listOf(parsed.second!!))
         val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
-        val report = bus?.submitV7Batch(parsed) ?: EpiphyRuntime.v7Runtime.loadBatch(parsed)
+        val report = bus?.submitV7Batch(parsed.first) ?: EpiphyRuntime.v7Runtime.loadBatch(parsed.first)
+        return formatV7Report(report)
+    }
+
+    fun upsertV7Programs(rawPrograms: List<*>): Map<String, Any> {
+        val parsed = parseUntrustedV7List(rawPrograms)
+            ?: return linkedMapOf("valid" to false, "errors" to listOf("Invalid V7 program manifest list"))
+        if (parsed.second != null) return linkedMapOf("valid" to false, "errors" to listOf(parsed.second!!))
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        val report = bus?.upsertV7Batch(parsed.first) ?: EpiphyRuntime.v7Runtime.upsertBatch(parsed.first)
         return formatV7Report(report)
     }
 
     fun reloadV7Programs(rawPrograms: List<*>): Map<String, Any> {
-        val parsed = ArrayList<dev.epiphy.api.v7.V7ProgramManifest>(rawPrograms.size)
-        for ((idx, item) in rawPrograms.withIndex()) {
+        val parsed = parseUntrustedV7List(rawPrograms)
+            ?: return linkedMapOf("valid" to false, "errors" to listOf("Invalid V7 program manifest list"))
+        if (parsed.second != null) return linkedMapOf("valid" to false, "errors" to listOf(parsed.second!!))
+        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
+        val report = bus?.reloadV7All(parsed.first) ?: EpiphyRuntime.v7Runtime.reloadAll(parsed.first)
+        return formatV7Report(report)
+    }
+
+    private fun parseUntrustedV7List(rawPrograms: List<*>): Pair<List<dev.epiphy.api.v7.V7ProgramManifest>, String?>? {
+        val matList = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeList(rawPrograms)
+        val parsed = ArrayList<dev.epiphy.api.v7.V7ProgramManifest>(matList.size)
+        for ((idx, item) in matList.withIndex()) {
             val map = item as? Map<*, *>
-                ?: return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx] must be a map"))
+                ?: return emptyList<dev.epiphy.api.v7.V7ProgramManifest>() to "programs[$idx] must be a map"
             val m = runCatching { dev.epiphy.api.v7.V7ProgramParser.parseUntrusted(map) }
                 .getOrElse { err ->
-                    return linkedMapOf("valid" to false, "errors" to listOf("programs[$idx]: ${err.message ?: err}"))
+                    return emptyList<dev.epiphy.api.v7.V7ProgramManifest>() to "programs[$idx]: ${err.message ?: err}"
                 }
             parsed.add(m)
         }
-        val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
-        val report = bus?.reloadV7All(parsed) ?: EpiphyRuntime.v7Runtime.reloadAll(parsed)
-        return formatV7Report(report)
+        return parsed to null
     }
 
     fun revokeV7Program(programId: String): Boolean {
@@ -597,9 +655,10 @@ object EpiphyNativeJsFacade {
         runtimeContext: Map<String, Any?> = emptyMap(),
         capabilityFilter: String? = null
     ): Int {
+        val matCtx = dev.epiphy.core.bridge.ScriptDataNormalizer.materializeStringMap(runtimeContext)
         val bus = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()
-        return bus?.triggerV7Runtime(programId, runtimeContext, capabilityFilter)
-            ?: EpiphyRuntime.v7Runtime.triggerRuntimeSteps(programId, runtimeContext, capabilityFilter)
+        return bus?.triggerV7Runtime(programId, matCtx, capabilityFilter)
+            ?: EpiphyRuntime.v7Runtime.triggerRuntimeSteps(programId, matCtx, capabilityFilter)
     }
 
     fun getV7Diagnostics(): Map<String, Any> = EpiphyRuntime.v7Runtime.diagnosticsSnapshot()
@@ -698,11 +757,9 @@ class JsBlockTrackerHandle(
                     @Suppress("UNCHECKED_CAST")
                     (cb as java.util.function.Consumer<Any>).accept(rec)
                 }
-                else -> {
-                    val m = cb.javaClass.methods.firstOrNull { it.name == "call" || it.name == "accept" || it.name == "invoke" }
-                    if (m != null && m.parameterCount == 1) {
-                        m.invoke(cb, rec)
-                    }
+                is Function1<*, *> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    (cb as Function1<Any, Any?>).invoke(rec)
                 }
             }
         }

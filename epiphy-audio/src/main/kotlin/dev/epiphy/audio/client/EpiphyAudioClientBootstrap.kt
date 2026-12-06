@@ -16,14 +16,13 @@ import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.audio.common.AudioConstants
 import java.util.Locale
 import dev.epiphy.audio.config.EpiphyAudioConfig
-import dev.epiphy.client.config.EpiphyConfigScreen
-import dev.epiphy.client.config.EpiphyConfigSectionBuilder
-import dev.epiphy.client.config.EpiphyConfigSectionContributor
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
+import dev.epiphy.client.config.EpiphyPanelHostBridge
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.network.EpiphyNetwork
 import net.minecraftforge.client.ConfigScreenHandler
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent
+import net.minecraftforge.client.event.sound.SoundEngineLoadEvent
 import net.minecraftforge.event.TickEvent
 import net.minecraftforge.eventbus.api.IEventBus
 import net.minecraftforge.fml.ModLoadingContext
@@ -35,34 +34,6 @@ import net.minecraftforge.fml.ModLoadingContext
  * - 仅在物理客户端加载初始化，专用服务端不会触发本类或其引用的 `Minecraft` / `SoundEngine` 类验证。
  */
 object EpiphyAudioClientBootstrap {
-
-    private object AudioConfigContributor : EpiphyConfigSectionContributor {
-        override val sectionId: String = "epiphy_audio"
-        override val sortOrder: Int = 250
-        override val categoryTitleKey: String = "epiphy_audio.config.category"
-
-        private var draftSpatialAudio: Boolean = true
-        private var draftMusicDucking: Boolean = true
-
-        override fun loadDrafts() {
-            draftSpatialAudio = EpiphyAudioConfig.spatialAudioEnabled
-            draftMusicDucking = EpiphyAudioConfig.vanillaMusicDuckingEnabled
-        }
-
-        override fun resetDraftsToDefault() {
-            draftSpatialAudio = true
-            draftMusicDucking = true
-        }
-
-        override fun buildOptions(builder: EpiphyConfigSectionBuilder) {
-            builder.addBoolean("epiphy_audio.config.enableSpatialAudio", { draftSpatialAudio }) { draftSpatialAudio = it }
-            builder.addBoolean("epiphy_audio.config.enableVanillaMusicDucking", { draftMusicDucking }) { draftMusicDucking = it }
-        }
-
-        override fun commitAndSave() {
-            applyAudioSettings(draftSpatialAudio, draftMusicDucking)
-        }
-    }
 
     private object AudioPanelSectionContributor : PanelSectionContributor {
         override val sectionId: String = "epiphy_audio"
@@ -186,9 +157,9 @@ object EpiphyAudioClientBootstrap {
         }
     }
 
-    fun init(forgeBus: IEventBus) {
-        EpiphyConfigSectionRegistry.register(AudioConfigContributor)
+    fun init(modBus: IEventBus, forgeBus: IEventBus) {
         ControlPanelRegistry.registerSection(AudioPanelSectionContributor)
+        EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(AudioPanelSectionContributor))
         ControlPanelRegistry.registerStudioTarget(AudioFieldStudioTarget)
         ControlPanelRegistry.registerDomainStatus(
             PanelDomainStatus(
@@ -210,7 +181,7 @@ object EpiphyAudioClientBootstrap {
         ControlPanelRegistry.registerHealthCheckLabelKey("audio", "audio_handle_headroom", "epiphy_audio.panel.health.check.audioHandleHeadroom")
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
             ConfigScreenHandler.ConfigScreenFactory { _, parent ->
-                EpiphyConfigScreen(parent, focusSectionId = "epiphy_audio")
+                EpiphyPanelHostBridge.createBestConfigScreen(parent, focusSectionId = "epiphy_audio")
             }
         }
         EpiphyBridgeRegistry.registerAccelerator(AcceleratorDomain.AUDIO_CLIENT_ACCESS, NativeAudioClientAccess.INSTANCE)
@@ -224,8 +195,13 @@ object EpiphyAudioClientBootstrap {
                 }
             }
         }
+        modBus.addListener(::onSoundEngineLoad)
         forgeBus.addListener(::onClientTick)
         forgeBus.addListener(::onClientLoggingOut)
+    }
+
+    private fun onSoundEngineLoad(@Suppress("UNUSED_PARAMETER") event: SoundEngineLoadEvent) {
+        AudioClientPlayerEngine.INSTANCE.onSoundEngineReloaded()
     }
 
     private fun onClientTick(event: TickEvent.ClientTickEvent) {

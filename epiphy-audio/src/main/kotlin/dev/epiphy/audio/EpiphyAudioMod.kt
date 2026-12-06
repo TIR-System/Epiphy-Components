@@ -70,7 +70,7 @@ object EpiphyAudioMod {
 
         runForDist(
             clientTarget = {
-                EpiphyAudioClientBootstrap.init(FORGE_BUS)
+                EpiphyAudioClientBootstrap.init(MOD_BUS, FORGE_BUS)
             },
             serverTarget = {}
         )
@@ -81,12 +81,14 @@ object EpiphyAudioMod {
     private fun onConfigLoading(event: ModConfigEvent.Loading) {
         if (event.config.modId == ID) {
             EpiphyAudioConfig.syncFromSpec()
+            EpiphyConfig.notifySyncListeners()
         }
     }
 
     private fun onConfigReloading(event: ModConfigEvent.Reloading) {
         if (event.config.modId == ID) {
             EpiphyAudioConfig.syncFromSpec()
+            EpiphyConfig.notifySyncListeners()
         }
     }
 }

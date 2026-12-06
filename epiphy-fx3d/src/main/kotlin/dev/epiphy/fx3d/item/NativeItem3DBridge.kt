@@ -73,7 +73,8 @@ object NativeItem3DBridge {
         blur: Boolean,
         cull: Boolean,
         depthWrite: Boolean,
-        depthTest: Boolean
+        depthTest: Boolean,
+        vertexFormat: Fx3DRenderTypePool.MaterialVertexFormat = Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
     ): RenderType {
         val overrideFactory = renderTypeFactoryOverrideForTest
         return if (overrideFactory != null) {
@@ -87,7 +88,7 @@ object NativeItem3DBridge {
                 cull,
                 depthWrite,
                 depthTest,
-                Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
+                vertexFormat
             )
         }
     }

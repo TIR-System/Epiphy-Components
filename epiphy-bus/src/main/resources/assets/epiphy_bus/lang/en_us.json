@@ -80,6 +80,7 @@
   "epiphy_bus.help.debug.cmd.checks": "Run subsystem health checks and report failures",
   "epiphy_bus.help.debug.cmd.module": "Inspect detailed metrics for a specific provider",
   "epiphy_bus.help.debug.cmd.action": "Invoke a debug action registered by a provider",
+  "epiphy_bus.help.debug.cmd.log": "Toggle runtime DEBUG logging for a module or * (all)",
   "epiphy_bus.help.debug.cmd.renderperf": "Control client render-performance profiler (on/off/dump/reset)",
   "epiphy_bus.help.param_guides_header": "§6[V7 Flat Parameters Quick Reference] §7(unwrapped key=value, Tab-completed):",
 

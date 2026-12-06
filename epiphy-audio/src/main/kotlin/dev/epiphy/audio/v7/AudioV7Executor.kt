@@ -27,11 +27,29 @@ import kotlin.math.roundToInt
 object AudioV7Executor : V7CapabilityExecutor {
     private val TICK_CTX = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
 
+    private fun mergeStepMetadata(step: V7ResolvedStep, base: Map<String, Any?>): LinkedHashMap<String, Any?> {
+        val merged = LinkedHashMap<String, Any?>(base)
+        val commonGroup = step.common.group?.trim().orEmpty()
+        if (commonGroup.isNotEmpty() && merged["group"] == null) {
+            merged["group"] = commonGroup
+        }
+        val metaTier = step.runtimeMeta["tier"]
+        if (metaTier != null && merged["tier"] == null) {
+            merged["tier"] = metaTier
+        }
+        val metaPriority = step.runtimeMeta["priority"]
+        if (metaPriority != null && merged["priority"] == null) {
+            merged["priority"] = metaPriority
+        }
+        return merged
+    }
+
     override fun applyStatic(step: V7ResolvedStep) {
         when (step.op.trim().lowercase(Locale.ROOT)) {
             "bind", "bind_block" -> {
-                val blockId = (step.target ?: text(step.params["blockId"]))?.trim().orEmpty()
-                val soundId = text(step.params["sound"] ?: step.params["soundId"])?.trim().orEmpty()
+                val merged = mergeStepMetadata(step, step.params)
+                val blockId = (step.target ?: text(merged["blockId"]))?.trim().orEmpty()
+                val soundId = text(merged["sound"] ?: merged["soundId"])?.trim().orEmpty()
                 val normBlockId = LevelLookup.parseResourceLocationCached(blockId)?.toString().orEmpty()
                 if (normBlockId.isEmpty()) {
                     throw IllegalArgumentException(
@@ -43,7 +61,7 @@ object AudioV7Executor : V7CapabilityExecutor {
                         "Program '${step.programId}': audio.field bind for '$normBlockId' requires non-empty 'sound' or 'soundId'"
                     )
                 }
-                val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, step.params)
+                val binding = AudioSpecParser.parseBlockBinding(normBlockId, soundId, step.programId, merged)
                 AudioServerScheduler.bindBlock(binding)
             }
             "unbind" -> {
@@ -57,7 +75,7 @@ object AudioV7Executor : V7CapabilityExecutor {
     }
 
     override fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?>) {
-        val merged = LinkedHashMap<String, Any?>(step.params)
+        val merged = mergeStepMetadata(step, step.params)
         for ((k, v) in runtimeContext) {
             if (v != null) {
                 merged[k] = v

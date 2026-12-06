@@ -20,12 +20,12 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 | Area | What it provides | Module |
 | :--- | :--- | :--- |
-| **2D surfaces & UI** | Screen danmaku and custom panels, per-character shake / typewriter / fade animation, optional ModernUI SDF outlines, offscreen FBO compositing, container slot overlays and per-screen texture remapping, ray hit-testing for in-world floating panels | `epiphy-surface2d` |
-| **3D items & world effects** | 3D item layers without `CodeChickenLib` (declarative materials, procedural meshes), batched world-space rings / spheres / helices with vertex formats aligned to vanilla and common shader-pack pipelines | `epiphy-fx3d` |
-| **Audio** | Server spatial sound-field scheduling, block/entity anchors & cluster merging, client 3D OpenAL channel control & vanilla music ducking, `audio.field@1` V7 executor & `/epiphy audio` commands | `epiphy-audio` |
-| **Storage, block tracking & diagnostics** | Atomic external JSON storage with corruption quarantine, automatic fork on copied saves, server-wide `NativeBlockTrackerService` block tracker, rate-limited async logging, diagnostics hub, performance reports with an environment five-tuple | `epiphy-core` |
-| **Governance & extension** | Control bus with a tri-state permission valve, V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model (managed Mixins, conflict arbitration, preset redirects, cold-path multiple inheritance) | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS integration** | `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
+| **2D surfaces & UI** | Screen danmaku and custom panels, per-character shake / typewriter / shatter fade animation, optional ModernUI SDF outlines (with vanilla `Font` fallback), physical-resolution offscreen FBO compositing, container slot overlays and gated texture remapping, ray hit-testing for in-world floating panels, plus the interactive console (`F8` default) and cross-module Studio exporter | `epiphy-surface2d` |
+| **3D items & world effects** | 3D item layers without `CodeChickenLib` (supporting `define.materials` / `define.shaders`, declarative materials, `NEW_ENTITY` vertex format & procedural meshes), batched world-space rings / spheres / helices aligned to vanilla and common shader-pack pipelines | `epiphy-fx3d` |
+| **Audio** | Server spatial sound-field scheduling, block/entity anchors & cluster merging, external `file:` / `server:` WAV/OGG/MP3/FLAC streaming decode & 3D OpenAL channel control, `SoundEngineLoadEvent` OpenAL lifecycle cleanup, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` commands | `epiphy-audio` |
+| **Storage, asset delivery & diagnostics** | Atomic external JSON storage with persistent corruption quarantine lock, automatic fork on copied saves, `shared-assets/` content-addressed chunked asset distribution with 256 MB client LRU cache, server-wide `NativeBlockTrackerService`, rate-limited async logging, vanilla DataPack V7 loader & five-tuple performance reports | `epiphy-core` |
+| **Governance & extension** | Control bus with a tri-state permission valve (`/epiphy` command hub & `AUTHORIZED` fine-grained grants), V7 declarative protocol (with idempotent `upsert`), pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload ASM Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
+| **KubeJS integration** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` (all inputs materialized via `ScriptDataNormalizer`) and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
 
 ---
 
@@ -65,6 +65,13 @@ V7 puts 2D, 3D, audio and object-model declarations under one set of rules. Mods
 | **Private vs. exported** | File-local helpers go in `locals` (`$locals.*`); shared definitions go in `define` (forced `<owner>:` namespace, no cross-owner overwrite, revoked per manifest) |
 | **Static vs. runtime** | Binding layers to an item or audio to a block applies on load; danmaku and world effects register as templates and run only when triggered |
 | **Results as presets, mechanisms as capabilities** | A 3-plane star flare is a preset of the general `fx3d.point_instance` capability, not a capability of its own |
+
+### Entry Points & Hot Reload
+
+V7 manifests share one validation and dispatch pipeline across three official entry points:
+1. **Vanilla DataPack auto-loading**: place `.json` manifests under `data/<namespace>/epiphy_v7/<file>.json` for automatic loading and `/reload` updates without KubeJS glue scripts;
+2. **KubeJS gateway**: both `core-bus` and `core-lite` support `EpiphyNative.submitV7Program(...)` and idempotent `EpiphyNative.upsertV7Program(...)` (`core-bus` also provides `EpiphyControlBus.upsertV7(...)`), allowing `/kubejs reload` without duplicate `programId` rejections;
+3. **Strongly-typed Kotlin / Java API**: construct via `V7Program.create(...)` and submit with `loadBatch` / `upsertBatch` / `reloadAll`.
 
 ### Capability executor status
 
@@ -106,8 +113,8 @@ val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog")
     commonDefaults(namespace = "example_pack", group = "demo_group")
     runtimeDefaults(
         tier = "high",                      // low / normal / high / critical / system
-        lifeMode = "timed",                 // timed / persistent / manual / channel
-        priority = 80,
+        lifeMode = "timed",                 // timed / persistent / manual / channel / once / active / screen_session
+        priority = 8,
         cost = 2                            // <= 24 per step, <= 600 runtime total per manifest
     )
 
@@ -168,7 +175,7 @@ if (item3d == null) {
   // Under governed core-bus, submit V7 manifests or EpiphyControlBus.submitV7(...) instead of calling requireItem3D()
 }
 
-// 3. Dry-run contract validation (checks syntax, units and refs only; does not check executor registration or bus permissions)
+// 3. Idempotent submission or dry-run validation (upsertV7Program works across /kubejs reload; validateV7Program checks syntax/units/refs only)
 var checkRes = EpiphyNative.validateV7Program({
   format: 7,
   owner: 'example_pack',
@@ -192,8 +199,13 @@ if (!checkRes.valid) {
 
 > [!TIP]
 > **Semantic layers**:
-> - **Capability availability ≠ direct engine access**: `checkCapability(...) == 'AVAILABLE'` only reports module/executor presence. On the `core-bus` base (including the default `bundle` JAR), `EpiphyNative.get*` returns `null` and `require*` throws `SecurityException` by default. Submit V7 manifests or use `EpiphyControlBus.submitV7(...)` instead (use `-Depiphy.devMode=true` only for local debugging, or check `EpiphyNative.isDirectEngineAccessAllowed()`).
-> - **Dry-run validation ≠ runtime loading**: `validateV7Program(...)` checks schema and dimensional contracts even when a capability executor is not yet registered; `loadV7Programs(...)` enforces executor registration and bus permission gates.
+> - **Capability availability ≠ direct engine access**: `checkCapability(...) == 'AVAILABLE'` only reports module/executor presence. On the `core-bus` base (including the default `bundle` JAR), `EpiphyNative.get*` returns `null` and `require*` throws `SecurityException` by default. Submit manifests via `EpiphyNative.submitV7Program(...)` / `upsertV7Program(...)` (available on both `core-lite` and `core-bus`) or `EpiphyControlBus.upsertV7(...)` (use `-Depiphy.devMode=true` only for local debugging, or check `EpiphyNative.isDirectEngineAccessAllowed()`).
+> - **Dry-run validation ≠ runtime loading**: `validateV7Program(...)` checks schema and dimensional contracts even when a capability executor is not yet registered; `loadV7Programs(...)` / `upsertV7Programs(...)` enforce executor registration and bus permission gates.
+
+### `/epiphy` Command Hub & Interactive Console
+
+- **Multi-module commands**: parsed and suggested uniformly via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (grants, revocations & mode switching, wired to module subcommands via `PermissionPolicy.AUTHORIZED`), `debug` (including `/epiphy debug log` and `/epiphy debug renderperf`), `surface2d` (alias `danmaku`), `fx3d`, and `audio` (quoted suggestions for colon-containing sound/asset IDs and unknown-parameter warnings).
+- **Console & topology graphs**: press `F8` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons auto-upgrade via `EpiphyPanelHostBridge.createBestConfigScreen`). Includes EOM managed injection chains and the Mixin host coexistence graph (5-tier Mod attribution, zero-classload ASM method inspection, `RUNTIME` / `DECLARATION` / `CONFIG_ONLY` evidence badges, EOM `<=>` same-method juxtaposition, barycenter crossing reduction, node dragging, hide/restore, expandable inspector, and cross-module `StudioTargetDescriptor` 4-format exporter for `surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`).
 
 ---
 
@@ -246,7 +258,7 @@ public final class ItemOverlayV7 {
 Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each inner `static @Mixin` picks a target class, and each `@EomNode` declares that method's slots, topology and fault policy. `.mixins.json` keeps empty class lists; inner Mixins are discovered by the plugin. Full rules, per-annotation fallbacks and known limits are in the **[EOM guide](docs/eom-guide-and-examples.md)**.
 
 > [!NOTE]
-> Known limits: the physical order between Java Mixin injection points is still decided by Mixin itself; on that path `before` / `after` are used for dependency checks and decision-tree export. Strict topological execution and `mergeGroup` reduction happen on the `object_model@1` dispatch path. Physical Mixin weaving and Stage-A slot activation are separate dimensions — rejected nodes remain woven but are bypassed immediately at method entry via their integer slot. Inheritance and relation rewrites are evaluated at load time only and never change the JVM class hierarchy.
+> Known limits: the physical order between Java Mixin injection points is still decided by Mixin itself; on that path `before` / `after` are used for dependency checks, decision-tree export and `EomFastGate` runtime lookups (`getUnitOrderRank` / `resolveActiveInjectionRedirect` / thread-local shared state). Strict topological execution and `mergeGroup` reduction happen on the `object_model@1` dispatch path. Physical Mixin weaving and Stage-A slot activation are separate dimensions — rejected nodes remain woven but are bypassed immediately at method entry via their integer slot. Inheritance and relation rewrites are evaluated at load time only and never change the JVM class hierarchy.
 
 ---
 
@@ -299,21 +311,26 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 <details>
 <summary><b>Core subsystem mechanisms & known limits</b></summary>
 
-1. **Storage, config, block tracking, logging & diagnostics (`epiphy-core`)**
-   - **`AtomicJsonStore<T>`**: writes to a sibling `.tmp`, calls `FileChannel.force(true)`, then replaces; distinguishes "missing" from "corrupt"; restores from `.bak` when the primary is damaged, and if both are damaged renames to `.corrupt.<ts>.bak` and sets a write lock so defaults never overwrite evidence. Single-process writes only; no cross-process file lock.
-   - **`EpiphyDataManager` & `EpiphyConfig`**: manage `<gameDir>/epiphy-data/` and `<gameDir>/config/epiphy-*.toml` (feature modules write `epiphy_{surface2d,fx3d,audio}-client.toml`), block security config paths inside `saves/<world>/`, and fork a separate directory when `epiphy_world_id.json` reveals a copied save; `EpiphyConfigScreen` provides the fallback screen when `epiphy-surface2d` is absent, upgrading to `EpiphyControlPanelScreen` (default `Num Lock` or `/epiphy surface2d panel`) when installed.
+1. **Storage, config, asset delivery, block tracking, logging & diagnostics (`epiphy-core`)**
+   - **`AtomicJsonStore<T>`**: writes to a sibling `.tmp`, calls `FileChannel.force(true)`, then replaces; distinguishes "missing" from "corrupt"; restores from `.bak` when the primary is damaged, and if both are damaged renames to `.corrupt.<ts>.bak` and persists a `.corrupt.lock` quarantine marker so restarts never reset defaults or clear revocation tombstones. Single-process writes only; no cross-process file lock.
+   - **Directory layout (`epiphy-data/` vs `config/`)**:
+     - `<gameDir>/epiphy-data/` stores runtime and per-world data: `worlds/<worldSlug>/` (`permissions.json`, `revocations.json`, `auth_mode.json`, `meta.json`, `logs/`), `worlds_index.json`, `shared-assets/` (allowlisted server asset root), and `client-asset-cache/` (256 MB client LRU cache);
+     - `<gameDir>/config/` stores 5 independent `ForgeConfigSpec` files: `epiphy-common.toml`, `epiphy-client.toml`, `epiphy_surface2d-client.toml`, `epiphy_fx3d-client.toml`, and `epiphy_audio-client.toml`.
+     - `EpiphyDataManager` validates path containment and drive specifiers, blocks security paths inside `saves/<world>/`, and forks a separate directory when `epiphy_world_id.json` reveals a copied save.
+   - **`EpiphyAssetDistributionService`**: distributes allowlisted files from `shared-assets/` using `SHA-256` offers, per-offer download quotas, global per-tick chunk caps, and `toRealPath` symlink boundary enforcement; clients verify and write on a bounded background I/O thread with a 256 MB LRU cache.
+   - **`EpiphyConfig` & console upgrade**: `EpiphyConfigScreen` provides the fallback screen when `epiphy-surface2d` is absent; when installed, all modules upgrade automatically via `EpiphyPanelHostBridge.createBestConfigScreen` to `EpiphyControlPanelScreen` (default `F8` or `/epiphy surface2d panel`).
    - **`NativeBlockTrackerService`**: single server-wide physical block tracker and progressive chunk-section scanner (`LevelChunkBlockChangeMixin` + `NativeBlockTrackerSavedData`), shared by `epiphy-surface2d`, `epiphy-audio` and scripts to avoid duplicate chunk scans.
-   - **`EpiphyLogEngine`, `EpiphyDebugHub` & `EpiphyRenderPerfReporter`**: bounded queue + daemon writer thread with time-window folding of repeated lines; per-provider exception isolation in the diagnostics hub; performance reports include the environment five-tuple and 512-frame P50/P95/Max CPU submission statistics, exportable from the in-game config screen.
-   - **V7 runtime**: `V7ProgramRuntime` performs shadow dry-run and commit under the lock, then phase-split dispatch and `reloadAll` replay recovery outside it; capability IDs are normalized with `Locale.ROOT` lowercase end to end.
+   - **`EpiphyLogEngine`, `EpiphyDebugHub` & `EpiphyRenderPerfReporter`**: bounded queue + daemon writer thread with ordered directory switches and time-window folding of repeated lines; per-provider exception isolation in the diagnostics hub; performance reports export asynchronously on a daemon thread (with cooldown) with the environment five-tuple and 512-frame P50/P95/Max CPU submission statistics.
+   - **V7 runtime**: `V7ProgramRuntime` performs shadow dry-run and per-batch rollback under the lock (with a `$locals` expansion budget against exponential DAG blowup), supporting `loadBatch` / `upsertBatch` / `reloadAll` and vanilla DataPack loading (`data/<ns>/epiphy_v7/*.json`); capability IDs are normalized with `Locale.ROOT` lowercase end to end.
 2. **2D compositing & rich text (`epiphy-surface2d`)**
-   - **`NativeTextBatchEngine`**: deduplicates glyph capture per frame for identical text and SDF preference (refreshed across frames to follow atlas repacking), buckets submissions by `RenderType` within each depth phase, with 4 outline quality levels and optional ModernUI SDF.
-   - **`FboCachePool` & `SurfaceFboCompositor`**: offscreen buffers bucketed in 32px steps, premultiplied alpha to reduce darkened translucent edges, main `RenderTarget` rebound in `finally`. Safe for 2D HUD/Screen phases; world-plane FBO use with shader packs follows [migration plan](docs/native-mod-migration-plan.md) §5.4.
-   - **UI layering & texture remapping**: container backgrounds/foregrounds and plain `Screen` sandwiching use Forge events; per-slot overlays and `innerBlit` remapping use managed Mixins isolated per active `Screen` instance.
+   - **`NativeTextBatchEngine`**: deduplicates glyph capture per frame for identical text and SDF preference (refreshed across frames to follow atlas repacking), buckets submissions by `RenderType` within each depth phase, with 4 outline quality levels, optional ModernUI SDF and per-glyph `shatter` fade; disabling the batcher falls back cleanly to vanilla `Font` rendering.
+   - **`FboCachePool` & `SurfaceFboCompositor`**: offscreen buffers scaled by physical `guiScale` and bucketed in 32px steps, flushing buffered draws before `unbindWrite` with premultiplied alpha to reduce darkened translucent edges, and rebinding main `RenderTarget` and blend state in `finally`. Safe for 2D HUD/Screen phases; world-plane FBO use with shader packs follows [migration plan](docs/native-mod-migration-plan.md) §5.4.
+   - **UI layering & texture remapping**: container backgrounds/foregrounds and plain `Screen` sandwiching use Forge events; per-slot overlays and `enableGuiTextureRemap`-gated `innerBlit` remapping use managed Mixins isolated per active `Screen` instance and cleaned up on expiry.
 3. **3D items & world effects (`epiphy-fx3d`)**
-   - **`NativeItem3DEngine` & `NativeItem3DBridge`**: item 3D layers via vanilla `ShaderInstance` and a 4-slot reentrant local buffer pool, supporting nested BEWLR without breaking shared batches of other container slots; `RenderType` cache bounded by LRU 256; declarative `registerMaterial(id, spec)` presets without exposing raw render-state callbacks to scripts.
+   - **`NativeItem3DEngine` & `NativeItem3DBridge`**: supports V7 `define.materials` / `define.shaders`, vanilla `ShaderInstance`, `NEW_ENTITY` vertex format and a 4-slot reentrant local buffer pool, supporting nested BEWLR with automatic flushing across custom uniform passes and distinct `RenderType`s; `RenderType` cache bounded by LRU 256.
    - **`NativeWorld3DBatchRenderer`**: pre-baked unit circle and sphere templates, 64-entry interpolated helix emitter; vertices aligned to `DefaultVertexFormat.NEW_ENTITY` for vanilla and Oculus / Monocle shader pipelines.
 4. **Spatial audio & sound-field scheduling (`epiphy-audio`)**
-   - Server `AudioServerScheduler` manages spatial handles, player-tier unidirectional eviction quotas, entity/block anchors (subscribing to `NativeBlockTrackerService`) and cluster merging over binary wire frames; client `AudioClientPlayerEngine` & `NativeAudioClientAccess` use compile-time `@Accessor` Mixins for 3D OpenAL channel positioning, custom attenuation and vanilla background-music ducking.
+   - Server `AudioServerScheduler` manages spatial handles, player-tier unidirectional eviction quotas, entity/block anchors (subscribing to `NativeBlockTrackerService`) and cluster merging (expanding range by cluster radius) over binary wire frames; client `AudioClientPlayerEngine`, `ExternalAudioDecoder` & `NativeAudioClientAccess` support streaming OGG/WAV/MP3/FLAC decoding with multi-channel downmix, `SoundEngineLoadEvent` OpenAL context reset cleanup, external audio fade-out and vanilla background-music ducking.
 
 </details>
 

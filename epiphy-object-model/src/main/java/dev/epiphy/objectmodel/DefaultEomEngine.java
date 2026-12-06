@@ -34,6 +34,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
     private final Object lock = new Object();
     private final AtomicInteger epochCounter = new AtomicInteger(1);
     private final Map<String, Map<String, EomUnitSpec>> unitsByTarget = new LinkedHashMap<>();
+    private final Map<String, String> unitIdToTarget = new LinkedHashMap<>();
     private final Set<String> revokedOwners = new LinkedHashSet<>();
     private final Set<String> revokedUnits = new LinkedHashSet<>();
     private final Set<String> faultedUnits = new LinkedHashSet<>();
@@ -64,9 +65,17 @@ public final class DefaultEomEngine implements EomEngineSpi {
     public CompiledDispatchPlan registerUnit(EomUnitSpec unit) {
         synchronized (lock) {
             String uid = unit.unitId().toLowerCase(Locale.ROOT);
+            String existingTarget = unitIdToTarget.get(uid);
+            if (existingTarget != null && !existingTarget.equals(unit.targetPoint())) {
+                throw new IllegalArgumentException(
+                        "EOM unitId '" + uid + "' is already bound to targetPoint '" + existingTarget
+                                + "' and cannot be rebound to '" + unit.targetPoint() + "'"
+                );
+            }
             faultCounts.remove(uid);
             faultedUnits.remove(uid);
             revokedUnits.remove(uid);
+            unitIdToTarget.put(uid, unit.targetPoint());
             unitsByTarget.computeIfAbsent(unit.targetPoint(), k -> new LinkedHashMap<>()).put(uid, unit);
             return recompileAllAffectedLocked(unit.targetPoint());
         }
@@ -78,9 +87,20 @@ public final class DefaultEomEngine implements EomEngineSpi {
             Set<String> affected = new LinkedHashSet<>();
             for (EomUnitSpec u : units) {
                 String uid = u.unitId().toLowerCase(Locale.ROOT);
+                String existingTarget = unitIdToTarget.get(uid);
+                if (existingTarget != null && !existingTarget.equals(u.targetPoint())) {
+                    throw new IllegalArgumentException(
+                            "EOM unitId '" + uid + "' is already bound to targetPoint '" + existingTarget
+                                    + "' and cannot be rebound to '" + u.targetPoint() + "'"
+                    );
+                }
+            }
+            for (EomUnitSpec u : units) {
+                String uid = u.unitId().toLowerCase(Locale.ROOT);
                 faultCounts.remove(uid);
                 faultedUnits.remove(uid);
                 revokedUnits.remove(uid);
+                unitIdToTarget.put(uid, u.targetPoint());
                 unitsByTarget.computeIfAbsent(u.targetPoint(), k -> new LinkedHashMap<>()).put(uid, u);
                 affected.add(u.targetPoint());
             }
@@ -295,7 +315,15 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 faultedUnits
         );
         for (EomUnitSpec cand : candidates) {
-            EomFastGate.syncUnitActiveState(cand.unitId(), plan.containsAdmittedUnit(cand.unitId()));
+            boolean admitted = plan.containsAdmittedUnit(cand.unitId());
+            EomFastGate.syncUnitActiveState(cand.unitId(), admitted);
+            if (!admitted) {
+                EomFastGate.syncUnitOrderRank(cand.unitId(), -1);
+            }
+        }
+        int rank = 0;
+        for (EomUnitSpec ordered : plan.orderedUnits()) {
+            EomFastGate.syncUnitOrderRank(ordered.unitId(), rank++);
         }
         Map<String, CompiledDispatchPlan> nextMap = new LinkedHashMap<>(compiledSnapshots);
         nextMap.put(targetPoint, plan);
@@ -323,5 +351,6 @@ public final class DefaultEomEngine implements EomEngineSpi {
         globalPresetRedirects = Collections.unmodifiableMap(frozenPresets);
         globalInjectionRedirects = Collections.unmodifiableMap(mergedInjections);
         globalObjectGraph = new CompiledObjectGraph(mergedNodes);
+        EomFastGate.syncInjectionRedirects(globalInjectionRedirects);
     }
 }

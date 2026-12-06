@@ -497,11 +497,11 @@ EpiphyControlBus.submitV7({
 
 ## 6. 运行期诊断与已知边界说明
 
-- **白盒决策树查询与跨环境检视快照**：游戏内可执行 `/epiphy debug module bus`，或按下 `Num Lock`（或 `/epiphy surface2d panel eom`）在控制面板拓扑页查看由 `CoreEomPanelContributors` 接入的交互式四列注入链拓扑与 `EomFastGate` 槽位控制；代码与未来外部工具可直接调用纯 Java 17 跨环境检视器 `dev.epiphy.objectmodel.inspect.EomInspectionSnapshot` / `EomInspectionJsonExporter` 或 `DefaultEomEngine.exportAllDecisionTrees()` 查看准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
+- **白盒决策树查询与跨环境检视快照**：游戏内可执行 `/epiphy debug module bus`，或按下 `F8`（或 `/epiphy surface2d panel eom`）在控制面板拓扑页查看由 `CoreEomPanelContributors` 接入的清单列表、整体结构全景与单点聚焦链拓扑，以及按治理撤销与运行故障解耦维护的 `EomFastGate` 双锁存器槽位控制与独立熔断复位；代码与未来外部工具可直接调用纯 Java 17 跨环境检视器 `dev.epiphy.objectmodel.inspect.EomInspectionSnapshot` / `EomInspectionJsonExporter`（`eom.inspect@1`，含顶层 `managedHooks` 字段）或 `DefaultEomEngine.exportAllDecisionTrees()` 查看准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
 - **已知边界（Limitations）**：
   1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数。
-  2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复）。
-  3. **两条路径的 DAG 拓扑作用范围边界**：`@EomNode` 上的 `before / after / around / mergeGroup` 会参与冷路径阶段 B 拓扑编译与依赖缺失检查（`SKIP / DEGRADE / FAIL`），并在决策树中完整导出；针对原版目标类同一注入点的 Java Mixin 物理织入相对次序仍由 Mixin 自身目标位置与优先级决定，非线性多分支 `mergeGroup` 归约通过 `CompiledDispatchPlan.executeTopology(...)` 执行。
+  2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复，且熔断复位不会清除治理层撤销记录）。
+  3. **两条路径的 DAG 拓扑与 Stage B 承载接口边界**：`@EomNode` 上的 `before / after / around / mergeGroup / sharedStateKeys / injectionRedirects` 会参与冷路径阶段 B 拓扑编译与依赖缺失检查（`SKIP / DEGRADE / FAIL`），并在编译发布时同步写入 `EomFastGate` 的阶段 B 运行期承载接口（`getUnitOrderRank`、`resolveActiveInjectionRedirect` 及线程局部 `putSharedState` / `getSharedState` / `clearSharedState`）；同时引擎在全目标维度强制 `unitId` 全局唯一，并拒绝外部不可信 Map 伪造 `isHostBaseline = true`。针对原版目标类同一注入点的 Java Mixin 物理织入相对次序仍由 Mixin 自身目标位置与优先级决定，非线性多分支 `mergeGroup` 归约通过 `CompiledDispatchPlan.executeTopology(...)` 执行。
   4. **字节码栈帧处理边界**：Sponge Mixin 0.8.5 `TreeTransformer` 读取目标类时展开帧（`EXPAND_FRAMES`）并在写出时重算栈帧（`COMPUTE_MAXS | COMPUTE_FRAMES`），离线单测与运行期织入行为均以此为准。
   5. **纯 Java 零前置边界与构建配置缺失症状**：`epiphy-object-model` 全模块采用纯 Java 17 编写，不依赖 Kotlin 标准库，也不依赖 `epiphy-api`、`epiphy-core` 或 `epiphy-bus`（与 `core` / `bus` 保持可选软联动，不会产生“前置依赖前置”）。使用 `@V7Envelope` + `@EomNode` 的子模块只需在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-object-model"))`；`epiphy-core` 运行期 Jar 不打包处理器 SPI，防止污染未显式启用的下游工程。若漏配该注解处理器，编译期不会生成 `META-INF/epiphy/eom-nodes.index`，启动时 `EomMixinPluginBase.getMixins()` 会因未发现任何受管节点而返回 `null`（零 Mixin 加载）并输出 `[Epiphy/EOM][WARN]` 告警，请优先核对 Jar 内是否包含 `META-INF/epiphy/eom-nodes.index`。
   6. **语义分层（物理织入与槽位激活独立）**：通过 `EomMixinPluginBase` 自动发现的内部 Mixin 即使在阶段 A 仲裁落选，仍会完成物理字节码织入，但方法入口由 `EomFastGate` 整数槽（初始 `false`）即时旁路；判断节点是否真正生效以决策树或 `EomFastGate.isSlotActive(slotId)` 为准，Mixin 类出现在加载列表仅代表物理织入已完成。
@@ -520,7 +520,7 @@ EpiphyControlBus.submitV7({
 
 ### 7.2 既定补齐顺序（P0 ➔ P4）
 1. **Mixin 物理注入顺序控制**：将阶段 B 的 `before / after` 拓扑序映射至真实物理注入顺序（加载期自动推导优先级或收敛至有序分发桩）。
-2. **全仓自举覆盖与可视化治理演进**：控制面板 EOM 拓扑只读视图、槽位开关与熔断复位已通过 `CoreEomPanelContributors` 经 `:epiphy-api` SPI 落地；剩余待补齐项为 `epiphy-core` 剩余 Mixin 的非硬依赖自举迁移以及列表与全局/单链拓扑视图分离。
+2. **全仓自举覆盖与可视化治理演进**：控制面板 EOM 清单列表、整体结构全景、单点聚焦链、Mod 足迹四视图分离、槽位开关与双锁存器熔断复位已通过 `CoreEomPanelContributors` 与 `BusMixinPanelContributor` 经 `:epiphy-api` SPI 落地；剩余待补齐项为 `epiphy-core` 剩余 Mixin 的非硬依赖自举迁移。
 3. **多继承字段升级为强类型契约与 V7 变量互通**：为 `coldFields` 补齐强类型 Schema 校验与访问器，并将 `CompiledObjectGraph` 接入 V7 清单变量解析链（`$eom.*`）。
 4. **`injectionRedirects` 打通至真实字节码层**：引入具名逻辑锚点 / 统一分发桩，使注入点重定义在物理执行层面生效。
 5. **`@WrapMethod` / `@WrapOperation` 包装体自身异常熔断**：在字节码层区分 `original.call(...)` 原版异常与包装体自身代码异常，实现不误杀原版异常的细粒度包装体熔断。

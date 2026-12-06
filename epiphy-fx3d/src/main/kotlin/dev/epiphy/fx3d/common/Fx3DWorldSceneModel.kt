@@ -126,7 +126,11 @@ data class Fx3DWorldShapeSpec(
     val pointCount: Int = 8,
     val seed: Int = 1337,
     val radiusVar: String = "",
-    val alphaVar: String = ""
+    val alphaVar: String = "",
+    val shaderId: String = "",
+    val blur: Boolean = true,
+    val cull: Boolean = false,
+    val depthWrite: Boolean = false
 )
 
 data class Fx3DWorldEnvelope(
@@ -332,6 +336,20 @@ object Fx3DWorldEnvelopeParser {
             if (matBody != null) {
                 matBody["texture"]?.let { merged.putIfAbsent("texture", it) }
                 matBody["blend"]?.let { merged.putIfAbsent("blend", it) }
+                matBody["shader"]?.let { merged.putIfAbsent("shader", it) }
+                matBody["blur"]?.let { merged.putIfAbsent("blur", it) }
+                matBody["cull"]?.let { merged.putIfAbsent("cull", it) }
+                matBody["depthWrite"]?.let { merged.putIfAbsent("depthWrite", it) }
+                (matBody["depthTest"] as? Boolean)?.let { dt ->
+                    if (!dt) merged.putIfAbsent("seeThrough", true)
+                }
+            }
+        }
+        val shaderRef = merged["shader"]?.toString()?.trim().orEmpty()
+        if (shaderRef.isNotEmpty()) {
+            val shaderDef = runCatching { EpiphyRuntime.v7Runtime.getDefined(V7DefineKind.SHADER, shaderRef)?.body }.getOrNull()
+            if (shaderDef != null) {
+                (shaderDef["id"]?.toString()?.trim()?.takeIf { it.isNotEmpty() })?.let { merged["shader"] = it }
             }
         }
 
@@ -384,6 +402,10 @@ object Fx3DWorldEnvelopeParser {
             Fx3DBlendMode.ADDITIVE
         )
         val seeThrough = (merged["seeThrough"] as? Boolean) == true
+        val shaderId = BinaryWire.truncateAtCodePointBoundary(merged["shader"]?.toString()?.trim().orEmpty(), 128)
+        val blur = (merged["blur"] as? Boolean) ?: true
+        val cull = (merged["cull"] as? Boolean) ?: false
+        val depthWrite = (merged["depthWrite"] as? Boolean) ?: false
         val expandFrom = BinaryWire.clampFiniteFloat(numFloat(merged["expandFrom"], 0.15f), 0.0f, 1.0f, 0.15f)
         val polySides = numInt(merged["sides"] ?: merged["polySides"], 6).coerceIn(3, 24)
         val starStep = numInt(merged["starStep"], 2).coerceIn(0, 11)
@@ -418,7 +440,11 @@ object Fx3DWorldEnvelopeParser {
             pointCount = pointCount,
             seed = seed,
             radiusVar = clipId(radiusVar, "", maxLen = 64),
-            alphaVar = clipId(alphaVar, "", maxLen = 64)
+            alphaVar = clipId(alphaVar, "", maxLen = 64),
+            shaderId = shaderId,
+            blur = blur,
+            cull = cull,
+            depthWrite = depthWrite
         )
     }
 

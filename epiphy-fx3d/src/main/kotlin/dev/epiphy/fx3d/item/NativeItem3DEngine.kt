@@ -151,7 +151,8 @@ object NativeItem3DEngine {
         /** 每顶点 5 个 float: [x, y, z, u, v]，每 4 个顶点构成 1 个 Quad */
         val vertexXyzUv: FloatArray,
         /** 每顶点打包 RGBA: 0xRRGGBBAA */
-        val vertexRgba: IntArray
+        val vertexRgba: IntArray,
+        val vertexFormat: Fx3DRenderTypePool.MaterialVertexFormat = Fx3DRenderTypePool.MaterialVertexFormat.POSITION_COLOR_TEX
     ) {
         val vertexCount: Int get() = vertexRgba.size
 
@@ -220,6 +221,7 @@ object NativeItem3DEngine {
     @Volatile private var lastError: String? = null
 
     fun renderCallsCount(): Long = renderCalls.get()
+    fun totalRenderNanosCount(): Long = totalRenderNanos.get()
     fun lastRenderMicros(): Long = lastRenderUs
 
     internal fun <B : Any> leaseSlotFromPool(
@@ -542,7 +544,7 @@ object NativeItem3DEngine {
         }
 
         val radScale = if (isGui) (model.guiScale * guiGlobalScale) else attackScale
-        var lastDrawnRt: RenderType? = null
+        val pendingFlushes = LinkedHashSet<RenderType>(4)
 
         for (pass in model.passes) {
             if (pass.isOverlay && !overlaysEnabled) continue
@@ -557,8 +559,9 @@ object NativeItem3DEngine {
             }
 
             try {
-                if (shaderHandle != null && pass.uniforms.isNotEmpty()) {
-                    applyUniforms(shaderHandle, pass.uniforms, timeSec, yawRad, pitchRad, isGui, attackProg)
+                val hasCustomUniforms = shaderHandle != null && pass.uniforms.isNotEmpty()
+                if (hasCustomUniforms) {
+                    applyUniforms(shaderHandle!!, pass.uniforms, timeSec, yawRad, pitchRad, isGui, attackProg)
                 }
 
                 val vc = bufferSource.getBuffer(pass.renderType)
@@ -576,8 +579,12 @@ object NativeItem3DEngine {
                         }
                         val poseEntry = poseStack.last()
                         val mat = poseEntry.pose()
+                        val nMat = poseEntry.normal()
                         mat.translate(tx, ty, tz)
-                        if (tr.axisAngleRad != 0.0f) mat.rotateZ(tr.axisAngleRad)
+                        if (tr.axisAngleRad != 0.0f) {
+                            mat.rotateZ(tr.axisAngleRad)
+                            nMat.rotateZ(tr.axisAngleRad)
+                        }
                         if (radScale != 1.0f) {
                             when (tr.scaleWithAttack) {
                                 AttackScaleMode.RADIAL -> mat.scale(1.0f, radScale, radScale)
@@ -585,12 +592,25 @@ object NativeItem3DEngine {
                                 AttackScaleMode.UNIFORM -> mat.scale(radScale, radScale, radScale)
                             }
                         }
-                        if (tr.tiltV != 0.0f) mat.rotateZ(tr.tiltV)
-                        if (tr.tiltU != 0.0f) mat.rotateY(tr.tiltU)
-                        if (tr.spinSpeed != 0.0f) mat.rotateX(timeSec * tr.spinSpeed)
+                        if (tr.tiltV != 0.0f) {
+                            mat.rotateZ(tr.tiltV)
+                            nMat.rotateZ(tr.tiltV)
+                        }
+                        if (tr.tiltU != 0.0f) {
+                            mat.rotateY(tr.tiltU)
+                            nMat.rotateY(tr.tiltU)
+                        }
+                        if (tr.spinSpeed != 0.0f) {
+                            val spinRad = timeSec * tr.spinSpeed
+                            mat.rotateX(spinRad)
+                            nMat.rotateX(spinRad)
+                        }
                     }
 
-                    val mat = poseStack.last().pose()
+                    val poseEntry = poseStack.last()
+                    val mat = poseEntry.pose()
+                    val nMat = poseEntry.normal()
+                    val useEntityFmt = pass.vertexFormat == Fx3DRenderTypePool.MaterialVertexFormat.NEW_ENTITY
                     val verts = pass.vertexXyzUv
                     val cols = pass.vertexRgba
                     var vIdx = 0
@@ -600,21 +620,28 @@ object NativeItem3DEngine {
                         val g = (rgba ushr 16) and 0xFF
                         val b = (rgba ushr 8) and 0xFF
                         val a = rgba and 0xFF
-                        vc.vertex(mat, verts[vIdx], verts[vIdx + 1], verts[vIdx + 2])
+                        val vBuilder = vc.vertex(mat, verts[vIdx], verts[vIdx + 1], verts[vIdx + 2])
                             .color(r, g, b, a)
                             .uv(verts[vIdx + 3], verts[vIdx + 4])
-                            .endVertex()
+                        if (useEntityFmt) {
+                            vBuilder
+                                .overlayCoords(net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY)
+                                .uv2(net.minecraft.client.renderer.LightTexture.FULL_BRIGHT)
+                                .normal(nMat, 0.0f, 1.0f, 0.0f)
+                        }
+                        vBuilder.endVertex()
                         vIdx += 5
                     }
                 } finally {
                     poseStack.popPose()
                 }
 
-                if (pass.flushAfter && bufferSource is MultiBufferSource.BufferSource) {
+                // 若通道带自定义着色器 Uniform 或显式要求 flushAfter，必须立即提交防止同 RenderType 覆盖 Uniform
+                if ((pass.flushAfter || hasCustomUniforms) && bufferSource is MultiBufferSource.BufferSource) {
                     bufferSource.endBatch(pass.renderType)
-                    lastDrawnRt = null
+                    pendingFlushes.remove(pass.renderType)
                 } else {
-                    lastDrawnRt = pass.renderType
+                    pendingFlushes.add(pass.renderType)
                 }
 
                 passCircuitBreaker.recordSuccess()
@@ -626,12 +653,14 @@ object NativeItem3DEngine {
             }
         }
 
-        if (lastDrawnRt != null && bufferSource is MultiBufferSource.BufferSource) {
-            try {
-                bufferSource.endBatch(lastDrawnRt)
-            } catch (err: Throwable) {
-                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(err)
-                passCircuitBreaker.recordFailure(err, "${model.itemId}/tailFlush")
+        if (pendingFlushes.isNotEmpty() && bufferSource is MultiBufferSource.BufferSource) {
+            for (rt in pendingFlushes) {
+                try {
+                    bufferSource.endBatch(rt)
+                } catch (err: Throwable) {
+                    RenderFaultCircuitBreaker.rethrowIfFatalJvmError(err)
+                    passCircuitBreaker.recordFailure(err, "${model.itemId}/tailFlush")
+                }
             }
         }
 

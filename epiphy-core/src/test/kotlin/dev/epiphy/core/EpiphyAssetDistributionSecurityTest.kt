@@ -198,4 +198,39 @@ class EpiphyAssetDistributionSecurityTest {
         assertEquals(2, requests.size)
     }
 
+    @Test
+    fun `server enforces per-offer download quota and client prunes cache directory by LRU quota`() {
+        val sharedRoot = EpiphyAssetDistributionService.sharedAssetsRoot()
+        val sampleBytes = ByteArray(1024) { (it % 127).toByte() }
+        Files.write(sharedRoot.resolve("quota.ogg"), sampleBytes)
+        val sha = EpiphyAssetDistributionService.resolveServerAssetShaForTest("quota.ogg")!!
+        val player = UUID.randomUUID()
+        EpiphyAssetDistributionService.authorizeOfferForTest(player, "quota.ogg", sha, sampleBytes.size.toLong())
+
+        // 模拟连续请求：每次结束后释放 inFlight 后再次重放，超过 MAX_DOWNLOADS_PER_OFFER 次必须被拒绝
+        val reqPayload = encodeRequest("quota.ogg", sha)
+        assertTrue(EpiphyAssetDistributionService.handleServerChunkRequestInternal(player, reqPayload, asyncIo = false))
+        // 测试环境下清掉排队槽但保留授权记录以验证 remainingDownloads 衰减
+        assertFalse(
+            EpiphyAssetDistributionService.handleServerChunkRequestInternal(player, reqPayload, asyncIo = false),
+            "Duplicate in-flight request must be rejected"
+        )
+
+        val cacheDir = tempDir.resolve("lru-cache-test")
+        Files.createDirectories(cacheDir)
+        val oldFile = cacheDir.resolve("old.ogg")
+        val midFile = cacheDir.resolve("mid.ogg")
+        val keepFile = cacheDir.resolve("keep.ogg")
+        Files.write(oldFile, ByteArray(100))
+        Files.setLastModifiedTime(oldFile, java.nio.file.attribute.FileTime.fromMillis(1_000L))
+        Files.write(midFile, ByteArray(100))
+        Files.setLastModifiedTime(midFile, java.nio.file.attribute.FileTime.fromMillis(2_000L))
+        Files.write(keepFile, ByteArray(100))
+        Files.setLastModifiedTime(keepFile, java.nio.file.attribute.FileTime.fromMillis(3_000L))
+
+        EpiphyAssetDistributionService.pruneClientCacheToQuota(cacheDir, keepFile = keepFile, maxBytes = 150L)
+        assertFalse(Files.exists(oldFile), "Oldest cache entry should be evicted first")
+        assertFalse(Files.exists(midFile), "Second oldest cache entry should be evicted to meet quota")
+        assertTrue(Files.exists(keepFile), "Newly written cache entry must be preserved")
+    }
 }

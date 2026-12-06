@@ -24,6 +24,7 @@ import net.minecraftforge.registries.ForgeRegistries
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -82,6 +83,7 @@ object NativeBlockTrackerService {
     private val trackedByBlockId = ConcurrentHashMap<String, MutableSet<TrackedBlockPos>>()
     private val trackedByChunk = ConcurrentHashMap<ChunkBucketKey, MutableSet<TrackedBlockPos>>()
     private val pendingChunks = ConcurrentLinkedDeque<PendingChunkRef>()
+    private val pendingChunkCount = AtomicInteger(0)
     private val pendingChunkDedup = ConcurrentHashMap.newKeySet<PendingChunkRef>()
     private val resolvedBlockCache = ConcurrentHashMap<String, Block>()
 
@@ -141,7 +143,7 @@ object NativeBlockTrackerService {
                 set.remove(clean)
                 if (set.isEmpty()) {
                     subscribersByBlockId.remove(bid, set)
-                    trackedByBlockId.remove(bid)
+                    purgeTrackedPositionsForBlock(bid)
                     anyBlockRemoved = true
                 }
             }
@@ -197,7 +199,7 @@ object NativeBlockTrackerService {
             set.remove(cleanSub)
             if (set.isEmpty()) {
                 subscribersByBlockId.remove(normBlockId, set)
-                trackedByBlockId.remove(normBlockId)
+                purgeTrackedPositionsForBlock(normBlockId)
                 rebuildWatchedBlocksMap()
             }
         }
@@ -258,7 +260,19 @@ object NativeBlockTrackerService {
         trackedByChunk.clear()
         pendingChunks.clear()
         pendingChunkDedup.clear()
+        pendingChunkCount.set(0)
         serverRef = null
+    }
+
+    private fun purgeTrackedPositionsForBlock(blockId: String) {
+        val removed = trackedByBlockId.remove(blockId) ?: return
+        for (pos in removed) {
+            val bKey = ChunkBucketKey(pos.dimensionKey, ChunkPos.asLong(pos.x shr 4, pos.z shr 4))
+            trackedByChunk[bKey]?.let { bucket ->
+                bucket.remove(pos)
+                if (bucket.isEmpty()) trackedByChunk.remove(bKey, bucket)
+            }
+        }
     }
 
     fun resetAllForTest() {
@@ -286,7 +300,7 @@ object NativeBlockTrackerService {
         "subscribers" to subscribers.size,
         "watchedBlockIds" to subscribersByBlockId.size,
         "trackedPositions" to totalTrackedCount(),
-        "pendingChunks" to pendingChunks.size,
+        "pendingChunks" to pendingChunkCount.get(),
         "totalHookEvents" to totalHookEvents.get(),
         "totalChunksScanned" to totalChunksScanned.get(),
         "totalPositionsFound" to totalPositionsFound.get()
@@ -393,10 +407,11 @@ object NativeBlockTrackerService {
     }
 
     private fun enqueueChunk(dimKey: String, chunkX: Int, chunkZ: Int): Boolean {
-        if (pendingChunks.size >= MAX_PENDING_CHUNK_QUEUE) return false
+        if (pendingChunkCount.get() >= MAX_PENDING_CHUNK_QUEUE) return false
         val ref = PendingChunkRef(dimKey, chunkX, chunkZ)
         if (pendingChunkDedup.add(ref)) {
             pendingChunks.addLast(ref)
+            pendingChunkCount.incrementAndGet()
             return true
         }
         return false
@@ -489,18 +504,20 @@ object NativeBlockTrackerService {
         serverRef = server
 
         if (subscribersByBlockId.isEmpty()) {
-            if (pendingChunks.isNotEmpty()) {
+            if (pendingChunkCount.get() > 0) {
                 pendingChunks.clear()
                 pendingChunkDedup.clear()
+                pendingChunkCount.set(0)
             }
             return
         }
-        if (pendingChunks.isEmpty()) return
+        if (pendingChunkCount.get() <= 0) return
 
         val activeIds = subscribersByBlockId.keys.toSet()
         var scanned = 0
         while (scanned < MAX_CHUNK_SCANS_PER_TICK) {
             val ref = pendingChunks.pollFirst() ?: break
+            pendingChunkCount.updateAndGet { c -> if (c > 0) c - 1 else 0 }
             pendingChunkDedup.remove(ref)
             val level = LevelLookup.resolveServerLevel(server, ref.dimensionKey) ?: continue
             val chunk: LevelChunk = level.chunkSource.getChunkNow(ref.chunkX, ref.chunkZ) ?: continue
@@ -548,7 +565,7 @@ object NativeBlockTrackerService {
             override fun metrics(): Map<String, Any?> = collectStats()
 
             override fun runHealthChecks(): List<HealthCheckItem> {
-                val pending = pendingChunks.size
+                val pending = pendingChunkCount.get()
                 return listOf(
                     HealthCheckItem(
                         providerId = id,

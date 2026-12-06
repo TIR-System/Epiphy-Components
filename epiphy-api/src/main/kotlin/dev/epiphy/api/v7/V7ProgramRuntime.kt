@@ -205,6 +205,60 @@ class V7ProgramRuntime(
     }
 
     /**
+     * 幂等覆盖加载：仅替换与本批次同 `programId` 的已激活程序而不影响其他脚本或数据包程序，
+     * 供 `/kubejs reload` 与原版数据包热重载使用；派发失败时完整回滚至更新前快照。
+     */
+    fun upsertBatch(programs: List<V7ProgramManifest>): V7ValidationReport {
+        synchronized(writeTransactionLock) {
+            val targetIds = programs.map { it.programId }.toSet()
+            val snapshotBefore: StateSnapshot
+            val replacedIds: List<String>
+            val dryRun: DryRunResult
+            synchronized(lock) {
+                snapshotBefore = captureSnapshotLocked()
+                replacedIds = activePrograms.keys.filter { it in targetIds }
+                if (replacedIds.isNotEmpty()) {
+                    val replacedSet = replacedIds.toSet()
+                    shaders.entries.removeIf { it.value.sourceProgramId in replacedSet }
+                    materials.entries.removeIf { it.value.sourceProgramId in replacedSet }
+                    presets.entries.removeIf { it.value.sourceProgramId in replacedSet }
+                    for (pid in replacedIds) {
+                        activePrograms.remove(pid)
+                        activeStaticStepsByProgram.remove(pid)
+                        runtimeTemplatesByProgram.remove(pid)
+                    }
+                }
+                dryRun = dryRunPhase1And2(programs, replaceExistingPrograms = false, requireRegisteredExecutors = true)
+                if (dryRun.errors.isNotEmpty()) {
+                    restoreSnapshotLocked(snapshotBefore)
+                    return V7ValidationReport(false, dryRun.errors, dryRun.inferredCapabilities, 0, 0, 0)
+                }
+                commitStagedStateLocked(dryRun, programs)
+            }
+
+            if (replacedIds.isNotEmpty()) {
+                notifyRevokedUnlocked(replacedIds)
+            }
+            val attempted = ArrayList<V7ResolvedStep>()
+            val dispatchErr = dispatchPhase2Unlocked(dryRun, attempted)
+            if (dispatchErr != null) {
+                synchronized(lock) { restoreSnapshotLocked(snapshotBefore) }
+                notifyRevokedUnlocked(programs.map { it.programId })
+                val replayErrors = replaySnapshotUnlocked(snapshotBefore)
+                return V7ValidationReport(false, listOf(dispatchErr) + replayErrors, dryRun.inferredCapabilities, 0, 0, 0)
+            }
+            return V7ValidationReport(
+                valid = true,
+                errors = emptyList(),
+                inferredCapabilities = dryRun.inferredCapabilities,
+                stagedDefines = dryRun.stagedDefineCount,
+                staticStepCount = dryRun.staticSteps.size,
+                runtimeTemplateCount = dryRun.runtimeTemplates.size
+            )
+        }
+    }
+
+    /**
      * 原子重载：在写事务锁内串行化状态替换、外部派发与异常补偿回滚；内部数据锁仅包裹快照提交/恢复，避免与读路径死锁。
      */
     fun reloadAll(programs: List<V7ProgramManifest>): V7ValidationReport {
@@ -547,12 +601,21 @@ class V7ProgramRuntime(
                     continue
                 }
 
-                // 展开 params 中的 $locals.* 与 $vars.* 引用；登记的字段强制校验量纲，未登记字段保留解析后的带量纲对象
+                // 展开 params 中的 $locals.* 与 $vars.* 引用；带节点展开配额与后展开深度校验防止 DAG 指数爆炸
                 val resolvedParams = LinkedHashMap<String, Any?>()
+                val expansionBudget = intArrayOf(V7Format.MAX_LOCAL_EXPANSION_NODES)
                 for ((pk, pv) in step.params) {
                     val expectedDim = rule.paramDimensions[pk]
                     try {
-                        resolvedParams[pk] = resolveValue(pv, prog, expectedDim, "${prog.programId}.run[$idx].params.$pk", LinkedHashSet())
+                        resolvedParams[pk] = resolveValue(
+                            pv,
+                            prog,
+                            expectedDim,
+                            "${prog.programId}.run[$idx].params.$pk",
+                            LinkedHashSet(),
+                            expansionBudget,
+                            0
+                        )
                     } catch (ex: IllegalArgumentException) {
                         res.errors.add(ex.message ?: ex.toString())
                     }
@@ -573,8 +636,8 @@ class V7ProgramRuntime(
                     val rt = prog.defaults.runtime
                     mergedMeta["tier"] = rt.tier
                     mergedMeta["lifeMode"] = rt.lifeMode
-                    mergedMeta["priority"] = rt.priority
-                    mergedMeta["renderPriority"] = rt.renderPriority
+                    rt.priority?.let { mergedMeta["priority"] = it }
+                    rt.renderPriority?.let { mergedMeta["renderPriority"] = it }
                     mergedMeta["includeOnce"] = rt.includeOnce
                     mergedMeta["restart"] = rt.restart
                     mergedMeta["cost"] = rt.cost
@@ -739,8 +802,20 @@ class V7ProgramRuntime(
         prog: V7ProgramManifest,
         expectedDimension: QuantityDimension?,
         fieldPath: String,
-        visitingLocals: MutableSet<String>
+        visitingLocals: MutableSet<String>,
+        nodeBudget: IntArray,
+        depth: Int
     ): Any? {
+        if (depth > V7Format.MAX_TREE_DEPTH) {
+            throw IllegalArgumentException(
+                "V7 resolved nesting depth exceeds ${V7Format.MAX_TREE_DEPTH} at '$fieldPath'"
+            )
+        }
+        if (--nodeBudget[0] < 0) {
+            throw IllegalArgumentException(
+                "V7 local expansion node budget (${V7Format.MAX_LOCAL_EXPANSION_NODES}) exceeded at '$fieldPath'"
+            )
+        }
         if (raw is String) {
             val trimmed = raw.trim()
             if (trimmed.startsWith("\$locals.")) {
@@ -751,7 +826,7 @@ class V7ProgramRuntime(
                 try {
                     val found = lookupNested(prog.locals, keyPath)
                         ?: throw IllegalArgumentException("Unresolved local reference '$trimmed' at '$fieldPath'")
-                    return resolveValue(found, prog, expectedDimension, fieldPath, visitingLocals)
+                    return resolveValue(found, prog, expectedDimension, fieldPath, visitingLocals, nodeBudget, depth + 1)
                 } finally {
                     visitingLocals.remove(keyPath)
                 }
@@ -803,12 +878,12 @@ class V7ProgramRuntime(
             val out = LinkedHashMap<String, Any?>(raw.size)
             for ((k, v) in raw) {
                 val ks = k?.toString() ?: continue
-                out[ks] = resolveValue(v, prog, null, "$fieldPath.$ks", visitingLocals)
+                out[ks] = resolveValue(v, prog, null, "$fieldPath.$ks", visitingLocals, nodeBudget, depth + 1)
             }
             return out
         }
         if (raw is List<*>) {
-            return raw.mapIndexed { idx, elem -> resolveValue(elem, prog, null, "$fieldPath[$idx]", visitingLocals) }
+            return raw.mapIndexed { idx, elem -> resolveValue(elem, prog, null, "$fieldPath[$idx]", visitingLocals, nodeBudget, depth + 1) }
         }
         return raw
     }
