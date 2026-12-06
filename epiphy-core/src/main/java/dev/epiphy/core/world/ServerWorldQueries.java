@@ -19,6 +19,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import net.minecraftforge.registries.ForgeRegistries;
 import net.minecraftforge.server.ServerLifecycleHooks;
@@ -304,6 +306,80 @@ public final class ServerWorldQueries {
             p.displayClientMessage(comp, true);
         }
         return targets.size();
+    }
+
+    /**
+     * 无装箱热路径非阻塞表面寻高：严格仅查询已加载区块的 {@link LevelChunkSection}，不触发磁盘同步加载。
+     *
+     * <p>优先利用 {@link LevelChunkSection#hasOnlyAir()} 跳过全空气段，自上而下寻找最高非空气方块 Y 坐标。
+     * 若区块未加载返回 {@link Integer#MIN_VALUE}；若指定纵向区间内全为空气则返回钳制后的 {@code refY}。</p>
+     */
+    public static int findLoadedSurfaceYOrMinValue(
+            ServerLevel level,
+            int x,
+            int z,
+            int refY,
+            int searchUp,
+            int searchDown
+    ) {
+        if (level == null) {
+            return Integer.MIN_VALUE;
+        }
+        int chunkX = x >> 4;
+        int chunkZ = z >> 4;
+        LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+        if (chunk == null) {
+            return Integer.MIN_VALUE;
+        }
+        LevelChunkSection[] sections = chunk.getSections();
+        if (sections == null || sections.length == 0) {
+            return refY;
+        }
+        int minBuildY = chunk.getMinBuildHeight();
+        int maxBuildY = chunk.getMaxBuildHeight() - 1;
+        int upSpan = Math.max(0, searchUp);
+        int downSpan = Math.max(0, searchDown);
+        int topY = Math.min(maxBuildY, refY + upSpan);
+        int botY = Math.max(minBuildY, refY - downSpan);
+        if (topY < botY) {
+            return Math.max(minBuildY, Math.min(maxBuildY, refY));
+        }
+
+        int lx = x & 15;
+        int lz = z & 15;
+        int maxSecIdx = Math.min(sections.length - 1, (topY - minBuildY) >> 4);
+        int minSecIdx = Math.max(0, (botY - minBuildY) >> 4);
+        for (int sIdx = maxSecIdx; sIdx >= minSecIdx; sIdx--) {
+            LevelChunkSection sec = sections[sIdx];
+            if (sec == null || sec.hasOnlyAir()) {
+                continue;
+            }
+            int secBaseY = minBuildY + (sIdx << 4);
+            int startLy = Math.min(15, topY - secBaseY);
+            int endLy = Math.max(0, botY - secBaseY);
+            for (int ly = startLy; ly >= endLy; ly--) {
+                BlockState state = sec.getBlockState(lx, ly, lz);
+                if (state != null && !state.isAir()) {
+                    return secBaseY + ly;
+                }
+            }
+        }
+        return Math.max(minBuildY, Math.min(maxBuildY, refY));
+    }
+
+    /**
+     * 面向外部/脚本调用的非阻塞表面寻高封装：区块未加载时返回 {@code null}。
+     */
+    public static Integer findLoadedSurfaceY(
+            ServerLevel level,
+            int x,
+            int z,
+            int refY,
+            int searchUp,
+            int searchDown
+    ) {
+        int res = findLoadedSurfaceYOrMinValue(level, x, z, refY, searchUp, searchDown);
+        return res == Integer.MIN_VALUE ? null : res;
     }
 
     private static boolean isValidSphere(double x, double y, double z, double radius) {

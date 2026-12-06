@@ -1,0 +1,198 @@
+// 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+import org.gradle.api.GradleException
+import org.gradle.api.tasks.SourceSet
+import org.gradle.api.tasks.SourceSetContainer
+import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.jvm.tasks.Jar
+import org.gradle.language.jvm.tasks.ProcessResources
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+import java.util.jar.JarFile
+
+plugins {
+    java
+    kotlin("jvm")
+    id("net.minecraftforge.gradle")
+    id("org.parchmentmc.librarian.forgegradle")
+}
+
+val minecraftVersion: String = providers.gradleProperty("minecraft_version").get()
+val forgeVersion: String = providers.gradleProperty("forge_version").get()
+val parchmentChannel: String = providers.gradleProperty("parchment_mappings_channel").get()
+val parchmentVersion: String = providers.gradleProperty("parchment_mappings_version").get()
+val kffVersion: String = providers.gradleProperty("kff_version").get()
+
+base {
+    archivesName.set("epiphy-worldops")
+}
+
+repositories {
+    maven("https://maven.aliyun.com/repository/public") { name = "AliyunPublic" }
+    mavenCentral()
+    maven("https://maven.minecraftforge.net/") { name = "Forge" }
+    maven("https://maven.parchmentmc.org") { name = "ParchmentMC" }
+    maven("https://thedarkcolour.github.io/KotlinForForge/") {
+        name = "KotlinForForge"
+        content { includeGroup("thedarkcolour") }
+    }
+}
+
+evaluationDependsOn(":epiphy-api")
+evaluationDependsOn(":epiphy-core")
+
+val apiProject = project(":epiphy-api")
+val coreProject = project(":epiphy-core")
+val coreMainOutput = coreProject.extensions.getByType<SourceSetContainer>().getByName("main").output
+val mainSourceSet: SourceSet = sourceSets.getByName("main")
+
+val generatedBuildConstantsDir = layout.buildDirectory.dir("generated/sources/buildConstants/kotlin/main")
+val generateBuildConstants by tasks.registering {
+    val modVer = providers.gradleProperty("mod_version")
+    val outDir = generatedBuildConstantsDir
+    inputs.property("mod_version", modVer)
+    outputs.dir(outDir)
+    doLast {
+        val pkgDir = outDir.get().asFile.resolve("dev/epiphy/worldops")
+        pkgDir.mkdirs()
+        pkgDir.resolve("EpiphyWorldOpsBuildConstants.kt").writeText(
+            """
+            // 自动生成自 gradle.properties 单一事实源 (SSOT)，请勿手动编辑
+            package dev.epiphy.worldops
+
+            internal object EpiphyWorldOpsBuildConstants {
+                const val MOD_VERSION: String = "${modVer.get()}"
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+    }
+}
+
+minecraft {
+    mappings(parchmentChannel, parchmentVersion)
+    copyIdeResources.set(true)
+}
+
+dependencies {
+    minecraft("net.minecraftforge:forge:$minecraftVersion-$forgeVersion")
+
+    // 纯服务端、零 Mixin、单向依赖 epiphy-api 与 epiphy-core 未重映射编译输出（零横向引用 bus/surface2d/fx3d/audio）
+    compileOnly(apiProject)
+    compileOnly(coreMainOutput)
+
+    implementation("thedarkcolour:kotlinforforge:$kffVersion")
+
+    testImplementation(apiProject)
+    testImplementation(coreMainOutput)
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
+    testImplementation("org.ow2.asm:asm:9.7")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+kotlin {
+    jvmToolchain(17)
+    sourceSets.named("main") {
+        kotlin.srcDir(generatedBuildConstantsDir)
+    }
+}
+
+tasks.named("compileKotlin") {
+    dependsOn(generateBuildConstants, coreProject.tasks.named("classes"))
+}
+
+tasks.named("compileJava") {
+    dependsOn(coreProject.tasks.named("classes"))
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+}
+
+tasks.named<ProcessResources>("processResources") {
+    filteringCharset = "UTF-8"
+    inputs.property("filteringCharset", filteringCharset)
+    val replaceProperties = mapOf(
+        "mod_version" to project.version.toString()
+    )
+    inputs.properties(replaceProperties)
+    filesMatching("META-INF/mods.toml") {
+        expand(replaceProperties + mapOf("file" to mapOf("jarVersion" to project.version.toString())))
+    }
+}
+
+tasks.named<Jar>("jar") {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes(
+            "Specification-Title" to "epiphy_worldops",
+            "Specification-Vendor" to "Epiphy-iLLUMs",
+            "Specification-Version" to "1",
+            "Implementation-Title" to project.name,
+            "Implementation-Version" to project.version.toString(),
+            "Implementation-Vendor" to "Epiphy-iLLUMs"
+        )
+    }
+    finalizedBy("reobfJar")
+}
+
+val verifyWorldOpsJar by tasks.registering {
+    group = "verification"
+    dependsOn(tasks.named("jar"), tasks.named("reobfJar"))
+    doLast {
+        val jarFile = tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        if (!jarFile.isFile) throw GradleException("Missing worldops JAR: ${jarFile.absolutePath}")
+        JarFile(jarFile).use { jf ->
+            val leaked = jf.entries().asSequence()
+                .map { it.name }
+                .filter {
+                    it.endsWith(".class") && (
+                        it.startsWith("kotlin/") ||
+                            it.startsWith("kotlinx/") ||
+                            it.startsWith("dev/epiphy/core/") ||
+                            it.startsWith("dev/epiphy/api/") ||
+                            it.startsWith("dev/epiphy/objectmodel/") ||
+                            it.startsWith("dev/epiphy/surface2d/") ||
+                            it.startsWith("dev/epiphy/fx3d/") ||
+                            it.startsWith("dev/epiphy/audio/") ||
+                            it.startsWith("dev/epiphy/bus/")
+                        )
+                }
+                .take(10)
+                .toList()
+            if (leaked.isNotEmpty()) {
+                throw GradleException("Disallowed classes bundled inside ${jarFile.name}: $leaked")
+            }
+            val textExts = listOf(".toml", ".json", ".mcmeta", ".txt")
+            for (entry in jf.entries().asSequence()) {
+                if (entry.isDirectory || textExts.none { entry.name.endsWith(it, ignoreCase = true) }) continue
+                val rawBytes = jf.getInputStream(entry).readBytes()
+                val decoded = try {
+                    StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(rawBytes)).toString()
+                } catch (ce: CharacterCodingException) {
+                    throw GradleException("Invalid UTF-8 in ${jarFile.name}!/${entry.name}", ce)
+                }
+                if (decoded.contains('\uFFFD')) {
+                    throw GradleException("U+FFFD corruption in ${jarFile.name}!/${entry.name}")
+                }
+            }
+        }
+    }
+}
+
+tasks.test {
+    useJUnitPlatform()
+    dependsOn(tasks.named("classes"), coreProject.tasks.named("classes"))
+    systemProperty(
+        "epiphy.worldOpsClassesDirs",
+        mainSourceSet.output.classesDirs.files.joinToString(File.pathSeparator) { it.absolutePath }
+    )
+}
+
+tasks.named("check") {
+    dependsOn(verifyWorldOpsJar)
+}

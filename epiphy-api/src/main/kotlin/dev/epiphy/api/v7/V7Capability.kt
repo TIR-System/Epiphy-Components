@@ -51,6 +51,11 @@ enum class V7Capability(
         ownerModId = "epiphy_audio",
         clientOnly = false
     ),
+    WORLD_OPS(
+        id = "world.ops",
+        ownerModId = "epiphy_worldops",
+        clientOnly = false
+    ),
     BUS_SIGNAL(
         id = "bus.signal",
         ownerModId = "epiphy",

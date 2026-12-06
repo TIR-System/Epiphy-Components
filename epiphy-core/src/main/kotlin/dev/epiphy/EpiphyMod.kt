@@ -106,10 +106,15 @@ object EpiphyMod {
         event.enqueueWork {
             EpiphyNetwork.register()
             val modList = ModList.get()
-            if (modList.isLoaded("curios")) {
-                runCatching {
-                    val cls = Class.forName("dev.epiphy.compat.curios.CuriosCompatBridge", true, EpiphyMod::class.java.classLoader)
-                    cls.getMethod("registerIfNeeded").invoke(null)
+            runCatching {
+                val loader = java.util.ServiceLoader.load(
+                    dev.epiphy.core.compat.CoreOptionalCompatModule::class.java,
+                    EpiphyMod::class.java.classLoader
+                )
+                for (compatMod in loader) {
+                    if (modList.isLoaded(compatMod.requiredModId())) {
+                        runCatching { compatMod.registerIfNeeded() }
+                    }
                 }
             }
             val loadedModules = EpiphyModuleRegistry.snapshotAll().map { it.moduleId }

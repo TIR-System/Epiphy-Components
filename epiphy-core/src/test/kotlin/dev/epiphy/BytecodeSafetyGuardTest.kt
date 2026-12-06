@@ -236,4 +236,125 @@ class BytecodeSafetyGuardTest {
             "withDirectCore hot path regressed to Object boxing or Function1 dispatch: $boxingOrClosureCalls"
         )
     }
+
+    @Test
+    fun `core production classes enforce strict reflection allowlist and zero setAccessible or dynamic Proxy`() {
+        val allowedClassForNameProbes = setOf(
+            "dev/epiphy/core/kernel/EomOptionalIntegration.class",
+            "dev/epiphy/mixin/EpiphyMixinPlugin.class",
+            "dev/epiphy/client/config/CoreEomPanelContributors.class"
+        )
+        val rawDirs = System.getProperty("epiphy.mainClassesDirs").orEmpty()
+        val roots = rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }
+        val violations = ArrayList<String>()
+        var scannedClasses = 0
+
+        for (root in roots) {
+            if (!Files.isDirectory(root)) continue
+            Files.walk(root).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".class") }.forEach { clsFile ->
+                    val rel = root.relativize(clsFile).toString().replace('\\', '/')
+                    if (!rel.startsWith("dev/epiphy/")) return@forEach
+                    scannedClasses++
+                    ClassReader(Files.readAllBytes(clsFile)).accept(object : ClassVisitor(Opcodes.ASM9) {
+                        override fun visitMethod(
+                            access: Int,
+                            name: String?,
+                            descriptor: String?,
+                            signature: String?,
+                            exceptions: Array<out String>?
+                        ): MethodVisitor {
+                            return object : MethodVisitor(Opcodes.ASM9) {
+                                override fun visitMethodInsn(
+                                    opcode: Int,
+                                    owner: String?,
+                                    mName: String?,
+                                    mDesc: String?,
+                                    isInterface: Boolean
+                                ) {
+                                    if (owner == null || mName == null) return
+                                    if (owner == "java/lang/reflect/AccessibleObject" || mName == "setAccessible") {
+                                        violations.add("$rel::$name -> forbidden $owner.$mName$mDesc")
+                                    }
+                                    if (owner == "java/lang/reflect/Proxy") {
+                                        violations.add("$rel::$name -> forbidden $owner.$mName$mDesc")
+                                    }
+                                    if (owner.startsWith("java/lang/reflect/") || owner.startsWith("java/lang/invoke/MethodHandles")) {
+                                        violations.add("$rel::$name -> unapproved reflection/MethodHandles $owner.$mName$mDesc")
+                                    }
+                                    if (owner == "java/lang/Class" && mName in setOf(
+                                            "forName", "getMethod", "getDeclaredMethod",
+                                            "getField", "getDeclaredField", "getDeclaredMethods", "getDeclaredFields"
+                                        )
+                                    ) {
+                                        if (mName == "forName" && rel in allowedClassForNameProbes) return
+                                        violations.add("$rel::$name -> unapproved Class.$mName$mDesc")
+                                    }
+                                }
+                            }
+                        }
+                    }, 0)
+                }
+            }
+        }
+
+        assertTrue(scannedClasses >= 20, "Reflection allowlist guard must scan >= 20 core classes (got $scannedClasses)")
+        assertTrue(
+            violations.isEmpty(),
+            "Charter §1.3 reflection boundary violations in epiphy-core:\n  - " + violations.joinToString("\n  - ")
+        )
+    }
+
+    @Test
+    fun `core hot-path methods emit zero reflection, ResourceLocation parsing, StringBuilder or primitive boxing`() {
+        val hotMethods = listOf(
+            Triple("dev/epiphy/core/world/BlockChangeHook.class", "onServerBlockChanged", null),
+            Triple(
+                "dev/epiphy/core/world/NativeSectionScanner.class",
+                "scanSection",
+                "(Lnet/minecraft/world/level/chunk/LevelChunkSection;IIILdev/epiphy/core/world/NativeSectionScanner\$CompiledTargetSet;)Ljava/util/List;"
+            )
+        )
+        for ((clsRel, targetMethod, exactDesc) in hotMethods) {
+            val bytes = Files.readAllBytes(findMainClassFile(clsRel))
+            var matched = false
+            val badCalls = ArrayList<String>()
+            ClassReader(bytes).accept(object : ClassVisitor(Opcodes.ASM9) {
+                override fun visitMethod(
+                    access: Int,
+                    name: String?,
+                    descriptor: String?,
+                    signature: String?,
+                    exceptions: Array<out String>?
+                ): MethodVisitor? {
+                    if (name != targetMethod) return null
+                    if (exactDesc != null && descriptor != exactDesc) return null
+                    matched = true
+                    return object : MethodVisitor(Opcodes.ASM9) {
+                        override fun visitMethodInsn(
+                            opcode: Int,
+                            owner: String?,
+                            mName: String?,
+                            mDesc: String?,
+                            isInterface: Boolean
+                        ) {
+                            if (owner == null || mName == null) return
+                            if (owner.startsWith("java/lang/reflect/") ||
+                                owner == "java/lang/StringBuilder" ||
+                                (owner == "net/minecraft/resources/ResourceLocation" && mName == "tryParse") ||
+                                ((owner == "java/lang/Integer" || owner == "java/lang/Long" || owner == "java/lang/Boolean") && mName == "valueOf")
+                            ) {
+                                badCalls.add("$owner.$mName$mDesc")
+                            }
+                        }
+                    }
+                }
+            }, 0)
+            assertTrue(matched, "Expected hot-path method $clsRel::$targetMethod${exactDesc ?: ""}")
+            assertTrue(
+                badCalls.isEmpty(),
+                "Hot-path performance regression in $clsRel::$targetMethod: $badCalls"
+            )
+        }
+    }
 }

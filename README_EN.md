@@ -23,6 +23,7 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 | **2D surfaces & UI** | Screen danmaku and custom panels, per-character shake / typewriter / shatter fade animation, optional ModernUI SDF outlines (with vanilla `Font` fallback), physical-resolution offscreen FBO compositing, container slot overlays and gated texture remapping, ray hit-testing for in-world floating panels, plus the interactive console (`Num Lock` default) and cross-module Studio exporter | `epiphy-surface2d` |
 | **3D items & world effects** | 3D item layers without `CodeChickenLib` (supporting `define.materials` / `define.shaders`, declarative materials, `NEW_ENTITY` vertex format & procedural meshes), batched world-space rings / spheres / helices aligned to vanilla and common shader-pack pipelines | `epiphy-fx3d` |
 | **Audio** | Server spatial sound-field scheduling, block/entity anchors & cluster merging, external `file:` / `server:` WAV/OGG/MP3/FLAC streaming decode & 3D OpenAL channel control, `SoundEngineLoadEvent` OpenAL lifecycle cleanup, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` commands | `epiphy-audio` |
+| **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge & edge sweep, weighted block replacement, surface-conforming contours/rings, crater carving, budgeted `.nbt` structure template placement, compact undo-journal rollback & column protection leases), `world.ops@1` executor, `/epiphy worldops` commands & pure-data `EpiphyWorldOps` facade | `epiphy-worldops` |
 | **Storage, asset delivery & diagnostics** | Atomic external JSON storage with persistent corruption quarantine lock, automatic fork on copied saves, `shared-assets/` content-addressed chunked asset distribution with 256 MB client LRU cache, server-wide `NativeBlockTrackerService`, rate-limited async logging, vanilla DataPack V7 loader & five-tuple performance reports | `epiphy-core` |
 | **Governance & extension** | Control bus with a tri-state permission valve (`/epiphy` command hub & `AUTHORIZED` fine-grained grants), V7 declarative protocol (with idempotent `upsert`), pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload ASM Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
 | **KubeJS integration** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` (all inputs materialized via `ScriptDataNormalizer`) and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
@@ -36,8 +37,8 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 | Mode | Files in `mods/` | When to use |
 | :--- | :--- | :--- |
-| **Bundle** | `epiphy-<version>-bundle.jar` | Install everything at once (`core-bus` + Surface2D + 3DFX + Audio) |
-| **Per module** | One base: `epiphy-<version>-core-bus.jar` (with control bus and permission governance) or `epiphy-<version>-core-lite.jar` (minimal base without governance); then add `epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio` as needed (plus standalone pure-Java `epiphy-<version>-object-model.jar`) | Dedicated servers, partial setups |
+| **Bundle** | `epiphy-<version>-bundle.jar` | Install everything at once (`core-bus` + Surface2D + 3DFX + Audio + WorldOps) |
+| **Per module** | One base: `epiphy-<version>-core-bus.jar` (with control bus and permission governance) or `epiphy-<version>-core-lite.jar` (minimal base without governance); then add `epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio` / `epiphy-worldops` as needed (plus standalone pure-Java `epiphy-<version>-object-model.jar`) | Dedicated servers, partial setups |
 
 > [!NOTE]
 > `core-bus` and `core-lite` share `modId = "epiphy"`, so install only one. Feature modules run on either base without separate builds.
@@ -84,6 +85,7 @@ The V7 base (parsing, validation, two-phase load/rollback, gateways) is complete
 | `fx3d.point_instance` | Preset only. Declare it in `define.presets` and consume it through `fx3d.world`. |
 | `surface2d.hud` · `surface2d.block` | Registered (`epiphy-surface2d`) |
 | `audio.field` | Registered (`epiphy-audio`) |
+| `world.ops` | Registered (`epiphy-worldops`) |
 
 ### Example 1: Strongly-typed Kotlin / Java API
 
@@ -204,7 +206,7 @@ if (!checkRes.valid) {
 
 ### `/epiphy` Command Hub & Interactive Console
 
-- **Multi-module commands**: parsed and suggested uniformly via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (grants, revocations & mode switching, wired to module subcommands via `PermissionPolicy.AUTHORIZED`), `debug` (including `/epiphy debug log` and `/epiphy debug renderperf`), `surface2d` (alias `danmaku`), `fx3d`, and `audio` (quoted suggestions for colon-containing sound/asset IDs and unknown-parameter warnings).
+- **Multi-module commands**: parsed and suggested uniformly via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (grants, revocations & mode switching, wired to module subcommands via `PermissionPolicy.AUTHORIZED`), `debug` (including `/epiphy debug log` and `/epiphy debug renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio` (quoted suggestions for colon-containing sound/asset IDs and unknown-parameter warnings), and `worldops` (`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
 - **Console & topology graphs**: press `Num Lock` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons auto-upgrade via `EpiphyPanelHostBridge.createBestConfigScreen`). Includes EOM managed injection chains and the Mixin host coexistence graph (5-tier Mod attribution, zero-classload ASM method inspection, `RUNTIME` / `DECLARATION` / `CONFIG_ONLY` evidence badges, EOM `<=>` same-method juxtaposition, barycenter crossing reduction, node dragging, hide/restore, expandable inspector, and cross-module `StudioTargetDescriptor` 4-format exporter for `surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`).
 
 ---
@@ -268,7 +270,7 @@ Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each in
 flowchart TB
     EXT["External callers<br/>KubeJS scripts · DataPacks · admin commands"]
     BUS["Control bus epiphy-bus<br/>permission valve · V7 validation & quotas · EOM orchestration · audit"]
-    FEAT["Feature modules (no lateral coupling)<br/>epiphy-surface2d · epiphy-fx3d · epiphy-audio"]
+    FEAT["Feature modules (no lateral coupling)<br/>epiphy-surface2d · epiphy-fx3d · epiphy-audio · epiphy-worldops"]
     CORE["Core epiphy-core<br/>storage · logging · diagnostics · shader pool · shared block tracker"]
     EOM["Object-model library epiphy-object-model (pure Java 17, zero subproject deps)<br/>EOM declarations · arbitration & topology compiler · managed Mixin weaver"]
     API["Thin contract epiphy-api (no game dependency)<br/>V7 IR · ControlBusSpi · BusTextCatalog · primitives"]
@@ -301,8 +303,9 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 ├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins, pure-host control panel (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) & world-plane interaction
 ├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item / fx3d.world executors, procedural meshes, world batch primitives
 ├── epiphy-audio/          # Spatial audio module (modId: epiphy_audio): server sound-field scheduler & cluster merging, client 3D OpenAL accessors & music ducking, audio.field@1 executor & /epiphy audio
-├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio), core-bus, core-lite & standalone object-model JAR
-├── kubejs/                # Retained KubeJS scripts (EpiphyWorldOps terrain batching, bugfix, creative tab, pure-data recipes & examples)
+├── epiphy-worldops/       # Server-only spatial module (modId: epiphy_worldops, zero Mixin / zero client classes / zero reflection): budgeted fluid purge, block replace, surface contour, carve, .nbt structure placement, undo rollback, world.ops@1 executor & /epiphy worldops
+├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio + worldops), core-bus, core-lite & standalone object-model JAR
+├── kubejs/                # Retained KubeJS scripts (bugfix, creative tab, pure-data recipes & examples)
 └── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec & historical archive/
 ```
 
@@ -315,7 +318,7 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
    - **`AtomicJsonStore<T>`**: writes to a sibling `.tmp`, calls `FileChannel.force(true)`, then replaces; distinguishes "missing" from "corrupt"; restores from `.bak` when the primary is damaged, and if both are damaged renames to `.corrupt.<ts>.bak` and persists a `.corrupt.lock` quarantine marker so restarts never reset defaults or clear revocation tombstones. Single-process writes only; no cross-process file lock.
    - **Directory layout (`epiphy-data/` vs `config/`)**:
      - `<gameDir>/epiphy-data/` stores runtime and per-world data: `worlds/<worldSlug>/` (`permissions.json`, `revocations.json`, `auth_mode.json`, `meta.json`, `logs/`), `worlds_index.json`, `shared-assets/` (allowlisted server asset root), and `client-asset-cache/` (256 MB client LRU cache);
-     - `<gameDir>/config/` stores 5 independent `ForgeConfigSpec` files: `epiphy-common.toml`, `epiphy-client.toml`, `epiphy_surface2d-client.toml`, `epiphy_fx3d-client.toml`, and `epiphy_audio-client.toml`.
+     - `<gameDir>/config/` stores 6 independent `ForgeConfigSpec` files: `epiphy-common.toml`, `epiphy-client.toml`, `epiphy_surface2d-client.toml`, `epiphy_fx3d-client.toml`, `epiphy_audio-client.toml`, and `epiphy_worldops-common.toml`.
      - `EpiphyDataManager` validates path containment and drive specifiers, blocks security paths inside `saves/<world>/`, and forks a separate directory when `epiphy_world_id.json` reveals a copied save.
    - **`EpiphyAssetDistributionService`**: distributes allowlisted files from `shared-assets/` using `SHA-256` offers, per-offer download quotas, global per-tick chunk caps, and `toRealPath` symlink boundary enforcement; clients verify and write on a bounded background I/O thread with a 256 MB LRU cache.
    - **`EpiphyConfig` & console upgrade**: `EpiphyConfigScreen` provides the fallback screen when `epiphy-surface2d` is absent; when installed, all modules upgrade automatically via `EpiphyPanelHostBridge.createBestConfigScreen` to `EpiphyControlPanelScreen` (default `Num Lock` or `/epiphy surface2d panel`).
@@ -331,6 +334,8 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
    - **`NativeWorld3DBatchRenderer`**: pre-baked unit circle and sphere templates, 64-entry interpolated helix emitter; vertices aligned to `DefaultVertexFormat.NEW_ENTITY` for vanilla and Oculus / Monocle shader pipelines.
 4. **Spatial audio & sound-field scheduling (`epiphy-audio`)**
    - Server `AudioServerScheduler` manages spatial handles, player-tier unidirectional eviction quotas, entity/block anchors (subscribing to `NativeBlockTrackerService`) and cluster merging (expanding range by cluster radius) over binary wire frames; client `AudioClientPlayerEngine`, `ExternalAudioDecoder` & `NativeAudioClientAccess` support streaming OGG/WAV/MP3/FLAC decoding with multi-channel downmix, `SoundEngineLoadEvent` OpenAL context reset cleanup, external audio fade-out and vanilla background-music ducking.
+5. **Server-only budgeted spatial batching & structure placement (`epiphy-worldops`)**
+   - `WorldOpsScheduler` and pure Java 17 `NativeWorldOpsKernels` execute an orthogonal `Volume × Filter × Action` pipeline bounded by `tickBudgetMs`, `maxColsPerTick`, `maxActiveJobs` and `maxRadius`; vanilla/datapack `.nbt` structures are extracted via public `StructureTemplate.save(CompoundTag)` with zero reflection for budgeted placement; optional compact `WorldOpsUndoJournal` records pre-write states for budgeted rollback by `jobId`; completion notices broadcast over the pure-data `world_ops.job_done` bus channel without accepting script closures.
 
 </details>
 
@@ -344,16 +349,16 @@ Requires **JDK 17** (Gradle detects it under `~/.jdks`):
 ./gradlew check build
 ```
 
-`check` runs tests and artifact gates across all 8 subprojects:
+`check` runs tests and artifact gates across all 9 subprojects:
 
 | Gate | Main checks |
 | :--- | :--- |
-| `epiphy-api:test` | V7 base contracts (units, two-phase load & rollback, missing-executor rejection, quotas), max-2 official aliases, `BusTextCatalog` merging, `BinaryWire` & `SphereClusterMerger` primitives, `object_model@1` capability matrix |
+| `epiphy-api:test` | V7 base contracts (units, two-phase load & rollback, missing-executor rejection, quotas), max-2 official aliases, `BusTextCatalog` merging, `BinaryWire`, `SphereClusterMerger` & `WorldOpsGeometry` primitives, `object_model@1` / `world.ops@1` capability matrices |
 | `epiphy-object-model:test` | Pure Java 17 zero-dependency core: five-tier sovereignty and anti-squatting arbitration, Kahn DAG & `mergeGroup` reduction, cross-target inheritance and relation rewrites, `@V7Envelope` processor checks, per-method switch and fault-policy bytecode weaving |
-| `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, anti-script-ism, Java 17 Mixin ecosystem, anti-fragmentation, per-component locale symmetry & zero hardcoded CJK literals), shared block tracker regression, storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
+| `epiphy-core:test` | Engineering charter guard (case isolation, banned wording, anti-script-ism, Java 17 Mixin ecosystem, anti-fragmentation, per-component locale symmetry & zero hardcoded CJK literals), core reflection allowlist & hot-path bytecode guards, shared block tracker regression, storage fault injection, handshake isolation, Dedicated Server bytecode isolation |
 | `epiphy-bus:test` | Permission valve, revocation tombstones, single claim, foreign Mixin audit, single active engine binding |
-| `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` | Pure native module regressions, binary codec & Dedicated Server isolation, `surface2d.*` / `fx3d.*` / `audio.field` executor bindings |
-| Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, UTF-8 encoding, valid bundle & standalone `object-model` metadata |
+| `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` · `epiphy-worldops:test` | Pure native module regressions, binary codec, Dedicated Server / zero-client / zero-reflection bytecode isolation, `surface2d.*` / `fx3d.*` / `audio.field` / `world.ops` executor bindings |
+| Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, bundle internal ABI linkage guard, UTF-8 encoding, valid bundle & standalone `object-model` metadata |
 
 Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/rules/epiphy-engineering-charter.md) before contributing.
 
@@ -365,7 +370,41 @@ Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/
 - **Gemini 4 series** / **Claude 5.5 series**: architecture assistance, component development, debugging and optimization suggestions.
 - **DeepSeek**: mascot.
 
-Source code and documentation are licensed under **RAL 1.6 (Reciprocal Attribution License 1.6)**; the Chinese text in [`LICENSE.md`](LICENSE.md) is authoritative.
+**Source code and technical documentation** are licensed under **RAL 1.6 (Reciprocal Attribution License 1.6, r3)**; **art assets (textures, models, icons, audio, etc.) are excluded from open-source licensing and remain All Rights Reserved by the author** (modifications and forks may continue using original art assets strictly within fork/competitive development, and never elsewhere without written permission). The Chinese text in [`LICENSE.md`](LICENSE.md) is authoritative.
 
 > [!TIP]
 > **Downstream KubeJS `.js` scripts need no license notice**: KubeJS scripts are already shipped to players as plain source, so downstream `.js` scripts built on KubeJS and Epiphy do not need to declare a license.
+
+### License Quick Reference: Modpack Makers, Server Operators & Mod Developers
+
+> **Note on legal effect:** This quick reference is an informal summary for modpack makers, server operators, players, and mod developers. In case of any ambiguity or discrepancy, the formal Chinese text in [`LICENSE.md`](LICENSE.md) prevails.
+
+#### For Modpack Makers, Players & Server Operators
+
+| Common scenario | Allowed? | Key notes |
+| :--- | :--- | :--- |
+| **Include this mod in a free modpack** | **Yes** | Distribute the unmodified release package with original attribution and license intact; do not resell this mod itself as a standalone product (§6.2). |
+| **Write datapacks, configs, or modpack scripts** | **Yes** | Normal configuration, recipes, and datapacks count as ordinary use; standalone programs or extensions that cannot run without this mod fall under "Technical Dependency" below. |
+| **Extract textures, models, icons, or audio for reuse or derivatives** | **No** (unless separately authorized in writing) | **Open-source licensing covers source code only; art assets remain All Rights Reserved (§3.2).** You may bundle the unmodified mod for play, but not unpack, modify, or repurpose its art assets. |
+| **Run on private or non-commercial servers** | **Yes** | Ordinary server operation does not require publishing private internal server configs (§5.6). |
+| **Run on commercial servers** | **Yes** | **Commercial servers are permitted to use this mod.** Whether a server's monetization model complies with the Mojang EULA depends on how it charges players, and the project author offers no advice or opinion on EULA compliance. *(Packaging this work itself as a standalone managed SaaS/cloud offering remains subject to §6.2 and §6.3.)* |
+
+> [!NOTE]
+> **Server recommendation (optional):** If you run a server using this mod, **inviting the original project author into your server group/community is recommended** — this is not a mandatory requirement; the author simply enjoys watching.
+
+#### For Other Mod Developers
+
+| Relationship to this project | Criterion | Authorization needed? | Copyleft / viral effect? | Key requirements |
+| :--- | :--- | :--- | :--- | :--- |
+| **Modify or fork this project** | Modifying or deriving from this project's source code | No extra permission | **Yes (downward)** | Derivative source code must be released under RAL with first attribution and original author attribution preserved; **original art assets may be used strictly within fork/competitive development and nowhere else without written permission** (§3.2, §4). |
+| **Hard dependency / addon mod (Technical Dependency)** | **Cannot run independently without functionality provided by this project** (static or dynamic linking; wrapper evasion is prohibited) | No extra permission | **Yes (downward)** | Your mod's full source code must be open-sourced under RAL (§5.2); no automatic license to original art assets. |
+| **Parallel integration (soft compat) — source-visible & free mod** | **Runs independently without this project**, enabling optional integration only when present; your mod's source code is publicly visible and free | **No permission needed** | **No** | Do not copy this project's source code, reuse its art assets without permission, or misrepresent official affiliation (§5.3.1). |
+| **Parallel integration (soft compat) — closed-source or non-free mod** | **Runs independently without this project**, but your mod is closed-source, proprietary, or restricts modification/forking | **Prior written permission from the author required** | **No** | Permitted within the non-dependent boundary once authorized; if it later becomes a hard dependency, §5.2 applies (§5.3.2–3). |
+| **Data exchange only / independent reimplementation** | Exchanging standard data formats or implementing similar functionality independently from scratch | No permission needed | **No** | Does not constitute substantive reference or technical dependency (§2.7, §5.2). |
+
+#### Four-Point Summary
+
+1. **Downward-only copyleft:** Reciprocity applies only to modifications, derivatives, and hard downstream dependencies that cannot run without this project — never upstream, and never to non-dependent parallel integrations.
+2. **Parallel integration depends on freedom:** Source-visible, free programs may integrate in parallel without permission; closed-source or non-free programs need prior written permission from the author. Neither triggers copyleft while remaining independently runnable.
+3. **Source code only; art assets All Rights Reserved:** Textures, models, icons, and audio are not open-sourced; modifications and forks may keep using original art assets strictly within fork/competitive development, and nowhere else without permission.
+4. **Commercial integration & servers allowed; standalone resale prohibited:** Integration into independent commercial products and use on commercial servers are allowed (operators are solely responsible for Mojang EULA compliance); standalone resale is prohibited and managed SaaS offerings require an open stack.

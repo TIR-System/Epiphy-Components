@@ -97,6 +97,9 @@ object NativeBlockTrackerService {
     @Volatile
     private var hookInstalled: Boolean = false
 
+    @Volatile
+    private var compiledScanTargets: NativeSectionScanner.CompiledTargetSet? = null
+
     fun registerEvents(forgeBus: IEventBus) {
         installHookOnce()
         forgeBus.addListener(::onServerStarted)
@@ -280,6 +283,7 @@ object NativeBlockTrackerService {
         subscribers.clear()
         subscribersByBlockId.clear()
         resolvedBlockCache.clear()
+        compiledScanTargets = null
         BlockChangeHook.clear()
     }
 
@@ -332,6 +336,7 @@ object NativeBlockTrackerService {
                 map[blk] = bid
             }
         }
+        compiledScanTargets = if (map.isEmpty()) null else NativeSectionScanner.compileTargets(map)
         BlockChangeHook.updateWatchedBlocks(map)
     }
 
@@ -514,6 +519,12 @@ object NativeBlockTrackerService {
         if (pendingChunkCount.get() <= 0) return
 
         val activeIds = subscribersByBlockId.keys.toSet()
+        val compiledTargets = compiledScanTargets
+        if (compiledTargets == null || compiledTargets.isEmpty()) {
+            rebuildWatchedBlocksMap()
+        }
+        val effectiveTargets = compiledScanTargets ?: return
+        if (effectiveTargets.isEmpty()) return
         var scanned = 0
         while (scanned < MAX_CHUNK_SCANS_PER_TICK) {
             val ref = pendingChunks.pollFirst() ?: break
@@ -526,7 +537,7 @@ object NativeBlockTrackerService {
             val scannedInChunk = HashSet<TrackedBlockPos>()
             for (i in sections.indices) {
                 val sec = sections[i] ?: continue
-                val hits = NativeSectionScanner.scanSection(sec, ref.chunkX, minSectionY + i, ref.chunkZ, activeIds)
+                val hits = NativeSectionScanner.scanSection(sec, ref.chunkX, minSectionY + i, ref.chunkZ, effectiveTargets)
                 for (h in hits) {
                     val tp = TrackedBlockPos(ref.dimensionKey, BlockPos.asLong(h.x(), h.y(), h.z()), h.blockId())
                     scannedInChunk.add(tp)

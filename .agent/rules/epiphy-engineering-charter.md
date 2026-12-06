@@ -43,6 +43,17 @@ flowchart LR
   - 上述归属红线由 `EngineeringCharterGuardTest` 与 `epiphy-bundle` 字节码门禁联合执行强制自动化审查，不允许跳过。
 - **防止语言混写回潮**：单个生产 `.kt` 文件内 `@JvmStatic` 超过 6 个时由门禁自动拦截，促使其收敛为纯 Java 17 静态工具类。
 
+### 1.3 基础模块热路径性能与慎用反射铁律（自动化字节码门禁守护）
+1. **基础热路径性能优先**：基础模块（`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`）处于每帧、每 tick、每次方块更新或每次网络帧的高频热路径（如 `EomFastGate.isSlotActive`、`BlockChangeHook`、`NativeSectionScanner` 预编译重载、`DirectCoreWindow`、`EpiphyNetwork`、`TrackInterpolator`）须遵循：
+   - 读多写少表优先采用 `volatile` 不可变快照或原始类型数组，写入端低频重建替换；
+   - 热路径严禁重复构造注册表查询表、重复解析 `ResourceLocation` / 正则、拼接字符串热键或触发原始类型装箱；
+   - 关键热路径的结构不变量由 `BytecodeSafetyGuardTest` 自动验证。
+2. **慎用反射与同性质动态查找机制（四级替代阶梯）**：反射（`java.lang.reflect.*`）、`Class.forName`、动态代理（`Proxy`）及 `MethodHandles` 会阻碍 JIT 内联、破坏 JPMS 强封装并使编译期与 ABI 链接守卫失明，非绝对必要不得使用，必须按以下优先级替代：
+   - **① 编译期接口 + `ServiceLoader` SPI / 注册表**：自有模块与 `src/compat` 软兼容入口一律走接口发现，禁用 `Class.forName` + `getMethod().invoke()`；
+   - **② 编译期 Mixin `@Accessor` / `@Invoker`**：访问原版或 Forge 私有成员时一律使用编译期访问器，严禁 `getDeclaredField` / `setAccessible(true)`；
+   - **③ 离线字节码分析（ASM / `ClassReader`）**：跨 Mod 审计与元数据检视直接读 `.class` 字节流，不加载类也不走反射；
+   - **④ 显式冷路径白名单兜底**：仅在极少数无法于编译期定型的冷路径（如跨版本第三方公开签名重载、类加载极早期无 `ModList` 探针、运行期安全自检）允许使用，且**必须登记进 `BytecodeSafetyGuardTest` 白名单**，全仓生产代码禁止出现 `setAccessible(true)` 与 `Proxy.newProxyInstance`。
+
 ---
 
 ## 2. 默认不完美原则与平实自然的注释规范

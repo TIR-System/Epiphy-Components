@@ -23,6 +23,7 @@
 | **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字抖动/打字机/碎片淡出动画、可选 ModernUI SDF 描边（含无批处理回退）、离屏物理分辨率 FBO 合成、容器槽位叠加与受控贴图替换、世界内悬浮平面的射线求交，以及默认 `Num Lock` 呼出的交互式控制台与跨模块 Studio 导出台 | `epiphy-surface2d` |
 | **3D 物品与空间特效** | 不依赖 `CodeChickenLib` 的物品 3D 图层（支持 `define.materials` / `define.shaders`、声明式材质、`NEW_ENTITY` 顶点格式与程序化网格）、世界空间圆环/球壳/螺旋等批量图元，对齐原版与常见光影管线 | `epiphy-fx3d` |
 | **音频** | 双端空间声场调度、方块/实体锚点与球簇合并、`file:` / `server:` 外置 WAV/OGG/MP3/FLAC 流式解码与 3D OpenAL 声道控制、`SoundEngineLoadEvent` 上下文重建清理、原版音乐避让、`audio.field@1` 执行器与 `/epiphy audio` 指令 | `epiphy-audio` |
+| **服务端空间改造** | 纯服务端、零 Mixin、零反射的分帧空间批处理引擎（流体剥离与边缘复扫、加权体积替换、贴地圆环/轮廓、弹坑开挖、原版/数据包 `.nbt` 结构分帧放置、紧凑写前撤销回滚与区块列保护租约）、`world.ops@1` 执行器、`/epiphy worldops` 指令与纯数据 `EpiphyWorldOps` 门面 | `epiphy-worldops` |
 | **存储、资产下放与诊断** | 原子写盘与持久化损坏隔离锁的外置 JSON 存储、复制存档自动分叉、`shared-assets/` 内容寻址分片资产显式下放与客户端 256 MB LRU 缓存、全服唯一 `NativeBlockTrackerService` 方块追踪底座、异步限频日志、原版数据包 V7 加载与带环境五元组的性能报告 | `epiphy-core` |
 | **治理与扩展** | 控制总线与三态权限阀（`/epiphy` 统一指令中心与 `AUTHORIZED` 细粒度授权）、V7 声明式协议（支持幂等 `upsert`）、纯 Java 17 零前置 EOM 受管对象模型、外部 Mixin 五级 Mod 归源与零类加载 ASM 宿主共存拓扑图 | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
 | **KubeJS 联动** | 安装 KubeJS 时自动暴露受控网关 `EpiphyNative`、`EpiphyMath`、`EpiphyControlBus`（全入口经 `ScriptDataNormalizer` 物化）及各功能模块按需注册的纯数据门面 | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
@@ -36,8 +37,8 @@
 
 | 安装形态 | 放入 `mods/` 的文件 | 适合场景 |
 | :--- | :--- | :--- |
-| **聚合包** | `epiphy-<版本>-bundle.jar` | 不想挑选，一次装全（含 `core-bus` + Surface2D + 3DFX + Audio） |
-| **分模块** | 底座二选一：`epiphy-<版本>-core-bus.jar`（带控制总线与权限治理）或 `epiphy-<版本>-core-lite.jar`（无权限治理的极简底座）；再按需加 `epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`（另提供独立纯 Java 前置包 `epiphy-<版本>-object-model.jar`） | 专用服务端、只需部分组件 |
+| **聚合包** | `epiphy-<版本>-bundle.jar` | 不想挑选，一次装全（含 `core-bus` + Surface2D + 3DFX + Audio + WorldOps） |
+| **分模块** | 底座二选一：`epiphy-<版本>-core-bus.jar`（带控制总线与权限治理）或 `epiphy-<版本>-core-lite.jar`（无权限治理的极简底座）；再按需加 `epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops`（另提供独立纯 Java 前置包 `epiphy-<版本>-object-model.jar`） | 专用服务端、只需部分组件 |
 
 > [!NOTE]
 > `core-bus` 与 `core-lite` 共用 `modId = "epiphy"`，只能装一个。功能模块在两种底座上都能运行，无需区分版本。
@@ -84,6 +85,7 @@ V7 基座（解析、校验、两阶段加载/回滚与网关）已完成。各�
 | `fx3d.point_instance` | 仅预设能力，经 `define.presets` 声明并由 `fx3d.world` 消费 |
 | `surface2d.hud` · `surface2d.block` | 已挂接（`epiphy-surface2d`） |
 | `audio.field` | 已挂接（`epiphy-audio`） |
+| `world.ops` | 已挂接（`epiphy-worldops`） |
 
 ### 示例 1：Kotlin / Java 强类型 API
 
@@ -204,7 +206,7 @@ if (!checkRes.valid) {
 
 ### `/epiphy` 指令中心与交互式控制台
 
-- **多模块指令入口**：由 `V7FlatSpecParser` 统一解析与补全，支持 `/epiphy help`、`auth`（授权/撤销/模式切换，细粒度作用域通过 `PermissionPolicy.AUTHORIZED` 作用于各模块命令）、`debug`（含 `/epiphy debug log` 与 `/epiphy debug renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d` 与 `audio`（支持共享资产与原版音效带引号补全，拼错参数名时输出告警提示）。
+- **多模块指令入口**：由 `V7FlatSpecParser` 统一解析与补全，支持 `/epiphy help`、`auth`（授权/撤销/模式切换，细粒度作用域通过 `PermissionPolicy.AUTHORIZED` 作用于各模块命令）、`debug`（含 `/epiphy debug log` 与 `/epiphy debug renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio`（支持共享资产与原版音效带引号补全，拼错参数名时输出告警提示）与 `worldops`（`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
 - **控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（所有模组配置入口自动经 `EpiphyPanelHostBridge.createBestConfigScreen` 升级）。内置 EOM 受管注入链与 Mixin 宿主共存图（五级 Mod 归源、零类加载 ASM 方法级检视、`RUNTIME` / `DECLARATION` / `CONFIG_ONLY` 三级证据来源、同方法 EOM `<=>` 并列对照、邻接重心降交叉、拖拽定位、隐藏/恢复与检视器展开收起），以及跨模块 `StudioTargetDescriptor` 四格式导出台（`surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`）。
 
 ---
@@ -268,7 +270,7 @@ public final class ItemOverlayV7 {
 flowchart TB
     EXT["外部调用方<br/>KubeJS 脚本 · DataPack · 管理员指令"]
     BUS["控制总线 epiphy-bus<br/>权限阀 · V7 校验与配额 · EOM 编排 · 审计"]
-    FEAT["功能模块（彼此零横向耦合）<br/>epiphy-surface2d · epiphy-fx3d · epiphy-audio"]
+    FEAT["功能模块（彼此零横向耦合）<br/>epiphy-surface2d · epiphy-fx3d · epiphy-audio · epiphy-worldops"]
     CORE["核心 epiphy-core<br/>存储 · 日志 · 诊断 · 着色器池 · 全服唯一方块追踪"]
     EOM["对象模型库 epiphy-object-model（纯 Java 17 零前置）<br/>EOM 声明模型 · 仲裁与拓扑编译 · 受管 Mixin 织入"]
     API["薄契约 epiphy-api（零游戏依赖）<br/>V7 IR · ControlBusSpi · BusTextCatalog · 通用原语"]
@@ -301,8 +303,9 @@ flowchart TB
 ├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、纯基座控制面板 (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) 与世界平面交互
 ├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item / fx3d.world 执行器、程序化网格、世界批量图元
 ├── epiphy-audio/          # 空间音频模块（modId: epiphy_audio）：服务端声场调度与球簇合并、客户端 3D OpenAL 访问器与音乐避让、audio.field@1 执行器与 /epiphy audio
-├── epiphy-bundle/         # 聚合构建：产出 bundle（含 core-bus + surface2d + fx3d + audio）、core-bus、core-lite 与独立 object-model Jar
-├── kubejs/                # 留存 KubeJS 脚本（EpiphyWorldOps 地形批处理、基础 bug 修复、创造模式栏、纯数据配方与下游示例）
+├── epiphy-worldops/       # 纯服务端空间改造模块（modId: epiphy_worldops，零 Mixin / 零客户端类 / 零反射）：分帧流体剥离、加权替换、贴地轮廓、开坑、.nbt 分帧结构放置、写前撤销回滚、world.ops@1 执行器与 /epiphy worldops
+├── epiphy-bundle/         # 聚合构建：产出 bundle（含 core-bus + surface2d + fx3d + audio + worldops）、core-bus、core-lite 与独立 object-model Jar
+├── kubejs/                # 留存 KubeJS 脚本（基础 bug 修复、创造模式栏、纯数据配方与下游示例）
 └── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范与历史归档 (archive/)
 ```
 
@@ -315,7 +318,7 @@ flowchart TB
    - **`AtomicJsonStore<T>`**：先写入同目录 `.tmp` 并 `FileChannel.force(true)` 刷盘后再替换；区分“文件未创建”与“文件损坏”；正本损坏时尝试从 `.bak` 恢复，正本与备份均损坏则重命名为 `.corrupt.<ts>.bak` 并落盘持久隔离锁标记（`.corrupt.lock`）且置拒写标志，防止重启后默认状态覆盖现场或清空撤销墓碑。仅针对单进程写盘，不提供跨进程文件锁。
    - **目录划分（`epiphy-data/` vs `config/`）**：
      - `<gameDir>/epiphy-data/` 存放运行态与世界隔离数据：`worlds/<worldSlug>/`（`permissions.json`、`revocations.json`、`auth_mode.json`、`meta.json`、`logs/`）、`worlds_index.json`、`shared-assets/`（服务端内容寻址资产白名单源目录）与 `client-asset-cache/`（客户端 256 MB LRU 缓存）；
-     - `<gameDir>/config/` 存放 5 份独立 `ForgeConfigSpec` 配置文件：`epiphy-common.toml`、`epiphy-client.toml`、`epiphy_surface2d-client.toml`、`epiphy_fx3d-client.toml`、`epiphy_audio-client.toml`。
+     - `<gameDir>/config/` 存放 6 份独立 `ForgeConfigSpec` 配置文件：`epiphy-common.toml`、`epiphy-client.toml`、`epiphy_surface2d-client.toml`、`epiphy_fx3d-client.toml`、`epiphy_audio-client.toml`、`epiphy_worldops-common.toml`。
      - `EpiphyDataManager` 校验路径边界与盘符，拦截写入 `saves/<world>/` 的安全配置路径；比对存档内 `epiphy_world_id.json` 与外部记录，检测到复制存档时自动分叉独立目录。
    - **`EpiphyAssetDistributionService`**：按 `SHA-256` 报价校验与单报价下载配额（含全服每 Tick 分片上限与符号链接 `toRealPath` 边界检查）下放 `shared-assets/` 下的资产，客户端在独立后台 I/O 线程验签落盘并按 256 MB LRU 淘汰旧缓存。
    - **`EpiphyConfig` 与控制台升级**：未安装 `epiphy-surface2d` 时由 `EpiphyConfigScreen` 聚合设置分区；安装后各模块均经 `EpiphyPanelHostBridge.createBestConfigScreen` 自动升级为 `EpiphyControlPanelScreen`（默认 `Num Lock` 或 `/epiphy surface2d panel` 呼出）。
@@ -331,6 +334,8 @@ flowchart TB
    - **`NativeWorld3DBatchRenderer`**：单位圆周与球壳预烘焙模板、64 槽线性插值螺旋发射器；顶点格式统一对齐 `DefaultVertexFormat.NEW_ENTITY`，兼顾原版与 Oculus / Monocle 等光影扩展管线。
 4. **双端空间音频与声场调度（`epiphy-audio`）**
    - 服务端 `AudioServerScheduler` 负责空间声场句柄状态机、玩家层单向淘汰配额保护、实体/方块锚点追踪（订阅 `NativeBlockTrackerService`）与球簇合并（按簇空间半径扩展传播范围），经二进制帧下发；客户端 `AudioClientPlayerEngine`、`ExternalAudioDecoder` 与 `NativeAudioClientAccess` 支持流式 OGG/WAV/MP3/FLAC 解码（多声道自动混音）、监听 `SoundEngineLoadEvent` 安全清理失效 OpenAL 句柄、支持外置音频淡出与原版背景音乐避让。
+5. **纯服务端分帧空间批处理与结构放置（`epiphy-worldops`）**
+   - `WorldOpsScheduler` 与纯 Java 17 内核 `NativeWorldOpsKernels` 采用 `体积 × 过滤 × 动作` 正交分帧流水线，受 `tickBudgetMs`、`maxColsPerTick`、`maxActiveJobs` 与 `maxRadius` 硬上限约束；通过 `StructureTemplate.save(CompoundTag)` 零反射拆解原版/数据包 `.nbt` 模板实现分帧结构放置，可选记录紧凑 `WorldOpsUndoJournal` 支持按 `jobId` 分帧回滚；作业完成经总线 `world_ops.job_done` 纯数据通道广播，不接收脚本闭包。
 
 </details>
 
@@ -344,16 +349,16 @@ flowchart TB
 ./gradlew check build
 ```
 
-`check` 会运行全部 8 个子模块的测试与产物门禁：
+`check` 会运行全部 9 个子模块的测试与产物门禁：
 
 | 门禁 | 主要检查内容 |
 | :--- | :--- |
-| `epiphy-api:test` | V7 基座契约（量纲、两阶段加载与回滚、执行器缺失拦截、配额）、官方双别名归一化、`BusTextCatalog` 多语言拼合、`BinaryWire` 与 `SphereClusterMerger` 原语、`object_model@1` 能力矩阵 |
+| `epiphy-api:test` | V7 基座契约（量纲、两阶段加载与回滚、执行器缺失拦截、配额）、官方双别名归一化、`BusTextCatalog` 多语言拼合、`BinaryWire`、`SphereClusterMerger` 与 `WorldOpsGeometry` 原语、`object_model@1` / `world.ops@1` 能力矩阵 |
 | `epiphy-object-model:test` | 纯 Java 17 零前置核：五档主权与防抢注仲裁、Kahn DAG 与 `mergeGroup` 归约、跨注入点多继承与关系改写、`@V7Envelope` 注解处理器校验、方法级开关与故障策略字节码织入 |
-| `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、反脚本化写法、Java Mixin 生态统一、反碎片化、组件独立语言包对称与零硬编码中文）、全服方块追踪回归、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
+| `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、反脚本化写法、Java Mixin 生态统一、反碎片化、组件独立语言包对称与零硬编码中文）、核心零反射白名单与热路径字节码守卫、全服方块追踪回归、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
 | `epiphy-bus:test` | 权限阀、撤销墓碑、单次认领、外部 Mixin 反向审计、引擎唯一绑定 |
-| `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` | 纯原生模块回归、二进制编解码与 Dedicated Server 字节码隔离、`surface2d.*` / `fx3d.*` / `audio.field` 执行器闭环 |
-| 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、UTF-8 编码、聚合包与独立 `object-model` 清单有效 |
+| `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` · `epiphy-worldops:test` | 纯原生模块回归、二进制编解码、Dedicated Server / 零客户端类 / 零反射字节码隔离、`surface2d.*` / `fx3d.*` / `audio.field` / `world.ops` 执行器闭环 |
+| 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、全量内部 ABI 字节码链接守卫、UTF-8 编码、聚合包与独立 `object-model` 清单有效 |
 
 参与开发前请先阅读 [AI 协作宪章](AGENTS.md) 与 [工程宪章](.agent/rules/epiphy-engineering-charter.md)。
 
@@ -365,7 +370,41 @@ flowchart TB
 - **Gemini 4 系列** / **Claude 5.5 系列**：架构协助、组件开发、纠错与优化建议。
 - **DeepSeek**：吉祥物（Mascot）。
 
-本项目源码与文档适用 **RAL 1.6（Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6）**，完整条款以 [`LICENSE.md`](LICENSE.md) 中文正式文本为准。
+本项目**源代码与技术文档**适用 **RAL 1.6（Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6，r3）**；**美术文件（贴图、模型、图标、音效等）不纳入开源授权，由原作者保留所有权利**（修改/分叉版本可在分叉与竞争性开发范围内继续使用原美术文件，未经授权严禁用于此外场合）。正式条款一律以 [`LICENSE.md`](LICENSE.md) 中文正式文本为准。
 
 > [!TIP]
 > **下游 KubeJS `.js` 脚本无需声明许可证**：KubeJS 脚本在整合包分发时本就以明文下载到玩家电脑，因此基于 KubeJS 与 Epiphy 组件编写的下游 `.js` 脚本无需声明许可证。
+
+### 许可证速览：整合包使用者、服主与 Mod 制作者指引
+
+> **效力说明：** 以下速览仅为方便整合包作者、服主、玩家与其他 Mod 制作者快速把握重点，不构成独立法律条款；如与正式文本存在理解分歧，一律以 [`LICENSE.md`](LICENSE.md) 中文正文为准。
+
+#### 给整合包使用者、玩家与服主
+
+| 常见场景 | 是否允许 | 须注意的重点 |
+| :--- | :--- | :--- |
+| **将本 Mod 放入整合包免费分发** | **允许** | 原样收录合规发行包，保留原作者署名与本许可证；禁止将本 Mod 本身单独收费转售（第 6.2 条）。 |
+| **编写数据包、配置文件或整合包脚本** | **允许** | 正常的配置、配方与数据包调整属于使用作品；若编写离开本 Mod 即无法运行的独立程序或扩展组件，则按下方「技术性依赖」处理。 |
+| **提取本 Mod 的贴图、模型、图标、音效复用或二创** | **禁止**（除非另获书面授权） | **开源仅限源代码，美术文件由原作者保留所有权利（第 3.2 条）**；可原样随包游玩，不可拆包提取、修改或挪作他用。 |
+| **私人服或公益服安装游玩** | **允许** | 正常使用无须公开服务器内部私有配置（第 5.6 条）。 |
+| **商业服务器使用本 Mod** | **允许** | **允许商业服务器使用**；但具体是否合规取决于服务器的收费形式，可能违反 Mojang 的 EULA，项目作者不对此作任何建议。*（若将本作品本身包装为独立托管/云服务售卖，仍受 RAL 第 6.2、6.3 条约束。）* |
+
+> [!NOTE]
+> **开服推荐（非强制）：** 如果你计划开服使用本项目，**推荐把项目原作者拉进服务器群组里**——这不是强制标准，只是原作者本人比较喜欢看。
+
+#### 给其他 Mod 制作者
+
+| 与本项目的关系 | 判定标准 | 是否需要授权 | 是否会被 RAL 传染 | 关键要求 |
+| :--- | :--- | :--- | :--- | :--- |
+| **修改或分叉（Fork）本项目** | 修改、派生本项目源代码 | 无需额外授权 | **是（向下传染）** | 衍生源代码须按 RAL 开源并保留第一署名与原作者署名；**可在分叉与竞争性开发范围内继续使用原美术文件，但未经授权严禁用于此外任何场合**（第 3.2 条、第四条）。 |
+| **硬依赖或附属 Mod（技术性依赖）** | **不使用本项目提供的功能就无法独立运行**（无论静态还是动态链接，严禁套壳规避） | 无需额外授权 | **是（向下传染）** | 你的 Mod 源代码整体须按 RAL 开源（第 5.2 条）；且不自动获得原美术文件授权。 |
+| **平行联动（软兼容）— 源码可见且自由的 Mod** | **不安装本项目也能独立运行**，仅在检测到本项目时提供可选联动；你的 Mod 源码对公众可见且自由 | **无需授权** | **否（不传染）** | 不复制本项目源码、不盗用美术文件、不冒充官方即可（第 5.3 条第 1 项）。 |
+| **平行联动（软兼容）— 闭源或非自由的 Mod** | **不安装本项目也能独立运行**，但你的 Mod 闭源、专有或限制修改、分叉自由 | **必须先获原作者书面授权** | **否（不传染）** | 获书面授权后可在非依赖边界内联动；一旦演变为硬依赖，则转为触发传染（第 5.3 条第 2、3 项）。 |
+| **仅数据交换或独立实现** | 仅通过标准数据格式通信，或完全独立从零实现同类功能 | 无需授权 | **否（不传染）** | 不构成实质性引用或技术性依赖（第 2.7 条、第 5.2 条）。 |
+
+#### 核心要点速记
+
+1. **只向下传染：** 传染性仅约束修改、衍生及「不使用本项目功能就无法独立运行」的硬依赖下游；既不反向影响上游，也不横向影响平行联动。
+2. **平行联动看自由：** 源代码可见且自由的程序可直接平行联动；闭源或非自由程序平行联动须事先取得原作者书面授权；二者只要保持独立可运行，均不被传染。
+3. **只开源代码，美术保留所有权利：** 贴图、模型、图标、音效等美术文件不随代码开源；修改与分叉版本可在「分叉与竞争性开发」范围内继续使用原美术文件，但未经授权严禁用于此外任何地方。
+4. **允许商业集成，禁止独立转售：** 可将代码集成至具有独立核心价值的商业产品，禁止套壳单独转售本项目；商业服务器允许使用，但须自行承担 Mojang EULA 合规责任。

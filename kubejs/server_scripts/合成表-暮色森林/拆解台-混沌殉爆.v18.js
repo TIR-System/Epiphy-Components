@@ -198,10 +198,10 @@
     // 爆炸后文案推进倍率：实测方块消失比进度条快，这里让文案按 3 倍速推进以便跟上实际观感
     var DE_PROGRESS_MULTIPLIER = 3
 
-    // 液体清除与外圈岩浆环（全权委托 EpiphyWorldOps 统一 8ms/tick 帧预算与每 tick 列数限流驱动）：
-    //   1. 首轮扫描遍历柱/球域内的 16×16 区块列，利用 section.hasOnlyAir() 与调色板谓词跳过 90% 以上无流体岩石/空气区段；
+    // 液体清除与外圈岩浆环（全权委托原生 :epiphy-worldops 的 EpiphyWorldOps 分帧预算与每 tick 列数限流驱动）：
+    //   1. 首轮扫描遍历柱/球域内的 16×16 区块列，利用 section.hasOnlyAir() 与调色板谓词跳过无流体岩石/空气区段；
     //   2. 上部柱体 + 下部半球结合外沿 1~1.5 格 flag=3 邻接唤醒，截断海平面回灌水幕同时保护深层地下水体；
-    //   3. 增量复扫携带 excludeLava 过滤并在 DE_LIFETIME + 7 后浇筑闭合岩浆环，均受 EpiphyWorldOps.CONFIG.worldOpsTickBudgetMs (8ms) 与 ringBlocksPerTick (240) 约束。
+    //   3. 增量复扫携带 excludeLava 过滤并在 DE_LIFETIME + 7 后浇筑闭合岩浆环，均受 epiphy_worldops-common.toml 的 tickBudgetMs (8ms) 与 ringBlocksPerTick (240) 约束。
     var LIQUID_PURGE_ENABLED    = true
     var LIQUID_PURGE_PADDING    = 14    // 在爆炸半径之外额外多清 14 格，截断外围海洋/湖泊向坑内回流
     var LIQUID_SYNC_INIT_RADIUS = 32    // 爆炸 T+0 瞬间同步抽干的核心半径上限（格，受 4ms 硬上限保护防初始化尖峰）
@@ -293,7 +293,9 @@
     var NATIVE    = (typeof EpiphyNative !== 'undefined' && EpiphyNative != null)
         ? EpiphyNative
         : ((typeof global !== 'undefined' && global != null) ? global.EpiphyNative : null)
-    var WORLD_OPS = (typeof global !== 'undefined') ? (global.EpiphyWorldOps || global.EpiphyChunkEngine || global.EpiphyBlockTracker) : null
+    var WORLD_OPS = (typeof EpiphyWorldOps !== 'undefined' && EpiphyWorldOps != null)
+        ? EpiphyWorldOps
+        : ((typeof global !== 'undefined' && global != null) ? global.EpiphyWorldOps : null)
     var SURFACE2D = (typeof EpiphySurface2D !== 'undefined' && EpiphySurface2D != null)
         ? EpiphySurface2D
         : ((typeof global !== 'undefined' && global != null) ? global.EpiphySurface2D : null)
@@ -3277,35 +3279,33 @@
 
     function startLiquidPurge(level, dim, cx, cy, cz, radius, isRimOnlySweep) {
         if (!LIQUID_PURGE_ENABLED || level == null) return
-        // 引爆当 tick 仅做极短同步核心预扫（syncInitRadius=32, syncMaxMs=4ms），将主开销平摊至 EpiphyWorldOps 分帧预算（8ms/tick）
-        WORLD_OPS.startSphereFluidPurge(level, dim, cx, cy, cz, radius, {
+        // 引爆当 tick 仅做极短同步核心预扫（syncInitRadius=32, syncMaxMs=4ms），主开销平摊至原生 :epiphy-worldops 分帧预算（8ms/tick）
+        var jobId = WORLD_OPS.startSphereFluidPurge(level, dim, cx, cy, cz, radius, {
             preset:         'v18_fluid_purge',
             isRimOnlySweep: Boolean(isRimOnlySweep),
-            onDone: () => {
-                sendChatNear(
-                    level, dim, cx, cy, cz, FX_PACKET_RANGE + 120,
-                    '{"text":"[LIQUID_PURGE] 湮灭流体剥离完成 —— 湮灭柱域内的水源、流动水、气泡柱、水生植物、含水方块与岩浆已全部归零。","color":"gold"}'
-                )
-            }
+            owner:          'uncrafting_chaos',
+            tag:            'v18_fluid_purge'
         })
+        if (jobId > 0 && !isRimOnlySweep) {
+            sendChatNear(
+                level, dim, cx, cy, cz, FX_PACKET_RANGE + 120,
+                '{"text":"[LIQUID_PURGE] 已启动原生分帧流体剥离作业（#' + jobId + '）—— 湮灭柱域内的水源、流动水、气泡柱、水生植物、含水方块与岩浆将按帧预算剥离。","color":"gold"}'
+            )
+        }
     }
 
     function startMagmaRing(job, maxR) {
-        WORLD_OPS.startRingBlockJob(job.level, job.dim, job.x, job.y, job.z, maxR, {
+        var jobId = WORLD_OPS.startRingBlockJob(job.level, job.dim, job.x, job.y, job.z, maxR, {
             preset: 'v18_magma_ring',
-            onDone: (rJob) => {
-                var placed = rJob?.placedCols != null ? rJob.placedCols : 0
-                var total  = rJob?.totalCols  != null ? rJob.totalCols  : 0
-                if (placed <= 0) return
-                var covText = (total > 0 && placed < total)
-                    ? `（已浇筑当前加载视距内 ${placed}/${total} 列）`
-                    : ''
-                sendChatNear(
-                    job.level, job.dim, job.x, job.y, job.z, FX_PACKET_RANGE + 80,
-                    `{"text":"[MAGMA_RING] 最外壳层冷却完成 —— 半径 300 格处已形成岩浆圈层${covText}。","color":"gold"}`
-                )
-            }
+            owner:  'uncrafting_chaos',
+            tag:    'v18_magma_ring'
         })
+        if (jobId > 0) {
+            sendChatNear(
+                job.level, job.dim, job.x, job.y, job.z, FX_PACKET_RANGE + 80,
+                '{"text":"[MAGMA_RING] 最外壳层冷却作业已启动（#' + jobId + '）—— 半径 ' + maxR + ' 格处正在分帧浇筑岩浆圈层。","color":"gold"}'
+            )
+        }
     }
 
     NATIVE.registerDebugProvider({

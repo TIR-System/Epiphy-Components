@@ -62,7 +62,7 @@ class EpiphyKubeJSPlugin : KubeJSPlugin() {
     override fun init() {
         EpiphyRuntime.ensureInitialized()
         if (ModList.get().isLoaded("curios")) {
-            runCatching { CuriosCompatBridge.registerIfNeeded() }
+            runCatching { CuriosCompatBridge.registerStaticIfNeeded() }
         }
         BuiltinKubeJSPlugin.GLOBAL["EpiphyMath"] = EpiphyMathConstants
         EpiphyBridgeRegistry.onGlobalExportRegistered = { name, facade ->

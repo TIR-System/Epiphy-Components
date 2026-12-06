@@ -1,0 +1,48 @@
+modLoader = "kotlinforforge"
+loaderVersion = "[4,5)"
+license = "RAL-1.6"
+issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
+
+[[mods]]
+modId = "epiphy_worldops"
+version = "${file.jarVersion}"
+displayName = "Epiphy WorldOps"
+displayURL = "https://github.com/TIR-System/Epiphy-Components"
+authors = "Epiphy-iLLUMs, Gemini 4 Series, Claude 5.5 Series"
+credits = "Mascot: DeepSeek"
+description = '''
+Epiphy 纯服务端分帧空间改造与结构放置独立模块（零 Mixin、零客户端依赖，依赖于 Epiphy Core）。
+
+提供能力：
+• 统一帧时间预算调度器、区块列保护租约、未加载区块延迟挂起与声明式多阶段作业管线；
+• 正交体积空间操作内核（流体/含水剥离、加权方块替换、分帧开坑塑形、贴地轮廓浇筑与分帧结构模板放置）；
+• 写前紧凑撤销日志与分帧回滚（Undo Journal）、V7 `world.ops@1` 执行器与 `/epiphy worldops` 指令中心。
+'''
+
+[[dependencies.epiphy_worldops]]
+modId = "epiphy"
+mandatory = true
+versionRange = "[${mod_version},)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.epiphy_worldops]]
+modId = "forge"
+mandatory = true
+versionRange = "[47.2.20,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_worldops]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1,1.20.2)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.epiphy_worldops]]
+modId = "kotlinforforge"
+mandatory = true
+versionRange = "[4.12.0,5)"
+ordering = "AFTER"
+side = "BOTH"

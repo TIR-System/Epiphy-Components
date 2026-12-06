@@ -226,6 +226,70 @@ object V7OperationMatrix {
         )
         register(V7OperationRule(V7Capability.AUDIO_FIELD.id, "stop", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
 
+        // world.ops（纯服务端分帧空间改造与结构放置能力，运行期触发）
+        register(
+            V7OperationRule(
+                V7Capability.WORLD_OPS.id, "purge_fluid", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                paramDimensions = mapOf(
+                    "radius" to QuantityDimension.WORLD_LENGTH,
+                    "padding" to QuantityDimension.WORLD_LENGTH,
+                    "sweepInterval" to QuantityDimension.DURATION,
+                    "unloadedTtl" to QuantityDimension.DURATION
+                )
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.WORLD_OPS.id, "sweep_fluid", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                paramDimensions = mapOf(
+                    "radius" to QuantityDimension.WORLD_LENGTH,
+                    "padding" to QuantityDimension.WORLD_LENGTH
+                )
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.WORLD_OPS.id, "replace_blocks", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                paramDimensions = mapOf(
+                    "radius" to QuantityDimension.WORLD_LENGTH,
+                    "innerRadius" to QuantityDimension.WORLD_LENGTH
+                )
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.WORLD_OPS.id, "surface_contour", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                paramDimensions = mapOf(
+                    "radius" to QuantityDimension.WORLD_LENGTH,
+                    "width" to QuantityDimension.WORLD_LENGTH,
+                    "thickness" to QuantityDimension.WORLD_LENGTH
+                )
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.WORLD_OPS.id, "carve", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                paramDimensions = mapOf(
+                    "radius" to QuantityDimension.WORLD_LENGTH,
+                    "depth" to QuantityDimension.WORLD_LENGTH
+                )
+            )
+        )
+        register(
+            V7OperationRule(
+                V7Capability.WORLD_OPS.id, "place_structure", V7LifecyclePhase.RUNTIME_DISPATCH,
+                requiresTarget = false, usesRuntimeMeta = true,
+                requiredTextAlternatives = setOf("structure", "template")
+            )
+        )
+        register(V7OperationRule(V7Capability.WORLD_OPS.id, "cancel", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
+        register(V7OperationRule(V7Capability.WORLD_OPS.id, "undo", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = false, usesRuntimeMeta = true))
+
         // bus.signal（自下而上反馈通道，复用 V7 语法但强制 INTERNAL_MODULE_ONLY 防外部脚本伪造熔断/环境信号）
         for (sigOp in listOf("pipeline", "trip", "pressure", "telemetry")) {
             register(

@@ -148,6 +148,7 @@ class EngineeringCharterGuardTest {
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramBuilder.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7ProgramRuntime.kt",
             "epiphy-api/src/main/java/dev/epiphy/api/v7/V7FlatSpecParser.java",
+            "epiphy-api/src/main/java/dev/epiphy/api/world/WorldOpsGeometry.java",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/perf/PerfSubsystemProvider.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/CapabilityGovernance.kt",
             "epiphy-api/src/main/kotlin/dev/epiphy/api/bus/DirectCoreWindow.kt",
@@ -222,6 +223,16 @@ class EngineeringCharterGuardTest {
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioCommands.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/server/AudioJsFacade.kt",
             "epiphy-audio/src/main/kotlin/dev/epiphy/audio/v7/AudioV7Executor.kt",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/EpiphyWorldOpsMod.kt",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/config/WorldOpsConfig.kt",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/WorldOpsModels.kt",
+            "epiphy-worldops/src/main/java/dev/epiphy/worldops/kernel/WorldOpsProtectionPolicy.java",
+            "epiphy-worldops/src/main/java/dev/epiphy/worldops/kernel/WorldOpsUndoJournal.java",
+            "epiphy-worldops/src/main/java/dev/epiphy/worldops/kernel/NativeWorldOpsKernels.java",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/server/WorldOpsScheduler.kt",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/server/WorldOpsCommands.kt",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/server/WorldOpsJsFacade.kt",
+            "epiphy-worldops/src/main/kotlin/dev/epiphy/worldops/v7/WorldOpsV7Executor.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/config/Surface2DConfig.kt",
             "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/fbo/FboCachePool.java",
@@ -695,7 +706,8 @@ class EngineeringCharterGuardTest {
             ModuleBundleSpec("epiphy-bus", "epiphy_bus", "epiphy_bus", "epiphy_bus."),
             ModuleBundleSpec("epiphy-surface2d", "epiphy_surface2d", "epiphy_surface2d", "epiphy_surface2d."),
             ModuleBundleSpec("epiphy-fx3d", "epiphy_fx3d", "epiphy_fx3d", "epiphy_fx3d."),
-            ModuleBundleSpec("epiphy-audio", "epiphy_audio", "epiphy_audio", "epiphy_audio.")
+            ModuleBundleSpec("epiphy-audio", "epiphy_audio", "epiphy_audio", "epiphy_audio."),
+            ModuleBundleSpec("epiphy-worldops", "epiphy_worldops", "epiphy_worldops", "epiphy_worldops.")
         )
 
         val catalog = BusTextCatalog()
@@ -885,7 +897,7 @@ class EngineeringCharterGuardTest {
             "Object", "Array", "String", "Number", "Boolean", "Math", "Date", "JSON", "RegExp", "Error", "Map", "Set",
             "parseInt", "parseFloat", "isNaN", "isFinite",
             "console", "global", "Client", "Utils", "Java", "Platform", "Text", "Item", "Block", "Ingredient",
-            "EpiphyNative", "EpiphyMath", "EpiphyControlBus", "EpiphySurface2D", "EpiphyFX3D", "EpiphyAudio",
+            "EpiphyNative", "EpiphyMath", "EpiphyControlBus", "EpiphySurface2D", "EpiphyFX3D", "EpiphyAudio", "EpiphyWorldOps",
             "StartupEvents", "ServerEvents", "ClientEvents", "PlayerEvents", "BlockEvents", "ItemEvents",
             "EntityEvents", "LevelEvents", "NetworkEvents", "ForgeEvents", "KubeJSEvents", "RenderJSEvents",
             "Component", "NBT", "JsonIO", "ClientEvents", "KubeJS", "RenderJS", "Vec3d", "AABB", "BlockPos",
@@ -1073,6 +1085,10 @@ class EngineeringCharterGuardTest {
             Files.exists(kubejsDir.resolve("client_scripts/通用组件/Epiphy的-音频播放器.js")),
             "Retired Epiphy的-音频播放器.js must stay deleted (migrated to :epiphy-audio)"
         )
+        assertFalse(
+            Files.exists(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-方块与区块组件.js")),
+            "Retired Epiphy的-方块与区块组件.js must stay deleted (migrated to :epiphy-worldops)"
+        )
 
         // 2. epiphy-core 严禁混入音频域源码或 WorldOps 地形批处理源码
         val coreMain = root.resolve("epiphy-core/src/main")
@@ -1196,6 +1212,25 @@ class EngineeringCharterGuardTest {
             emptyList<String>(),
             deadAudioKeys,
             "Dead localization keys found in epiphy-audio en_us.json (declared without code reference): $deadAudioKeys"
+        )
+        val worldOpsEnMap = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-worldops/src/main/resources/assets/epiphy_worldops/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val worldOpsMainSources = StringBuilder()
+        Files.walk(root.resolve("epiphy-worldops/src/main")).use { stream ->
+            for (f in stream) {
+                val fn = f.fileName.toString()
+                if (Files.isRegularFile(f) && (fn.endsWith(".kt") || fn.endsWith(".java"))) {
+                    worldOpsMainSources.append(Files.readString(f, StandardCharsets.UTF_8)).append('\n')
+                }
+            }
+        }
+        val worldOpsSrcAll = worldOpsMainSources.toString()
+        val deadWorldOpsKeys = worldOpsEnMap.keys.filter { k -> !k.endsWith(".tooltip") && !worldOpsSrcAll.contains("\"$k\"") }
+        assertEquals(
+            emptyList<String>(),
+            deadWorldOpsKeys,
+            "Dead localization keys found in epiphy-worldops en_us.json (declared without code reference): $deadWorldOpsKeys"
         )
 
         // 8. 全仓 *.mixins.json 必须登记在 ForeignMixinAuditor.OWN_MIXIN_CONFIGS 中，防新增模块被反向审计误报
@@ -1474,6 +1509,7 @@ class EngineeringCharterGuardTest {
             "dev.epiphy.surface2d.",
             "dev.epiphy.fx3d.",
             "dev.epiphy.audio.",
+            "dev.epiphy.worldops.",
             "net.minecraft.",
             "com.mojang.",
             "net.minecraftforge.",
@@ -1658,6 +1694,7 @@ class EngineeringCharterGuardTest {
         val forbiddenHostCouplings = listOf(
             "dev.epiphy.fx3d.",
             "dev.epiphy.audio.",
+            "dev.epiphy.worldops.",
             "dev.epiphy.bus.",
             "dev.epiphy.objectmodel.",
             "org.spongepowered.asm.mixin.",
