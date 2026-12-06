@@ -6,10 +6,10 @@
 
 | 我想… | 从这里开始 |
 | :--- | :--- |
-| 装进整合包直接用 | [安装](#安装) · [兼容性与生命周期](#兼容性与生命周期) |
+| 装进整合包或开服使用 | [安装](#安装) · [兼容性与生命周期](#兼容性与生命周期) · [整合包与服主速览](#许可证速览整合包使用者服主与-mod-制作者指引) |
 | 用 KubeJS 或 Kotlin/Java 调用功能 | [V7 声明式 API](#v7-声明式-api) · [KubeJS 网关](#示例-2kubejs-脚本) |
 | 在功能模块里写受管 Mixin | [EOM 受管对象模型](#eom受管对象模型与-mixin-治理) · [EOM 手册](docs/eom-guide-and-examples.md) |
-| 了解整体架构 | [架构一览](#架构一览) · [控制总线架构规范](docs/control-bus-architecture-proposal.md) |
+| 了解整体架构与 2D GUI 演进 | [架构一览](#架构一览) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [2D GUI 接管规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
 | 参与开发 | [构建与门禁](#构建与自动化门禁) · [AI 协作宪章](AGENTS.md) · [工程宪章](.agent/rules/epiphy-engineering-charter.md) |
 
 [English](README_EN.md) · [原生迁移计划书](docs/native-mod-migration-plan.md) · [渲染子系统规范](docs/rendering-subsystem-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
@@ -20,13 +20,13 @@
 
 | 领域 | 提供的能力 | 所在模块 |
 | :--- | :--- | :--- |
-| **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字抖动/打字机/碎片淡出动画、可选 ModernUI SDF 描边（含无批处理回退）、离屏物理分辨率 FBO 合成、容器槽位叠加与受控贴图替换、世界内悬浮平面的射线求交，以及默认 `Num Lock` 呼出的交互式控制台与跨模块 Studio 导出台 | `epiphy-surface2d` |
-| **3D 物品与空间特效** | 不依赖 `CodeChickenLib` 的物品 3D 图层（支持 `define.materials` / `define.shaders`、声明式材质、`NEW_ENTITY` 顶点格式与程序化网格）、世界空间圆环/球壳/螺旋等批量图元，对齐原版与常见光影管线 | `epiphy-fx3d` |
-| **音频** | 双端空间声场调度、方块/实体锚点与球簇合并、`file:` / `server:` 外置 WAV/OGG/MP3/FLAC 流式解码与 3D OpenAL 声道控制、`SoundEngineLoadEvent` 上下文重建清理、原版音乐避让、`audio.field@1` 执行器与 `/epiphy audio` 指令 | `epiphy-audio` |
-| **服务端空间改造** | 纯服务端、零 Mixin、零反射的分帧空间批处理引擎（流体剥离与边缘复扫、加权体积替换、贴地圆环/轮廓、弹坑开挖、原版/数据包 `.nbt` 结构分帧放置、紧凑写前撤销回滚与区块列保护租约）、`world.ops@1` 执行器、`/epiphy worldops` 指令与纯数据 `EpiphyWorldOps` 门面 | `epiphy-worldops` |
-| **存储、资产下放与诊断** | 原子写盘与持久化损坏隔离锁的外置 JSON 存储、复制存档自动分叉、`shared-assets/` 内容寻址分片资产显式下放与客户端 256 MB LRU 缓存、全服唯一 `NativeBlockTrackerService` 方块追踪底座、异步限频日志、原版数据包 V7 加载与带环境五元组的性能报告 | `epiphy-core` |
-| **治理与扩展** | 控制总线与三态权限阀（`/epiphy` 统一指令中心与 `AUTHORIZED` 细粒度授权）、V7 声明式协议（支持幂等 `upsert`）、纯 Java 17 零前置 EOM 受管对象模型、外部 Mixin 五级 Mod 归源与零类加载 ASM 宿主共存拓扑图 | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS 联动** | 安装 KubeJS 时自动暴露受控网关 `EpiphyNative`、`EpiphyMath`、`EpiphyControlBus`（全入口经 `ScriptDataNormalizer` 物化）及各功能模块按需注册的纯数据门面 | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
+| **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字富文本动效（含可选 ModernUI SDF 描边）、物理分辨率离屏 FBO 合成、容器槽位叠加、世界悬浮平面交互，以及 `Num Lock` 呼出的交互式控制台与 Studio 导出台 | `epiphy-surface2d` |
+| **3D 物品与空间特效** | 不依赖 `CodeChickenLib` 的物品 3D 图层（支持自定义材质、着色器与程序化网格）、世界空间圆环/球壳/螺旋等批量图元，兼容原版与常见光影管线 | `epiphy-fx3d` |
+| **空间音频** | 服务端声场调度、方块/实体锚点与球簇合并、外置 WAV/OGG/MP3/FLAC 流式解码与 3D OpenAL 控制、原版音乐避让、`audio.field@1` 执行器与 `/epiphy audio` | `epiphy-audio` |
+| **服务端空间改造** | 纯服务端、零 Mixin、零反射的分帧空间批处理（流体剥离、加权替换、贴地轮廓、弹坑开挖、`.nbt` 结构分帧放置与写前撤销回滚）、`world.ops@1` 执行器与 `/epiphy worldops` | `epiphy-worldops` |
+| **存储、资产与诊断** | 存档外原子 JSON 存储与复制存档分叉、`shared-assets/` 内容寻址资产下放、全服唯一方块追踪底座、异步限频日志、数据包 V7 自动加载与性能报告 | `epiphy-core` |
+| **治理与扩展** | 控制总线与三态权限阀（`/epiphy` 指令中心）、V7 声明式协议、纯 Java 17 零前置 EOM 受管对象模型、外部 Mixin 五级归源与零类加载宿主共存图 | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
+| **KubeJS 联动** | 安装 KubeJS 时自动暴露受控网关 `EpiphyNative`、`EpiphyMath`、`EpiphyControlBus` 及各模块纯数据门面（无 KubeJS 时不启用） | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
 
 ---
 
@@ -57,7 +57,7 @@
 
 ## V7 声明式 API
 
-V7 把 2D、3D、音频与对象模型的声明方式收敛到同一套规则：模组里调用 **Kotlin / Java 强类型 API**，KubeJS 里传入**普通配置对象**，两者进入同一条静态校验与两阶段加载管线。
+V7 把 2D、3D、音频、服务端空间批处理与对象模型的声明方式收敛到同一套规则：模组里调用 **Kotlin / Java 强类型 API**，KubeJS 里传入**普通配置对象**，两者进入同一条静态校验与两阶段加载管线。
 
 | 设计规则 | 对使用者意味着什么 |
 | :--- | :--- |
@@ -74,9 +74,9 @@ V7 清单支持三种官方入口，并共用同一套静态校验与执行器�
 2. **KubeJS 脚本网关**：`core-bus` 与 `core-lite` 下均可通过 `EpiphyNative.submitV7Program(...)` 或幂等热更新接口 `EpiphyNative.upsertV7Program(...)`（`core-bus` 亦可走 `EpiphyControlBus.upsertV7(...)`）提交清单，适配 `/kubejs reload` 重复重载而不触发 `programId` 冲突；
 3. **Kotlin / Java 强类型 API**：通过 `V7Program.create(...)` 构建并调用 `loadBatch` / `upsertBatch` / `reloadAll`。
 
-### 能力执行器挂接进度
+### 能力执行器一览
 
-V7 基座（解析、校验、两阶段加载/回滚与网关）已完成。各能力需要对应模块注册执行器后才能真正加载；未注册时 `loadV7Programs(...)` 会明确返回 `EXECUTOR_NOT_REGISTERED` 并拒绝加载，不会静默丢弃步骤。
+全部原生模块能力均已挂接对应执行器。若分模块部署时缺少某个能力模块，加载清单时会明确返回 `EXECUTOR_NOT_REGISTERED` 并拒绝加载，不会静默丢弃步骤。
 
 | 能力 | 执行器状态 |
 | :--- | :--- |
@@ -134,7 +134,7 @@ val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog")
         params = mapOf("mat" to "\$locals.materials.ribbon_glow")
     )
 
-    // [静态] 为方块绑定周期 2D 平面广播（已由 epiphy-surface2d 挂接）
+    // [静态] 为方块绑定周期 2D 平面广播
     step(
         on = V7Capability.SURFACE2D_BLOCK.id,
         op = "bind",
@@ -169,7 +169,7 @@ runtime.revokeProgram("demo_prog")                                             /
 ```js
 // 1. 查询能力可用状态（模块与执行器维度）
 //    AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH / NOT_BOOTSTRAPPED
-var status = EpiphyNative.checkCapability('fx3d.item', 2)
+var status = EpiphyNative.checkCapability('fx3d.item', 1)
 
 // 2. 可选探测底层门面（直取许可维度：core-lite / -Depiphy.devMode=true 下可用；core-bus 默认返回 null，请走第 3 步 V7）
 var item3d = EpiphyNative.getItem3D()
@@ -206,8 +206,9 @@ if (!checkRes.valid) {
 
 ### `/epiphy` 指令中心与交互式控制台
 
-- **多模块指令入口**：由 `V7FlatSpecParser` 统一解析与补全，支持 `/epiphy help`、`auth`（授权/撤销/模式切换，细粒度作用域通过 `PermissionPolicy.AUTHORIZED` 作用于各模块命令）、`debug`（含 `/epiphy debug log` 与 `/epiphy debug renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio`（支持共享资产与原版音效带引号补全，拼错参数名时输出告警提示）与 `worldops`（`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
-- **控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（所有模组配置入口自动经 `EpiphyPanelHostBridge.createBestConfigScreen` 升级）。内置 EOM 受管注入链与 Mixin 宿主共存图（五级 Mod 归源、零类加载 ASM 方法级检视、`RUNTIME` / `DECLARATION` / `CONFIG_ONLY` 三级证据来源、同方法 EOM `<=>` 并列对照、邻接重心降交叉、拖拽定位、隐藏/恢复与检视器展开收起），以及跨模块 `StudioTargetDescriptor` 四格式导出台（`surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`）。
+- **统一指令入口**：基于 `V7FlatSpecParser` 提供无包裹扁平语法与实时 Tab 补全，覆盖 `/epiphy help`、`auth`（三态权限与细粒度 `AUTHORIZED` 授权）、`debug`（含 `log` 与 `renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio` 与 `worldops`（`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
+- **交互式控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（各模组配置按钮自动升级至此入口）。内置 EOM 受管注入链与 Mixin 宿主共存图，支持五级 Mod 归源、零类加载 ASM 方法检视、节点拖拽/隐藏恢复与检视器展开。
+- **跨模块 Studio 导出台**：通过 `StudioTargetDescriptor` 聚合 `surface2d.block`、`fx3d.world`、`fx3d.point_instance` 与 `audio.field` 的可视化调参与标准 V7 导出。
 
 ---
 
@@ -281,7 +282,7 @@ flowchart TB
     FEAT -. "特权窗口 / 共享方块追踪" .-> CORE
     FEAT -. "状态上报 bus.signal" .-> BUS
     FEAT -. "编译期单向依赖" .-> API
-    FEAT -. "编译期 AP 与受管 Mixin" .-> EOM
+    FEAT -. "编译期 AP 与受管 Mixin（按需）" .-> EOM
     BUS & CORE -. "编译期单向依赖" .-> API
 ```
 
@@ -306,7 +307,7 @@ flowchart TB
 ├── epiphy-worldops/       # 纯服务端空间改造模块（modId: epiphy_worldops，零 Mixin / 零客户端类 / 零反射）：分帧流体剥离、加权替换、贴地轮廓、开坑、.nbt 分帧结构放置、写前撤销回滚、world.ops@1 执行器与 /epiphy worldops
 ├── epiphy-bundle/         # 聚合构建：产出 bundle（含 core-bus + surface2d + fx3d + audio + worldops）、core-bus、core-lite 与独立 object-model Jar
 ├── kubejs/                # 留存 KubeJS 脚本（基础 bug 修复、创造模式栏、纯数据配方与下游示例）
-└── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范与历史归档 (archive/)
+└── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范、2D GUI 接管演进规划与历史归档 (archive/)
 ```
 
 </details>

@@ -6,10 +6,10 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 | I want to… | Start here |
 | :--- | :--- |
-| Drop it into a modpack | [Installation](#installation) · [Compatibility & lifecycle](#compatibility--lifecycle) |
+| Drop into a modpack or server | [Installation](#installation) · [Compatibility & lifecycle](#compatibility--lifecycle) · [Modpack & server quick reference](#license-quick-reference-modpack-makers-server-operators--mod-developers) |
 | Call features from KubeJS or Kotlin/Java | [V7 declarative API](#v7-declarative-api) · [KubeJS gateway](#example-2-kubejs-script) |
 | Write managed Mixins in a feature module | [EOM managed object model](#eom-managed-object-model--mixin-governance) · [EOM guide](docs/eom-guide-and-examples.md) |
-| Understand the architecture | [Architecture at a glance](#architecture-at-a-glance) · [Control-bus spec](docs/control-bus-architecture-proposal.md) |
+| Understand architecture & 2D GUI roadmap | [Architecture at a glance](#architecture-at-a-glance) · [Control-bus spec](docs/control-bus-architecture-proposal.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
 | Contribute | [Build & gates](#build--automated-gates) · [AI collaboration charter](AGENTS.md) · [Engineering charter](.agent/rules/epiphy-engineering-charter.md) |
 
 [中文](README.md) · [Native migration plan](docs/native-mod-migration-plan.md) · [Rendering subsystem spec](docs/rendering-subsystem-roadmap.md) · [LLM handover guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
@@ -20,13 +20,13 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 | Area | What it provides | Module |
 | :--- | :--- | :--- |
-| **2D surfaces & UI** | Screen danmaku and custom panels, per-character shake / typewriter / shatter fade animation, optional ModernUI SDF outlines (with vanilla `Font` fallback), physical-resolution offscreen FBO compositing, container slot overlays and gated texture remapping, ray hit-testing for in-world floating panels, plus the interactive console (`Num Lock` default) and cross-module Studio exporter | `epiphy-surface2d` |
-| **3D items & world effects** | 3D item layers without `CodeChickenLib` (supporting `define.materials` / `define.shaders`, declarative materials, `NEW_ENTITY` vertex format & procedural meshes), batched world-space rings / spheres / helices aligned to vanilla and common shader-pack pipelines | `epiphy-fx3d` |
-| **Audio** | Server spatial sound-field scheduling, block/entity anchors & cluster merging, external `file:` / `server:` WAV/OGG/MP3/FLAC streaming decode & 3D OpenAL channel control, `SoundEngineLoadEvent` OpenAL lifecycle cleanup, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` commands | `epiphy-audio` |
-| **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge & edge sweep, weighted block replacement, surface-conforming contours/rings, crater carving, budgeted `.nbt` structure template placement, compact undo-journal rollback & column protection leases), `world.ops@1` executor, `/epiphy worldops` commands & pure-data `EpiphyWorldOps` facade | `epiphy-worldops` |
-| **Storage, asset delivery & diagnostics** | Atomic external JSON storage with persistent corruption quarantine lock, automatic fork on copied saves, `shared-assets/` content-addressed chunked asset distribution with 256 MB client LRU cache, server-wide `NativeBlockTrackerService`, rate-limited async logging, vanilla DataPack V7 loader & five-tuple performance reports | `epiphy-core` |
-| **Governance & extension** | Control bus with a tri-state permission valve (`/epiphy` command hub & `AUTHORIZED` fine-grained grants), V7 declarative protocol (with idempotent `upsert`), pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload ASM Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS integration** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` (all inputs materialized via `ScriptDataNormalizer`) and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
+| **2D surfaces & UI** | Screen danmaku and custom panels, per-character rich-text animation (optional ModernUI SDF outlines), physical-resolution offscreen FBO compositing, container slot overlays, in-world floating panels, plus the `Num Lock` console and Studio exporter | `epiphy-surface2d` |
+| **3D items & world effects** | 3D item layers without `CodeChickenLib` (custom materials, shaders & procedural meshes) and batched world-space rings / spheres / helices aligned to vanilla and common shader pipelines | `epiphy-fx3d` |
+| **Spatial audio** | Server sound-field scheduling, block/entity anchors & cluster merging, streaming WAV/OGG/MP3/FLAC decode & 3D OpenAL channel control, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` | `epiphy-audio` |
+| **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge, weighted block replacement, surface contours, crater carving, `.nbt` structure placement & undo rollback), `world.ops@1` executor & `/epiphy worldops` | `epiphy-worldops` |
+| **Storage, assets & diagnostics** | External atomic JSON storage with copied-save forking, `shared-assets/` content-addressed asset distribution, server-wide block tracker, rate-limited async logging, DataPack V7 auto-loading & performance reports | `epiphy-core` |
+| **Governance & extension** | Control bus with tri-state permission valve (`/epiphy` command hub), V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
+| **KubeJS integration** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
 
 ---
 
@@ -57,7 +57,7 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 ## V7 Declarative API
 
-V7 puts 2D, 3D, audio and object-model declarations under one set of rules. Mods call a **strongly-typed Kotlin / Java API**; KubeJS passes **plain configuration objects**. Both go through the same static validator and two-phase loader.
+V7 puts 2D, 3D, audio, server spatial batching and object-model declarations under one set of rules. Mods call a **strongly-typed Kotlin / Java API**; KubeJS passes **plain configuration objects**. Both go through the same static validator and two-phase loader.
 
 | Design rule | What it means for you |
 | :--- | :--- |
@@ -74,9 +74,9 @@ V7 manifests share one validation and dispatch pipeline across three official en
 2. **KubeJS gateway**: both `core-bus` and `core-lite` support `EpiphyNative.submitV7Program(...)` and idempotent `EpiphyNative.upsertV7Program(...)` (`core-bus` also provides `EpiphyControlBus.upsertV7(...)`), allowing `/kubejs reload` without duplicate `programId` rejections;
 3. **Strongly-typed Kotlin / Java API**: construct via `V7Program.create(...)` and submit with `loadBatch` / `upsertBatch` / `reloadAll`.
 
-### Capability executor status
+### Capability executors
 
-The V7 base (parsing, validation, two-phase load/rollback, gateways) is complete. A capability loads only after its module registers an executor; otherwise `loadV7Programs(...)` returns `EXECUTOR_NOT_REGISTERED` and refuses to load instead of silently dropping steps.
+All native module capabilities have registered executors. When running a partial per-module setup without a required module, manifest loading returns `EXECUTOR_NOT_REGISTERED` instead of silently dropping steps.
 
 | Capability | Executor |
 | :--- | :--- |
@@ -134,7 +134,7 @@ val manifest = V7Program.create(owner = "example_pack", programId = "demo_prog")
         params = mapOf("mat" to "\$locals.materials.ribbon_glow")
     )
 
-    // [static] bind a periodic 2D surface broadcast to a block (wired by epiphy-surface2d)
+    // [static] bind a periodic 2D surface broadcast to a block
     step(
         on = V7Capability.SURFACE2D_BLOCK.id,
         op = "bind",
@@ -169,7 +169,7 @@ runtime.revokeProgram("demo_prog")                                             /
 ```js
 // 1. Check capability availability (module & executor presence)
 //    AVAILABLE / MODULE_MISSING / CLIENT_ONLY_ON_SERVER / EXECUTOR_NOT_REGISTERED / VERSION_MISMATCH / NOT_BOOTSTRAPPED
-var status = EpiphyNative.checkCapability('fx3d.item', 2)
+var status = EpiphyNative.checkCapability('fx3d.item', 1)
 
 // 2. Optional direct facade probe (direct-access permission: available on core-lite / -Depiphy.devMode=true; returns null on core-bus — use V7 in step 3)
 var item3d = EpiphyNative.getItem3D()
@@ -206,8 +206,9 @@ if (!checkRes.valid) {
 
 ### `/epiphy` Command Hub & Interactive Console
 
-- **Multi-module commands**: parsed and suggested uniformly via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (grants, revocations & mode switching, wired to module subcommands via `PermissionPolicy.AUTHORIZED`), `debug` (including `/epiphy debug log` and `/epiphy debug renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio` (quoted suggestions for colon-containing sound/asset IDs and unknown-parameter warnings), and `worldops` (`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
-- **Console & topology graphs**: press `Num Lock` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons auto-upgrade via `EpiphyPanelHostBridge.createBestConfigScreen`). Includes EOM managed injection chains and the Mixin host coexistence graph (5-tier Mod attribution, zero-classload ASM method inspection, `RUNTIME` / `DECLARATION` / `CONFIG_ONLY` evidence badges, EOM `<=>` same-method juxtaposition, barycenter crossing reduction, node dragging, hide/restore, expandable inspector, and cross-module `StudioTargetDescriptor` 4-format exporter for `surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`).
+- **Unified commands**: parsed and suggested via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (tri-state permissions & fine-grained `AUTHORIZED` grants), `debug` (`log` & `renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio`, and `worldops` (`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
+- **Interactive console & topology graphs**: press `Num Lock` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons upgrade automatically). Built-in views inspect EOM managed injection chains and the Mixin host coexistence graph with 5-tier Mod attribution, zero-classload ASM method details, node dragging, hide/restore, and an expandable inspector.
+- **Cross-module Studio exporter**: aggregates `StudioTargetDescriptor` forms for `surface2d.block`, `fx3d.world`, `fx3d.point_instance`, and `audio.field` with standard V7 export.
 
 ---
 
@@ -281,7 +282,7 @@ flowchart TB
     FEAT -. "privileged window / shared block tracker" .-> CORE
     FEAT -. "status reports bus.signal" .-> BUS
     FEAT -. "compile-time dependency" .-> API
-    FEAT -. "compile-time AP & managed Mixins" .-> EOM
+    FEAT -. "compile-time AP & managed Mixins (when needed)" .-> EOM
     BUS & CORE -. "compile-time dependency" .-> API
 ```
 
@@ -306,7 +307,7 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 ├── epiphy-worldops/       # Server-only spatial module (modId: epiphy_worldops, zero Mixin / zero client classes / zero reflection): budgeted fluid purge, block replace, surface contour, carve, .nbt structure placement, undo rollback, world.ops@1 executor & /epiphy worldops
 ├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio + worldops), core-bus, core-lite & standalone object-model JAR
 ├── kubejs/                # Retained KubeJS scripts (bugfix, creative tab, pure-data recipes & examples)
-└── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec & historical archive/
+└── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec, 2D GUI takeover roadmap & historical archive/
 ```
 
 </details>

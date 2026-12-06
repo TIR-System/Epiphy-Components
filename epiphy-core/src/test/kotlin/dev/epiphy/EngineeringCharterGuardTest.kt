@@ -506,6 +506,7 @@ class EngineeringCharterGuardTest {
             root.resolve("docs/rendering-subsystem-roadmap.md"),
             root.resolve("docs/control-bus-architecture-proposal.md"),
             root.resolve("docs/surface2d-consolidation-and-control-panel-roadmap.md"),
+            root.resolve("docs/surface2d-gui-takeover-and-v7-preset-roadmap.md"),
             root.resolve("docs/eom-guide-and-examples.md"),
             root.resolve("docs/audio-assets.md"),
             root.resolve("docs/migration-ledger.md"),
@@ -514,6 +515,7 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-surface2d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-fx3d/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-audio/src/main/resources/META-INF/mods.toml"),
+            root.resolve("epiphy-worldops/src/main/resources/META-INF/mods.toml"),
             root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/zh_cn.json"),
             root.resolve("epiphy-core/src/main/resources/assets/epiphy/lang/en_us.json"),
             root.resolve("epiphy-bus/src/main/resources/assets/epiphy_bus/lang/zh_cn.json"),
@@ -523,7 +525,9 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/zh_cn.json"),
             root.resolve("epiphy-fx3d/src/main/resources/assets/epiphy_fx3d/lang/en_us.json"),
             root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/zh_cn.json"),
-            root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/en_us.json")
+            root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/en_us.json"),
+            root.resolve("epiphy-worldops/src/main/resources/assets/epiphy_worldops/lang/zh_cn.json"),
+            root.resolve("epiphy-worldops/src/main/resources/assets/epiphy_worldops/lang/en_us.json")
         )
         for (doc in primaryDocs) {
             if (!Files.isRegularFile(doc)) continue
