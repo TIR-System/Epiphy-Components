@@ -497,7 +497,7 @@ EpiphyControlBus.submitV7({
 
 ## 6. 运行期诊断与已知边界说明
 
-- **白盒决策树查询与跨环境检视快照**：游戏内可执行 `/epiphy debug module bus`，或按下 `F8`（或 `/epiphy surface2d panel eom`）在控制面板拓扑页查看由 `CoreEomPanelContributors` 接入的清单列表、整体结构全景与单点聚焦链拓扑，以及按治理撤销与运行故障解耦维护的 `EomFastGate` 双锁存器槽位控制与独立熔断复位；代码与未来外部工具可直接调用纯 Java 17 跨环境检视器 `dev.epiphy.objectmodel.inspect.EomInspectionSnapshot` / `EomInspectionJsonExporter`（`eom.inspect@1`，含顶层 `managedHooks` 字段）或 `DefaultEomEngine.exportAllDecisionTrees()` 查看准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
+- **白盒决策树查询与跨环境检视快照**：游戏内可执行 `/epiphy debug module bus`，或按下 `Num Lock`（或 `/epiphy surface2d panel eom`）在控制面板拓扑页查看由 `CoreEomPanelContributors` 接入的清单列表、整体结构全景与单点聚焦链拓扑，以及按治理撤销与运行故障解耦维护的 `EomFastGate` 双锁存器槽位控制与独立熔断复位；代码与未来外部工具可直接调用纯 Java 17 跨环境检视器 `dev.epiphy.objectmodel.inspect.EomInspectionSnapshot` / `EomInspectionJsonExporter`（`eom.inspect@1`，含顶层 `managedHooks` 字段）或 `DefaultEomEngine.exportAllDecisionTrees()` 查看准入结果、淘汰原因、DAG 前驱边、预设/注入点重定向及对象关系图。
 - **已知边界（Limitations）**：
   1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数。
   2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复，且熔断复位不会清除治理层撤销记录）。

@@ -19,7 +19,7 @@
   "epiphy_surface2d.debug.cleared": "Cleared active Surface2D world planes and local client overlays.",
 
   "epiphy_surface2d.key.category": "Epiphy Control Panel",
-  "epiphy_surface2d.key.openPanel": "Open Epiphy Console (Default: F8)",
+  "epiphy_surface2d.key.openPanel": "Open Epiphy Console (Default: NumLock)",
 
   "epiphy_surface2d.panel.moduleShort": "Surface2D",
   "epiphy_surface2d.panel.stat.overlays": "Active 2D Layers",
@@ -175,7 +175,7 @@
   "epiphy_surface2d.cmd.scope.patch": "Hot-patch live Surface2D slot variables",
   "epiphy_surface2d.cmd.scope.clear": "Stop or clear active Surface2D overlays and world planes",
   "epiphy_surface2d.cmd.scope.status": "Inspect Surface2D dispatch and block binding status",
-  "epiphy_surface2d.cmd.help.panel": "Open the Epiphy GUI control panel on your client (optional tab: overview / controls / eom / debug; default key: F8)",
+  "epiphy_surface2d.cmd.help.panel": "Open the Epiphy GUI control panel on your client (optional tab: overview / controls / eom / debug; default key: Num Lock)",
   "epiphy_surface2d.cmd.help.self": "Display an advanced V7 danmaku/banner to yourself (supports | subtitle, & colors, flat key=value)",
   "epiphy_surface2d.cmd.help.player": "Display an advanced V7 danmaku/banner to selected players (@s/@a/@p)",
   "epiphy_surface2d.cmd.help.here": "Broadcast an advanced V7 danmaku to players within radius",

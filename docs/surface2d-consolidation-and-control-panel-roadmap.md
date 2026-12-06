@@ -195,7 +195,7 @@ flowchart LR
 - **阶段目标**：在 `epiphy-surface2d` 客户端落地默认打开的「常用控制面板」，并通过横向契约接入 `epiphy-bus`、`epiphy-core` 与 `epiphy-fx3d` 的治理与配置项。
 - **核心工作项**：
   1. **`epiphy-surface2d` 自绘面板容器与基础控件集（`dev.epiphy.surface2d.client.panel`）**：
-     - 实现响应式分栏容器、键盘快捷键呼出（默认绑定 `F8` / `GLFW_KEY_F8`，兼顾 60%/75%/TKL 配列并避免翻转系统 NumLock 状态灯，配合 `KeyConflictContext.IN_GAME` 与 `InputEvent.Key` 直通响应，并兼容模组列表「配置」按钮与 `/epiphy surface2d panel` 指令直达）、关键词过滤框、开关、分段选择与精度滑块；
+     - 实现响应式分栏容器、键盘快捷键呼出（默认绑定小键盘 `Num Lock` / `GLFW_KEY_NUM_LOCK`，配合 `KeyConflictContext.IN_GAME` 与 `InputEvent.Key` 直通响应，并兼容模组列表「配置」按钮与 `/epiphy surface2d panel` 指令直达）、关键词过滤框、开关、分段选择与精度滑块；
   2. **四大标准治理分区实现状态**：
      - **分区 A · 模块与功能开关（已落地）**：自动聚合所有已安装模块的 `CLIENT_LOCAL` 与 `SERVER_GOVERNED` 开关及快捷动作（`Core`、`Surface2D`、`FX3D`、`Audio` 均通过 `ControlPanelRegistry` 单一事实源横向注册）；
      - **分区 B · 玩家权限与作用域管理（规划中，现行以 `/epiphy auth` 为准）**：待后续接入服务端治理查询/变更协议，校验真实 `STRICT_OP / ADMIN` 身份后展示在线/历史玩家授权快照、可用作用域树与 `allowNameGrant` 状态；现行版本统一由 `/epiphy auth` 指令中心执行授予（`grant`）、撤销（`revoke`，写入外置 `revocations.json` 墓碑）与口令确认；

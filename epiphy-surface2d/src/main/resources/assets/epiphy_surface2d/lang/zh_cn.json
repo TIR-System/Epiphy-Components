@@ -19,7 +19,7 @@
   "epiphy_surface2d.debug.cleared": "已清理全部活跃的 Surface2D 世界平面与客户端本地图层。",
 
   "epiphy_surface2d.key.category": "Epiphy 控制面板",
-  "epiphy_surface2d.key.openPanel": "打开 Epiphy 控制台（默认 F8）",
+  "epiphy_surface2d.key.openPanel": "打开 Epiphy 控制台（默认小键盘 Num Lock）",
 
   "epiphy_surface2d.panel.moduleShort": "2D 渲染",
   "epiphy_surface2d.panel.stat.overlays": "活跃 2D 图层",
@@ -175,7 +175,7 @@
   "epiphy_surface2d.cmd.scope.patch": "热更新活跃 Surface2D 槽位变量",
   "epiphy_surface2d.cmd.scope.clear": "渐隐停止或清空活跃 Surface2D 图层与世界平面",
   "epiphy_surface2d.cmd.scope.status": "查看 Surface2D 帧下发统计与方块绑定状态",
-  "epiphy_surface2d.cmd.help.panel": "在客户端打开 Epiphy 图形控制面板（可指定 overview / controls / eom / debug 页签，默认快捷键 F8）",
+  "epiphy_surface2d.cmd.help.panel": "在客户端打开 Epiphy 图形控制面板（可指定 overview / controls / eom / debug 页签，默认快捷键 Num Lock）",
   "epiphy_surface2d.cmd.help.self": "仅给自己发送高级 V7 弹幕（支持 | 分隔主副标题、& 颜色码与无包裹 key=value 参数）",
   "epiphy_surface2d.cmd.help.player": "向指定玩家选择器（@s/@a/@p）发送高级 V7 弹幕",
   "epiphy_surface2d.cmd.help.here": "向自身周围半径内的玩家广播高级 V7 弹幕",

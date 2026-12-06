@@ -20,7 +20,7 @@
 
 | 领域 | 提供的能力 | 所在模块 |
 | :--- | :--- | :--- |
-| **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字抖动/打字机/碎片淡出动画、可选 ModernUI SDF 描边（含无批处理回退）、离屏物理分辨率 FBO 合成、容器槽位叠加与受控贴图替换、世界内悬浮平面的射线求交，以及默认 `F8` 呼出的交互式控制台与跨模块 Studio 导出台 | `epiphy-surface2d` |
+| **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字抖动/打字机/碎片淡出动画、可选 ModernUI SDF 描边（含无批处理回退）、离屏物理分辨率 FBO 合成、容器槽位叠加与受控贴图替换、世界内悬浮平面的射线求交，以及默认 `Num Lock` 呼出的交互式控制台与跨模块 Studio 导出台 | `epiphy-surface2d` |
 | **3D 物品与空间特效** | 不依赖 `CodeChickenLib` 的物品 3D 图层（支持 `define.materials` / `define.shaders`、声明式材质、`NEW_ENTITY` 顶点格式与程序化网格）、世界空间圆环/球壳/螺旋等批量图元，对齐原版与常见光影管线 | `epiphy-fx3d` |
 | **音频** | 双端空间声场调度、方块/实体锚点与球簇合并、`file:` / `server:` 外置 WAV/OGG/MP3/FLAC 流式解码与 3D OpenAL 声道控制、`SoundEngineLoadEvent` 上下文重建清理、原版音乐避让、`audio.field@1` 执行器与 `/epiphy audio` 指令 | `epiphy-audio` |
 | **存储、资产下放与诊断** | 原子写盘与持久化损坏隔离锁的外置 JSON 存储、复制存档自动分叉、`shared-assets/` 内容寻址分片资产显式下放与客户端 256 MB LRU 缓存、全服唯一 `NativeBlockTrackerService` 方块追踪底座、异步限频日志、原版数据包 V7 加载与带环境五元组的性能报告 | `epiphy-core` |
@@ -205,7 +205,7 @@ if (!checkRes.valid) {
 ### `/epiphy` 指令中心与交互式控制台
 
 - **多模块指令入口**：由 `V7FlatSpecParser` 统一解析与补全，支持 `/epiphy help`、`auth`（授权/撤销/模式切换，细粒度作用域通过 `PermissionPolicy.AUTHORIZED` 作用于各模块命令）、`debug`（含 `/epiphy debug log` 与 `/epiphy debug renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d` 与 `audio`（支持共享资产与原版音效带引号补全，拼错参数名时输出告警提示）。
-- **控制台与拓扑图**：默认按 `F8` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（所有模组配置入口自动经 `EpiphyPanelHostBridge.createBestConfigScreen` 升级）。内置 EOM 受管注入链与 Mixin 宿主共存图（五级 Mod 归源、零类加载 ASM 方法级检视、`RUNTIME` / `DECLARATION` / `CONFIG_ONLY` 三级证据来源、同方法 EOM `<=>` 并列对照、邻接重心降交叉、拖拽定位、隐藏/恢复与检视器展开收起），以及跨模块 `StudioTargetDescriptor` 四格式导出台（`surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`）。
+- **控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（所有模组配置入口自动经 `EpiphyPanelHostBridge.createBestConfigScreen` 升级）。内置 EOM 受管注入链与 Mixin 宿主共存图（五级 Mod 归源、零类加载 ASM 方法级检视、`RUNTIME` / `DECLARATION` / `CONFIG_ONLY` 三级证据来源、同方法 EOM `<=>` 并列对照、邻接重心降交叉、拖拽定位、隐藏/恢复与检视器展开收起），以及跨模块 `StudioTargetDescriptor` 四格式导出台（`surface2d.block` / `fx3d.world` / `fx3d.point_instance` / `audio.field`）。
 
 ---
 
@@ -318,7 +318,7 @@ flowchart TB
      - `<gameDir>/config/` 存放 5 份独立 `ForgeConfigSpec` 配置文件：`epiphy-common.toml`、`epiphy-client.toml`、`epiphy_surface2d-client.toml`、`epiphy_fx3d-client.toml`、`epiphy_audio-client.toml`。
      - `EpiphyDataManager` 校验路径边界与盘符，拦截写入 `saves/<world>/` 的安全配置路径；比对存档内 `epiphy_world_id.json` 与外部记录，检测到复制存档时自动分叉独立目录。
    - **`EpiphyAssetDistributionService`**：按 `SHA-256` 报价校验与单报价下载配额（含全服每 Tick 分片上限与符号链接 `toRealPath` 边界检查）下放 `shared-assets/` 下的资产，客户端在独立后台 I/O 线程验签落盘并按 256 MB LRU 淘汰旧缓存。
-   - **`EpiphyConfig` 与控制台升级**：未安装 `epiphy-surface2d` 时由 `EpiphyConfigScreen` 聚合设置分区；安装后各模块均经 `EpiphyPanelHostBridge.createBestConfigScreen` 自动升级为 `EpiphyControlPanelScreen`（默认 `F8` 或 `/epiphy surface2d panel` 呼出）。
+   - **`EpiphyConfig` 与控制台升级**：未安装 `epiphy-surface2d` 时由 `EpiphyConfigScreen` 聚合设置分区；安装后各模块均经 `EpiphyPanelHostBridge.createBestConfigScreen` 自动升级为 `EpiphyControlPanelScreen`（默认 `Num Lock` 或 `/epiphy surface2d panel` 呼出）。
    - **`NativeBlockTrackerService`**：全服唯一的物理方块追踪与渐进式区块段扫描底座，统一承接 `LevelChunkBlockChangeMixin` 实时变更与 `NativeBlockTrackerSavedData` 持久化，供 `epiphy-surface2d`、`epiphy-audio` 与脚本共享消费，避免多模块重复扫描。
    - **`EpiphyLogEngine`、`EpiphyDebugHub` 与 `EpiphyRenderPerfReporter`**：有界队列 + 独立守护线程写盘，目录切换命令保序执行，按时间窗口折叠重复日志；诊断中心对单个提供者异常隔离；性能报告在后台守护线程异步落盘（含冷却保护），附带运行环境五元组与 512 帧 P50/P95/Max CPU 提交段统计。
    - **V7 运行时**：`V7ProgramRuntime` 在锁内做影子预演与单批次精准回滚（带 `$locals` 总展开节点预算防指数爆炸），支持 `loadBatch` / `upsertBatch` / `reloadAll` 与原版数据包 `data/<ns>/epiphy_v7/*.json` 自动加载；能力 ID 全链路统一 `Locale.ROOT` 小写规范化。

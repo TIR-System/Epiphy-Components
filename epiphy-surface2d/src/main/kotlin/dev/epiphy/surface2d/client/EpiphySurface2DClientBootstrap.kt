@@ -89,7 +89,7 @@ object EpiphySurface2DClientBootstrap {
         "epiphy_surface2d.key.openPanel",
         KeyConflictContext.IN_GAME,
         InputConstants.Type.KEYSYM,
-        GLFW.GLFW_KEY_F8,
+        GLFW.GLFW_KEY_NUM_LOCK,
         "epiphy_surface2d.key.category"
     )
 
