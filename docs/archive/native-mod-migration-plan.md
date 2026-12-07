@@ -1,9 +1,13 @@
 # Epiphy 独立原生模组（Kotlin + Java · Phase 4）迁移工程计划书
 
-> **文档状态**：Phase 4 原生化工程蓝图与 Core 优先实施计划（v1.7）  
+> **归档状态 (`ARCHIVED · TAIL_CONSOLIDATED`)**：本迁移计划的主体阶段（9 个原生子工程含 `:epiphy-worldops` 落地、核心 KubeJS 过渡脚本退役）已完成；经 2026-12-07 代码核验，原计划中仍未落地或已随政策调整的三项收尾如下并已全部完成交接：  
+> 1. **M4 未结项（L2/L3 条件级 GUI 接管、实机五元组性能报告）**：分别转入 [`docs/surface2d-gui-takeover-and-v7-preset-roadmap.md`](../surface2d-gui-takeover-and-v7-preset-roadmap.md) 与 [`docs/next-stage-evolution-roadmap.md`](../next-stage-evolution-roadmap.md) Stage C4；  
+> 2. **§5.5.4 光影包活跃态检测与自动降级未实装**：代码当前仅检查 `ModList.isLoaded("oculus" / "iris")` 供报告标注，尚未实装 `IrisApi.isShaderPackInUse()` 探测与分层降级保护，已转入 [`docs/next-stage-evolution-roadmap.md`](../next-stage-evolution-roadmap.md) §2.4 收尾；  
+> 3. **纯 KubeJS 格式功能提供版已正式 EOL（M5 旧档导入器不再规划）**：纯 KubeJS 脚本格式的功能提供版本（`legacy-kubejs` 分支，Tag `v6.3.0-kubejs-eol`）已明确 **EOL**，M5 未实现的 `kubejs_epiphy_*.json` 旧档单向导入器不再规划实现。与此同时，正文 §1.3.4 确立的「**通过 KubeJS 调用原生 Mod 暴露的 Epiphy 接口**」仍为**长期受支持、欢迎贡献与反馈**的官方用法（除非未来 KubeJS 本身不再作为新版 MC 的主流脚本工具）。  
+> **历史文档状态**：Phase 4 原生化工程蓝图与 Core 优先实施计划（v1.7）  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)  
 > **前置基线**：KubeJS 过渡期 `P0 ~ P3` 全量里程碑已封版并归档至远端分支 **`legacy-kubejs`**（Tag `v6.3.0-kubejs-eol`）；`main` 分支已移除旧脚本外壳并在仓库根目录直接铺开原生 Mod 工程  
-> **关联文档**：[`README-LLM.md`](../README-LLM.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)
+> **关联文档**：[`README-LLM.md`](../../README-LLM.md) · [`docs/archive/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md) · [`docs/migration-ledger.md`](../migration-ledger.md)
 
 ---
 
@@ -12,7 +16,7 @@
 随着 `P3-1`（`surface: 'world_plane'`）与 `P3-2`（`Epiphy3DFX` & `EpiphyItem3DRenderer`）双端闭环落地，Epiphy 在 KubeJS 原型验证阶段的全部架构探路与协议收敛均已完成。进入 **Phase 4（独立原生 Mod 阶段）** 的核心目标不是把仓库内所有 `.js` 脚本机械翻译为字节码，而是**按职责科学切分「原生引擎层」与「KubeJS 数据魔改层」，保留已验证的声明式契约与安全边界，卸除 Rhino 解释器与第三方渲染胶水限制，直接基于原版与 Forge 原生字节码及渲染管线实现**。
 
 ### 1.1 五条不可动摇的工程铁律
-1. **能力导向与零案例倒灌铁律**：严格遵循 **【通过什么（底层机制）➔ 能够达成什么（通用能力）➔ 下游案例（具象应用）】**。核心引擎模块（`epiphy-core`）只提供正交原语、协议调度、渲染管线与可扩展注册表，**严禁包含任何特定整合包道具、特定武器部位概念、Boss 或测试玩法代码**（详见根目录 [`AGENTS.md`](../AGENTS.md)）。
+1. **能力导向与零案例倒灌铁律**：严格遵循 **【通过什么（底层机制）➔ 能够达成什么（通用能力）➔ 下游案例（具象应用）】**。核心引擎模块（`epiphy-core`）只提供正交原语、协议调度、渲染管线与可扩展注册表，**严禁包含任何特定整合包道具、特定武器部位概念、Boss 或测试玩法代码**（详见根目录 [`AGENTS.md`](../../AGENTS.md)）。
 2. **职责得当边界（单纯合成表等数据魔改留存 KubeJS，无需移植）**：
    - **迁入原生 Mod 的范畴**：15 个通用基础底座与双端视听引擎（日志、核心存储、权限阀、调试、Bugfix、区块追踪与地形批处理、2D 平面合成、世界/物品 3D 渲染、3D 空间音频）以及依赖高频 tick 状态机或底层渲染钩子的核心机制；
    - **明确不移植、继续留在 KubeJS 的范畴**：**单纯的【合成表增删改】**（如现行 `kubejs/server_scripts/合成表-*/` 下的原版、植物魔法、神秘遗物配方脚本 `ServerEvents.recipes`）、整合包级物品/方块 Tag 微调、战利品表调整、简单静态 Tooltip 文案补充等纯数据层胶水。此类功能天然契合 KubeJS 的声明式脚本与 `/reload` 热重载工作流，硬编码进编译态 Mod 只会丧失调参灵活性并无谓引入具体内容 Mod 依赖。
@@ -242,7 +246,7 @@ side = "BOTH"
 ## 3. 多模块 Gradle 工程与编译期硬隔离布局
 
 > [!NOTE]
-> **历史演进快照提示**：以下 §3–§6 保留了 Phase 4 初期设计快照（含旧 `PROTO v6`、`:epiphy-showcase` 与早期单主模组布局）。现行仓库已演进为 8 个子工程（`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-bundle`）并以 **V7** 为唯一声明式协议，最新结构与变更记录请以 [`README.md`](../README.md) 及 [`docs/migration-ledger.md`](migration-ledger.md) 为准。
+> **历史演进快照提示**：以下 §3–§6 保留了 Phase 4 初期设计快照（含旧 `PROTO v6`、`:epiphy-showcase` 与早期单主模组布局）。现行仓库已演进为 8 个子工程（`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-bundle`）并以 **V7** 为唯一声明式协议，最新结构与变更记录请以 [`README.md`](../../README.md) 及 [`docs/migration-ledger.md`](../migration-ledger.md) 为准。
 
 为同时实现 **「纯契约秒级单测」、「核心引擎零第三方依赖编译期硬锁死」、「可选软兼容桥接单 Jar 统一 SRG/RefMap 重映射（规避 ForgeGradle 6 跨子工程合并重映射丢失问题）」**，采用如下 `epiphy-mod/` 工程结构：
 
@@ -404,10 +408,10 @@ side = "BOTH"
 
 ### 6.1 网络层：紧凑二进制帧传输 + JSON Schema 契约对齐
 - **通道划分**：基于 Forge `NetworkRegistry.newSimpleChannel` 建立 `epiphy:main` 多路复用协议通道（协议主版本管理，客户端连接时自动握手校验）；
-- **紧凑二进制序列化**：保留已归档协议 [`docs/archive/proto_v6_schema.json`](archive/proto_v6_schema.json) 的核心逻辑字段语义并在原生层升级对齐 V7 强类型契约，在网络线上采用 `FriendlyByteBuf` 按位掩码（BitMask）仅编码非默认字段，降低高频 `action: 'patch'` 增量包载荷体积。
+- **紧凑二进制序列化**：保留已归档协议 [`docs/archive/proto_v6_schema.json`](proto_v6_schema.json) 的核心逻辑字段语义并在原生层升级对齐 V7 强类型契约，在网络线上采用 `FriendlyByteBuf` 按位掩码（BitMask）仅编码非默认字段，降低高频 `action: 'patch'` 增量包载荷体积。
 
 ### 6.2 存储层：严守「随档回滚 vs 外置抗回滚」数据边界与单向升级迁移
-完全继承 [`README-LLM.md`](../README-LLM.md) §4 确立的双轨数据边界，并提供**旧存档首次启动单向自动迁移**（**注：不保证从原生 Mod 降级回旧 KubeJS 纯脚本版时数据完整可读，升级前玩家应自行备份存档与 `epiphy-data/`**）：
+完全继承 [`README-LLM.md`](../../README-LLM.md) §4 确立的双轨数据边界，并提供**旧存档首次启动单向自动迁移**（**注：不保证从原生 Mod 降级回旧 KubeJS 纯脚本版时数据完整可读，升级前玩家应自行备份存档与 `epiphy-data/`**）：
 
 | 数据类别 | KubeJS 阶段位置 | 原生 Mod 阶段位置 | 自动迁移策略（仅单向升级） |
 | :--- | :--- | :--- | :--- |
@@ -448,7 +452,7 @@ flowchart LR
     classDef todo fill:#eeeeee,stroke:#888888,color:#333333
 ```
 
-> 图例：绿色 = 已完成；黄色 = 部分完成；灰色 = 未开始。「插入阶段」是原计划之外、在 M1 之后插入的控制总线与对象模型工作，详见 [`control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) §5.2。
+> 图例：绿色 = 已完成；黄色 = 部分完成；灰色 = 未开始。「插入阶段」是原计划之外、在 M1 之后插入的控制总线与对象模型工作，详见 [`control-bus-architecture-proposal.md`](../control-bus-architecture-proposal.md) §5.2。
 
 ### 7.2 里程碑交付物与验收门禁
 
@@ -493,7 +497,7 @@ flowchart LR
 在核心能力收敛稳定后，Epiphy 将按**「零游戏依赖契约层 (`epiphy-api`) + 共享运行底座 (`epiphy-core`) + 同级独立功能模块 + 可选聚合发行包」**的分层架构演进，支持按需分散安装与单 JAR 聚合分发两种形态：
 
 ### 9.1 分层职责与 `epiphy-api` 扩张边界
-1. **五层受控总线与同级功能模块解耦（详见 [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md)）**：
+1. **五层受控总线与同级功能模块解耦（详见 [`docs/control-bus-architecture-proposal.md`](../control-bus-architecture-proposal.md)）**：
    - `epiphy-core` 收敛为纯基础设施底座（外置存储、配置框架、异步日志、诊断遥测、全服唯一 `NativeBlockTrackerService`、栈水位线与异常熔断、单次认领内核桥）；
    - `epiphy-object-model` 为纯 Java 17 零前置（零子工程依赖、零 Kotlin 依赖）独立库，自包含 **`Epiphyllum oxypetalum` [昙]（`Epiphy Object Model` / `EOM`）** 声明契约、五级准入仲裁、Kahn DAG 拓扑编译与冷路径多继承展平内核；
    - `epiphy-bus` 作为独立编译的控制总线子模块（原生化权限阀 + 控制治理 + `EOM` 编排），在打包期与 `epiphy-core` + `epiphy-object-model` 嵌合产出标准底座 `core-bus`（另提供不含控制总线的极简 `core-lite` JAR，两者共用 `modId = "epiphy"` 互斥）；

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 贡献与发布生命周期指南 (CONTRIBUTING.md)
+    url: https://github.com/TIR-System/Epiphy-Components/blob/main/CONTRIBUTING.md
+    about: 阅读三轨发版说明（release-stable / RC-pre / dev-Nightly Build）、小改直提大改先议原则与本地门禁避坑点
+  - name: 下一阶段演进总纲 (Roadmap)
+    url: https://github.com/TIR-System/Epiphy-Components/blob/main/docs/next-stage-evolution-roadmap.md
+    about: 查看当前正在推进的控制台、Studio 与 EOM 演进规划，避免重复提案

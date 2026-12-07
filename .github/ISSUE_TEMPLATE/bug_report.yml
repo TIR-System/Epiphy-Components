@@ -1,0 +1,74 @@
+name: Bug 反馈 / Bug Report
+description: 反馈缺陷、崩溃、渲染异常、音频或 KubeJS 调用问题 / Report a bug, crash, rendering, audio, or KubeJS integration issue
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充版本、安装形态与日志信息，这会大幅缩短定位时间。
+        如涉及纯 KubeJS 脚本旧版（`legacy-kubejs` 分支），请注意该旧版已正式 EOL 不再维护；**通过 KubeJS 调用原生 Mod 接口的问题则长期受支持**。
+
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 发版渠道 / Release Channel
+      options:
+        - release-stable (稳定版)
+        - RC-pre (开发预览 / 候选版)
+        - dev-Nightly Build (测试 / 每日构建)
+        - 本地源码自编译 (Local build)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Mod 版本与基础环境 / Mod Version & Environment
+      description: 请填写 Epiphy 版本、Minecraft / Forge / Kotlin for Forge / MixinBooster 版本
+      placeholder: "例如：Epiphy 7.x / MC 1.20.1 / Forge 47.2.20 / KFF 4.12.0 / MixinBooster 0.1.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_mode
+    attributes:
+      label: 安装形态 / Installation Mode
+      options:
+        - bundle (全量聚合包)
+        - core-bus + 分模块
+        - core-lite + 分模块
+        - 仅安装 standalone object-model
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: compat_mods
+    attributes:
+      label: 同场运行的相关可选 Mod / Related Optional Mods Present
+      options:
+        - label: KubeJS (调用原生 Mod 网关)
+        - label: ModernUI
+        - label: Oculus / Iris (请注明是否实际开启了光影包)
+        - label: Curios API
+        - label: 多人专用服务端 (Dedicated Server)
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 现象描述与复现步骤 / Description & Steps to Reproduce
+      description: 简明说明你做了什么、预期看到什么、实际发生了什么
+      placeholder: |
+        1. ...
+        2. ...
+        预期结果：...
+        实际结果：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与诊断导出 / Logs & Diagnostics
+      description: 建议附带 `logs/latest.log`、崩溃日志，或游戏内 `/epiphy debug` / `epiphy-data/` 导出的 `render-perf-report.md`、`eom-inspection-snapshot.json`
+      render: text

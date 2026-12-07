@@ -1,7 +1,9 @@
 # Epiphy 渲染子系统演进路线图与工程规范草案
-> **文档状态**：KubeJS 原型期（`P0 ~ P3` / `PROTO v6`）历史设计基线与原生阶段衔接说明（现行原生模组统一以 `:epiphy-api` 的 **V7 契约**、`:epiphy-surface2d`、`:epiphy-fx3d` 与 [`docs/native-mod-migration-plan.md`](native-mod-migration-plan.md) 为准；旧 `proto_v6_schema.json` 已归档至 [`docs/archive/proto_v6_schema.json`](archive/proto_v6_schema.json)）  
+
+> **归档状态 (`ARCHIVED · COMPLETED`)**：本文档为 KubeJS 原型期（`P0 ~ P3` / `PROTO v6`）的历史设计基线；其中 P0–P3 原型验证已封版并全部原生化至 V7 协议体系，原受限于 KubeJS 阶段的 GUI/槽位夹心能力由 `:epiphy-surface2d` 承接，更高阶的全域 GUI 安全接管见 [`docs/surface2d-gui-takeover-and-v7-preset-roadmap.md`](../surface2d-gui-takeover-and-v7-preset-roadmap.md)。注：纯 KubeJS 脚本格式的功能提供版（`legacy-kubejs`）已明确 **EOL**；通过 KubeJS 调用原生 Mod 接口仍长期受支持。现行推进规划统一见 [`docs/next-stage-evolution-roadmap.md`](../next-stage-evolution-roadmap.md)。  
+> **历史文档状态**：KubeJS 原型期（`P0 ~ P3` / `PROTO v6`）历史设计基线与原生阶段衔接说明（旧 `proto_v6_schema.json` 亦已归档至 [`docs/archive/proto_v6_schema.json`](proto_v6_schema.json)）  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)  
-> **关联规范**：[`README-LLM.md`](../README-LLM.md) · [`docs/kube-mods-rhino-es5-es6-compatibility.md`](kube-mods-rhino-es5-es6-compatibility.md)  
+> **关联规范**：[`README-LLM.md`](../../README-LLM.md) · [`docs/kube-mods-rhino-es5-es6-compatibility.md`](../kube-mods-rhino-es5-es6-compatibility.md)  
 > **核心编写原则**：
 > 1. **功能本质导向**：严格按 **【通过什么（底层机制）➔ 能做到什么（通用能力）➔ 已有的例子（具象应用）】** 定义模块，禁止用特例命名底层机制；
 > 2. **硬件与管线诚实性**：严格受制于 MC 1.20.1 `GuiGraphics` 批处理状态机、主 FBO 通道语义、`glScissor` 轴对齐限制与 Rhino JNI 调用成本；
@@ -213,7 +215,7 @@
 
 ### 4.1 `PROTO_VERSION = 6` 顶层包与节点 Schema 规范表
 
-> **历史协议归档声明**：原 v6 线协议全量 79 字段契约已归档至 [`docs/archive/proto_v6_schema.json`](archive/proto_v6_schema.json)（现行原生协议统一以 `:epiphy-api` 的 V7 强类型契约为准）。下方 §4.1 表格作为历史参考导览保留。
+> **历史协议归档声明**：原 v6 线协议全量 79 字段契约已归档至 [`docs/archive/proto_v6_schema.json`](proto_v6_schema.json)（现行原生协议统一以 `:epiphy-api` 的 V7 强类型契约为准）。下方 §4.1 表格作为历史参考导览保留。
 
 #### (A) 顶层信封（核心结构字段导览）
 | 主标准名 (Canonical) | 显式高频别名（至多 2 个） | 类型 | 取值范围 / 枚举 | 默认值 | 单位 | 说明 |

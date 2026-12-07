@@ -7,12 +7,12 @@
 | 我想… | 从这里开始 |
 | :--- | :--- |
 | 装进整合包或开服使用 | [安装](#安装) · [兼容性与生命周期](#兼容性与生命周期) · [整合包与服主速览](#许可证速览整合包使用者服主与-mod-制作者指引) |
-| 用 KubeJS 或 Kotlin/Java 调用功能 | [V7 声明式 API](#v7-声明式-api) · [KubeJS 网关](#示例-2kubejs-脚本) |
+| 用 KubeJS、数据包或 Kotlin/Java 调用功能 | [V7 声明式 API](#v7-声明式-api) · [KubeJS 网关](#示例-2kubejs-脚本长期受支持) |
 | 在功能模块里写受管 Mixin | [EOM 受管对象模型](#eom受管对象模型与-mixin-治理) · [EOM 手册](docs/eom-guide-and-examples.md) |
-| 了解整体架构与 2D GUI 演进 | [架构一览](#架构一览) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [2D GUI 接管规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
-| 参与开发 | [构建与门禁](#构建与自动化门禁) · [AI 协作宪章](AGENTS.md) · [工程宪章](.agent/rules/epiphy-engineering-charter.md) |
+| 了解整体架构与演进路线 | [架构一览](#架构一览) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [下一阶段演进总纲](docs/next-stage-evolution-roadmap.md) · [2D GUI 接管规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
+| 参与开发与贡献 | [贡献与发布指南](CONTRIBUTING.md) · [构建与门禁](#构建与自动化门禁) · [AI 协作宪章](AGENTS.md) · [工程宪章](.agent/rules/epiphy-engineering-charter.md) |
 
-[English](README_EN.md) · [原生迁移计划书](docs/native-mod-migration-plan.md) · [渲染子系统规范](docs/rendering-subsystem-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
+[English](README_EN.md) · [贡献与发布指南](CONTRIBUTING.md) · [下一阶段演进总纲](docs/next-stage-evolution-roadmap.md) · [2D GUI 接管规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
 
 ---
 
@@ -26,7 +26,7 @@
 | **服务端空间改造** | 纯服务端、零 Mixin、零反射的分帧空间批处理（流体剥离、加权替换、贴地轮廓、弹坑开挖、`.nbt` 结构分帧放置与写前撤销回滚）、`world.ops@1` 执行器与 `/epiphy worldops` | `epiphy-worldops` |
 | **存储、资产与诊断** | 存档外原子 JSON 存储与复制存档分叉、`shared-assets/` 内容寻址资产下放、全服唯一方块追踪底座、异步限频日志、数据包 V7 自动加载与性能报告 | `epiphy-core` |
 | **治理与扩展** | 控制总线与三态权限阀（`/epiphy` 指令中心）、V7 声明式协议、纯 Java 17 零前置 EOM 受管对象模型、外部 Mixin 五级归源与零类加载宿主共存图 | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS 联动** | 安装 KubeJS 时自动暴露受控网关 `EpiphyNative`、`EpiphyMath`、`EpiphyControlBus` 及各模块纯数据门面（无 KubeJS 时不启用） | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
+| **KubeJS 调用联动（长期受支持）** | 安装 KubeJS 时自动暴露受控网关 `EpiphyNative`、`EpiphyMath`、`EpiphyControlBus` 及各模块纯数据门面（无 KubeJS 时不启用）；通过 KubeJS 调用原生 Mod 功能为长期受支持用法，欢迎贡献与反馈 | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
 
 ---
 
@@ -51,13 +51,23 @@
 > 1. **仅支持 Forge**：暂不推出 Fabric 版。
 > 2. **V7 原生唯一协议**：`dev.epiphy.api.v7.*` 为全仓唯一的声明式协议标准；历史 `PROTO v6` 文档已归档至 `docs/archive/proto_v6_schema.json`，不在原生模组内维护旧版兼容转换器。
 > 3. **组件独立语言包与控制总线拼合**：所有指令反馈、报错提示与界面标签均按组件各自持有 `assets/<modid>/lang/{en_us,zh_cn}.json`，并在初始化时经 `ControlBusSpi.textCatalog`（`BusTextCatalog`）统一拼合，零源码硬编码单语种文案。
-> 4. **纯 KubeJS 旧版已停止维护**：历史脚本与沙盒测试归档于 `legacy-kubejs` 分支（Tag `v6.3.0-kubejs-eol`），无共存期。**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请备份存档与 `epiphy-data/`。
+> 4. **KubeJS 格式功能提供版已明确 EOL，但通过 KubeJS 调用原生 Mod 长期受支持**：
+>    - **已 EOL（停止维护）**：以纯 KubeJS 脚本格式实现并提供组件本体的历史版本（归档于 `legacy-kubejs` 分支，Tag `v6.3.0-kubejs-eol`）已正式进入 **EOL**，无共存期、无维护支持；**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请备份存档与 `epiphy-data/`。
+>    - **长期受支持（欢迎贡献与反馈）**：安装本原生 Mod 后，**通过 KubeJS 脚本调用原生 Mod 暴露的 Epiphy 功能（`EpiphyNative` / `EpiphyControlBus` / V7）是长期受支持的官方用法，欢迎提交贡献与反馈**——除非未来 KubeJS 本身不再作为新版 Minecraft 的主流脚本工具。
+
+### 发版渠道一览（详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)）
+
+| 发版渠道 | 版本 / Tag 形态 | 适用对象与兼容预期 |
+| :--- | :--- | :--- |
+| **`release-stable`**（稳定版） | `X.Y.Z` / `vX.Y.Z` | 面向普通玩家、公开整合包与生产服务器；通过全量门禁与核心路径实机核验，稳定面契约向后兼容 |
+| **`RC-pre`**（开发预览 / 候选版） | `X.Y.Z-rc.N` / `X.Y.Z-pre.N` | 面向尝鲜整合包作者与协助验真的玩家；通过自动化门禁，用于大阶段收敛反馈，实验面允许按反馈微调 |
+| **`dev-Nightly Build`**（测试 / 每日构建） | `X.Y.Z-dev.<日期>.<sha>` | 面向开发者与高阶测试者；随 `main` 主干产出，**无兼容性与数据可读承诺**，使用前请备份存档与 `epiphy-data/` |
 
 ---
 
 ## V7 声明式 API
 
-V7 把 2D、3D、音频、服务端空间批处理与对象模型的声明方式收敛到同一套规则：模组里调用 **Kotlin / Java 强类型 API**，KubeJS 里传入**普通配置对象**，两者进入同一条静态校验与两阶段加载管线。
+V7 把 2D、3D、音频、服务端空间批处理与对象模型的声明方式收敛到同一套规则：模组里调用 **Kotlin / Java 强类型 API**，整合包侧直接编写**原版数据包 JSON** 或在 **KubeJS 脚本**中传入普通配置对象，三者进入同一条静态校验与两阶段加载管线。
 
 | 设计规则 | 对使用者意味着什么 |
 | :--- | :--- |
@@ -69,9 +79,9 @@ V7 把 2D、3D、音频、服务端空间批处理与对象模型的声明方式
 
 ### 加载入口与热重载
 
-V7 清单支持三种官方入口，并共用同一套静态校验与执行器派发管线：
-1. **原版数据包自动加载**：将 `.json` 清单放入 `data/<namespace>/epiphy_v7/<file>.json`，随世界加载与 `/reload` 自动校验并热更新，无需 KubeJS 胶水脚本；
-2. **KubeJS 脚本网关**：`core-bus` 与 `core-lite` 下均可通过 `EpiphyNative.submitV7Program(...)` 或幂等热更新接口 `EpiphyNative.upsertV7Program(...)`（`core-bus` 亦可走 `EpiphyControlBus.upsertV7(...)`）提交清单，适配 `/kubejs reload` 重复重载而不触发 `programId` 冲突；
+V7 清单支持三种长期受支持的官方入口，共用同一套静态校验与执行器派发管线：
+1. **原版数据包自动加载**：将 `.json` 清单放入 `data/<namespace>/epiphy_v7/<file>.json`，随世界加载与 `/reload` 自动校验并热更新，无需额外脚本胶水；
+2. **KubeJS 脚本网关（长期受支持 · 欢迎贡献与反馈）**：`core-bus` 与 `core-lite` 下均可通过 `EpiphyNative.submitV7Program(...)` 或幂等热更新接口 `EpiphyNative.upsertV7Program(...)`（`core-bus` 亦可走 `EpiphyControlBus.upsertV7(...)`）提交清单，适配 `/kubejs reload` 重复重载而不触发 `programId` 冲突；
 3. **Kotlin / Java 强类型 API**：通过 `V7Program.create(...)` 构建并调用 `loadBatch` / `upsertBatch` / `reloadAll`。
 
 ### 能力执行器一览
@@ -164,7 +174,7 @@ runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact")) /
 runtime.revokeProgram("demo_prog")                                             // 整批撤销
 ```
 
-### 示例 2：KubeJS 脚本
+### 示例 2：KubeJS 脚本（长期受支持）
 
 ```js
 // 1. 查询能力可用状态（模块与执行器维度）
@@ -198,6 +208,8 @@ if (!checkRes.valid) {
   console.warn('[Epiphy V7] 清单校验失败: ' + checkRes.errors.join('; '))
 }
 ```
+
+> 同构 JSON 清单亦可直接放入原版数据包 `data/<namespace>/epiphy_v7/<file>.json`，随 `/reload` 自动加载与热更新。
 
 > [!TIP]
 > **语义分层提醒**：
@@ -297,17 +309,17 @@ flowchart TB
 ├── epiphy-object-model/   # 独立纯 Java 17 零前置 EOM 库：EOM 声明模型、五档准入仲裁、Kahn DAG 拓扑、跨环境检视快照 (inspect.*)、@V7Envelope 注解处理器与字节码织入器
 ├── epiphy-core/           # 核心基础设施（modId: epiphy）；与对象模型编译核合并即为 core-lite 底座
 │   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、CoreEomPanelContributors、遥测、着色器、全服唯一 NativeBlockTrackerService、内核认领与握手隔离
-│   └── src/compat/        #   KubeJS 网关 EpiphyNative 与 EpiphyMath（含 ScriptDataNormalizer）
+│   └── src/compat/        #   KubeJS 调用网关 EpiphyNative 与 EpiphyMath（含 ScriptDataNormalizer，长期受支持）
 ├── epiphy-bus/            # 控制总线；打包期与 core + object-model 合并为 core-bus 底座
 │   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、IMixinConfig 外部 Mixin 反向审计与 BusMixinPanelContributor
-│   └── src/compat/        #   KubeJS 网关 EpiphyControlBus
+│   └── src/compat/        #   KubeJS 调用网关 EpiphyControlBus（长期受支持）
 ├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、纯基座控制面板 (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) 与世界平面交互
 ├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item / fx3d.world 执行器、程序化网格、世界批量图元
 ├── epiphy-audio/          # 空间音频模块（modId: epiphy_audio）：服务端声场调度与球簇合并、客户端 3D OpenAL 访问器与音乐避让、audio.field@1 执行器与 /epiphy audio
 ├── epiphy-worldops/       # 纯服务端空间改造模块（modId: epiphy_worldops，零 Mixin / 零客户端类 / 零反射）：分帧流体剥离、加权替换、贴地轮廓、开坑、.nbt 分帧结构放置、写前撤销回滚、world.ops@1 执行器与 /epiphy worldops
 ├── epiphy-bundle/         # 聚合构建：产出 bundle（含 core-bus + surface2d + fx3d + audio + worldops）、core-bus、core-lite 与独立 object-model Jar
 ├── kubejs/                # 留存 KubeJS 脚本（基础 bug 修复、创造模式栏、纯数据配方与下游示例）
-└── docs/                  # 架构规范、EOM 手册、迁移计划、渲染规范、2D GUI 接管演进规划与历史归档 (archive/)
+└── docs/                  # 架构规范、EOM 手册、下一阶段演进总纲、2D GUI 接管规划与历史归档 (archive/)
 ```
 
 </details>
@@ -328,7 +340,7 @@ flowchart TB
    - **V7 运行时**：`V7ProgramRuntime` 在锁内做影子预演与单批次精准回滚（带 `$locals` 总展开节点预算防指数爆炸），支持 `loadBatch` / `upsertBatch` / `reloadAll` 与原版数据包 `data/<ns>/epiphy_v7/*.json` 自动加载；能力 ID 全链路统一 `Locale.ROOT` 小写规范化。
 2. **2D 平面合成与富文本（`epiphy-surface2d`）**
    - **`NativeTextBatchEngine`**：单帧内对相同文本与 SDF 偏好做字形捕获去重（跨帧刷新以跟随图集重排），在各深度阶段内按 `RenderType` 分桶提交，支持 4 档描边精度、可选 ModernUI SDF 与逐字 `shatter` 碎散淡出；关闭批处理器时自动回退至原版 `Font` 绘制。
-   - **`FboCachePool` 与 `SurfaceFboCompositor`**：按物理 `guiScale` 分辨率与 32px 步进分桶管理离屏缓冲，绘制静态子树结束前刷出批缓冲并使用预乘 Alpha 缓解半透明边缘发暗，在 `finally` 中重新绑定主 `RenderTarget` 与混合态。2D HUD/Screen 阶段安全；3D 世界平面与光影共存时的策略见 [迁移计划书](docs/native-mod-migration-plan.md) §5.4。
+   - **`FboCachePool` 与 `SurfaceFboCompositor`**：按物理 `guiScale` 分辨率与 32px 步进分桶管理离屏缓冲，绘制静态子树结束前刷出批缓冲并使用预乘 Alpha 缓解半透明边缘发暗，在 `finally` 中重新绑定主 `RenderTarget` 与混合态。2D HUD/Screen 阶段安全；3D 世界平面与光影共存时的策略见 [归档迁移计划书](docs/archive/native-mod-migration-plan.md) §5.4。
    - **界面分层与贴图替换**：容器背景/前景与普通 `Screen` 夹心用 Forge 原生事件；单槽位叠加与受 `enableGuiTextureRemap` 门控的 `innerBlit` 贴图替换使用受管 Mixin，按当前活跃 `Screen` 实例隔离并在过期时清理。
 3. **3D 物品与空间特效（`epiphy-fx3d`）**
    - **`NativeItem3DEngine` 与 `NativeItem3DBridge`**：支持 V7 `define.materials` / `define.shaders`、原版 `ShaderInstance`、`NEW_ENTITY` 顶点格式与 4 槽可重入局部缓冲，支持嵌套 BEWLR 且在多 Pass 自定义 Uniform 与多 `RenderType` 间自动分批刷出；`RenderType` 缓存受 LRU 上限 256 约束。

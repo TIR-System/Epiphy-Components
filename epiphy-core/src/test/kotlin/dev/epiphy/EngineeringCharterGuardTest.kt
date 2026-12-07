@@ -41,9 +41,9 @@ class EngineeringCharterGuardTest {
     @Test
     fun `Studio milestone completion requires capability registration and consumer acceptance`() {
         val root = locateRepoRoot()
-        val roadmap = Files.readString(root.resolve("docs/surface2d-consolidation-and-control-panel-roadmap.md"))
+        val roadmap = Files.readString(root.resolve("docs/next-stage-evolution-roadmap.md"))
         val stage = roadmap.substringAfter("#### C. 全模块能力覆盖面与声明式导出", "")
-            .substringBefore("### Stage S4")
+            .substringBefore("### 2.5")
         val status = Regex("""(?m)^\*\*验收状态\*\* `(IN_PROGRESS|VERIFIED)`\s*$""")
             .find(stage)?.groupValues?.get(1)
             ?: error("Studio milestone must declare an acceptance status")
@@ -502,10 +502,9 @@ class EngineeringCharterGuardTest {
             root.resolve("README.md"),
             root.resolve("README_EN.md"),
             root.resolve("README-LLM.md"),
-            root.resolve("docs/native-mod-migration-plan.md"),
-            root.resolve("docs/rendering-subsystem-roadmap.md"),
+            root.resolve("CONTRIBUTING.md"),
             root.resolve("docs/control-bus-architecture-proposal.md"),
-            root.resolve("docs/surface2d-consolidation-and-control-panel-roadmap.md"),
+            root.resolve("docs/next-stage-evolution-roadmap.md"),
             root.resolve("docs/surface2d-gui-takeover-and-v7-preset-roadmap.md"),
             root.resolve("docs/eom-guide-and-examples.md"),
             root.resolve("docs/audio-assets.md"),

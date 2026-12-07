@@ -1,8 +1,8 @@
 # Surface2D 全域 GUI 安全接管、现代交互与 V7 预设流通演进规划
 
-> **文档定位**：规划 `epiphy-surface2d` 在已完成基础 2D 渲染与控制面板基座（见 [`surface2d-consolidation-and-control-panel-roadmap.md`](surface2d-consolidation-and-control-panel-roadmap.md)）之后的下一代演进路线——以 EOM 受管 Mixin 为安全与可回退地基，实现对游戏内绝大多数 GUI 的非破坏式接管重绘、统一现代视觉与交互体系，并依托 V7 声明式协议与快捷导出/导入机制建立可自由流通的纯数据界面预设生态。  
+> **文档定位**：规划 `epiphy-surface2d` 在已完成基础 2D 渲染与控制面板基座（阶段归档见 [`docs/archive/surface2d-consolidation-and-control-panel-roadmap.md`](archive/surface2d-consolidation-and-control-panel-roadmap.md)，控制台/Studio 收尾与 EOM 行为类编译器规划见 [`next-stage-evolution-roadmap.md`](next-stage-evolution-roadmap.md)）之后的下一代演进路线——以 EOM 受管 Mixin 与行为编译器为安全与可回退地基，实现对游戏内绝大多数 GUI 的非破坏式接管重绘、统一现代视觉与交互体系，并依托 V7 声明式协议与快捷导出/导入机制建立可自由流通的纯数据界面预设生态。  
 > **当前状态**：`PROPOSAL / DETAILED ROADMAP`（架构设计、风险排查、V7 契约草案与分阶段推进表定稿，尚未进入编码阶段）。  
-> **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/eom-guide-and-examples.md`](eom-guide-and-examples.md) · [`docs/surface2d-consolidation-and-control-panel-roadmap.md`](surface2d-consolidation-and-control-panel-roadmap.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
+> **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/next-stage-evolution-roadmap.md`](next-stage-evolution-roadmap.md) · [`docs/eom-guide-and-examples.md`](eom-guide-and-examples.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
 ---

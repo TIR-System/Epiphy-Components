@@ -2,7 +2,7 @@
 
 > **最高优先级必读**：动笔前必须先阅读根目录 [`AGENTS.md`](AGENTS.md) 与 [`.agent/rules/epiphy-engineering-charter.md`](.agent/rules/epiphy-engineering-charter.md)。  
 > 修改任何 `.js` 脚本前，须同时阅读 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)。  
-> 历史 KubeJS 阶段文档与旧版 `v6` Schema 已归档至 [`docs/archive/`](docs/archive/)。
+> **KubeJS 生命周期区分**：纯 KubeJS 脚本格式的功能提供版（`legacy-kubejs` 分支）已明确 **EOL**；但通过 KubeJS 调用原生 Mod 暴露的功能（`src/compat` 网关）为**长期受支持、欢迎贡献与反馈**的用法（除非未来 KubeJS 不再作为新版 MC 主流脚本工具）。历史阶段规划与旧版 `v6` Schema 已归档至 [`docs/archive/`](docs/archive/)。
 
 ---
 
@@ -36,7 +36,7 @@
    - `epiphy-object-model`：独立纯 Java 17 零前置受管对象模型与冲突仲裁拓扑库（代号 **Epiphyllum oxypetalum [昙]**，全称 **`Epiphy Object Model` / `EOM`**，零 Kotlin 标准库依赖、零子工程依赖、零游戏类依赖，编译期仅面向 Sponge Mixin），自包含 `dev.epiphy.objectmodel.api.*` 契约与 `@V7Envelope` / `@EomNode` 注解、双阶段编译器、跨环境检视快照与 JSON 导出器（`dev.epiphy.objectmodel.inspect.*`）、`EomMixinPluginBase`、编译期注解处理器与 `postApply` 方法级快速门禁织入；既可作为独立前置库分发，也可通过可选软联动桥（`EomOptionalIntegration` / `ControlBusSpi.eomBridge`）与 `epiphy-core` 和 `epiphy-bus` 协同。
    - `epiphy-core` + `epiphy-bus`（`modId: epiphy`）：
      - 开发期分离编译（`core` 零依赖 `bus`），`epiphy-core` 统一承载外置存储（含持久化 `.corrupt.lock` 隔离锁）、`shared-assets/` 内容寻址分片资产显式下放（含客户端 256 MB LRU 缓存）、原版数据包 V7 自动加载（`data/<ns>/epiphy_v7/*.json`）、异步日志、诊断中心、通用着色器、脚本数据边界规范化器（`ScriptDataNormalizer`）、自身向 GUI 纯基座贡献的 `CoreEomPanelContributors` 与全服唯一 `NativeBlockTrackerService`（含 `LevelChunkBlockChangeMixin` 与 `NativeBlockTrackerSavedData`）；发行期提供嵌合受控底座 **`core-bus`**（内含原生三态权限阀、`PermissionPolicy.AUTHORIZED` 细粒度授权、双语本地化 `/epiphy` 指令中心、外置撤销墓碑、每次校验世代号的 `DirectCoreWindow`、经 `IMixinConfig.getTargets()` 的反向 Mixin 审计与 `BusMixinPanelContributor`、握手故障 `FAULT_QUARANTINED` Fail-Closed 隔离）与极简底座 **`core-lite`**（共用 `modId = "epiphy"` 互斥）；
-     - `src/compat`：可选 KubeJS 软兼容插件，暴露受控网关 `EpiphyNative`（`core-lite` 与 `core-bus` 均可用 `submitV7Program` / `upsertV7Program`）、`EpiphyMath`、`EpiphyControlBus`（受限网关 `KubeJsControlBusGateway`，不暴露裸 `GovernedControlBus`）以及各功能模块按需注册的纯数据门面（`EpiphySurface2D`、`EpiphyFX3D`、`EpiphyAudio`、`EpiphyWorldOps`；遵循断代原则，不为已退役旧脚本保留历史伪装壳）。
+     - `src/compat`（**长期受支持**）：可选 KubeJS 软兼容网关，暴露受控接口 `EpiphyNative`（`core-lite` 与 `core-bus` 均可用 `submitV7Program` / `upsertV7Program`）、`EpiphyMath`、`EpiphyControlBus`（受限网关 `KubeJsControlBusGateway`，不暴露裸 `GovernedControlBus`）以及各功能模块按需注册的纯数据门面（`EpiphySurface2D`、`EpiphyFX3D`、`EpiphyAudio`、`EpiphyWorldOps`；遵循断代原则，不为已 EOL 的纯 KubeJS 功能提供旧版保留历史伪装壳）。
    - `epiphy-surface2d`（`modId: epiphy_surface2d`）、`epiphy-fx3d`（`modId: epiphy_fx3d`）、`epiphy-audio`（`modId: epiphy_audio`）与 `epiphy-worldops`（`modId: epiphy_worldops`，纯服务端、零 Mixin、零反射）：编译期单向依赖 `:epiphy-api`、`:epiphy-core`（携带 Mixin 的模块另依赖 `:epiphy-object-model`）、彼此零横向耦合且零依赖 `:epiphy-bus` 的可插拔功能模块（完整承载双端 V7 `surface2d.hud`、`surface2d.block`、`fx3d.item`、`fx3d.world`、`fx3d.point_instance`、`audio.field`、`world.ops` 执行器，其中 `epiphy-surface2d` 同时提供仅面向 `:epiphy-api` 契约的通用控制面板纯基座 `EpiphyControlPanelScreen`（默认 `Num Lock` 或 `/epiphy surface2d panel` 呼出）与亚像素羽化矢量渲染器 `SmoothVectorRenderer`），同时兼容 `core-bus` 与 `core-lite`；`epiphy-bundle` 组装单包 `bundle`（含 `core-bus` + `surface2d` + `fx3d` + `audio` + `worldops` + `mixinextras-forge`）、`core-bus`、`core-lite` 与独立纯 Java `epiphy-<ver>-object-model.jar`。
 2. **Kotlin for Forge (`4.12.0`)、Mixin 四原则与断代边界**：
    - 运行时复用 KFF `4.12.0` 提供的 `Kotlin 2.2.21`、`kotlinx-coroutines-core 1.10.2` 与 `kotlinx-serialization-json 1.9.0`，构建产物严禁自行打包 `kotlin/` 或 `kotlinx/` 字节码（由 `verifyNoBundledKotlin` 门禁检查）。
@@ -46,9 +46,9 @@
 
 ---
 
-## 3. 存量 KubeJS 脚本运行时约束（`kube-mods/rhino`）
+## 3. KubeJS 调用脚本运行时约束（`kube-mods/rhino`）
 
-仓库 `kubejs/` 下保留的联动脚本与纯数据配方脚本运行在 `dev.latvian.mods.rhino` 解释器下，须遵循 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)：
+通过 KubeJS 脚本调用原生 Mod 接口（及仓库 `kubejs/` 下保留的联动/配方脚本）运行在 `dev.latvian.mods.rhino` 解释器下，须遵循 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)：
 
 1. **变量声明统一使用 `var`**：禁用 `let` / `const`。
 2. **禁用失效语法与缺失常量**：禁用 `Math.PI` 等 8 个 Rhino 缺失常量（使用 `global.EpiphyMath` 或显式数值常量）、禁用 `??` / `??=`、对象属性简写、计算属性、展开语法 `...`、默认参数及 `class` / `async`。

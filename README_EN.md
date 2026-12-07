@@ -7,12 +7,12 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 | I want to… | Start here |
 | :--- | :--- |
 | Drop into a modpack or server | [Installation](#installation) · [Compatibility & lifecycle](#compatibility--lifecycle) · [Modpack & server quick reference](#license-quick-reference-modpack-makers-server-operators--mod-developers) |
-| Call features from KubeJS or Kotlin/Java | [V7 declarative API](#v7-declarative-api) · [KubeJS gateway](#example-2-kubejs-script) |
+| Call features from KubeJS, DataPacks or Kotlin/Java | [V7 declarative API](#v7-declarative-api) · [KubeJS gateway](#example-2-kubejs-script-long-term-supported) |
 | Write managed Mixins in a feature module | [EOM managed object model](#eom-managed-object-model--mixin-governance) · [EOM guide](docs/eom-guide-and-examples.md) |
-| Understand architecture & 2D GUI roadmap | [Architecture at a glance](#architecture-at-a-glance) · [Control-bus spec](docs/control-bus-architecture-proposal.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
-| Contribute | [Build & gates](#build--automated-gates) · [AI collaboration charter](AGENTS.md) · [Engineering charter](.agent/rules/epiphy-engineering-charter.md) |
+| Understand architecture & roadmaps | [Architecture at a glance](#architecture-at-a-glance) · [Control-bus spec](docs/control-bus-architecture-proposal.md) · [Next-stage roadmap](docs/next-stage-evolution-roadmap.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
+| Contribute | [Contributing & release lifecycle](CONTRIBUTING.md) · [Build & gates](#build--automated-gates) · [AI collaboration charter](AGENTS.md) · [Engineering charter](.agent/rules/epiphy-engineering-charter.md) |
 
-[中文](README.md) · [Native migration plan](docs/native-mod-migration-plan.md) · [Rendering subsystem spec](docs/rendering-subsystem-roadmap.md) · [LLM handover guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
+[中文](README.md) · [Contributing & releases](CONTRIBUTING.md) · [Next-stage roadmap](docs/next-stage-evolution-roadmap.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) · [LLM handover guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
 
 ---
 
@@ -26,7 +26,7 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 | **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge, weighted block replacement, surface contours, crater carving, `.nbt` structure placement & undo rollback), `world.ops@1` executor & `/epiphy worldops` | `epiphy-worldops` |
 | **Storage, assets & diagnostics** | External atomic JSON storage with copied-save forking, `shared-assets/` content-addressed asset distribution, server-wide block tracker, rate-limited async logging, DataPack V7 auto-loading & performance reports | `epiphy-core` |
 | **Governance & extension** | Control bus with tri-state permission valve (`/epiphy` command hub), V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS integration** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed | `compat` source sets of `epiphy-core` · `epiphy-bus` |
+| **KubeJS integration (long-term supported)** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed; calling native mod features from KubeJS is long-term supported and contributions / feedback are welcome | `compat` source sets of `epiphy-core` · `epiphy-bus` |
 
 ---
 
@@ -51,13 +51,23 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 > 1. **Forge only**: no Fabric version is planned.
 > 2. **V7 as sole native protocol**: `dev.epiphy.api.v7.*` is the single declarative protocol SSOT across the codebase; historical `PROTO v6` documentation is archived under `docs/archive/proto_v6_schema.json` without legacy script-era adapters in native modules.
 > 3. **Per-component localization merged via Control Bus**: all command outputs, error notices, and UI labels live in each component's own `assets/<modid>/lang/{en_us,zh_cn}.json` and merge into `ControlBusSpi.textCatalog` (`BusTextCatalog`) with zero hardcoded single-language strings in source code.
-> 4. **Pure-KubeJS edition is no longer maintained**: legacy scripts and sandbox tests are archived on the `legacy-kubejs` branch (tag `v6.3.0-kubejs-eol`). **Downgrading data back to the script edition is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
+> 4. **The KubeJS-script feature edition is formally EOL, while calling this native mod from KubeJS is long-term supported**:
+>    - **EOL (unmaintained)**: The legacy pure-KubeJS script edition that implemented Epiphy components in `.js` scripts is archived on the `legacy-kubejs` branch (tag `v6.3.0-kubejs-eol`) with no coexistence period or maintenance. **Downgrading data back to the script edition is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
+>    - **Long-term supported (contributions & feedback welcome)**: With this native mod installed, **calling Epiphy's native mod APIs from KubeJS scripts (`EpiphyNative` / `EpiphyControlBus` / V7) is an officially supported long-term workflow and welcomes contributions and feedback** — unless KubeJS itself ceases to be a mainstream scripting tool for newer Minecraft versions.
+
+### Release Channels (see [`CONTRIBUTING.md`](CONTRIBUTING.md))
+
+| Channel | Version / Tag pattern | Audience & compatibility expectations |
+| :--- | :--- | :--- |
+| **`release-stable`** | `X.Y.Z` / `vX.Y.Z` | Players, public modpacks & production servers; passes all automated gates plus core in-game checks with backward compatibility on Stable surfaces |
+| **`RC-pre`** | `X.Y.Z-rc.N` / `X.Y.Z-pre.N` | Early-adopter modpack authors & testers; passes automated gates for milestone feedback, while Experimental surfaces may still evolve |
+| **`dev-Nightly Build`** | `X.Y.Z-dev.<date>.<sha>` | Developers & advanced testers; built from `main` with **no compatibility or save-readability guarantee** — back up saves and `epiphy-data/` first |
 
 ---
 
 ## V7 Declarative API
 
-V7 puts 2D, 3D, audio, server spatial batching and object-model declarations under one set of rules. Mods call a **strongly-typed Kotlin / Java API**; KubeJS passes **plain configuration objects**. Both go through the same static validator and two-phase loader.
+V7 puts 2D, 3D, audio, server spatial batching and object-model declarations under one set of rules. Mods call a **strongly-typed Kotlin / Java API**; modpacks ship **vanilla DataPack JSON** or pass **plain configuration objects from KubeJS**. All three go through the same static validator and two-phase loader.
 
 | Design rule | What it means for you |
 | :--- | :--- |
@@ -69,9 +79,9 @@ V7 puts 2D, 3D, audio, server spatial batching and object-model declarations und
 
 ### Entry Points & Hot Reload
 
-V7 manifests share one validation and dispatch pipeline across three official entry points:
-1. **Vanilla DataPack auto-loading**: place `.json` manifests under `data/<namespace>/epiphy_v7/<file>.json` for automatic loading and `/reload` updates without KubeJS glue scripts;
-2. **KubeJS gateway**: both `core-bus` and `core-lite` support `EpiphyNative.submitV7Program(...)` and idempotent `EpiphyNative.upsertV7Program(...)` (`core-bus` also provides `EpiphyControlBus.upsertV7(...)`), allowing `/kubejs reload` without duplicate `programId` rejections;
+V7 manifests share one validation and dispatch pipeline across three long-term supported official entry points:
+1. **Vanilla DataPack auto-loading**: place `.json` manifests under `data/<namespace>/epiphy_v7/<file>.json` for automatic loading and `/reload` updates without extra glue scripts;
+2. **KubeJS script gateway (long-term supported · contributions & feedback welcome)**: both `core-bus` and `core-lite` support `EpiphyNative.submitV7Program(...)` and idempotent `EpiphyNative.upsertV7Program(...)` (`core-bus` also provides `EpiphyControlBus.upsertV7(...)`), allowing `/kubejs reload` without duplicate `programId` rejections;
 3. **Strongly-typed Kotlin / Java API**: construct via `V7Program.create(...)` and submit with `loadBatch` / `upsertBatch` / `reloadAll`.
 
 ### Capability executors
@@ -164,7 +174,7 @@ runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact")) /
 runtime.revokeProgram("demo_prog")                                             // revoke as a unit
 ```
 
-### Example 2: KubeJS script
+### Example 2: KubeJS Script (Long-Term Supported)
 
 ```js
 // 1. Check capability availability (module & executor presence)
@@ -198,6 +208,8 @@ if (!checkRes.valid) {
   console.warn('[Epiphy V7] validation failed: ' + checkRes.errors.join('; '))
 }
 ```
+
+> Equivalent JSON manifests can also be dropped directly into vanilla DataPacks at `data/<namespace>/epiphy_v7/<file>.json` for automatic `/reload` updates.
 
 > [!TIP]
 > **Semantic layers**:
@@ -297,17 +309,17 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 ├── epiphy-object-model/   # Standalone pure Java 17 EOM library (zero subproject/Kotlin deps): EOM declarations, five-tier arbitration, Kahn DAG, cross-env inspector (inspect.*), @V7Envelope processor & weaver
 ├── epiphy-core/           # Core infrastructure (modId: epiphy); merged with the object-model compiler it forms the core-lite base
 │   ├── src/main/          #   atomic storage, data manager, async logging, config, CoreEomPanelContributors, telemetry, shaders, shared NativeBlockTrackerService, kernel claim & handshake isolation
-│   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath (with ScriptDataNormalizer)
+│   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath (with ScriptDataNormalizer, long-term supported)
 ├── epiphy-bus/            # Control bus; merged with core + object-model at packaging time into the core-bus base
 │   ├── src/main/          #   GovernedControlBus, tri-state permission valve & revocation tombstones, IMixinConfig foreign Mixin audit & BusMixinPanelContributor
-│   └── src/compat/        #   KubeJS gateway EpiphyControlBus
+│   └── src/compat/        #   KubeJS gateway EpiphyControlBus (long-term supported)
 ├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins, pure-host control panel (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) & world-plane interaction
 ├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item / fx3d.world executors, procedural meshes, world batch primitives
 ├── epiphy-audio/          # Spatial audio module (modId: epiphy_audio): server sound-field scheduler & cluster merging, client 3D OpenAL accessors & music ducking, audio.field@1 executor & /epiphy audio
 ├── epiphy-worldops/       # Server-only spatial module (modId: epiphy_worldops, zero Mixin / zero client classes / zero reflection): budgeted fluid purge, block replace, surface contour, carve, .nbt structure placement, undo rollback, world.ops@1 executor & /epiphy worldops
 ├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio + worldops), core-bus, core-lite & standalone object-model JAR
 ├── kubejs/                # Retained KubeJS scripts (bugfix, creative tab, pure-data recipes & examples)
-└── docs/                  # Architecture spec, EOM guide, migration plan, rendering spec, 2D GUI takeover roadmap & historical archive/
+└── docs/                  # Architecture spec, EOM guide, next-stage roadmap, 2D GUI takeover roadmap & historical archive/
 ```
 
 </details>
@@ -328,7 +340,7 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
    - **V7 runtime**: `V7ProgramRuntime` performs shadow dry-run and per-batch rollback under the lock (with a `$locals` expansion budget against exponential DAG blowup), supporting `loadBatch` / `upsertBatch` / `reloadAll` and vanilla DataPack loading (`data/<ns>/epiphy_v7/*.json`); capability IDs are normalized with `Locale.ROOT` lowercase end to end.
 2. **2D compositing & rich text (`epiphy-surface2d`)**
    - **`NativeTextBatchEngine`**: deduplicates glyph capture per frame for identical text and SDF preference (refreshed across frames to follow atlas repacking), buckets submissions by `RenderType` within each depth phase, with 4 outline quality levels, optional ModernUI SDF and per-glyph `shatter` fade; disabling the batcher falls back cleanly to vanilla `Font` rendering.
-   - **`FboCachePool` & `SurfaceFboCompositor`**: offscreen buffers scaled by physical `guiScale` and bucketed in 32px steps, flushing buffered draws before `unbindWrite` with premultiplied alpha to reduce darkened translucent edges, and rebinding main `RenderTarget` and blend state in `finally`. Safe for 2D HUD/Screen phases; world-plane FBO use with shader packs follows [migration plan](docs/native-mod-migration-plan.md) §5.4.
+   - **`FboCachePool` & `SurfaceFboCompositor`**: offscreen buffers scaled by physical `guiScale` and bucketed in 32px steps, flushing buffered draws before `unbindWrite` with premultiplied alpha to reduce darkened translucent edges, and rebinding main `RenderTarget` and blend state in `finally`. Safe for 2D HUD/Screen phases; world-plane FBO use with shader packs follows [archived migration plan](docs/archive/native-mod-migration-plan.md) §5.4.
    - **UI layering & texture remapping**: container backgrounds/foregrounds and plain `Screen` sandwiching use Forge events; per-slot overlays and `enableGuiTextureRemap`-gated `innerBlit` remapping use managed Mixins isolated per active `Screen` instance and cleaned up on expiry.
 3. **3D items & world effects (`epiphy-fx3d`)**
    - **`NativeItem3DEngine` & `NativeItem3DBridge`**: supports V7 `define.materials` / `define.shaders`, vanilla `ShaderInstance`, `NEW_ENTITY` vertex format and a 4-slot reentrant local buffer pool, supporting nested BEWLR with automatic flushing across custom uniform passes and distinct `RenderType`s; `RenderType` cache bounded by LRU 256.

@@ -1,6 +1,6 @@
 # KubeJS 原型验证期历史问题修复归档（P0 ~ P3）
 
-> **说明**：本文件归档自 `README-LLM.md` 原第 4 节，记录纯 KubeJS 原型探索阶段（`legacy-kubejs` 分支封存前）已定位并解决的历史问题基线，供追溯协议设计与边界成因时查阅。现行工程准则请以根目录 [`AGENTS.md`](../../AGENTS.md) 与 [`README-LLM.md`](../../README-LLM.md) 为准。  
+> **归档状态 (`ARCHIVED · KUBEJS_SCRIPT_EOL`)**：纯 KubeJS 脚本格式的功能提供版（`legacy-kubejs` 分支，用 `.js` 实现 Epiphy 组件本体）已明确 **EOL（停止维护）**；通过 KubeJS 调用原生 Mod 暴露的 Epiphy 接口仍长期受支持并欢迎贡献与反馈。本文件归档自 `README-LLM.md` 原第 4 节，记录纯 KubeJS 原型探索阶段已定位并解决的历史问题基线，供追溯协议设计与边界成因时查阅。现行工程准则请以根目录 [`AGENTS.md`](../../AGENTS.md) 与 [`README-LLM.md`](../../README-LLM.md) 为准。  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
 | 问题 / 缺陷描述 | 影响模块 | 当时采用的解决措施 | 状态 |

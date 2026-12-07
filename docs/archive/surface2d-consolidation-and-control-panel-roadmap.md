@@ -1,8 +1,9 @@
 # Surface2D 全面原生化并入与游戏内控制面板演进流程规范
 
-> **文档定位**：定义「平面渲染全量能力并入 `epiphy-surface2d`」与「由 `epiphy-surface2d` 承载的跨组件横向控制面板及高级 V7 调试工作台」的架构边界、前置机制拆解与分阶段实施门禁。  
+> **归档状态 (`ARCHIVED · TAIL_CONSOLIDATED`)**：本文档中 Stage S0–S2、S3 主体与 S3.5 四视图/归源均已完成；经 2026-12-07 代码真相核验，剩余未结项（含原 S3 服务端治理 C2S 协议与非 OP 越权报文无头单测、S1 冲突模式 `nearest/latest/stagger` 补全、`:epiphy-worldops` 控制台注册、`MIG-GUI-004` CoreMod 脚本声明独立呈现、`MIG-GUI-005` Studio 导出验收、独立 `EpiphyStudioScreen` 可视化编辑器与 S5 可见性收紧/实机五元组基线）已全部抽离并整合至 [`docs/next-stage-evolution-roadmap.md`](../next-stage-evolution-roadmap.md) §2.4–§2.5，本文档主体归档留存。  
+> **历史文档定位**：定义「平面渲染全量能力并入 `epiphy-surface2d`」与「由 `epiphy-surface2d` 承载的跨组件横向控制面板及高级 V7 调试工作台」的架构边界、前置机制拆解与分阶段实施门禁。  
 > **状态**：Stage S0 至 S3 的控制面板 SPI 基座已接入。S3.5 已提供四视图入口，归源与跨模块导出仍在验收。高级 Studio 画布见 S4。
-> **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) · [`docs/native-mod-migration-plan.md`](native-mod-migration-plan.md) · [`docs/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
+> **关联规范**：[`.agent/rules/epiphy-engineering-charter.md`](../../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](../control-bus-architecture-proposal.md) · [`docs/archive/native-mod-migration-plan.md`](native-mod-migration-plan.md) · [`docs/archive/rendering-subsystem-roadmap.md`](rendering-subsystem-roadmap.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
 
 ---
@@ -18,7 +19,7 @@
    - 当 `core-bus` 发生引导握手异常处于 `BusOperatingMode.FAULT_QUARANTINED` 时，严格维持 Fail-Closed 封锁，面板仅以只读模式展示故障诊断摘要与修复指引，拒绝一切状态变更与动态派发。
 2. **横向连接件而非模块依赖关系**：
    - 其他组件（如 `epiphy-bus`、`epiphy-fx3d`、后续音频组件或受管扩展模块）可向控制面板提交「可配置项、可调用动作、运行遥测卡片与高级参数 Schema」，但**各组件与 `epiphy-surface2d` 之间严禁产生编译期或字节码层面的相互依赖**；
-   - 所有提交均面向 `epiphy-api` 中的纯数据描述符契约（横向注册表 / 总线协同契约）：若未安装 `epiphy-surface2d`，各组件照常运行且回退至 `epiphy-core` 内置的基础 [`EpiphyConfigScreen`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) 与 `/epiphy` 指令中心；若未安装某功能组件，面板中不渲染对应分区。
+   - 所有提交均面向 `epiphy-api` 中的纯数据描述符契约（横向注册表 / 总线协同契约）：若未安装 `epiphy-surface2d`，各组件照常运行且回退至 `epiphy-core` 内置的基础 [`EpiphyConfigScreen`](../../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) 与 `/epiphy` 指令中心；若未安装某功能组件，面板中不渲染对应分区。
 3. **平面渲染能力完整并入 `epiphy-surface2d`（严禁任何 Mod 调用脚本，不为旧组件无限兜底）**：
    - 原过渡脚本承载的 2D 图元树、插值轨道、富文本排版动效、空间目标调度、世界悬浮平面追踪及方块静态绑定能力，全量原生化迁入 `epiphy-surface2d`（划分双端安全包结构），正式注册 `surface2d.hud` 与 `surface2d.block` 原生 V7 能力执行器；
    - **单向纯数据红线**：任何原生模组（含主模块、兼容层与单元测试）严禁读取、依赖或反向调用任何 `.js` 脚本与可执行闭包；旧平面渲染 `.js` 脚本直接进入 EOL 并从 `main` 移除，不为其保留旧网络通道或伪装兼容壳。
@@ -69,7 +70,7 @@ flowchart TB
 ```
 
 ### 2.1 机制一：零耦合横向面板贡献契约（`epiphy-api.panel`）
-- **底层机制**：在 `epiphy-api` 中定义不含任何 `Screen`、`GuiGraphics` 或 `AbstractWidget` 引用的纯声明数据模型与线程安全注册表（[`ControlPanelContracts.kt`](../epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelContracts.kt) / [`ControlPanelRegistry.kt`](../epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelRegistry.kt)）：
+- **底层机制**：在 `epiphy-api` 中定义不含任何 `Screen`、`GuiGraphics` 或 `AbstractWidget` 引用的纯声明数据模型与线程安全注册表（[`ControlPanelContracts.kt`](../../epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelContracts.kt) / [`ControlPanelRegistry.kt`](../../epiphy-api/src/main/kotlin/dev/epiphy/api/panel/ControlPanelRegistry.kt)）：
   - **已落地基础契约**：`PanelSectionContributor`（配置分区）、`PanelControlItem`（`Toggle` / `Choice` / `RangeNumber` / `ActionTrigger` / `StatBadge`）、`PanelOverviewStat`（概览数字读数）、`PanelDomainStatus`（模块域状态）、`PanelTopologyContributor`（纯数据节点/边/检视器拓扑图源）、`PanelDiagnosticsContributor`（耗时与健康行）与 `PanelOnboardingStep`，每项标注运行模式要求（`ANY` / `REQUIRE_GOVERNED_BUS`）与执行域（`CLIENT_LOCAL` / `SERVER_GOVERNED`）；
   - **后续 Stage S4 预留扩展槽**：`StudioTargetDescriptor`（面向高级创作工作台，声明 V7 能力的参数字段表、物理量纲与可选空间操纵特征 `PLANE_2D_TRANSFORM` / `VIEWPORT_3D_PREVIEW`）。
 - **通用能力与已知边界**：
@@ -80,7 +81,7 @@ flowchart TB
 - **底层机制**：
   - **公共纯模型（`dev.epiphy.surface2d.common`）**：2D 图元树节点（`rect` 含 5 种 `fill` 策略与 `mask`、`sprite`、`nine_slice`、`item`、`text`、`group`）、插值轨道定义（`lerp`、`trail`、`impulse`）、归一化锚点与紧凑 `FriendlyByteBuf` 编解码器（输入入口单点完成主名 + 至多 2 个官方别名的归一化，内部管线与网络帧零别名）；
   - **服务端调度层（`dev.epiphy.surface2d.server`）**：管理空间范围广播（按维度与半径筛选在线 `ServerPlayer`）、同组冲突淘汰策略、玩家命名空间 `u:<uuid>` 配额限流、`world_plane` 区块视距同步及 `surface2d.block` 方块静态绑定生命周期；**字节码严禁引用任何 `net.minecraft.client.*` 或 `com.mojang.blaze3d.*` 类**；
-  - **客户端合成与执行层（`dev.epiphy.surface2d.client`）**：整合活跃面板队列、单调时钟轨道求值（单帧 `dt` 上限钳制 `100 ms`）、HUD 禁区避让与旋转包围盒内缩裁剪、打字机/逐字抖动/淡出状态机，复用已落地的 [`NativeTextBatchEngine`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/text/NativeTextBatchEngine.java)、[`FboCachePool`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/fbo/FboCachePool.java) 与 [`GuiInterceptionHooks`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java)，并向运行时注册 `surface2d.hud` 与 `surface2d.block` 的 `V7CapabilityExecutor`。
+  - **客户端合成与执行层（`dev.epiphy.surface2d.client`）**：整合活跃面板队列、单调时钟轨道求值（单帧 `dt` 上限钳制 `100 ms`）、HUD 禁区避让与旋转包围盒内缩裁剪、打字机/逐字抖动/淡出状态机，复用已落地的 [`NativeTextBatchEngine`](../../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/text/NativeTextBatchEngine.java)、[`FboCachePool`](../../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/fbo/FboCachePool.java) 与 [`GuiInterceptionHooks`](../../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java)，并向运行时注册 `surface2d.hud` 与 `surface2d.block` 的 `V7CapabilityExecutor`。
 - **通用能力与已知边界**：
   - 消除 Rhino 解释器逐帧桥接与字符串 JSON 组包开销，打通 `V7ProgramManifest` 到原生 2D 渲染的完整闭环；
   - **已知边界**：`glScissor` 硬件裁剪受限于屏幕轴对齐矩形，带旋转角（`tilt != 0`）节点的比例裁剪继续默认采用局部几何/UV 收缩（`clip.mode = "local"`）；开启第三方光影包时，`world_plane` 遵循既有光影兼容策略保护主帧缓冲绑定状态。
@@ -96,7 +97,7 @@ flowchart TB
 ### 2.4 机制四：V7 规范化反向序列化器（`V7CanonicalExporter`）
 - **底层机制**：在 `epiphy-api` 中实现与正向解析器对称的无状态导出纯函数：
   - 对照目标能力的标准默认值表执行**差分提取（Delta Extraction）**，默认省略未偏离默认值的冗余字段（亦支持切换“完整显式导出”）；
-  - 按当前选定的 [`V7UnitContext`](../epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Units.kt) 将内部归一化值还原为带显式单位的可读字面量（如角度输出 `"15 deg"`、时长输出 `"60 tick"` 或 `"1200 ms"`、颜色输出 `"#FF5555"` 或 `"#CCFF5555"`），支持输出为 **标准 V7 JSON 清单**、**可复用 `define` 预设片段** 或 **KubeJS 调用代码片段**。
+  - 按当前选定的 [`V7UnitContext`](../../epiphy-api/src/main/kotlin/dev/epiphy/api/v7/V7Units.kt) 将内部归一化值还原为带显式单位的可读字面量（如角度输出 `"15 deg"`、时长输出 `"60 tick"` 或 `"1200 ms"`、颜色输出 `"#FF5555"` 或 `"#CCFF5555"`），支持输出为 **标准 V7 JSON 清单**、**可复用 `define` 预设片段** 或 **KubeJS 调用代码片段**。
 - **通用能力与已知边界**：
   - 保证 `导出文本 ➔ V7 正向解析器 ➔ 内存 IR` 往返语义等价（Round-Trip Equivalence）；草稿文件仅按需保存在客户端外置 `<gameDir>/epiphy-data/studio-drafts/` 目录；
   - **已知边界**：反向导出仅针对纯数据声明参数与表达式绑定，无法反向还原外部脚本自定义的动态闭包函数逻辑。
@@ -104,10 +105,10 @@ flowchart TB
 ### 2.5 机制五：跨环境纯 Java 17 EOM 注入点检视快照、纯基座 SPI 拓扑接入与终末地 × NASA-Punk 工业视觉
 - **底层机制（EOM 跨环境检视模型 `dev.epiphy.objectmodel.inspect` + 纯基座 SPI 隔离）**：
   - 在独立纯 Java 17 前置库 `:epiphy-object-model` 内建立零外部子模块依赖、零游戏类依赖的 `EomInspectionSnapshot` 与 `EomInspectionJsonExporter`，汇总所有已发现的 `@V7Envelope` / `@EomNode` 方法级织入描述符、`EomFastGate` 整数槽编号与实时开闭/异常计数、阶段 A 准入胜负与淘汰原因（`EomRejectionRecord`）、阶段 B Kahn DAG 前驱/后继边、预设与注入点重定向表及冷对象图节点；
-  - **`epiphy-surface2d` 严格保持纯通用 GUI 宿主基座**：严禁直接引用 `EomInspectionSnapshot` 或 Sponge `Mixins.getConfigs()`；由 `epiphy-core` 内部的 [`CoreEomPanelContributors`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/CoreEomPanelContributors.kt) 与 `epiphy-bus` 内部的 [`BusMixinPanelContributor`](../epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/BusMixinPanelContributor.kt) 各自实现 `PanelTopologyContributor` 向 `ControlPanelRegistry` 注册纯数据节点与连线视图，经由宿主 [`TopologyGraphRenderer`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/TopologyGraphRenderer.kt) 渲染，并支持按需一键导出 JSON（落盘至 `<gameDir>/epiphy-data/diagnostics/eom-inspection-snapshot.json`），供未来游戏外 CLI 或 IDE 插件直接复用。
+  - **`epiphy-surface2d` 严格保持纯通用 GUI 宿主基座**：严禁直接引用 `EomInspectionSnapshot` 或 Sponge `Mixins.getConfigs()`；由 `epiphy-core` 内部的 [`CoreEomPanelContributors`](../../epiphy-core/src/main/kotlin/dev/epiphy/client/config/CoreEomPanelContributors.kt) 与 `epiphy-bus` 内部的 [`BusMixinPanelContributor`](../../epiphy-bus/src/main/kotlin/dev/epiphy/bus/audit/BusMixinPanelContributor.kt) 各自实现 `PanelTopologyContributor` 向 `ControlPanelRegistry` 注册纯数据节点与连线视图，经由宿主 [`TopologyGraphRenderer`](../../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/TopologyGraphRenderer.kt) 渲染，并支持按需一键导出 JSON（落盘至 `<gameDir>/epiphy-data/diagnostics/eom-inspection-snapshot.json`），供未来游戏外 CLI 或 IDE 插件直接复用。
 - **终末地工业层次 × 《星空》NASA 朋克视觉、亚像素矢量抗锯齿与交互动效（`dev.epiphy.surface2d.client.panel`）**：
   - 融合终末地精密工业模切层次与《星空》NASA 朋克材质（外层钨钢双层边框与四角扣件、单一深墨 `CONSOLE` 顶栏、右下 `45°` 斜切选中块、冷钛渐变微凹底槽 `#ECEAE2 -> #E0DDD3`、暖白工程纸分层卡片 `#FAF9F5` + 顶白高光倒角 + 底部投影 + 双段 `[━━━━━ ▪]` 顶锚条、低对比度双环旋转天体测绘仪背景弧与游标刻度），**严禁使用终末地高饱和明黄色系（`#FFFA00` / `#FFD800`）**，主强调色收敛为国际宇航橙（`#D65A31`），并按工程宪章 §7.3 允许以克制的低饱和雾钢浅蓝（`#4F7DA8` / `#6798C8`）作为拓扑连线与技术标识辅助点缀；
-  - 所有斜切几何块、描边、圆点、工业斜纹与拓扑连线均由纯 Java 17 亚像素羽化矢量渲染器 [`SmoothVectorRenderer`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/SmoothVectorRenderer.java) 绘制，所有嵌套视口与交互热区均经 [`ScissorStack.pushRect`](../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java) 精确裁剪配对；
+  - 所有斜切几何块、描边、圆点、工业斜纹与拓扑连线均由纯 Java 17 亚像素羽化矢量渲染器 [`SmoothVectorRenderer`](../../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/SmoothVectorRenderer.java) 绘制，所有嵌套视口与交互热区均经 [`ScissorStack.pushRect`](../../epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java) 精确裁剪配对；
   - 将 `TrackInterpolator`、`SmoothVectorRenderer` 与 `PoseStack.withPose` 动效绑定在真实交互动作上（界面开合滑入、顶栏斜切块追随、跨页聚焦高亮、按钮悬停/按压形变、分段滑块、拨片开关与拓扑信号脉冲）；
   - **当前底座阶段范围**：已完成控制面板纯基座，并按单一事实源接入 **`Core`、`EOM`、`Bus`、`Surface2D`、`FX3D`、`Audio`** 全量模块的配置分区、自检与跨模块 Studio 导出表单（各模块均经 `EpiphyPanelHostBridge.createBestConfigScreen` 自动升级至控制台）。
 - **已知边界**：
@@ -125,7 +126,7 @@ flowchart TB
 | **`core-bus` + `surface2d`（普通未授权玩家）** | 完整可用（仅限本人客户端配置） | **只读提示本机授权摘要**（服务端二次拦截越权包） | **仅限客户端本机域**（查看本机帧耗时与健康状态） | **本地沙盒预览 + V7 导出可用** |
 | **`core-lite` + `surface2d`（极简直通底座）** | 完整可用 | **自动折叠隐藏**，顶部状态栏明示当前为 `core-lite` 无权限阀模式 | **可用**（管理本地模块开关、熔断复位、预设重定向与遥测） | **完整可用**（本地预览、V7 导出，单机/直通环境下按无权限阀规则运行） |
 | **`FAULT_QUARANTINED` + `surface2d`（握手故障隔离态）** | **锁定只读** | **锁定封禁**（Fail-Closed） | **仅开放只读故障诊断页**（展示握手异常堆栈与审计告警） | **锁定禁用**（禁止任何动态提交） |
-| **未安装 `surface2d`（仅 `core-bus` 或 `core-lite`）** | 回退至 `epiphy-core` 原生 [`EpiphyConfigScreen`](../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) | 通过 `/epiphy auth` 指令中心完整操作 | 通过 `/epiphy debug` 指令中心完整操作 | 不可用（按需安装 `epiphy-surface2d` 解锁） |
+| **未安装 `surface2d`（仅 `core-bus` 或 `core-lite`）** | 回退至 `epiphy-core` 原生 [`EpiphyConfigScreen`](../../epiphy-core/src/main/kotlin/dev/epiphy/client/config/EpiphyConfigScreen.kt) | 通过 `/epiphy auth` 指令中心完整操作 | 通过 `/epiphy debug` 指令中心完整操作 | 不可用（按需安装 `epiphy-surface2d` 解锁） |
 
 ---
 
@@ -150,7 +151,7 @@ flowchart LR
 - **核心工作项**：
   1. **`epiphy-api` 横向面板贡献模型**：新增 `dev.epiphy.api.panel.*`，定义 `PanelSectionDescriptor`、`PanelControlItem`、`PanelActionRequest`、`PanelGovernanceSnapshot` 与预留的 `StudioTargetDescriptor`，以及无游戏类依赖的 `ControlPanelRegistry`；
   2. **`epiphy-api` V7 规范化反向导出器**：新增 `dev.epiphy.api.v7.V7CanonicalExporter`，实现默认值差分提取、物理量纲字面量还原（`deg / rad / ms / tick / s / block / px@64 / #RRGGBB`）以及标准 V7 JSON 与 KubeJS 片段双格式输出；
-  3. **`epiphy-core` `epiphy:main` 多路复用报文分发表**：在 [`EpiphyNetwork`](../epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyNetwork.kt) 上建立按子通道 ID 分发的二进制帧注册机制（含单包字节上限校验、协议版本头核验、服务端主线程 `enqueueWork` 投递与客户端发包速率节流器），使 `epiphy-bus` 与 `epiphy-surface2d` 可各自向 `epiphy:main` 注册独立业务帧处理器而互不引用。
+  3. **`epiphy-core` `epiphy:main` 多路复用报文分发表**：在 [`EpiphyNetwork`](../../epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyNetwork.kt) 上建立按子通道 ID 分发的二进制帧注册机制（含单包字节上限校验、协议版本头核验、服务端主线程 `enqueueWork` 投递与客户端发包速率节流器），使 `epiphy-bus` 与 `epiphy-surface2d` 可各自向 `epiphy:main` 注册独立业务帧处理器而互不引用。
 - **准出验收门禁**：
   - `epiphy-api:test` 新增 `V7CanonicalExporterTest`：断言任意带单位参数经「正向解析 ➔ 反向导出 ➔ 二次正向解析」后 IR 完全一致，且默认值字段按差分规则准确剔除；
   - `epiphy-api` 编译产物经字节码守卫校验，确认零 Minecraft / Forge 类混入、零子模块依赖；
@@ -166,7 +167,7 @@ flowchart LR
      - `dev.epiphy.surface2d.common.*`：纯数据图元节点模型（`rect / sprite / nine_slice / item / text / group`）、5 种统一 `fill` 描述、插值轨道模型、主名+双官方别名归一化器与 `FriendlyByteBuf` 紧凑编解码器；
      - `dev.epiphy.surface2d.server.*`：服务端调度状态机（`toPlayer / inDimension / deactivate / clear`）、同组冲突策略（`overlap / merge / nearest / latest / stagger`）、玩家命名空间配额隔离、`world_plane` 视距追踪器及 `/epiphy surface2d`（含 `danmaku` 官方别名）子命令定义（通过 `ControlBusSpi` / 软协议注册，不硬引 `dev.epiphy.bus.*`）；
      - `dev.epiphy.surface2d.client.scene.*`：客户端活跃覆盖层生命周期管理、`vars` 队列内原地合并与 `tracks` 单调时钟求值、HUD 禁区自动避让、旋转包围盒防出屏钳制、富文本内联标签解析与打字机/逐字震动/七种淡出状态机，底层直接驱动 `NativeTextBatchEngine`、`FboCachePool` 与 `NativeSurface2DAccelerator`。
-  2. **双端入口升级**：更新 [`EpiphySurface2DMod`](../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt) 的 `serverTarget` 与公共初始化逻辑，挂载服务端调度器与网络报文处理器。
+  2. **双端入口升级**：更新 [`EpiphySurface2DMod`](../../epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/EpiphySurface2DMod.kt) 的 `serverTarget` 与公共初始化逻辑，挂载服务端调度器与网络报文处理器。
 - **准出验收门禁**：
   - `Surface2DModuleRegressionTest` 扩展 Dedicated Server 字节码隔离扫描范围，强制覆盖 `dev/epiphy/surface2d/common/**` 与 `dev/epiphy/surface2d/server/**` 全部编译类，断言零 `net/minecraft/client/` 与 `com/mojang/blaze3d/` 引用；
   - 结构不变量单测：校验同一深度阶段跨 $K$ 张字形图集页的合批调用次数上界、队列内同 `slotId` 连续 `patch` 原地合并行为、以及 `proto` 帧越界字段的有限性钳制。
@@ -181,7 +182,7 @@ flowchart LR
   2. **`DirectCoreWindow` 热路径实装（已完成）**：`epiphy-surface2d` 向 `ControlBusSpi.requestDirectWindow` 提交带明确 `featureId` 与非空 `reason` 的窗口申请，通过顶层 `inline` `withDirectCore` 读取核心着色器句柄、帧同步时钟并写入五元组遥测采样器，并在触发 `RenderFaultCircuitBreaker` 时通过 `bus.signal (op="trip")` 上报控制总线；
   3. **单向纯数据门面（已完成）**：向桥接中心提供仅接受不可变纯数据 `Map` 与服务端目标实体的 `Surface2DFacade`（`EpiphySurface2D`），严格拒绝任何脚本闭包回调；
   4. **测试脱钩与旧脚本正式 EOL 删除（已完成）**：
-     - 已移除 `epiphy-surface2d` 测试配置中的 Rhino 依赖，将 [`Surface2DModuleRegressionTest`](../epiphy-surface2d/src/test/kotlin/dev/epiphy/surface2d/Surface2DModuleRegressionTest.kt) 升级为纯原生回归测试；
+     - 已移除 `epiphy-surface2d` 测试配置中的 Rhino 依赖，将 [`Surface2DModuleRegressionTest`](../../epiphy-surface2d/src/test/kotlin/dev/epiphy/surface2d/Surface2DModuleRegressionTest.kt) 升级为纯原生回归测试；
      - 已将仓库内存量演示脚本直接改写对齐 V7 `surface2d.block` 与纯数据接口，并从 `main` 分支正式移除 `Epiphy的-平面渲染器.js` 与 `Epiphy的-平面渲染组件.js`。
 - **准出验收门禁**：
   - 控制总线向 `surface2d.hud` 与 `surface2d.block` 提交 V7 清单返回 `AVAILABLE -> PROCEED`，`revokeOwner` 可即时摘除对应常驻面板并使 `DirectCoreWindow` 世代号失效；

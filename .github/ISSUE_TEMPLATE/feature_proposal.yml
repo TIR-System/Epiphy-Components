@@ -1,0 +1,50 @@
+name: 能力提案与改进建议 / Feature Proposal & RFC
+description: 提出新能力设想、架构/RFC 讨论、控制台体验或 KubeJS 调用改进建议 / Propose a general capability, RFC, UX improvement, or KubeJS API enhancement
+title: "[Proposal] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出想法与建议！在编写大改动 PR 前先在此对齐，可以避免因演进方向调整造成的重复投入。
+        请尽量按 **「遇到什么问题 ➔ 期望的通用底层能力 ➔ 适用场景」** 描述（核心模块仅提供通用参数化能力，不硬编码特定整合包道具或特例玩法）。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及领域 / Area
+      options:
+        - 2D 平面合成 / 控制台 / Studio (epiphy-surface2d)
+        - 3D 物品与世界特效 (epiphy-fx3d)
+        - 3D 空间音频 (epiphy-audio)
+        - 服务端空间改造 (epiphy-worldops)
+        - 控制总线 / 权限阀 / V7 协议 (epiphy-api / epiphy-bus / epiphy-core)
+        - EOM 受管对象模型与行为编译器 (epiphy-object-model)
+        - 通过 KubeJS 调用原生 Mod 体验 (src/compat)
+        - 文档 / 翻译 / 工程与发布流程
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 背景与痛点 / Problem Statement
+      description: 你想解决什么具体问题？现有能力在哪里不够用或不顺手？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的通用能力与设计思路 / Proposed General Capability
+      description: 如果把它抽象为可参数化的通用能力（例如 V7 字段、API、可视化控件或 EOM 行为原语），你期望它如何工作？
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: willingness
+    attributes:
+      label: 协作意愿 / Contribution Willingness
+      options:
+        - label: 若方向达成一致，我愿意尝试提交 PR 实现或协助测试
+        - label: 仅提出想法 / 反馈供参考
