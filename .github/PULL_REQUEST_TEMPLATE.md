@@ -18,7 +18,7 @@
 - [ ] 本地已通过 `./gradlew check build`（含宪章守卫、双端字节码隔离与模块耦合门禁）
 - [ ] 面向玩家的文案已同步更新对应模块的 `zh_cn.json` 与 `en_us.json`（如适用）
 - [ ] 若调整或替换了既有公开行为，已在 [`docs/migration-ledger.md`](docs/migration-ledger.md) 登记（如适用）
-- [ ] 本次提交的源代码与文档遵循仓库 [`LICENSE.md`](LICENSE.md)（RAL-1.6）协议
+- [ ] 本次提交的源代码与文档遵循仓库 [`LICENSE.md`](LICENSE.md) 与 [`LICENSE-ECO-MC.md`](LICENSE-ECO-MC.md)（`RAL-1.6 WITH RAL-ECO-MC-1.0`）协议
 
 ## 美术资源授权声明 / Art Asset Licensing (如本次 PR 包含贴图、图标、模型、音频等美术资源请勾选其一；合并后署名将单列于「美术贡献者」栏)
 

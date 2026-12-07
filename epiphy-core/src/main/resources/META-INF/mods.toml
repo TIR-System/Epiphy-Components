@@ -1,6 +1,6 @@
 modLoader = "kotlinforforge"
 loaderVersion = "[4,5)"
-license = "RAL-1.6"
+license = "RAL-1.6 WITH RAL-ECO-MC-1.0"
 issueTrackerURL = "https://github.com/TIR-System/Epiphy-Components/issues"
 
 [[mods]]
