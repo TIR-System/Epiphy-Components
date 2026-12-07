@@ -20,7 +20,7 @@
 - [ ] 若调整或替换了既有公开行为，已在 [`docs/migration-ledger.md`](docs/migration-ledger.md) 登记（如适用）
 - [ ] 本次提交的源代码与文档遵循仓库 [`LICENSE.md`](LICENSE.md)（RAL-1.6）协议
 
-## 美术资源授权声明 / Art Asset Licensing (如本次 PR 包含贴图、图标、模型、音频等美术资源请勾选其一)
+## 美术资源授权声明 / Art Asset Licensing (如本次 PR 包含贴图、图标、模型、音频等美术资源请勾选其一；合并后署名将单列于「美术贡献者」栏)
 
 - [ ] 本次 PR 不包含美术资源 (`No art assets included`)
 - [ ] **默认授权**：保留个人署名与著作权，在项目生命周期内不可撤销地授权本项目及合规 Fork 在 RAL-1.6 第 3.2 条两类受限边界内使用；超出受限边界的**另行书面授权须直接联系我本人**
