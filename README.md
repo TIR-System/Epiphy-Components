@@ -392,7 +392,7 @@ Additional Terms: RAL-ECO-MC v1.0 (see LICENSE-ECO-MC.md)
 ```
 *(单行短标识：`RAL-1.6 WITH RAL-ECO-MC-1.0`)*
 
-本项目**源代码与技术文档**适用 **RAL 1.6（Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6，r6）**，并由原始权利人**明示启用独立 Minecraft 生态附加条款 [`RAL-ECO-MC v1.0`](LICENSE-ECO-MC.md)**；**美术文件（贴图、模型、图标、音效等）不纳入开源授权，由原作者保留所有权利**（修改/分叉版本可在分叉与竞争性开发范围内继续使用原美术文件，未经授权严禁用于此外场合）。正式条款一律以 [`LICENSE.md`](LICENSE.md) 与 [`LICENSE-ECO-MC.md`](LICENSE-ECO-MC.md) 中文正式文本为准。
+本项目**源代码与技术文档**适用 **RAL 1.6（Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6，r7）**，并由原始权利人**明示启用独立 Minecraft 生态附加条款 [`RAL-ECO-MC v1.0`](LICENSE-ECO-MC.md)**；**美术文件（贴图、模型、图标、音效等）不纳入开源授权，由原作者保留所有权利**（修改/分叉版本可在分叉与竞争性开发范围内继续使用原美术文件，未经授权严禁用于此外场合）。正式条款一律以 [`LICENSE.md`](LICENSE.md) 与 [`LICENSE-ECO-MC.md`](LICENSE-ECO-MC.md) 中文正式文本为准。
 
 > [!NOTE]
 > **项目盈利立场与捐赠归属**：本项目不以盈利作为第一目的，原作者与项目组同样受 RAL-1.6 不得以本项目作为主体直接盈利或独立转售的约束。捐赠给个人归个人所有；捐赠给项目组全部用于项目推进。
