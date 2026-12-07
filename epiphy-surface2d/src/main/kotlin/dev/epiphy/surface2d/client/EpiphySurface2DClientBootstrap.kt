@@ -1031,7 +1031,10 @@ object EpiphySurface2DClientBootstrap {
         override val titleKey: String = "epiphy_surface2d.studio.block.title"
         override val subtitleKey: String = "epiphy_surface2d.studio.block.sub"
         override val v7OnTarget: String = "surface2d.block"
-        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(StudioPreviewCapability.WORLD_LIVE_PREVIEW)
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(
+            StudioPreviewCapability.MINI_3D_VIEWPORT,
+            StudioPreviewCapability.WORLD_LIVE_PREVIEW
+        )
 
         private val params = listOf(
             StudioParamSpec.Choice(

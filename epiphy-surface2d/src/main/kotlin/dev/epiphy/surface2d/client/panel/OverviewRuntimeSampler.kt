@@ -86,10 +86,11 @@ object OverviewRuntimeSampler {
         val shaderModLabel: String = ""
     )
 
-    private const val HISTORY_CAP = 60
-    private const val SNAPSHOT_INTERVAL_MS = 330L
+    private const val HISTORY_CAP = 360
+    private const val SNAPSHOT_INTERVAL_MS = 250L
 
     private val frameRingMs = FloatArray(HISTORY_CAP)
+    private val frameRingStampMs = LongArray(HISTORY_CAP)
     private var ringCursor = 0
     private var ringCount = 0
     private var lastFrameNano = 0L
@@ -145,16 +146,52 @@ object OverviewRuntimeSampler {
         return privacyMaskEnabled
     }
 
-    fun recordFrameSample(nowNanos: Long) {
+    @JvmOverloads
+    fun recordFrameSample(nowNanos: Long, nowMs: Long = System.currentTimeMillis()) {
         val prev = lastFrameNano
         lastFrameNano = nowNanos
         if (prev <= 0L || nowNanos <= prev) return
         val dtMs = ((nowNanos - prev) / 1_000_000.0).toFloat().coerceIn(0.1f, 250f)
         frameRingMs[ringCursor] = dtMs
+        frameRingStampMs[ringCursor] = nowMs
         ringCursor = (ringCursor + 1) % HISTORY_CAP
         if (ringCount < HISTORY_CAP) {
             ringCount++
         }
+    }
+
+    /**
+     * 按真实时间窗口提取帧耗时样本与归一化 X 轴位置 [0f, 1f]（从窗口左端到右端 NOW）。
+     */
+    @JvmOverloads
+    fun sampleTimeWindow(
+        windowMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        outMs: FloatArray,
+        outNormX: FloatArray
+    ): Int {
+        val count = ringCount
+        if (count <= 0) return 0
+        val safeWindow = windowMs.coerceAtLeast(1L)
+        val oldestIdx = (ringCursor - count + HISTORY_CAP) % HISTORY_CAP
+        var outCount = 0
+        for (i in 0 until count) {
+            if (outCount >= outMs.size || outCount >= outNormX.size) break
+            val idx = (oldestIdx + i) % HISTORY_CAP
+            val stamp = frameRingStampMs[idx]
+            if (stamp <= 0L) continue
+            val ageMs = nowMs - stamp
+            if (ageMs < 0L || ageMs > safeWindow) continue
+            outMs[outCount] = frameRingMs[idx]
+            outNormX[outCount] = (1.0f - ageMs.toFloat() / safeWindow.toFloat()).coerceIn(0f, 1f)
+            outCount++
+        }
+        return outCount
+    }
+
+    fun latestFrameTimeMs(): Float {
+        if (ringCount <= 0) return 0f
+        return frameRingMs[(ringCursor - 1 + HISTORY_CAP) % HISTORY_CAP]
     }
 
     fun snapshot(forceRefresh: Boolean = false): OverviewRuntimeSnapshot {

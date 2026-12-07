@@ -15,9 +15,11 @@ import dev.epiphy.api.v7.V7ProgramParser
 import dev.epiphy.core.storage.EpiphyDataManager
 import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
 import dev.epiphy.surface2d.client.panel.OverviewRuntimeSampler
+import dev.epiphy.surface2d.client.panel.PanelIndustrialWidgets
 import dev.epiphy.surface2d.client.panel.PanelTheme
 import dev.epiphy.surface2d.client.panel.studio.StudioCanvasProjection
 import dev.epiphy.surface2d.client.panel.studio.StudioDraftStorage
+import dev.epiphy.surface2d.client.panel.studio.StudioPreviewCanvas
 import dev.epiphy.surface2d.client.panel.studio.StudioViewModel
 import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
 import dev.epiphy.surface2d.server.Surface2DCommands
@@ -345,5 +347,51 @@ class StudioAndOverviewTest {
         assertEquals("minecraft:beacon", blkBack!!["target"])
         assertEquals("nearest", blkBack["conflictMode"])
         assertEquals(false, blkBack["clearOnBreak"])
+    }
+
+    @Test
+    fun `item ring continuity, audio curve drag math, scrollbar geom, target point registry and time window sampler stay accurate`() {
+        // 1. fx3d.item ribbon_ring 闭环起点与终点坐标连续性验证
+        val p0 = StudioPreviewCanvas.computeItemRingPoint(0.75f, 0, 28, 0.9f)
+        val pEnd = StudioPreviewCanvas.computeItemRingPoint(0.75f, 28, 28, 0.9f)
+        assertEquals(p0.first, pEnd.first, 1e-4f)
+        assertEquals(p0.second, pEnd.second, 1e-4f)
+        assertEquals(p0.third, pEnd.third, 1e-4f)
+
+        // 2. audio.field 曲线双向拖拽反推验证
+        val (rNext, vSame) = StudioPreviewCanvas.computeAudioDragUpdate(0.5f, 0.2f, isRangeHandle = true, curRange = 32f, curVol = 1.2f)
+        assertEquals(64f, rNext, 4.1f)
+        assertEquals(1.2f, vSame, 1e-4f)
+        val (rSame, vNext) = StudioPreviewCanvas.computeAudioDragUpdate(0.5f, 0.25f, isRangeHandle = false, curRange = 64f, curVol = 1.0f)
+        assertEquals(64f, rSame, 1e-4f)
+        assertEquals(1.5f, vNext, 1e-4f)
+
+        // 3. PanelScrollbar 滑块几何计算
+        val geomTop = PanelIndustrialWidgets.PanelScrollbar.computeThumb(10, 20, 6, 100, viewportH = 50, contentH = 200, scrollY = 0.0)
+        assertEquals(20, geomTop.thumbY)
+        assertTrue(geomTop.thumbH >= 16 && geomTop.thumbH < 100)
+        val geomBot = PanelIndustrialWidgets.PanelScrollbar.computeThumb(10, 20, 6, 100, viewportH = 50, contentH = 200, scrollY = 150.0)
+        assertEquals(20 + 100 - geomBot.thumbH, geomBot.thumbY)
+
+        // 4. ControlPanelRegistry 目标织入点快照排序
+        ControlPanelRegistry.clearAllForTest()
+        ControlPanelRegistry.registerTargetPointTitleKey("minecraft.server_level.tick", "epiphy.tp.tick")
+        ControlPanelRegistry.registerTargetPointTitleKey("minecraft.level_chunk.set_block_state", "epiphy.tp.blk")
+        assertEquals(
+            listOf("minecraft.level_chunk.set_block_state", "minecraft.server_level.tick"),
+            ControlPanelRegistry.snapshotRegisteredTargetPoints()
+        )
+        ControlPanelRegistry.clearAllForTest()
+
+        // 5. OverviewRuntimeSampler 真实时间窗口映射验证
+        val t0 = 1_000_000L
+        OverviewRuntimeSampler.recordFrameSample(1_000_000_000L, t0 - 16_000L)
+        OverviewRuntimeSampler.recordFrameSample(1_016_000_000L, t0 - 4_000L)
+        OverviewRuntimeSampler.recordFrameSample(1_032_000_000L, t0 - 1_000L)
+        val outMs = FloatArray(16)
+        val outX = FloatArray(16)
+        val n5s = OverviewRuntimeSampler.sampleTimeWindow(5_000L, t0, outMs, outX)
+        assertTrue(n5s >= 2)
+        assertTrue(outX[n5s - 1] > outX[n5s - 2])
     }
 }

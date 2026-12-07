@@ -50,7 +50,7 @@ object PanelTheme {
     const val LINE_ASTROLABE_MAIN: Int = 0x386E7078
     const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
     const val LINE_ASTROLABE_SKY: Int = 0x345D8AA8
-    const val LINE_CONTOUR_TOPO: Int = 0x2E5D7C96
+    const val LINE_CONTOUR_TOPO: Int = 0x525D7C96
     const val LINE_TOPO_GRID: Int = 0x5EBDB8AA
     const val TRANSPARENT: Int = 0x00000000
 
@@ -98,10 +98,23 @@ object PanelTheme {
     const val PICKER_BLACK: Int = 0xFF000000.toInt()
     const val SPARKLINE_FILL_SOFT: Int = 0x34D65A31
     const val SPARKLINE_SKY_LINE: Int = 0xFF5D8AA8.toInt()
+    const val SPARKLINE_REF_60FPS: Int = 0x78347857
+    const val SPARKLINE_REF_30FPS: Int = 0x78D65A31
+    const val SPARKLINE_GRID: Int = 0x30686C75
     const val AUTH_MSA_BADGE: Int = 0xFF347857.toInt()
     const val AUTH_THIRD_PARTY_BADGE: Int = 0xFF2E5B88.toInt()
     const val AUTH_OFFLINE_BADGE: Int = 0xFFC99A49.toInt()
-    const val DIAL_CENTER_RING_SUBTLE: Int = 0x266E7078
+    const val DIAL_CENTER_RING_SUBTLE: Int = 0x4A6E7078
+    const val PAPER_CARD_TERMINAL: Int = 0xE6FAF9F5.toInt()
+    const val PAPER_CARD_TERMINAL_HOVER: Int = 0xF6FFFFFF.toInt()
+    const val OVERVIEW_POD_IDLE: Int = 0xD8FAF9F5.toInt()
+    const val OVERVIEW_POD_ACTIVE: Int = 0xF2FFFFFF.toInt()
+    const val PARALLAX_SHADOW: Int = 0x2216181D
+    const val DROPDOWN_BG: Int = 0xFFFAF9F5.toInt()
+    const val SCROLLBAR_TRACK: Int = 0x44BEB9AC
+    const val SCROLLBAR_THUMB: Int = 0xFF686C75.toInt()
+    const val SCROLLBAR_THUMB_ACTIVE: Int = 0xFFD65A31.toInt()
+    const val FULLSCREEN_BAR_BG: Int = 0xDC16181D.toInt()
 
     val STUDIO_COLOR_SWATCHES: IntArray = intArrayOf(
         0xFFD65A31.toInt(),
@@ -418,30 +431,7 @@ object PanelTheme {
             gy += gridStep
         }
 
-        // 3. 地形等高扫描曲线 + 右侧抗锯齿动态天体测绘仪与游标刻度环
-        SmoothVectorRenderer.drawTopographicContourLines(
-            g,
-            x.toFloat(),
-            y.toFloat(),
-            w.toFloat(),
-            h.toFloat(),
-            ageSeconds,
-            LINE_CONTOUR_TOPO,
-            LINE_ASTROLABE_SKY
-        )
-        SmoothVectorRenderer.drawIndustrialAstrolabeBackdrop(
-            g,
-            x.toFloat(),
-            y.toFloat(),
-            w.toFloat(),
-            h.toFloat(),
-            ageSeconds,
-            LINE_ASTROLABE_MAIN,
-            LINE_ASTROLABE_ACCENT,
-            LINE_ASTROLABE_SKY
-        )
-
-        // 4. 左下角克制的工业铭牌水印刻字
+        // 3. 保持非概览子页面简洁清晰的钛铝工业底槽与点阵（等高线与控制盘仅在概览主页面渲染）
         if (w >= 300 && h >= 140) {
             g.drawString(
                 font,
@@ -455,8 +445,9 @@ object PanelTheme {
     }
 
     /**
-     * 仅主页面（概览控制中心）使用的深化测绘圆盘与等高线背景衬底，其余子界面维持既有简洁视图。
+     * 仅主页面（概览控制中心）使用的测绘等高线、控制圆盘与微弱视差衬底，其余子界面禁止加载此视觉密度。
      */
+    @JvmOverloads
     fun drawOverviewControlCenterBackdrop(
         g: GuiGraphics,
         font: Font,
@@ -464,15 +455,39 @@ object PanelTheme {
         y: Int,
         w: Int,
         h: Int,
-        ageSeconds: Double
+        ageSeconds: Double,
+        parallaxX: Float = 0f,
+        parallaxY: Float = 0f
     ) {
         drawOrbitalBackdrop(g, font, x, y, w, h, ageSeconds)
         if (w < 200 || h < 120) return
-        // 在左侧补一段低对比度双环同心控制盘基准线与角落测量十字标记，强化主控中心仪表层感
-        val dialX = x + w * 0.24f
-        val dialY = y + h * 0.44f
-        val dialR = min(w, h) * 0.28f
-        SmoothVectorRenderer.drawSmoothDisc(g, dialX, dialY, 2.2f, LINE_ASTROLABE_ACCENT)
+        val px = parallaxX.coerceIn(-1f, 1f) * 14f
+        val py = parallaxY.coerceIn(-1f, 1f) * 10f
+        SmoothVectorRenderer.drawTopographicContourLines(
+            g,
+            x.toFloat() + px * 0.55f,
+            y.toFloat() + py * 0.55f,
+            w.toFloat(),
+            h.toFloat(),
+            ageSeconds,
+            LINE_CONTOUR_TOPO,
+            LINE_ASTROLABE_SKY
+        )
+        SmoothVectorRenderer.drawIndustrialAstrolabeBackdrop(
+            g,
+            x.toFloat() + px,
+            y.toFloat() + py,
+            w.toFloat(),
+            h.toFloat(),
+            ageSeconds,
+            LINE_ASTROLABE_MAIN,
+            LINE_ASTROLABE_ACCENT,
+            LINE_ASTROLABE_SKY
+        )
+        val dialX = x + w * 0.28f + px * 1.15f
+        val dialY = y + h * 0.45f + py * 1.15f
+        val dialR = min(w, h) * 0.30f
+        SmoothVectorRenderer.drawSmoothDisc(g, dialX, dialY, 2.4f, LINE_ASTROLABE_ACCENT)
         SmoothVectorRenderer.drawOverviewControlDial(
             g,
             dialX,
@@ -613,9 +628,110 @@ object PanelTheme {
             val t = i.toFloat() / (n - 1).toFloat()
             val curX = x + t * (w - 1f)
             val curY = y + h - 1f - ((values[i].coerceIn(0f, peak) / peak) * (h - 3f))
+            val rx0 = prevX.roundToInt()
+            val rx1 = curX.roundToInt().coerceAtLeast(rx0 + 1)
+            val ryTop = ((prevY + curY) * 0.5f).roundToInt().coerceIn(y, y + h - 1)
+            g.fill(rx0, ryTop, rx1, y + h - 1, SPARKLINE_FILL_SOFT)
             SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, lineColor, 1.25f, false, false)
             prevX = curX
             prevY = curY
+        }
+    }
+
+    /**
+     * 按真实时间窗口渲染帧耗时性能曲线，含 60/30 FPS 参考线、时间刻度与悬停毫秒探针。
+     */
+    fun drawTimeSeriesPerformancePlot(
+        g: GuiGraphics,
+        font: Font,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        timesMs: FloatArray,
+        normXs: FloatArray,
+        count: Int,
+        maxScale: Float,
+        windowSec: Int,
+        mouseX: Int,
+        mouseY: Int
+    ) {
+        if (w < 40 || h < 28) return
+        val plotTop = y + 2
+        val plotBottom = y + h - 11
+        val plotH = (plotBottom - plotTop).coerceAtLeast(10)
+        val peak = maxScale.coerceAtLeast(18f)
+
+        // 背景细网格与基准参考线（30 FPS = 33.3ms，60 FPS = 16.7ms）
+        g.fill(x, plotTop + (plotH * 0.33f).roundToInt(), x + w, plotTop + (plotH * 0.33f).roundToInt() + 1, SPARKLINE_GRID)
+        g.fill(x, plotTop + (plotH * 0.67f).roundToInt(), x + w, plotTop + (plotH * 0.67f).roundToInt() + 1, SPARKLINE_GRID)
+        g.fill(x, plotBottom, x + w, plotBottom + 1, LINE_HAIRLINE)
+
+        if (peak >= 16.7f) {
+            val y60 = (plotBottom - (16.67f / peak) * (plotH - 2f)).roundToInt().coerceIn(plotTop, plotBottom - 1)
+            g.fill(x, y60, x + w, y60 + 1, SPARKLINE_REF_60FPS)
+            g.drawString(font, "60F", x + w - font.width("60F") - 1, (y60 - 8).coerceAtLeast(plotTop), STATE_OK, false)
+        }
+        if (peak >= 33.3f) {
+            val y30 = (plotBottom - (33.33f / peak) * (plotH - 2f)).roundToInt().coerceIn(plotTop, plotBottom - 1)
+            g.fill(x, y30, x + w, y30 + 1, SPARKLINE_REF_30FPS)
+            g.drawString(font, "30F", x + w - font.width("30F") - 1, (y30 - 8).coerceAtLeast(plotTop), ACCENT_ORANGE, false)
+        }
+
+        val n = min(count, min(timesMs.size, normXs.size))
+        if (n >= 2) {
+            var prevX = x + normXs[0].coerceIn(0f, 1f) * (w - 1f)
+            var prevY = plotBottom - (timesMs[0].coerceIn(0f, peak) / peak) * (plotH - 2f)
+            for (i in 1 until n) {
+                val curX = x + normXs[i].coerceIn(0f, 1f) * (w - 1f)
+                val curY = plotBottom - (timesMs[i].coerceIn(0f, peak) / peak) * (plotH - 2f)
+                val rx0 = prevX.roundToInt().coerceIn(x, x + w - 1)
+                val rx1 = curX.roundToInt().coerceIn(rx0 + 1, x + w)
+                val ryMid = ((prevY + curY) * 0.5f).roundToInt().coerceIn(plotTop, plotBottom)
+                g.fill(rx0, ryMid, rx1, plotBottom, SPARKLINE_FILL_SOFT)
+                SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, ACCENT_ORANGE, 1.35f, false, false)
+                prevX = curX
+                prevY = curY
+            }
+        } else if (n == 1) {
+            val px = x + normXs[0].coerceIn(0f, 1f) * (w - 1f)
+            val py = plotBottom - (timesMs[0].coerceIn(0f, peak) / peak) * (plotH - 2f)
+            SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.0f, ACCENT_ORANGE)
+        }
+
+        // X 轴真实时间刻度
+        val leftTick = "-${windowSec}s"
+        val midTick = "-${(windowSec / 2)}s"
+        val rightTick = "NOW"
+        g.drawString(font, leftTick, x, plotBottom + 2, TEXT_CAPTION, false)
+        g.drawString(font, midTick, x + w / 2 - font.width(midTick) / 2, plotBottom + 2, TEXT_CAPTION, false)
+        g.drawString(font, rightTick, x + w - font.width(rightTick), plotBottom + 2, TEXT_CAPTION, false)
+
+        // 悬停准星与即时帧耗时探针
+        if (n >= 1 && mouseX in x..(x + w) && mouseY in y..(y + h)) {
+            var bestIdx = 0
+            var bestDist = Float.MAX_VALUE
+            for (i in 0 until n) {
+                val px = x + normXs[i].coerceIn(0f, 1f) * (w - 1f)
+                val dist = kotlin.math.abs(px - mouseX.toFloat())
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = i
+                }
+            }
+            val hitX = x + normXs[bestIdx].coerceIn(0f, 1f) * (w - 1f)
+            val hitY = plotBottom - (timesMs[bestIdx].coerceIn(0f, peak) / peak) * (plotH - 2f)
+            val hitXi = hitX.roundToInt().coerceIn(x, x + w - 1)
+            g.fill(hitXi, plotTop, hitXi + 1, plotBottom, SPARKLINE_SKY_LINE)
+            SmoothVectorRenderer.drawSmoothDisc(g, hitX, hitY, 2.3f, ACCENT_ORANGE)
+            val ms = timesMs[bestIdx].coerceAtLeast(0.1f)
+            val instFps = (1000f / ms).roundToInt()
+            val probeText = String.format(java.util.Locale.ROOT, "%.1fms / %dFPS", ms, instFps)
+            val pillW = font.width(probeText) + 8
+            val pillX = (hitXi + 5).let { if (it + pillW > x + w) (hitXi - pillW - 5).coerceAtLeast(x) else it }
+            val pillY = plotTop + 1
+            g.fill(pillX, pillY, pillX + pillW, pillY + 11, INK_CONSOLE)
+            g.drawString(font, probeText, pillX + 4, pillY + 2, TEXT_ON_DARK, false)
         }
     }
 }

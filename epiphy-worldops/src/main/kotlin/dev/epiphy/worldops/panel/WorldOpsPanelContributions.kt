@@ -12,6 +12,7 @@ import dev.epiphy.api.panel.PanelMetricTone
 import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.StudioExportBundle
 import dev.epiphy.api.panel.StudioParamSpec
+import dev.epiphy.api.panel.StudioPreviewCapability
 import dev.epiphy.api.panel.StudioTargetDescriptor
 import dev.epiphy.api.v7.V7CanonicalExporter
 import dev.epiphy.api.v7.V7Capability
@@ -225,6 +226,7 @@ internal object WorldOpsPanelContributions {
         override val titleKey: String = "epiphy_worldops.studio.title"
         override val subtitleKey: String = "epiphy_worldops.studio.sub"
         override val v7OnTarget: String = V7Capability.WORLD_OPS.id
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(StudioPreviewCapability.MINI_3D_VIEWPORT)
 
         private val params = listOf(
             StudioParamSpec.Choice(

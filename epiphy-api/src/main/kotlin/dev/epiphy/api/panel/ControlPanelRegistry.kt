@@ -169,6 +169,9 @@ object ControlPanelRegistry {
     fun resolveTargetPointTitleKey(targetPoint: String): String? =
         targetPointTitleKeys[targetPoint.trim()]
 
+    fun snapshotRegisteredTargetPoints(): List<String> =
+        targetPointTitleKeys.keys.sorted()
+
     /**
      * 由各模块自身登记其 `moduleId` 对应的简短本地化显示键。
      */

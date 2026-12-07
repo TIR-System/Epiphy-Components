@@ -1946,6 +1946,43 @@ class EngineeringCharterGuardTest {
             violations.add("docs/next-stage-evolution-roadmap.md contains stale symbols (StudioParamSpec Group / preview())")
         }
 
+        // 4. Lang printf 格式占位符禁令 + Studio 动效/模态/裁剪刷新门禁
+        val printfFormatRegex = Regex("""%(?:\.\d+[fFeEgG]|[0-9]*d)""")
+        val langDirs = listOf(
+            "epiphy-core" to "epiphy",
+            "epiphy-bus" to "epiphy_bus",
+            "epiphy-surface2d" to "epiphy_surface2d",
+            "epiphy-fx3d" to "epiphy_fx3d",
+            "epiphy-audio" to "epiphy_audio",
+            "epiphy-worldops" to "epiphy_worldops"
+        )
+        for ((modDir, modNs) in langDirs) {
+            for (langName in listOf("en_us.json", "zh_cn.json")) {
+                val p = root.resolve("$modDir/src/main/resources/assets/$modNs/lang/$langName")
+                if (!Files.exists(p)) continue
+                val map = BusTextCatalog.parseFlatLangJson(Files.readString(p, StandardCharsets.UTF_8))
+                for ((k, v) in map) {
+                    if (printfFormatRegex.containsMatchIn(v)) {
+                        violations.add("$modDir/$langName key '$k' uses printf formatter forbidden in Minecraft lang strings: '$v'")
+                    }
+                }
+            }
+        }
+        val studioScreenText = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/EpiphyStudioScreen.kt"),
+            StandardCharsets.UTF_8
+        )
+        if (!studioScreenText.contains("PanelMotionController") || !studioScreenText.contains("translate(0.0, 0.0, 300.0)")) {
+            violations.add("EpiphyStudioScreen must bind PanelMotionController and isolate modal Z-depth at Z=300")
+        }
+        val blockPickerText = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/BlockItemPickerModal.kt"),
+            StandardCharsets.UTF_8
+        )
+        if (!blockPickerText.contains("g.flush()\n                scissorStack.pop(g)")) {
+            violations.add("BlockItemPickerModal must call g.flush() before scissorStack.pop(g) to prevent RenderItem depth bleed")
+        }
+
         assertEquals(
             emptyList<String>(),
             violations,

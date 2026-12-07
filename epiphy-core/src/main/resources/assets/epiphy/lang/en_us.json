@@ -123,5 +123,6 @@
   "epiphy.studio.eom.intrusiveness.replace": "REPLACE",
   "epiphy.studio.eom.intrusiveness.rewire": "REWIRE",
   "epiphy.studio.eom.param.priority": "Arbitration Priority",
-  "epiphy.studio.eom.param.presetRedirects": "Preset Redirects (domain:from->to)"
+  "epiphy.studio.eom.param.presetRedirects": "Preset Redirects",
+  "epiphy.studio.eom.param.presetRedirects.tooltip": "Comma-separated domain redirects (domain:from->to)."
 }

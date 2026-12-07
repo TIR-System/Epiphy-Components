@@ -1,6 +1,8 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.panel.studio
 
+import dev.epiphy.surface2d.client.panel.PanelIndustrialWidgets
+import dev.epiphy.surface2d.client.panel.PanelMotionController
 import dev.epiphy.surface2d.client.panel.PanelTheme
 import dev.epiphy.surface2d.client.panel.ScissorStack
 import dev.epiphy.surface2d.client.panel.tr
@@ -39,34 +41,58 @@ class BlockItemPickerModal(
         val namespace: String,
         val displayName: String,
         val searchBlob: String,
-        val stack: ItemStack
+        val stack: ItemStack,
+        val hasItemIcon: Boolean = !stack.isEmpty
     )
+
+    private val motion = PanelMotionController()
+    private val wipeScratch = FloatArray(2)
+    private val modScrollbar = PanelIndustrialWidgets.PanelScrollbar()
+    private val gridScrollbar = PanelIndustrialWidgets.PanelScrollbar()
 
     private val allEntries: List<PickerEntry>
     private val modNamespaces: List<String>
+    private val modTotalCounts: Map<String, Int>
+    private var filteredMods: List<Pair<String, Int>> = emptyList()
     private var filteredEntries: List<PickerEntry> = emptyList()
 
     private var searchQuery: String = ""
-    private var searchFocused: Boolean = true
+    private var modFilterQuery: String = ""
+    private var focusedField: Int = 0 // 0=search, 1=modFilter, -1=none
     private var searchSelectAll: Boolean = false
-    private var selectedModIndex: Int = 0
+    private var selectedModNs: String = "*"
+    private var hideTechnicalNoItem: Boolean = pickBlocks
+    private var modScrollOffset: Int = 0
     private var scrollOffsetRows: Int = 0
     private var selectedId: String = initialId.trim()
 
     private var modalX = 0
     private var modalY = 0
-    private var modalW = 420
-    private var modalH = 270
+    private var modalW = 540
+    private var modalH = 312
+    private var sideX = 0
+    private var sideY = 0
+    private var sideW = 140
+    private var sideH = 220
+    private var modSearchX = 0
+    private var modSearchY = 0
+    private var modSearchW = 128
+    private var modListY = 0
+    private var modListH = 180
+    private var modVisibleRows = 8
     private var searchX = 0
     private var searchY = 0
     private var searchW = 200
+    private var techBtnX = 0
+    private var techBtnY = 0
+    private var techBtnW = 72
     private var gridX = 0
     private var gridY = 0
-    private var gridW = 396
-    private var gridH = 160
-    private var cols = 12
-    private var visibleRows = 5
-    private var modBtnBounds = ArrayList<IntArray>()
+    private var gridW = 360
+    private var gridH = 190
+    private var cols = 14
+    private var visibleRows = 7
+    private var modBtnBounds = ArrayList<IntArray>() // x, y, w, h, filteredModIdx (-1=prev, -2=next)
 
     companion object {
         @Volatile
@@ -118,23 +144,66 @@ class BlockItemPickerModal(
         val (entries, mods) = getOrBuildRegistryCatalog(pickBlocks)
         allEntries = entries
         modNamespaces = mods
+        val counts = LinkedHashMap<String, Int>()
+        counts["*"] = entries.size
+        for (e in entries) {
+            counts[e.namespace] = (counts[e.namespace] ?: 0) + 1
+        }
+        modTotalCounts = counts
         rebuildFilter()
     }
 
     private fun rebuildFilter() {
+        val mq = modFilterQuery.trim().lowercase(Locale.ROOT)
+        filteredMods = modNamespaces.mapNotNull { ns ->
+            val cnt = modTotalCounts[ns] ?: 0
+            if (ns == "*" || mq.isEmpty() || ns.lowercase(Locale.ROOT).contains(mq)) {
+                ns to cnt
+            } else {
+                null
+            }
+        }
+        val modMaxScr = max(0, filteredMods.size - modVisibleRows)
+        modScrollOffset = modScrollOffset.coerceIn(0, modMaxScr)
+
         val q = searchQuery.trim().lowercase(Locale.ROOT)
-        val modNs = modNamespaces.getOrElse(selectedModIndex) { "*" }
         filteredEntries = allEntries.filter { e ->
-            (modNs == "*" || e.namespace == modNs) && (q.isEmpty() || q in e.searchBlob)
+            (!hideTechnicalNoItem || e.hasItemIcon) &&
+                (selectedModNs == "*" || e.namespace == selectedModNs) &&
+                (q.isEmpty() || q in e.searchBlob)
         }
         val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)
         val maxScroll = max(0, totalRows - visibleRows)
         scrollOffsetRows = scrollOffsetRows.coerceIn(0, maxScroll)
     }
 
+    private fun cycleMod(step: Int) {
+        if (modNamespaces.isEmpty()) return
+        val curIdx = modNamespaces.indexOf(selectedModNs).coerceAtLeast(0)
+        val nextIdx = (curIdx + step + modNamespaces.size) % modNamespaces.size
+        selectedModNs = modNamespaces[nextIdx]
+        scrollOffsetRows = 0
+        val filtIdx = filteredMods.indexOfFirst { it.first == selectedModNs }
+        if (filtIdx >= 0) {
+            if (filtIdx < modScrollOffset) {
+                modScrollOffset = filtIdx
+            } else if (filtIdx >= modScrollOffset + modVisibleRows) {
+                modScrollOffset = (filtIdx - modVisibleRows + 1).coerceAtLeast(0)
+            }
+        }
+        rebuildFilter()
+    }
+
     fun render(g: GuiGraphics, font: Font, screenW: Int, screenH: Int, mouseX: Int, mouseY: Int) {
-        modalW = min(screenW - 24, 460)
-        modalH = min(screenH - 24, 290)
+        motion.stepFrame(
+            nowNanos = System.nanoTime(),
+            targetTabX = 0.0,
+            targetTabW = 0.0,
+            targetScrollY = 0.0,
+            toastVisible = false
+        )
+        modalW = min(screenW - 24, 540)
+        modalH = min(screenH - 24, 312)
         modalX = (screenW - modalW) / 2
         modalY = (screenH - modalH) / 2
 
@@ -143,17 +212,113 @@ class BlockItemPickerModal(
         val titleKey = if (pickBlocks) "epiphy_surface2d.studio.picker.blockTitle" else "epiphy_surface2d.studio.picker.itemTitle"
         g.drawString(font, tr(titleKey), modalX + 10, modalY + 8, PanelTheme.TEXT_INK, false)
 
-        // 右上角：准星方块 / 主手物品快捷拾取按钮
+        // 右上角：准星方块 / 主手物品快速拾取按钮
         val quickLabel = tr(if (pickBlocks) "epiphy_surface2d.studio.picker.pickCrosshair" else "epiphy_surface2d.studio.picker.pickMainhand")
         val quickW = min(160, font.width(quickLabel) + 14)
         val quickX = modalX + modalW - quickW - 10
         val quickY = modalY + 5
-        drawActionButton(g, font, quickX, quickY, quickW, 16, quickLabel, true, mouseX, mouseY)
+        drawActionButton(g, font, "picker.quick", quickX, quickY, quickW, 16, quickLabel, true, mouseX, mouseY)
 
-        // 搜索框
-        searchX = modalX + 10
-        searchY = modalY + 24
-        searchW = modalW - 20
+        // 左侧 Mod 命名空间侧边栏（< / > 切页 + 搜索 + 可滚动列表 + PanelScrollbar）
+        modBtnBounds.clear()
+        sideX = modalX + 10
+        sideY = modalY + 26
+        sideW = min(148, max(112, (modalW * 0.27f).roundToInt()))
+        sideH = modalH - 68
+
+        val arrowW = 18
+        drawActionButton(g, font, "picker.modPrev", sideX, sideY, arrowW, 16, "<", false, mouseX, mouseY)
+        modBtnBounds.add(intArrayOf(sideX, sideY, arrowW, 16, -1))
+        drawActionButton(g, font, "picker.modNext", sideX + sideW - arrowW, sideY, arrowW, 16, ">", false, mouseX, mouseY)
+        modBtnBounds.add(intArrayOf(sideX + sideW - arrowW, sideY, arrowW, 16, -2))
+
+        val curModIdx = modNamespaces.indexOf(selectedModNs).coerceAtLeast(0) + 1
+        val curModTitle = if (selectedModNs == "*") tr("epiphy_surface2d.studio.picker.allMods") else selectedModNs
+        val modSummary = "${PanelIndustrialWidgets.ellipsize(font, curModTitle, sideW - arrowW * 2 - 34)} $curModIdx/${modNamespaces.size}"
+        g.fill(sideX + arrowW + 2, sideY, sideX + sideW - arrowW - 2, sideY + 16, PanelTheme.PAPER_SUBPANEL)
+        PanelTheme.drawOutline(g, sideX + arrowW + 2, sideY, sideW - arrowW * 2 - 4, 16, PanelTheme.LINE_HAIRLINE)
+        g.drawCenteredString(font, PanelIndustrialWidgets.ellipsize(font, modSummary, sideW - arrowW * 2 - 8), sideX + sideW / 2, sideY + 4, PanelTheme.TEXT_INK)
+
+        modSearchX = sideX
+        modSearchY = sideY + 19
+        modSearchW = sideW
+        g.fill(modSearchX, modSearchY, modSearchX + modSearchW, modSearchY + 15, PanelTheme.PAPER_INPUT)
+        PanelTheme.drawOutline(g, modSearchX, modSearchY, modSearchW, 15, if (focusedField == 1) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER)
+        val modPh = tr("epiphy_surface2d.studio.picker.modSearchHint")
+        val modDisp = if (modFilterQuery.isEmpty() && focusedField != 1) modPh else (modFilterQuery + if (focusedField == 1) "|" else "")
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, modDisp, modSearchW - 8), modSearchX + 4, modSearchY + 3, if (modFilterQuery.isEmpty() && focusedField != 1) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK, false)
+
+        modListY = modSearchY + 18
+        modListH = max(40, sideY + sideH - modListY)
+        val modRowH = 16
+        modVisibleRows = max(2, modListH / modRowH)
+        val maxModScroll = max(0, filteredMods.size - modVisibleRows)
+        modScrollOffset = modScrollOffset.coerceIn(0, maxModScroll)
+
+        g.fill(sideX, modListY, sideX + sideW, modListY + modListH, PanelTheme.PAPER_TOPO_CANVAS)
+        PanelTheme.drawOutline(g, sideX, modListY, sideW, modListH, PanelTheme.LINE_CARD_BORDER)
+        val modInnerW = sideW - 9
+        scissorStack.pushRect(g, sideX + 1, modListY + 1, modInnerW - 1, modListH - 2)
+        try {
+            val endMod = min(filteredMods.size, modScrollOffset + modVisibleRows + 1)
+            for (i in modScrollOffset until endMod) {
+                val (ns, cnt) = filteredMods[i]
+                val ry = modListY + 2 + (i - modScrollOffset) * modRowH
+                val sel = ns == selectedModNs
+                val hov = mouseX in sideX until (sideX + modInnerW) && mouseY in ry until (ry + modRowH - 1)
+                val bg = when {
+                    sel -> PanelTheme.INK_CONSOLE
+                    hov -> PanelTheme.PAPER_CARD_HOVER
+                    else -> PanelTheme.PAPER_CARD
+                }
+                g.fill(sideX + 2, ry, sideX + modInnerW, ry + modRowH - 1, bg)
+                val snapHv = motion.widgetSnapHover("picker.mod.$i", hov)
+                val shiftX = PanelIndustrialWidgets.drawSnapDropBar(
+                    g = g,
+                    barX = sideX + 2,
+                    barY = ry,
+                    barMaxH = modRowH - 1,
+                    snapProgress = snapHv,
+                    selected = sel,
+                    hoverColor = PanelTheme.ACCENT_ORANGE,
+                    maxShiftPx = 3f
+                )
+                val nsDisp = if (ns == "*") tr("epiphy_surface2d.studio.picker.allMods") else ns
+                val cntStr = cnt.toString()
+                val cntW = font.width(cntStr)
+                g.drawString(font, PanelIndustrialWidgets.ellipsize(font, nsDisp, modInnerW - cntW - 12 - shiftX), sideX + 5 + shiftX, ry + 3, if (sel) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_INK, false)
+                g.drawString(font, cntStr, sideX + modInnerW - cntW - 3, ry + 3, if (sel) PanelTheme.ACCENT_ORANGE else PanelTheme.TEXT_CAPTION, false)
+                modBtnBounds.add(intArrayOf(sideX + 2, ry, modInnerW - 2, modRowH - 1, i))
+            }
+        } finally {
+            g.flush()
+            scissorStack.pop(g)
+        }
+        modScrollbar.render(
+            g = g,
+            x = sideX + sideW - 7,
+            y = modListY + 2,
+            trackH = modListH - 4,
+            viewportH = modVisibleRows,
+            contentH = max(modVisibleRows, filteredMods.size),
+            scrollY = modScrollOffset.toDouble(),
+            mouseX = mouseX,
+            mouseY = mouseY
+        )
+
+        // 右栏顶部搜索框 + 技术方块过滤切换
+        val rightColX = sideX + sideW + 8
+        val rightColW = modalX + modalW - 10 - rightColX
+        val techLabel = if (pickBlocks) {
+            tr(if (hideTechnicalNoItem) "epiphy_surface2d.studio.picker.techHidden" else "epiphy_surface2d.studio.picker.techShown")
+        } else ""
+        techBtnW = if (pickBlocks) min(104, font.width(techLabel) + 14) else 0
+        techBtnY = sideY
+        techBtnX = rightColX + rightColW - techBtnW
+
+        searchX = rightColX
+        searchY = sideY
+        searchW = if (techBtnW > 0) (rightColW - techBtnW - 6) else rightColW
         g.fill(searchX, searchY, searchX + searchW, searchY + 16, PanelTheme.PAPER_INPUT)
         PanelTheme.drawOutline(
             g,
@@ -161,44 +326,26 @@ class BlockItemPickerModal(
             searchY,
             searchW,
             16,
-            if (searchFocused) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER
+            if (focusedField == 0) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER
         )
         val placeholder = tr("epiphy_surface2d.studio.picker.searchHint")
-        val txt = if (searchQuery.isEmpty() && !searchFocused) placeholder else (searchQuery + if (searchFocused) "|" else "")
-        val txtCol = if (searchQuery.isEmpty() && !searchFocused) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK
-        g.drawString(font, font.plainSubstrByWidth(txt, searchW - 10), searchX + 5, searchY + 4, txtCol, false)
+        val txt = if (searchQuery.isEmpty() && focusedField != 0) placeholder else (searchQuery + if (focusedField == 0) "|" else "")
+        val txtCol = if (searchQuery.isEmpty() && focusedField != 0) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, txt, searchW - 10), searchX + 5, searchY + 4, txtCol, false)
 
-        // Mod 筛选胶囊（支持任意多命名空间自适应循环切换按钮，消除硬上限截断）
-        modBtnBounds.clear()
-        var mxCursor = modalX + 10
-        val modY = modalY + 44
-        val activeModLabel = if (selectedModIndex == 0) tr("epiphy_surface2d.studio.picker.allMods") else modNamespaces.getOrElse(selectedModIndex) { "*" }
-        val cycleLbl = "${tr("epiphy_surface2d.studio.picker.allMods")}: $activeModLabel (${selectedModIndex + 1}/${modNamespaces.size})"
-        val cycleW = min(160, font.width(cycleLbl) + 14)
-        StudioUiPrimitives.drawStudioButton(g, font, mxCursor, modY, cycleW, 14, cycleLbl, primary = false, active = selectedModIndex > 0, enabled = modNamespaces.size > 1, mouseX = mouseX, mouseY = mouseY)
-        modBtnBounds.add(intArrayOf(mxCursor, modY, cycleW, 14, -1))
-        mxCursor += cycleW + 6
-        for ((idx, ns) in modNamespaces.withIndex()) {
-            val lbl = if (ns == "*") tr("epiphy_surface2d.studio.picker.allMods") else ns
-            val bw = min(90, font.width(lbl) + 12)
-            if (mxCursor + bw > modalX + modalW - 10) break
-            val sel = idx == selectedModIndex
-            val bg = if (sel) PanelTheme.INK_CONSOLE else PanelTheme.PAPER_SUBPANEL
-            val fg = if (sel) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_BODY
-            PanelTheme.drawChamferedBox(g, mxCursor, modY, bw, 14, chamferBottomRight = 3, fillColor = bg, outlineColor = PanelTheme.LINE_CARD_BORDER)
-            g.drawString(font, font.plainSubstrByWidth(lbl, bw - 6), mxCursor + 4, modY + 3, fg, false)
-            modBtnBounds.add(intArrayOf(mxCursor, modY, bw, 14, idx))
-            mxCursor += bw + 4
+        if (techBtnW > 0) {
+            drawActionButton(g, font, "picker.tech", techBtnX, techBtnY, techBtnW, 16, techLabel, !hideTechnicalNoItem, mouseX, mouseY)
         }
 
-        // 图标网格
-        gridX = modalX + 10
-        gridY = modalY + 62
-        gridW = modalW - 20
-        gridH = modalH - 106
+        // 右栏图标网格（g.flush() + scissor + 右侧 PanelScrollbar）
+        gridX = rightColX
+        gridY = sideY + 20
+        gridW = rightColW
+        gridH = sideH - 20
         val slotSize = 22
-        cols = max(4, (gridW - 8) / slotSize)
-        visibleRows = max(2, gridH / slotSize)
+        val innerGridW = gridW - 12
+        cols = max(4, (innerGridW - 4) / slotSize)
+        visibleRows = max(2, (gridH - 6) / slotSize)
         val totalRows = (filteredEntries.size + cols - 1) / cols
         val maxScroll = max(0, totalRows - visibleRows)
         scrollOffsetRows = scrollOffsetRows.coerceIn(0, maxScroll)
@@ -207,88 +354,171 @@ class BlockItemPickerModal(
         PanelTheme.drawOutline(g, gridX, gridY, gridW, gridH, PanelTheme.LINE_CARD_BORDER)
 
         var hoveredEntry: PickerEntry? = null
-        scissorStack.pushRect(g, gridX + 1, gridY + 1, gridW - 2, gridH - 2)
-        try {
-            val startIdx = scrollOffsetRows * cols
-            val endIdx = min(filteredEntries.size, startIdx + (visibleRows + 1) * cols)
-            for (i in startIdx until endIdx) {
-                val entry = filteredEntries[i]
-                val rel = i - startIdx
-                val colIdx = rel % cols
-                val rowIdx = rel / cols
-                val sx = gridX + 4 + colIdx * slotSize
-                val sy = gridY + 4 + rowIdx * slotSize
-                val isSelected = entry.id == selectedId
-                val isHovered = mouseX in sx until (sx + 20) && mouseY in sy until (sy + 20)
-                if (isHovered) hoveredEntry = entry
+        if (filteredEntries.isEmpty()) {
+            g.drawString(font, PanelIndustrialWidgets.ellipsize(font, tr("epiphy_surface2d.studio.picker.emptyGrid"), innerGridW - 8), gridX + 8, gridY + 10, PanelTheme.TEXT_CAPTION, false)
+        } else {
+            scissorStack.pushRect(g, gridX + 1, gridY + 1, gridW - 10, gridH - 2)
+            try {
+                val startIdx = scrollOffsetRows * cols
+                val endIdx = min(filteredEntries.size, startIdx + (visibleRows + 1) * cols)
+                for (i in startIdx until endIdx) {
+                    val entry = filteredEntries[i]
+                    val rel = i - startIdx
+                    val colIdx = rel % cols
+                    val rowIdx = rel / cols
+                    val sx = gridX + 4 + colIdx * slotSize
+                    val sy = gridY + 4 + rowIdx * slotSize
+                    val isSelected = entry.id == selectedId
+                    val isHovered = mouseX in sx until (sx + 20) && mouseY in sy until (sy + 20) && mouseY < gridY + gridH - 2
+                    if (isHovered) hoveredEntry = entry
 
-                val cellBg = when {
-                    isSelected -> PanelTheme.ACCENT_ORANGE
-                    isHovered -> PanelTheme.PAPER_CARD_HOVER
-                    else -> PanelTheme.PAPER_CARD
+                    val cellBg = when {
+                        isSelected -> PanelTheme.ACCENT_ORANGE
+                        isHovered -> PanelTheme.PAPER_CARD_HOVER
+                        else -> PanelTheme.PAPER_CARD
+                    }
+                    g.fill(sx, sy, sx + 20, sy + 20, cellBg)
+                    PanelTheme.drawOutline(g, sx, sy, 20, 20, if (isSelected) PanelTheme.INK_CONSOLE else PanelTheme.LINE_HAIRLINE)
+                    if (entry.hasItemIcon) {
+                        g.renderItem(entry.stack, sx + 2, sy + 2)
+                    } else {
+                        val badge = entry.id.substringAfter(':').take(3).uppercase(Locale.ROOT)
+                        g.fill(sx + 2, sy + 4, sx + 18, sy + 16, PanelTheme.PAPER_SUBPANEL)
+                        g.drawCenteredString(font, badge, sx + 10, sy + 6, PanelTheme.TEXT_CAPTION)
+                    }
                 }
-                g.fill(sx, sy, sx + 20, sy + 20, cellBg)
-                PanelTheme.drawOutline(g, sx, sy, 20, 20, if (isSelected) PanelTheme.INK_CONSOLE else PanelTheme.LINE_HAIRLINE)
-                if (!entry.stack.isEmpty) {
-                    g.renderItem(entry.stack, sx + 2, sy + 2)
-                } else {
-                    g.drawString(font, "?", sx + 7, sy + 6, PanelTheme.TEXT_CAPTION, false)
-                }
+            } finally {
+                // 必须在弹栈前冲刷合批，防止 Z=+150 物品图标溢出遮罩穿透搜索栏
+                g.flush()
+                scissorStack.pop(g)
             }
-        } finally {
-            scissorStack.pop(g)
         }
+        gridScrollbar.render(
+            g = g,
+            x = gridX + gridW - 8,
+            y = gridY + 2,
+            trackH = gridH - 4,
+            viewportH = visibleRows,
+            contentH = max(visibleRows, totalRows),
+            scrollY = scrollOffsetRows.toDouble(),
+            mouseX = mouseX,
+            mouseY = mouseY
+        )
 
         // 底部悬停/选中说明 + 取消/确认
         val footerY = modalY + modalH - 36
         val activeDisp = hoveredEntry?.let { "${it.displayName} (${it.id})" }
             ?: filteredEntries.firstOrNull { it.id == selectedId }?.let { "${it.displayName} (${it.id})" }
             ?: selectedId
-        g.drawString(font, font.plainSubstrByWidth(activeDisp, modalW - 20), modalX + 10, footerY, PanelTheme.TEXT_BODY, false)
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, activeDisp, modalW - 20), modalX + 10, footerY, PanelTheme.TEXT_BODY, false)
 
         val btnY = modalY + modalH - 22
         val btnW = 68
         val confirmX = modalX + modalW - btnW - 10
         val cancelX = confirmX - btnW - 8
-        drawActionButton(g, font, cancelX, btnY, btnW, 16, tr("epiphy_surface2d.panel.footer.cancelBtn"), false, mouseX, mouseY)
-        drawActionButton(g, font, confirmX, btnY, btnW, 16, tr("epiphy_surface2d.studio.picker.confirmBtn"), true, mouseX, mouseY)
+        drawActionButton(g, font, "picker.cancel", cancelX, btnY, btnW, 16, tr("epiphy_surface2d.panel.footer.cancelBtn"), false, mouseX, mouseY)
+        drawActionButton(g, font, "picker.confirm", confirmX, btnY, btnW, 16, tr("epiphy_surface2d.studio.picker.confirmBtn"), true, mouseX, mouseY)
     }
 
-    private fun drawActionButton(g: GuiGraphics, font: Font, x: Int, y: Int, w: Int, h: Int, label: String, primary: Boolean, mx: Int, my: Int) {
-        StudioUiPrimitives.drawStudioButton(g, font, x, y, w, h, label, primary, active = false, enabled = true, mouseX = mx, mouseY = my)
+    private fun drawActionButton(
+        g: GuiGraphics,
+        font: Font,
+        id: String,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        label: String,
+        primary: Boolean,
+        mx: Int,
+        my: Int
+    ) {
+        val hov = mx in x until (x + w) && my in y until (y + h)
+        PanelIndustrialWidgets.drawChamferButton(
+            g = g,
+            font = font,
+            motion = motion,
+            wipeSpanScratch = wipeScratch,
+            id = id,
+            label = label,
+            x = x,
+            y = y,
+            w = w,
+            h = h,
+            hovered = hov,
+            primary = primary
+        )
     }
 
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (button != 0) return true
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
-        val prevFocused = searchFocused
-        searchFocused = false
+        val prevFocused = focusedField
+
+        if (modScrollbar.mouseClicked(mouseX, mouseY, modScrollOffset.toDouble()) { next ->
+                val maxMod = max(0, filteredMods.size - modVisibleRows)
+                modScrollOffset = next.roundToInt().coerceIn(0, maxMod)
+            }
+        ) {
+            return true
+        }
+        if (gridScrollbar.mouseClicked(mouseX, mouseY, scrollOffsetRows.toDouble()) { next ->
+                val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)
+                val maxScroll = max(0, totalRows - visibleRows)
+                scrollOffsetRows = next.roundToInt().coerceIn(0, maxScroll)
+            }
+        ) {
+            return true
+        }
 
         val quickLabel = tr(if (pickBlocks) "epiphy_surface2d.studio.picker.pickCrosshair" else "epiphy_surface2d.studio.picker.pickMainhand")
         val quickW = min(160, Minecraft.getInstance().font.width(quickLabel) + 14)
         val quickX = modalX + modalW - quickW - 10
         val quickY = modalY + 5
         if (mx in quickX until (quickX + quickW) && my in quickY until (quickY + 16)) {
-            searchFocused = prevFocused
             pickFromWorldOrHand()
             return true
         }
 
-        if (mx in searchX..(searchX + searchW) && my in searchY..(searchY + 16)) {
-            searchFocused = true
+        if (techBtnW > 0 && mx in techBtnX until (techBtnX + techBtnW) && my in techBtnY until (techBtnY + 16)) {
+            hideTechnicalNoItem = !hideTechnicalNoItem
+            scrollOffsetRows = 0
+            rebuildFilter()
             return true
         }
+
+        if (mx in searchX..(searchX + searchW) && my in searchY..(searchY + 16)) {
+            focusedField = 0
+            searchSelectAll = false
+            return true
+        }
+        if (mx in modSearchX..(modSearchX + modSearchW) && my in modSearchY..(modSearchY + 15)) {
+            focusedField = 1
+            searchSelectAll = false
+            return true
+        }
+
+        focusedField = -1
         for (b in modBtnBounds) {
             if (mx in b[0] until (b[0] + b[2]) && my in b[1] until (b[1] + b[3])) {
-                selectedModIndex = if (b[4] < 0) (selectedModIndex + 1) % max(1, modNamespaces.size) else b[4]
-                scrollOffsetRows = 0
-                searchFocused = prevFocused
-                rebuildFilter()
+                when (b[4]) {
+                    -1 -> cycleMod(-1)
+                    -2 -> cycleMod(1)
+                    else -> {
+                        val picked = filteredMods.getOrNull(b[4])?.first
+                        if (picked != null) {
+                            selectedModNs = picked
+                            scrollOffsetRows = 0
+                            rebuildFilter()
+                        }
+                    }
+                }
+                focusedField = prevFocused
                 return true
             }
         }
-        if (mx in (gridX + 4) until (gridX + gridW) && my in (gridY + 4) until (gridY + gridH)) {
+        if (mx in (gridX + 4) until (gridX + gridW - 10) && my in (gridY + 4) until (gridY + gridH)) {
             val slotSize = 22
             val colIdx = (mx - gridX - 4) / slotSize
             val rowIdx = (my - gridY - 4) / slotSize
@@ -320,6 +550,31 @@ class BlockItemPickerModal(
         return true
     }
 
+    fun mouseDragged(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (button != 0) return false
+        if (modScrollbar.dragging) {
+            modScrollbar.mouseDragged(mouseY) { next ->
+                val maxMod = max(0, filteredMods.size - modVisibleRows)
+                modScrollOffset = next.roundToInt().coerceIn(0, maxMod)
+            }
+            return true
+        }
+        if (gridScrollbar.dragging) {
+            gridScrollbar.mouseDragged(mouseY) { next ->
+                val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)
+                val maxScroll = max(0, totalRows - visibleRows)
+                scrollOffsetRows = next.roundToInt().coerceIn(0, maxScroll)
+            }
+            return true
+        }
+        return false
+    }
+
+    fun mouseReleased() {
+        modScrollbar.mouseReleased()
+        gridScrollbar.mouseReleased()
+    }
+
     private fun pickFromWorldOrHand() {
         val mc = Minecraft.getInstance()
         if (pickBlocks) {
@@ -343,20 +598,33 @@ class BlockItemPickerModal(
         }
     }
 
-    fun mouseScrolled(delta: Double): Boolean {
+    @JvmOverloads
+    fun mouseScrolled(delta: Double, mouseX: Double = (gridX + 10).toDouble(), mouseY: Double = (gridY + 10).toDouble()): Boolean {
+        val mx = mouseX.toInt()
+        val my = mouseY.toInt()
+        val step = if (delta > 0) -1 else 1
+        if (mx in sideX..(sideX + sideW) && my in modListY..(modListY + modListH)) {
+            val maxMod = max(0, filteredMods.size - modVisibleRows)
+            modScrollOffset = (modScrollOffset + step).coerceIn(0, maxMod)
+            return true
+        }
         val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)
         val maxScroll = max(0, totalRows - visibleRows)
-        val step = if (delta > 0) -1 else 1
         scrollOffsetRows = (scrollOffsetRows + step).coerceIn(0, maxScroll)
         return true
     }
 
     fun charTyped(codePoint: Char): Boolean {
-        if (!searchFocused) return false
+        if (focusedField < 0) return false
         if (SharedConstants.isAllowedChatCharacter(codePoint)) {
-            searchQuery = ((if (searchSelectAll) "" else searchQuery) + codePoint).take(96)
+            if (focusedField == 1) {
+                modFilterQuery = ((if (searchSelectAll) "" else modFilterQuery) + codePoint).take(64)
+                modScrollOffset = 0
+            } else {
+                searchQuery = ((if (searchSelectAll) "" else searchQuery) + codePoint).take(96)
+                scrollOffsetRows = 0
+            }
             searchSelectAll = false
-            scrollOffsetRows = 0
             rebuildFilter()
         }
         return true
@@ -367,20 +635,30 @@ class BlockItemPickerModal(
             onCancel()
             return true
         }
-        if (!searchFocused) return true
+        if (focusedField < 0) return true
         when {
             keyCode == GLFW.GLFW_KEY_BACKSPACE -> {
-                searchQuery = if (searchSelectAll) "" else searchQuery.dropLast(1)
+                if (focusedField == 1) {
+                    modFilterQuery = if (searchSelectAll) "" else modFilterQuery.dropLast(1)
+                    modScrollOffset = 0
+                } else {
+                    searchQuery = if (searchSelectAll) "" else searchQuery.dropLast(1)
+                    scrollOffsetRows = 0
+                }
                 searchSelectAll = false
-                scrollOffsetRows = 0
                 rebuildFilter()
             }
             Screen.isSelectAll(keyCode) -> searchSelectAll = true
             Screen.isPaste(keyCode) -> {
                 val pasted = Minecraft.getInstance().keyboardHandler.clipboard.filter(SharedConstants::isAllowedChatCharacter)
-                searchQuery = ((if (searchSelectAll) "" else searchQuery) + pasted).take(96)
+                if (focusedField == 1) {
+                    modFilterQuery = ((if (searchSelectAll) "" else modFilterQuery) + pasted).take(64)
+                    modScrollOffset = 0
+                } else {
+                    searchQuery = ((if (searchSelectAll) "" else searchQuery) + pasted).take(96)
+                    scrollOffsetRows = 0
+                }
                 searchSelectAll = false
-                scrollOffsetRows = 0
                 rebuildFilter()
             }
             keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER -> {

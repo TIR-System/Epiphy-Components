@@ -1,6 +1,8 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.panel.studio
 
+import dev.epiphy.surface2d.client.panel.PanelIndustrialWidgets
+import dev.epiphy.surface2d.client.panel.PanelMotionController
 import dev.epiphy.surface2d.client.panel.PanelTheme
 import dev.epiphy.surface2d.client.panel.SmoothVectorRenderer
 import dev.epiphy.surface2d.client.panel.tr
@@ -25,6 +27,9 @@ class ColorPickerWidget(
     private val onConfirm: (hexColor: String, argb: Int) -> Unit,
     private val onCancel: () -> Unit
 ) {
+
+    private val motion = PanelMotionController()
+    private val wipeScratch = FloatArray(2)
 
     private var hueDeg: Float
     private var saturation: Float
@@ -75,6 +80,13 @@ class ColorPickerWidget(
     fun currentArgb(): Int = PanelTheme.hsvToArgb(hueDeg, saturation, brightness, if (allowAlpha) alpha else 1f)
 
     fun render(g: GuiGraphics, font: Font, screenW: Int, screenH: Int, mouseX: Int, mouseY: Int) {
+        motion.stepFrame(
+            nowNanos = System.nanoTime(),
+            targetTabX = 0.0,
+            targetTabW = 0.0,
+            targetScrollY = 0.0,
+            toastVisible = false
+        )
         modalW = 288
         modalH = if (allowAlpha) 238 else 220
         modalX = (screenW - modalW) / 2
@@ -227,7 +239,21 @@ class ColorPickerWidget(
     }
 
     private fun drawButton(g: GuiGraphics, font: Font, x: Int, y: Int, w: Int, h: Int, label: String, primary: Boolean, mx: Int, my: Int) {
-        StudioUiPrimitives.drawStudioButton(g, font, x, y, w, h, label, primary, active = false, enabled = true, mouseX = mx, mouseY = my)
+        val hov = mx in x until (x + w) && my in y until (y + h)
+        PanelIndustrialWidgets.drawChamferButton(
+            g = g,
+            font = font,
+            motion = motion,
+            wipeSpanScratch = wipeScratch,
+            id = "col.${if (primary) "ok" else "cancel"}",
+            label = label,
+            x = x,
+            y = y,
+            w = w,
+            h = h,
+            hovered = hov,
+            primary = primary
+        )
     }
 
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {

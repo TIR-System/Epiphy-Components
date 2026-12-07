@@ -1,48 +1,113 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.surface2d.client.panel.studio
 
+import com.mojang.math.Axis
 import dev.epiphy.api.panel.StudioPreviewCapability
 import dev.epiphy.api.panel.StudioTargetDescriptor
 import dev.epiphy.api.panel.StudioTransform2D
 import dev.epiphy.client.util.withPose
+import dev.epiphy.surface2d.client.panel.PanelIndustrialWidgets
+import dev.epiphy.surface2d.client.panel.PanelMotionController
 import dev.epiphy.surface2d.client.panel.PanelTheme
 import dev.epiphy.surface2d.client.panel.ScissorStack
 import dev.epiphy.surface2d.client.panel.SmoothVectorRenderer
 import dev.epiphy.surface2d.client.panel.tr
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.resources.ResourceLocation
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraftforge.registries.ForgeRegistries
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Studio 实时预览画布（支持半透明穿透世界背景的 2D 拖拽画布、9 点锚点吸附、原版 HUD 禁区框、3D 旋转微缩视口及声场衰减曲线）。
+ * Studio 实时预览画布（支持半透明/专属 1:1 2D HUD 预览、深度分离 3D 视口、可拖拽声场衰减曲线、EOM 仲裁管线图及空间线框）。
  *
  * 架构与已知边界：
- * - 完全面向 `StudioTargetDescriptor` 契约与 [PanelTheme] / [SmoothVectorRenderer] 渲染原语，零横向依赖其他业务模块；
- * - 已知边界：3D 微缩视口与 2D 拖拽画布仅呈现客户端本地构图预览，实景世界循环播放统一触发目标自身的沙盒 `triggerPreview`。
+ * - 完全面向 `StudioTargetDescriptor` 契约与 [PanelTheme] / [SmoothVectorRenderer] / [PanelIndustrialWidgets] 绘制原语；
+ * - 已知边界：3D 挂件环绕层通过 `camZ` 分前后段并在 `g.renderItem` 后调用 `g.flush()` 抬升 `Z = +200.0`，防止物品写入的深度缓冲切割前景光环。
  */
 class StudioPreviewCanvas(
     private val viewModel: StudioViewModel,
     private val scissorStack: ScissorStack
 ) {
 
-    private enum class GizmoDragMode { NONE, MOVE, SCALE, ROTATE, ROTATE_3D }
+    companion object {
+        private const val FALLOFF_SMOOTH = "smooth"
+        private const val FALLOFF_LINEAR = "linear"
+        private const val FALLOFF_CUTOFF = "cutoff"
+        private const val FALLOFF_FLAT = "flat"
 
+        /**
+         * 计算 `fx3d.item` `ribbon_ring` 的三维闭环采样点（确保 `step = 0` 与 `step = segs` 的 Y 坐标完全重合闭合）。
+         */
+        @JvmStatic
+        fun computeItemRingPoint(phase: Float, step: Int, segs: Int, radius: Float): Triple<Float, Float, Float> {
+            val safeSegs = max(1, segs)
+            val ang = phase + (2.0 * PI * step / safeSegs).toFloat()
+            return Triple(cos(ang) * radius, sin(ang) * 0.18f, sin(ang) * radius)
+        }
+
+        /**
+         * 计算音频衰减曲线上拖拽手柄时的参数反推结果：返回 `(rangeBlocks, volume)`。
+         */
+        @JvmStatic
+        fun computeAudioDragUpdate(
+            relX: Float,
+            relY: Float,
+            isRangeHandle: Boolean,
+            curRange: Float,
+            curVol: Float
+        ): Pair<Float, Float> {
+            return if (isRangeHandle) {
+                val rawRange = 4.0f + relX.coerceIn(0f, 1f) * 124.0f
+                val snapped = (round(rawRange / 4.0f) * 4.0f).coerceIn(4.0f, 128.0f)
+                snapped to curVol.coerceIn(0.1f, 2.0f)
+            } else {
+                val rawVol = (1.0f - relY.coerceIn(0f, 1f)) * 2.0f
+                val snappedVol = (round(rawVol * 10.0f) / 10.0f).coerceIn(0.1f, 2.0f)
+                curRange.coerceIn(4.0f, 128.0f) to snappedVol
+            }
+        }
+    }
+
+    private enum class GizmoDragMode { NONE, MOVE, SCALE, ROTATE, ROTATE_3D, AUDIO_VOLUME, AUDIO_RANGE }
+
+    private data class InteractiveRegion(val x: Int, val y: Int, val w: Int, val h: Int, val action: () -> Unit)
+
+    private val motion = PanelMotionController()
+    private val wipeScratch = FloatArray(2)
     private var dragMode: GizmoDragMode = GizmoDragMode.NONE
+
     private var canvasX = 0
     private var canvasY = 0
     private var canvasW = 200
     private var canvasH = 140
     private var rot3DYaw = 0.55f
     private var rot3DPitch = 0.42f
-    private val curveScratch = FloatArray(32)
+    private var zoom3D = 1.0f
+    private var pause3DAnim = false
+    private var pausedPhaseMs = 0L
+
+    private val curveScratch = FloatArray(40)
+    private var audioPlotX = 0
+    private var audioPlotY = 0
+    private var audioPlotW = 100
+    private var audioPlotH = 60
+    private var audioVolHandleX = 0
+    private var audioVolHandleY = 0
+    private var audioRangeHandleX = 0
+    private var audioRangeHandleY = 0
 
     private var scaleHandleX = 0
     private var scaleHandleY = 0
@@ -52,6 +117,8 @@ class StudioPreviewCanvas(
     private var boxY = 0
     private var boxW = 0
     private var boxH = 0
+
+    private val interactiveRegions = ArrayList<InteractiveRegion>(16)
 
     fun render(
         g: GuiGraphics,
@@ -65,6 +132,14 @@ class StudioPreviewCanvas(
         mouseX: Int,
         mouseY: Int
     ) {
+        motion.stepFrame(
+            nowNanos = System.nanoTime(),
+            targetTabX = 0.0,
+            targetTabW = 0.0,
+            targetScrollY = 0.0,
+            toastVisible = false
+        )
+        interactiveRegions.clear()
         val caps = target.previewCapabilities
         val actionBarH = 26
         canvasX = x
@@ -83,12 +158,16 @@ class StudioPreviewCanvas(
         scissorStack.pushRect(g, canvasX + 1, canvasY + 1, canvasW - 2, canvasH - 2)
         try {
             when {
-                StudioPreviewCapability.CANVAS_2D_GIZMO in caps -> render2DGizmoCanvas(g, font, values)
-                StudioPreviewCapability.MINI_3D_VIEWPORT in caps -> renderMini3DViewport(g, font, target, values)
-                StudioPreviewCapability.CURVE_PLOT in caps -> renderAudioCurvePlot(g, font, values)
+                StudioPreviewCapability.CANVAS_2D_GIZMO in caps -> {
+                    render2DGizmoCanvas(g, font, values, canvasX, canvasY, canvasW, canvasH, showSafeZone = true, drawHudControls = true)
+                }
+                StudioPreviewCapability.MINI_3D_VIEWPORT in caps -> renderMini3DViewport(g, font, target, values, mouseX, mouseY)
+                StudioPreviewCapability.CURVE_PLOT in caps -> renderAudioCurvePlot(g, font, target, values, mouseX, mouseY)
+                target.targetId == "object_model" -> renderEomPipelineDiagram(g, font, target, values, mouseX, mouseY)
                 else -> renderGenericParameterSummary(g, font, target, values)
             }
         } finally {
+            g.flush()
             scissorStack.pop(g)
         }
 
@@ -106,12 +185,12 @@ class StudioPreviewCanvas(
                 }
             )
             val stopLabel = tr("epiphy_surface2d.studio.preview.stopBtn")
-            drawControlBtn(g, font, x, barY, btnW, 20, trigLabel, !viewModel.isReadOnlyLocked, true, mouseX, mouseY)
-            drawControlBtn(g, font, x + btnW + 6, barY, btnW, 20, stopLabel, true, false, mouseX, mouseY)
+            drawControlBtn(g, font, "prev.trig", x, barY, btnW, 20, trigLabel, !viewModel.isReadOnlyLocked, true, mouseX, mouseY)
+            drawControlBtn(g, font, "prev.stop", x + btnW + 6, barY, btnW, 20, stopLabel, true, false, mouseX, mouseY)
         } else {
             g.drawString(
                 font,
-                font.plainSubstrByWidth(tr("epiphy_surface2d.studio.preview.staticOnly"), w),
+                PanelIndustrialWidgets.ellipsize(font, tr("epiphy_surface2d.studio.preview.staticOnly"), w),
                 x + 2,
                 barY + 6,
                 PanelTheme.TEXT_CAPTION,
@@ -120,32 +199,76 @@ class StudioPreviewCanvas(
         }
     }
 
-    private fun render2DGizmoCanvas(g: GuiGraphics, font: Font, values: Map<String, Any>) {
+    /**
+     * 1:1 真实屏幕坐标全屏 2D 预览：忠实呈现 `nodeTemplate`、双色文本、`outlineMode` 及实时拖拽手柄。
+     */
+    fun renderFullscreen2DPreview(
+        g: GuiGraphics,
+        font: Font,
+        screenW: Int,
+        screenH: Int,
+        values: Map<String, Any>,
+        showSafeZone: Boolean
+    ) {
+        motion.stepFrame(
+            nowNanos = System.nanoTime(),
+            targetTabX = 0.0,
+            targetTabW = 0.0,
+            targetScrollY = 0.0,
+            toastVisible = false
+        )
+        canvasX = 0
+        canvasY = 0
+        canvasW = max(120, screenW)
+        canvasH = max(90, screenH)
+        render2DGizmoCanvas(g, font, values, 0, 0, canvasW, canvasH, showSafeZone = showSafeZone, drawHudControls = true)
+    }
+
+    private fun render2DGizmoCanvas(
+        g: GuiGraphics,
+        font: Font,
+        values: Map<String, Any>,
+        areaX: Int,
+        areaY: Int,
+        areaW: Int,
+        areaH: Int,
+        showSafeZone: Boolean,
+        drawHudControls: Boolean
+    ) {
         val tf = (values["transform"] as? StudioTransform2D) ?: StudioTransform2D()
-        val safe = StudioCanvasProjection.computeVanillaHudSafeZone(canvasX, canvasY, canvasW, canvasH)
 
-        // 原版 HUD 禁区与安全框示意
-        PanelTheme.drawOutline(g, safe.x, safe.y, safe.w, safe.h, PanelTheme.STUDIO_SAFE_ZONE_LINE)
-        g.drawString(font, tr("epiphy_surface2d.studio.canvas.safeZoneHint"), safe.x + 4, safe.y + 3, PanelTheme.STUDIO_SAFE_ZONE_LINE, false)
+        if (showSafeZone) {
+            val safe = StudioCanvasProjection.computeVanillaHudSafeZone(areaX, areaY, areaW, areaH)
+            PanelTheme.drawOutline(g, safe.x, safe.y, safe.w, safe.h, PanelTheme.STUDIO_SAFE_ZONE_LINE)
+            g.drawString(font, tr("epiphy_surface2d.studio.canvas.safeZoneHint"), safe.x + 4, safe.y + 3, PanelTheme.STUDIO_SAFE_ZONE_LINE, false)
 
-        // 9 点锚点十字辅助点
-        for (a in StudioCanvasProjection.NINE_ANCHORS) {
-            val pt = StudioCanvasProjection.toCanvasPixel(a.normX, a.normY, canvasX.toDouble(), canvasY.toDouble(), canvasW.toDouble(), canvasH.toDouble())
-            val ax = pt.px.roundToInt()
-            val ay = pt.py.roundToInt()
-            val hit = a.id == tf.anchor
-            val col = if (hit) PanelTheme.ACCENT_ORANGE else PanelTheme.STUDIO_ANCHOR_GUIDE_LINE
-            g.fill(ax - 3, ay, ax + 4, ay + 1, col)
-            g.fill(ax, ay - 3, ax + 1, ay + 4, col)
+            for (a in StudioCanvasProjection.NINE_ANCHORS) {
+                val pt = StudioCanvasProjection.toCanvasPixel(a.normX, a.normY, areaX.toDouble(), areaY.toDouble(), areaW.toDouble(), areaH.toDouble())
+                val ax = pt.px.roundToInt()
+                val ay = pt.py.roundToInt()
+                val hit = a.id == tf.anchor
+                val col = if (hit) PanelTheme.ACCENT_ORANGE else PanelTheme.STUDIO_ANCHOR_GUIDE_LINE
+                g.fill(ax - 3, ay, ax + 4, ay + 1, col)
+                g.fill(ax, ay - 3, ax + 1, ay + 4, col)
+            }
         }
 
-        // 元素实时预览框 + 拖角缩放 + 旋转手柄
-        val center = StudioCanvasProjection.toCanvasPixel(tf.x, tf.y, canvasX.toDouble(), canvasY.toDouble(), canvasW.toDouble(), canvasH.toDouble())
+        val center = StudioCanvasProjection.toCanvasPixel(tf.x, tf.y, areaX.toDouble(), areaY.toDouble(), areaW.toDouble(), areaH.toDouble())
         val titleTxt = (values["title"] as? String).orEmpty().ifBlank { "EPIPHY HUD" }
         val subTxt = (values["sub"] as? String).orEmpty()
+        val nodeTemplate = ((values["nodeTemplate"] as? String) ?: "none").lowercase(Locale.ROOT)
+        val outlineMode = ((values["outlineMode"] as? String) ?: "none").lowercase(Locale.ROOT)
         val scale = tf.scale.toFloat().coerceIn(0.4f, 2.5f)
-        val rawW = max(font.width(titleTxt), font.width(subTxt)).coerceAtLeast(52) * scale + 14f
-        val rawH = (if (subTxt.isNotEmpty()) 24f else 14f) * scale + 6f
+
+        val baseTextW = max(font.width(titleTxt), font.width(subTxt)).coerceAtLeast(if (nodeTemplate == "progress_bar") 84 else 52)
+        val baseH = when (nodeTemplate) {
+            "status_badge" -> if (subTxt.isNotEmpty()) 30f else 20f
+            "progress_bar" -> if (subTxt.isNotEmpty()) 32f else 22f
+            else -> if (subTxt.isNotEmpty()) 24f else 14f
+        }
+        val extraPadW = if (nodeTemplate == "status_badge") 22f else 14f
+        val rawW = baseTextW * scale + extraPadW
+        val rawH = baseH * scale + 6f
         val halfW = (rawW * 0.5f).roundToInt()
         val halfH = (rawH * 0.5f).roundToInt()
         val cx = center.px.roundToInt()
@@ -161,69 +284,140 @@ class StudioPreviewCanvas(
 
         g.pose().withPose {
             translate(cx.toDouble(), cy.toDouble(), 0.0)
-            mulPose(com.mojang.math.Axis.ZP.rotationDegrees(tf.angle.toFloat()))
+            mulPose(Axis.ZP.rotationDegrees(tf.angle.toFloat()))
             scale(scale, scale, 1f)
+
+            val padHalfW = baseTextW / 2 + (if (nodeTemplate == "status_badge") 9 else 6)
+            when (nodeTemplate) {
+                "status_badge" -> {
+                    val topY = if (subTxt.isEmpty()) -9 else -13
+                    val botY = if (subTxt.isEmpty()) 9 else 13
+                    PanelTheme.drawChamferedBox(
+                        g,
+                        -padHalfW,
+                        topY,
+                        padHalfW * 2,
+                        botY - topY,
+                        chamferBottomRight = 4,
+                        fillColor = PanelTheme.withAlpha(PanelTheme.INK_CONSOLE, 0.85f),
+                        outlineColor = primaryArgb
+                    )
+                    g.fill(-padHalfW, topY, -padHalfW + 3, botY, primaryArgb)
+                }
+                "progress_bar" -> {
+                    val barW = max(baseTextW, 72)
+                    val barY = if (subTxt.isEmpty()) 6 else 10
+                    g.fill(-barW / 2, barY, barW / 2, barY + 4, PanelTheme.withAlpha(PanelTheme.INK_CONSOLE, 0.78f))
+                    val progRatio = (0.45 + 0.45 * sin((System.currentTimeMillis() % 3000L) / 3000.0 * 2.0 * PI)).toFloat()
+                    g.fill(-barW / 2, barY, (-barW / 2 + barW * progRatio).roundToInt(), barY + 4, primaryArgb)
+                }
+            }
+
             val tw = font.width(titleTxt)
             val sw = font.width(subTxt)
-            g.drawString(font, titleTxt, -tw / 2, if (subTxt.isEmpty()) -4 else -9, primaryArgb, true)
+            val titleY = when {
+                nodeTemplate == "progress_bar" && subTxt.isNotEmpty() -> -12
+                nodeTemplate == "progress_bar" -> -7
+                subTxt.isEmpty() -> -4
+                else -> -9
+            }
+            drawStyledHudString(g, font, titleTxt, -tw / 2, titleY, primaryArgb, outlineMode)
             if (subTxt.isNotEmpty()) {
-                g.drawString(font, subTxt, -sw / 2, 2, subArgb, true)
+                drawStyledHudString(g, font, subTxt, -sw / 2, titleY + 11, subArgb, outlineMode)
             }
         }
 
-        PanelTheme.drawOutline(g, boxX, boxY, boxW, boxH, PanelTheme.STUDIO_GIZMO_FRAME)
-        scaleHandleX = boxX + boxW - 3
-        scaleHandleY = boxY + boxH - 3
-        g.fill(scaleHandleX, scaleHandleY, scaleHandleX + 7, scaleHandleY + 7, PanelTheme.ACCENT_ORANGE)
+        if (drawHudControls) {
+            PanelTheme.drawOutline(g, boxX, boxY, boxW, boxH, PanelTheme.STUDIO_GIZMO_FRAME)
+            scaleHandleX = boxX + boxW - 3
+            scaleHandleY = boxY + boxH - 3
+            g.fill(scaleHandleX, scaleHandleY, scaleHandleX + 7, scaleHandleY + 7, PanelTheme.ACCENT_ORANGE)
 
-        rotateHandleX = cx
-        rotateHandleY = boxY - 12
-        SmoothVectorRenderer.drawSmoothConnector(
-            g,
-            cx.toFloat(),
-            boxY.toFloat(),
-            rotateHandleX.toFloat(),
-            rotateHandleY.toFloat(),
-            PanelTheme.ACCENT_SKY_BRIGHT,
-            1.1f,
-            false,
-            false
-        )
-        SmoothVectorRenderer.drawSmoothDisc(g, rotateHandleX.toFloat(), rotateHandleY.toFloat(), 3.6f, PanelTheme.ACCENT_SKY_BRIGHT)
+            rotateHandleX = cx
+            rotateHandleY = boxY - 12
+            SmoothVectorRenderer.drawSmoothConnector(
+                g,
+                cx.toFloat(),
+                boxY.toFloat(),
+                rotateHandleX.toFloat(),
+                rotateHandleY.toFloat(),
+                PanelTheme.ACCENT_SKY_BRIGHT,
+                1.1f,
+                false,
+                false
+            )
+            SmoothVectorRenderer.drawSmoothDisc(g, rotateHandleX.toFloat(), rotateHandleY.toFloat(), 3.6f, PanelTheme.ACCENT_SKY_BRIGHT)
 
-        val infoStr = String.format(
-            Locale.ROOT,
-            "%s (%.2f, %.2f) · %.2fx · %.0f°",
-            tf.anchor,
-            tf.x,
-            tf.y,
-            tf.scale,
-            tf.angle
-        )
-        g.drawString(font, infoStr, canvasX + 6, canvasY + canvasH - 12, PanelTheme.TEXT_ON_DARK_DIM, false)
+            val infoStr = String.format(
+                Locale.ROOT,
+                "%s (%.2f, %.2f) · %.2fx · %.0f°",
+                tf.anchor,
+                tf.x,
+                tf.y,
+                tf.scale,
+                tf.angle
+            )
+            g.drawString(font, infoStr, areaX + 8, areaY + areaH - 14, PanelTheme.TEXT_ON_DARK_DIM, false)
+        }
+    }
+
+    private fun drawStyledHudString(
+        g: GuiGraphics,
+        font: Font,
+        text: String,
+        x: Int,
+        y: Int,
+        argb: Int,
+        outlineMode: String
+    ) {
+        when (outlineMode) {
+            "stroke", "mui_stroke" -> {
+                val strokeCol = PanelTheme.INK_CONSOLE
+                g.drawString(font, text, x - 1, y, strokeCol, false)
+                g.drawString(font, text, x + 1, y, strokeCol, false)
+                g.drawString(font, text, x, y - 1, strokeCol, false)
+                g.drawString(font, text, x, y + 1, strokeCol, false)
+                g.drawString(font, text, x, y, argb, false)
+            }
+            "glow" -> {
+                val glowCol = PanelTheme.withAlpha(argb, 0.35f)
+                g.drawString(font, text, x - 1, y, glowCol, false)
+                g.drawString(font, text, x + 1, y, glowCol, false)
+                g.drawString(font, text, x, y - 1, glowCol, false)
+                g.drawString(font, text, x, y + 1, glowCol, false)
+                g.drawString(font, text, x, y, argb, true)
+            }
+            else -> g.drawString(font, text, x, y, argb, true)
+        }
     }
 
     private fun renderMini3DViewport(
         g: GuiGraphics,
         font: Font,
         target: StudioTargetDescriptor,
-        values: Map<String, Any>
+        values: Map<String, Any>,
+        mouseX: Int,
+        mouseY: Int
     ) {
         val cx = canvasX + canvasW * 0.5f
         val cy = canvasY + canvasH * 0.52f
-        val radiusParam = ((values["radius"] as? Number)?.toFloat() ?: 2.5f).coerceIn(0.4f, 16f)
+        val radiusParam = ((values["radius"] as? Number)?.toFloat() ?: 2.5f).coerceIn(0.4f, 64f)
         val countParam = ((values["count"] as? Number)?.toInt() ?: 8).coerceIn(1, 32)
         val tint = PanelTheme.parseHexColor(values["color"] as? String, true, PanelTheme.ACCENT_SKY_BRIGHT)
         val shape = (values["shape"] as? String).orEmpty().ifBlank { "ring" }.lowercase(Locale.ROOT)
-        val pxRadius = (min(canvasW, canvasH) * 0.30f) * (0.55f + 0.45f * (radiusParam / 8f).coerceIn(0f, 1f))
-        val phase = ((System.currentTimeMillis() % 6000L) / 6000.0 * 2.0 * PI).toFloat()
+        val pxRadius = (min(canvasW, canvasH) * 0.30f) * zoom3D * when (target.targetId) {
+            "world.ops", "surface2d.block" -> 0.85f
+            else -> (0.55f + 0.45f * (radiusParam / 8f).coerceIn(0f, 1f))
+        }
+        val activeMs = if (pause3DAnim) pausedPhaseMs else (System.currentTimeMillis() % 6000L).also { pausedPhaseMs = it }
+        val phase = (activeMs / 6000.0 * 2.0 * PI).toFloat()
 
         val cosY = cos(rot3DYaw)
         val sinY = sin(rot3DYaw)
         val cosP = cos(rot3DPitch)
         val sinP = sin(rot3DPitch)
 
-        fun projX(px: Float, py: Float, pz: Float): Float {
+        fun projX(px: Float, @Suppress("UNUSED_PARAMETER") py: Float, pz: Float): Float {
             val rx = px * cosY - pz * sinY
             return cx + rx * pxRadius
         }
@@ -233,6 +427,8 @@ class StudioPreviewCanvas(
             val ry = py * cosP - rz * sinP
             return cy - ry * pxRadius
         }
+
+        fun camDepth(px: Float, pz: Float): Float = px * sinY + pz * cosY
 
         // 地面透视网格
         for (i in -2..2) {
@@ -250,212 +446,438 @@ class StudioPreviewCanvas(
         }
 
         when (target.targetId) {
-            "fx3d.item" -> {
-                val style = ((values["style"] as? String) ?: "ribbon_ring").lowercase(Locale.ROOT)
-                val scale = ((values["scale"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 3.0f)
-                val itemId = (values["target"] as? String).orEmpty().trim()
-                val rl = net.minecraft.resources.ResourceLocation.tryParse(itemId)
-                val item = rl?.let { net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(it) }
-                val stack = if (item != null && item != net.minecraft.world.item.Items.AIR) {
-                    net.minecraft.world.item.ItemStack(item)
-                } else {
-                    net.minecraft.world.item.ItemStack.EMPTY
+            "fx3d.item" -> renderItemFx3D(g, values, cx, cy, phase, tint, ::projX, ::projY, ::camDepth)
+            "fx3d.point_instance" -> renderPointInstances3D(g, phase, countParam, shape, tint, ::projX, ::projY)
+            "world.ops" -> renderWorldOps3D(g, font, values, tint, ::projX, ::projY)
+            "surface2d.block" -> renderBlockPlane3D(g, font, values, tint, ::projX, ::projY)
+            else -> renderFx3DWorldShape(g, phase, shape, countParam, tint, ::projX, ::projY)
+        }
+
+        // 右上角 3D 视口动作条：Pause/Resume & Reset View
+        val resetLbl = tr("epiphy_surface2d.studio.preview.resetViewBtn")
+        val resetW = min(68, font.width(resetLbl) + 10)
+        val pauseLbl = tr(if (pause3DAnim) "epiphy_surface2d.studio.preview.resumeBtn" else "epiphy_surface2d.studio.preview.pauseBtn")
+        val pauseW = min(56, font.width(pauseLbl) + 10)
+        val btnY = canvasY + 4
+        val resetX = canvasX + canvasW - resetW - 4
+        val pauseX = resetX - pauseW - 4
+        PanelIndustrialWidgets.drawChamferButton(
+            g, font, motion, wipeScratch, "3d.pause", pauseLbl, pauseX, btnY, pauseW, 14,
+            hovered = mouseX in pauseX until (pauseX + pauseW) && mouseY in btnY until (btnY + 14),
+            primary = pause3DAnim
+        )
+        interactiveRegions.add(InteractiveRegion(pauseX, btnY, pauseW, 14) { pause3DAnim = !pause3DAnim })
+
+        PanelIndustrialWidgets.drawChamferButton(
+            g, font, motion, wipeScratch, "3d.reset", resetLbl, resetX, btnY, resetW, 14,
+            hovered = mouseX in resetX until (resetX + resetW) && mouseY in btnY until (btnY + 14),
+            primary = false
+        )
+        interactiveRegions.add(InteractiveRegion(resetX, btnY, resetW, 14) {
+            rot3DYaw = 0.55f
+            rot3DPitch = 0.42f
+            zoom3D = 1.0f
+        })
+
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, tr("epiphy_surface2d.studio.preview.drag3dHint"), pauseX - canvasX - 10), canvasX + 6, canvasY + 6, PanelTheme.TEXT_ON_DARK_DIM, false)
+    }
+
+    private fun renderItemFx3D(
+        g: GuiGraphics,
+        values: Map<String, Any>,
+        cx: Float,
+        cy: Float,
+        phase: Float,
+        tint: Int,
+        projX: (Float, Float, Float) -> Float,
+        projY: (Float, Float, Float) -> Float,
+        camDepth: (Float, Float) -> Float
+    ) {
+        val style = ((values["style"] as? String) ?: "ribbon_ring").lowercase(Locale.ROOT)
+        val scale = ((values["scale"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 3.0f)
+        val itemId = (values["target"] as? String).orEmpty().trim()
+        val rl = ResourceLocation.tryParse(itemId)
+        val item = rl?.let { ForgeRegistries.ITEMS.getValue(it) }
+        val stack = if (item != null && item != Items.AIR) ItemStack(item) else ItemStack.EMPTY
+        val itemR = (0.72f * (0.7f + 0.3f * scale)).coerceIn(0.5f, 1.15f)
+
+        val frontSegments = ArrayList<FloatArray>(32)
+        val frontDots = ArrayList<FloatArray>(16)
+
+        when (style) {
+            "surface_overlay" -> {
+                if (!stack.isEmpty) {
+                    g.renderItem(stack, cx.roundToInt() - 8, cy.roundToInt() - 8)
+                    g.flush()
+                }
+                val b = 0.45f * (0.7f + 0.3f * scale)
+                val corners = arrayOf(-b to -b, b to -b, b to b, -b to b)
+                g.pose().withPose {
+                    translate(0.0, 0.0, 200.0)
+                    for (c in 0 until 4) {
+                        val a = corners[c]
+                        val n = corners[(c + 1) % 4]
+                        SmoothVectorRenderer.drawSmoothConnector(
+                            g,
+                            projX(a.first, a.second, 0f), projY(a.first, a.second, 0f),
+                            projX(n.first, n.second, 0f), projY(n.first, n.second, 0f),
+                            tint, 1.8f, false, false
+                        )
+                    }
+                    g.flush()
+                }
+            }
+            "sprite_cluster" -> {
+                val cnt = ((values["count"] as? Number)?.toInt() ?: 6).coerceIn(2, 24)
+                for (i in 0 until cnt) {
+                    val ang = phase + (2.0 * PI * i / cnt).toFloat()
+                    val x3 = cos(ang) * itemR
+                    val z3 = sin(ang) * itemR
+                    val y3 = sin(ang * 2f) * 0.28f
+                    val px = projX(x3, y3, z3)
+                    val py = projY(x3, y3, z3)
+                    if (camDepth(x3, z3) <= 0f) {
+                        SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.7f, tint)
+                    } else {
+                        frontDots.add(floatArrayOf(px, py, 2.9f))
+                    }
                 }
                 if (!stack.isEmpty) {
                     g.renderItem(stack, cx.roundToInt() - 8, cy.roundToInt() - 8)
+                    g.flush()
                 }
-                val itemR = (0.72f * (0.7f + 0.3f * scale)).coerceIn(0.5f, 1.15f)
-                when (style) {
-                    "surface_overlay" -> {
-                        val b = 0.45f * (0.7f + 0.3f * scale)
-                        val corners = arrayOf(-b to -b, b to -b, b to b, -b to b)
-                        for (c in 0 until 4) {
-                            val a = corners[c]
-                            val n = corners[(c + 1) % 4]
-                            SmoothVectorRenderer.drawSmoothConnector(
-                                g,
-                                projX(a.first, a.second, 0f), projY(a.first, a.second, 0f),
-                                projX(n.first, n.second, 0f), projY(n.first, n.second, 0f),
-                                tint, 1.8f, false, false
-                            )
+                if (frontDots.isNotEmpty()) {
+                    g.pose().withPose {
+                        translate(0.0, 0.0, 200.0)
+                        for (d in frontDots) {
+                            SmoothVectorRenderer.drawSmoothDisc(g, d[0], d[1], d[2], tint)
                         }
-                    }
-                    "sprite_cluster" -> {
-                        val cnt = ((values["count"] as? Number)?.toInt() ?: 6).coerceIn(2, 24)
-                        for (i in 0 until cnt) {
-                            val ang = phase + (2.0 * PI * i / cnt).toFloat()
-                            val px = projX(cos(ang) * itemR, sin(ang * 2f) * 0.28f, sin(ang) * itemR)
-                            val py = projY(cos(ang) * itemR, sin(ang * 2f) * 0.28f, sin(ang) * itemR)
-                            SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.7f, tint)
-                        }
-                    }
-                    "ribbon_helix" -> {
-                        val segs = 28
-                        var prevX = projX(cos(phase) * itemR * 0.7f, -0.55f, sin(phase) * itemR * 0.7f)
-                        var prevY = projY(cos(phase) * itemR * 0.7f, -0.55f, sin(phase) * itemR * 0.7f)
-                        for (s in 1..segs) {
-                            val t = s.toFloat() / segs
-                            val ang = phase + t * (4.0 * PI).toFloat()
-                            val cx3 = cos(ang) * itemR * 0.7f
-                            val cz3 = sin(ang) * itemR * 0.7f
-                            val cy3 = -0.55f + t * 1.1f
-                            val curX = projX(cx3, cy3, cz3)
-                            val curY = projY(cx3, cy3, cz3)
-                            SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, tint, 1.4f, false, false)
-                            prevX = curX
-                            prevY = curY
-                        }
-                    }
-                    else -> {
-                        val segs = 24
-                        var prevX = projX(cos(phase) * itemR, 0f, sin(phase) * itemR)
-                        var prevY = projY(cos(phase) * itemR, 0f, sin(phase) * itemR)
-                        for (s in 1..segs) {
-                            val ang = phase + (2.0 * PI * s / segs).toFloat()
-                            val curX = projX(cos(ang) * itemR, sin(ang) * 0.18f, sin(ang) * itemR)
-                            val curY = projY(cos(ang) * itemR, sin(ang) * 0.18f, sin(ang) * itemR)
-                            SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, tint, 1.5f, false, false)
-                            prevX = curX
-                            prevY = curY
-                        }
+                        g.flush()
                     }
                 }
             }
-            "fx3d.point_instance" -> {
-                val nPts = countParam.coerceIn(1, 24)
-                for (i in 0 until nPts) {
-                    val ang = phase * 0.5f + (2.0 * PI * i / nPts).toFloat()
-                    val ox = cos(ang) * 0.85f
-                    val oz = sin(ang) * 0.85f
-                    val oy = sin(ang * 2f) * 0.22f
-                    val sx = projX(ox, oy, oz)
-                    val sy = projY(ox, oy, oz)
-                    when (shape) {
-                        "octa" -> {
-                            val r = 4.5f
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx, sy - r, sx + r, sy, tint, 1.1f, false, false)
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx + r, sy, sx, sy + r, tint, 1.1f, false, false)
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx, sy + r, sx - r, sy, tint, 1.1f, false, false)
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx - r, sy, sx, sy - r, tint, 1.1f, false, false)
+            "ribbon_helix" -> {
+                val segs = 28
+                var prevX3 = cos(phase) * itemR * 0.7f
+                var prevZ3 = sin(phase) * itemR * 0.7f
+                var prevY3 = -0.55f
+                for (s in 1..segs) {
+                    val t = s.toFloat() / segs
+                    val ang = phase + t * (4.0 * PI).toFloat()
+                    val curX3 = cos(ang) * itemR * 0.7f
+                    val curZ3 = sin(ang) * itemR * 0.7f
+                    val curY3 = -0.55f + t * 1.1f
+                    val pX = projX(prevX3, prevY3, prevZ3)
+                    val pY = projY(prevX3, prevY3, prevZ3)
+                    val cX = projX(curX3, curY3, curZ3)
+                    val cY = projY(curX3, curY3, curZ3)
+                    val midDepth = camDepth((prevX3 + curX3) * 0.5f, (prevZ3 + curZ3) * 0.5f)
+                    if (midDepth <= 0f) {
+                        SmoothVectorRenderer.drawSmoothConnector(g, pX, pY, cX, cY, tint, 1.4f, false, false)
+                    } else {
+                        frontSegments.add(floatArrayOf(pX, pY, cX, cY, 1.55f))
+                    }
+                    prevX3 = curX3; prevY3 = curY3; prevZ3 = curZ3
+                }
+                if (!stack.isEmpty) {
+                    g.renderItem(stack, cx.roundToInt() - 8, cy.roundToInt() - 8)
+                    g.flush()
+                }
+                if (frontSegments.isNotEmpty()) {
+                    g.pose().withPose {
+                        translate(0.0, 0.0, 200.0)
+                        for (seg in frontSegments) {
+                            SmoothVectorRenderer.drawSmoothConnector(g, seg[0], seg[1], seg[2], seg[3], tint, seg[4], false, false)
                         }
-                        "cross2" -> {
-                            val r = 4.2f
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx - r, sy, sx + r, sy, tint, 1.2f, false, false)
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx, sy - r, sx, sy + r, tint, 1.2f, false, false)
-                        }
-                        "quad" -> SmoothVectorRenderer.drawSmoothDisc(g, sx, sy, 3.2f, tint)
-                        else -> {
-                            val r = 4.5f
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx - r, sy, sx + r, sy, tint, 1.1f, false, false)
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx, sy - r, sx, sy + r, tint, 1.1f, false, false)
-                            SmoothVectorRenderer.drawSmoothConnector(g, sx - r * 0.6f, sy - r * 0.6f, sx + r * 0.6f, sy + r * 0.6f, tint, 1.0f, false, false)
-                        }
+                        g.flush()
                     }
                 }
             }
             else -> {
-                when (shape) {
-                    "beam" -> {
-                        for (i in 0 until 6) {
-                            val ang = phase * 0.4f + (2.0 * PI * i / 6.0).toFloat()
-                            val bx = cos(ang) * 0.35f
-                            val bz = sin(ang) * 0.35f
-                            SmoothVectorRenderer.drawSmoothConnector(
-                                g, projX(bx, -0.5f, bz), projY(bx, -0.5f, bz),
-                                projX(bx, 0.75f, bz), projY(bx, 0.75f, bz),
-                                tint, 1.4f, false, false
-                            )
-                        }
-                        SmoothVectorRenderer.drawSmoothConnector(g, projX(0f, -0.5f, 0f), projY(0f, -0.5f, 0f), projX(0f, 0.75f, 0f), projY(0f, 0.75f, 0f), tint, 2.2f, false, false)
+                val segs = 28
+                var (prevX3, prevY3, prevZ3) = computeItemRingPoint(phase, 0, segs, itemR)
+                for (s in 1..segs) {
+                    val (curX3, curY3, curZ3) = computeItemRingPoint(phase, s, segs, itemR)
+                    val pX = projX(prevX3, prevY3, prevZ3)
+                    val pY = projY(prevX3, prevY3, prevZ3)
+                    val cX = projX(curX3, curY3, curZ3)
+                    val cY = projY(curX3, curY3, curZ3)
+                    val midDepth = camDepth((prevX3 + curX3) * 0.5f, (prevZ3 + curZ3) * 0.5f)
+                    if (midDepth <= 0f) {
+                        SmoothVectorRenderer.drawSmoothConnector(g, pX, pY, cX, cY, tint, 1.45f, false, false)
+                    } else {
+                        frontSegments.add(floatArrayOf(pX, pY, cX, cY, 1.65f))
                     }
-                    "sphere" -> {
-                        for (lat in -1..1) {
-                            val yLat = lat * 0.45f
-                            val rLat = if (lat == 0) 0.9f else 0.74f
-                            val segs = 20
-                            var px0 = projX(rLat, yLat, 0f)
-                            var py0 = projY(rLat, yLat, 0f)
-                            for (s in 1..segs) {
-                                val a = (2.0 * PI * s / segs).toFloat()
-                                val nx = projX(cos(a) * rLat, yLat, sin(a) * rLat)
-                                val ny = projY(cos(a) * rLat, yLat, sin(a) * rLat)
-                                SmoothVectorRenderer.drawSmoothConnector(g, px0, py0, nx, ny, tint, 1.25f, false, false)
-                                px0 = nx
-                                py0 = ny
-                            }
+                    prevX3 = curX3; prevY3 = curY3; prevZ3 = curZ3
+                }
+                if (!stack.isEmpty) {
+                    g.renderItem(stack, cx.roundToInt() - 8, cy.roundToInt() - 8)
+                    g.flush()
+                }
+                if (frontSegments.isNotEmpty()) {
+                    g.pose().withPose {
+                        translate(0.0, 0.0, 200.0)
+                        for (seg in frontSegments) {
+                            SmoothVectorRenderer.drawSmoothConnector(g, seg[0], seg[1], seg[2], seg[3], tint, seg[4], false, false)
                         }
-                    }
-                    "shockwave" -> {
-                        val pulseScale = 0.35f + 0.65f * ((System.currentTimeMillis() % 1800L) / 1800f)
-                        for (ringScale in floatArrayOf(pulseScale, (pulseScale + 0.5f) % 1.0f)) {
-                            val r = ringScale.coerceIn(0.15f, 1.05f)
-                            val segs = 24
-                            var px0 = projX(r, -0.25f, 0f)
-                            var py0 = projY(r, -0.25f, 0f)
-                            for (s in 1..segs) {
-                                val a = (2.0 * PI * s / segs).toFloat()
-                                val nx = projX(cos(a) * r, -0.25f, sin(a) * r)
-                                val ny = projY(cos(a) * r, -0.25f, sin(a) * r)
-                                SmoothVectorRenderer.drawSmoothConnector(g, px0, py0, nx, ny, tint, 1.4f, false, false)
-                                px0 = nx
-                                py0 = ny
-                            }
-                        }
-                    }
-                    else -> {
-                        val isPoly = shape == "poly_ring"
-                        val isHelix = shape == "helix"
-                        val segs = if (isPoly) 6 else max(18, countParam)
-                        var prevX = projX(1f, if (isHelix) -0.5f else 0f, 0f)
-                        var prevY = projY(1f, if (isHelix) -0.5f else 0f, 0f)
-                        for (s in 1..segs) {
-                            val t = s.toFloat() / segs
-                            val ang = (if (isHelix) 4.0 else 2.0) * PI * t
-                            val py = if (isHelix) -0.5f + t else 0f
-                            val x3 = cos(ang.toFloat())
-                            val z3 = sin(ang.toFloat())
-                            val curX = projX(x3, py, z3)
-                            val curY = projY(x3, py, z3)
-                            SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, tint, 1.45f, false, false)
-                            if (isPoly || isHelix) {
-                                SmoothVectorRenderer.drawSmoothDisc(g, curX, curY, 2.3f, tint)
-                            }
-                            prevX = curX
-                            prevY = curY
-                        }
+                        g.flush()
                     }
                 }
             }
         }
-
-        g.drawString(font, tr("epiphy_surface2d.studio.preview.drag3dHint"), canvasX + 6, canvasY + 6, PanelTheme.TEXT_ON_DARK_DIM, false)
     }
 
-    private fun renderAudioCurvePlot(g: GuiGraphics, font: Font, values: Map<String, Any>) {
-        val falloff = (values["falloff"] as? String) ?: "smooth"
-        val range = ((values["range"] as? Number)?.toDouble() ?: 32.0).coerceIn(1.0, 512.0)
-        val volume = ((values["volume"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.05, 2.0)
-
-        val n = curveScratch.size
-        for (i in 0 until n) {
-            val distRatio = i.toDouble() / (n - 1).toDouble()
-            val gainFactor = when (falloff) {
-                "flat" -> 1.0
-                "cutoff" -> if (distRatio >= 1.0) 0.0 else 1.0
-                "smooth" -> {
-                    val t = (1.0 - distRatio).coerceIn(0.0, 1.0)
-                    t * t * (3.0 - 2.0 * t)
+    private fun renderPointInstances3D(
+        g: GuiGraphics,
+        phase: Float,
+        countParam: Int,
+        shape: String,
+        tint: Int,
+        projX: (Float, Float, Float) -> Float,
+        projY: (Float, Float, Float) -> Float
+    ) {
+        val nPts = countParam.coerceIn(1, 24)
+        for (i in 0 until nPts) {
+            val ang = phase * 0.5f + (2.0 * PI * i / nPts).toFloat()
+            val ox = cos(ang) * 0.85f
+            val oz = sin(ang) * 0.85f
+            val oy = sin(ang * 2f) * 0.22f
+            val sx = projX(ox, oy, oz)
+            val sy = projY(ox, oy, oz)
+            when (shape) {
+                "octa" -> {
+                    val r = 4.5f
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx, sy - r, sx + r, sy, tint, 1.1f, false, false)
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx + r, sy, sx, sy + r, tint, 1.1f, false, false)
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx, sy + r, sx - r, sy, tint, 1.1f, false, false)
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx - r, sy, sx, sy - r, tint, 1.1f, false, false)
                 }
-                else -> (1.0 - distRatio).coerceIn(0.0, 1.0)
+                "cross2" -> {
+                    val r = 4.2f
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx - r, sy, sx + r, sy, tint, 1.2f, false, false)
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx, sy - r, sx, sy + r, tint, 1.2f, false, false)
+                }
+                "quad" -> SmoothVectorRenderer.drawSmoothDisc(g, sx, sy, 3.2f, tint)
+                else -> {
+                    val r = 4.5f
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx - r, sy, sx + r, sy, tint, 1.1f, false, false)
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx, sy - r, sx, sy + r, tint, 1.1f, false, false)
+                    SmoothVectorRenderer.drawSmoothConnector(g, sx - r * 0.6f, sy - r * 0.6f, sx + r * 0.6f, sy + r * 0.6f, tint, 1.0f, false, false)
+                }
             }
-            curveScratch[i] = (volume * gainFactor).toFloat()
+        }
+    }
+
+    private fun renderFx3DWorldShape(
+        g: GuiGraphics,
+        phase: Float,
+        shape: String,
+        countParam: Int,
+        tint: Int,
+        projX: (Float, Float, Float) -> Float,
+        projY: (Float, Float, Float) -> Float
+    ) {
+        when (shape) {
+            "beam" -> {
+                for (i in 0 until 6) {
+                    val ang = phase * 0.4f + (2.0 * PI * i / 6.0).toFloat()
+                    val bx = cos(ang) * 0.35f
+                    val bz = sin(ang) * 0.35f
+                    SmoothVectorRenderer.drawSmoothConnector(
+                        g, projX(bx, -0.5f, bz), projY(bx, -0.5f, bz),
+                        projX(bx, 0.75f, bz), projY(bx, 0.75f, bz),
+                        tint, 1.4f, false, false
+                    )
+                }
+                SmoothVectorRenderer.drawSmoothConnector(g, projX(0f, -0.5f, 0f), projY(0f, -0.5f, 0f), projX(0f, 0.75f, 0f), projY(0f, 0.75f, 0f), tint, 2.2f, false, false)
+            }
+            "sphere" -> {
+                for (lat in -1..1) {
+                    val yLat = lat * 0.45f
+                    val rLat = if (lat == 0) 0.9f else 0.74f
+                    val segs = 20
+                    var px0 = projX(rLat, yLat, 0f)
+                    var py0 = projY(rLat, yLat, 0f)
+                    for (s in 1..segs) {
+                        val a = (2.0 * PI * s / segs).toFloat()
+                        val nx = projX(cos(a) * rLat, yLat, sin(a) * rLat)
+                        val ny = projY(cos(a) * rLat, yLat, sin(a) * rLat)
+                        SmoothVectorRenderer.drawSmoothConnector(g, px0, py0, nx, ny, tint, 1.25f, false, false)
+                        px0 = nx; py0 = ny
+                    }
+                }
+            }
+            "shockwave" -> {
+                val pulseScale = 0.35f + 0.65f * ((System.currentTimeMillis() % 1800L) / 1800f)
+                for (ringScale in floatArrayOf(pulseScale, (pulseScale + 0.5f) % 1.0f)) {
+                    val r = ringScale.coerceIn(0.15f, 1.05f)
+                    val segs = 24
+                    var px0 = projX(r, -0.25f, 0f)
+                    var py0 = projY(r, -0.25f, 0f)
+                    for (s in 1..segs) {
+                        val a = (2.0 * PI * s / segs).toFloat()
+                        val nx = projX(cos(a) * r, -0.25f, sin(a) * r)
+                        val ny = projY(cos(a) * r, -0.25f, sin(a) * r)
+                        SmoothVectorRenderer.drawSmoothConnector(g, px0, py0, nx, ny, tint, 1.4f, false, false)
+                        px0 = nx; py0 = ny
+                    }
+                }
+            }
+            else -> {
+                val isPoly = shape == "poly_ring"
+                val isHelix = shape == "helix"
+                val segs = if (isPoly) 6 else max(18, countParam)
+                var prevX = projX(1f, if (isHelix) -0.5f else 0f, 0f)
+                var prevY = projY(1f, if (isHelix) -0.5f else 0f, 0f)
+                for (s in 1..segs) {
+                    val t = s.toFloat() / segs
+                    val ang = (if (isHelix) 4.0 else 2.0) * PI * t
+                    val py = if (isHelix) -0.5f + t else 0f
+                    val x3 = cos(ang.toFloat())
+                    val z3 = sin(ang.toFloat())
+                    val curX = projX(x3, py, z3)
+                    val curY = projY(x3, py, z3)
+                    SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, tint, 1.45f, false, false)
+                    if (isPoly || isHelix) {
+                        SmoothVectorRenderer.drawSmoothDisc(g, curX, curY, 2.3f, tint)
+                    }
+                    prevX = curX; prevY = curY
+                }
+            }
+        }
+    }
+
+    private fun drawWireBox3D(
+        g: GuiGraphics,
+        rx: Float,
+        ryMin: Float,
+        ryMax: Float,
+        rz: Float,
+        col: Int,
+        stroke: Float,
+        projX: (Float, Float, Float) -> Float,
+        projY: (Float, Float, Float) -> Float
+    ) {
+        val pts = arrayOf(
+            floatArrayOf(-rx, ryMin, -rz), floatArrayOf(rx, ryMin, -rz),
+            floatArrayOf(rx, ryMin, rz), floatArrayOf(-rx, ryMin, rz),
+            floatArrayOf(-rx, ryMax, -rz), floatArrayOf(rx, ryMax, -rz),
+            floatArrayOf(rx, ryMax, rz), floatArrayOf(-rx, ryMax, rz)
+        )
+        val edges = arrayOf(
+            0 to 1, 1 to 2, 2 to 3, 3 to 0,
+            4 to 5, 5 to 6, 6 to 7, 7 to 4,
+            0 to 4, 1 to 5, 2 to 6, 3 to 7
+        )
+        for ((a, b) in edges) {
+            val pa = pts[a]
+            val pb = pts[b]
+            SmoothVectorRenderer.drawSmoothConnector(
+                g, projX(pa[0], pa[1], pa[2]), projY(pa[0], pa[1], pa[2]),
+                projX(pb[0], pb[1], pb[2]), projY(pb[0], pb[1], pb[2]),
+                col, stroke, false, false
+            )
+        }
+    }
+
+    private fun renderWorldOps3D(
+        g: GuiGraphics,
+        font: Font,
+        values: Map<String, Any>,
+        @Suppress("UNUSED_PARAMETER") tint: Int,
+        projX: (Float, Float, Float) -> Float,
+        projY: (Float, Float, Float) -> Float
+    ) {
+        val op = ((values["op"] as? String) ?: "purge_fluid").lowercase(Locale.ROOT)
+        val r = ((values["radius"] as? Number)?.toFloat() ?: 16f).coerceIn(2f, 64f)
+        val pad = ((values["padding"] as? Number)?.toFloat() ?: 8f).coerceIn(0f, 32f)
+        val d = ((values["depth"] as? Number)?.toFloat() ?: 8f).coerceIn(1f, 32f)
+        val block = (values["block"] as? String).orEmpty().ifBlank { "minecraft:stone" }
+
+        val normR = (0.30f + 0.65f * (r / 64f)).coerceIn(0.30f, 0.95f)
+        val normPad = (normR + 0.25f * (pad / 32f)).coerceIn(normR, 1.2f)
+        val normH = (0.25f + 0.65f * (d / 32f)).coerceIn(0.25f, 0.90f)
+
+        if (pad > 0.1f) {
+            drawWireBox3D(g, normPad, -0.35f, -0.35f + normH, normPad, PanelTheme.ACCENT_SKY_BRIGHT, 0.95f, projX, projY)
+        }
+        drawWireBox3D(g, normR, -0.35f, -0.35f + normH, normR, PanelTheme.ACCENT_ORANGE, 1.5f, projX, projY)
+
+        // 中部环形扫描标识
+        val segs = 20
+        var px0 = projX(normR, -0.35f + normH * 0.5f, 0f)
+        var py0 = projY(normR, -0.35f + normH * 0.5f, 0f)
+        for (s in 1..segs) {
+            val a = (2.0 * PI * s / segs).toFloat()
+            val nx = projX(cos(a) * normR, -0.35f + normH * 0.5f, sin(a) * normR)
+            val ny = projY(cos(a) * normR, -0.35f + normH * 0.5f, sin(a) * normR)
+            SmoothVectorRenderer.drawSmoothConnector(g, px0, py0, nx, ny, PanelTheme.ACCENT_ORANGE, 1.1f, false, false)
+            px0 = nx; py0 = ny
         }
 
-        val px = canvasX + 14
-        val py = canvasY + 24
-        val pw = max(40, canvasW - 28)
-        val ph = max(36, canvasH - 46)
-        PanelTheme.drawSparklinePlot(g, px, py, pw, ph, curveScratch, n, 2.0f, PanelTheme.ACCENT_ORANGE)
+        val info = "$op · R=${r.roundToInt()}b · D=${d.roundToInt()}b · $block"
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, info, canvasW - 12), canvasX + 6, canvasY + canvasH - 13, PanelTheme.TEXT_ON_DARK_DIM, false)
+    }
+
+    private fun renderBlockPlane3D(
+        g: GuiGraphics,
+        font: Font,
+        values: Map<String, Any>,
+        tint: Int,
+        projX: (Float, Float, Float) -> Float,
+        projY: (Float, Float, Float) -> Float
+    ) {
+        val face = ((values["face"] as? String) ?: "center").lowercase(Locale.ROOT)
+        val scale = ((values["scale"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.5f)
+        val blockId = (values["target"] as? String).orEmpty().ifBlank { "minecraft:stone" }
+
+        // 中心绑定目标方块 3D 线框
+        drawWireBox3D(g, 0.35f, -0.35f, 0.35f, 0.35f, PanelTheme.LINE_CARD_BORDER, 1.3f, projX, projY)
+
+        // 悬浮文本平面预览（依 face 与 scale 变化）
+        val pw = 0.52f * (0.7f + 0.3f * scale)
+        val ph = 0.28f * (0.7f + 0.3f * scale)
+        val pyOff = if (face == "vertical") 0.62f else 0.72f
+        val pzOff = if (face == "fixed") 0.42f else 0f
+        val corners = arrayOf(
+            floatArrayOf(-pw, pyOff - ph, pzOff),
+            floatArrayOf(pw, pyOff - ph, pzOff),
+            floatArrayOf(pw, pyOff + ph, pzOff),
+            floatArrayOf(-pw, pyOff + ph, pzOff)
+        )
+        for (c in 0 until 4) {
+            val a = corners[c]
+            val n = corners[(c + 1) % 4]
+            SmoothVectorRenderer.drawSmoothConnector(
+                g, projX(a[0], a[1], a[2]), projY(a[0], a[1], a[2]),
+                projX(n[0], n[1], n[2]), projY(n[0], n[1], n[2]),
+                tint, 1.7f, false, false
+            )
+        }
+        // 引线连向方块顶面中心
+        SmoothVectorRenderer.drawSmoothConnector(
+            g, projX(0f, 0.35f, 0f), projY(0f, 0.35f, 0f),
+            projX(0f, pyOff - ph, pzOff), projY(0f, pyOff - ph, pzOff),
+            PanelTheme.ACCENT_SKY_BRIGHT, 1.0f, false, false
+        )
+
+        val info = "$blockId · face=$face · ${String.format(Locale.ROOT, "%.1fx", scale)}"
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, info, canvasW - 12), canvasX + 6, canvasY + canvasH - 13, PanelTheme.TEXT_ON_DARK_DIM, false)
+    }
+
+    private fun renderAudioCurvePlot(
+        g: GuiGraphics,
+        font: Font,
+        target: StudioTargetDescriptor,
+        values: Map<String, Any>,
+        mouseX: Int,
+        mouseY: Int
+    ) {
+        val falloff = ((values["falloff"] as? String) ?: FALLOFF_SMOOTH).lowercase(Locale.ROOT)
+        val range = ((values["range"] as? Number)?.toFloat() ?: 32.0f).coerceIn(4.0f, 128.0f)
+        val volume = ((values["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.1f, 2.0f)
+
+        // 顶部标题与 4 枚直接可点的衰减曲线药丸按钮
         g.drawString(
             font,
             "${tr("epiphy_surface2d.studio.preview.curveLabel")} [$falloff · ${range.roundToInt()}b · ${String.format(Locale.ROOT, "%.1fx", volume)}]",
@@ -464,9 +886,205 @@ class StudioPreviewCanvas(
             PanelTheme.TEXT_ON_DARK,
             false
         )
-        g.drawString(font, "0m", px, py + ph + 4, PanelTheme.TEXT_ON_DARK_DIM, false)
+        val modes = listOf(FALLOFF_SMOOTH, FALLOFF_LINEAR, FALLOFF_CUTOFF, FALLOFF_FLAT)
+        var chipX = canvasX + 8
+        val chipY = canvasY + 18
+        val chipW = max(36, (canvasW - 16 - 9) / 4)
+        for (m in modes) {
+            val sel = falloff == m
+            val hov = mouseX in chipX until (chipX + chipW) && mouseY in chipY until (chipY + 14)
+            PanelIndustrialWidgets.drawChamferButton(
+                g, font, motion, wipeScratch, "aud.mode.$m", m, chipX, chipY, chipW, 14,
+                hovered = hov, primary = sel, accentHighlight = sel
+            )
+            interactiveRegions.add(InteractiveRegion(chipX, chipY, chipW, 14) {
+                viewModel.setParamValue(target.targetId, "falloff", m)
+            })
+            chipX += chipW + 3
+        }
+
+        audioPlotX = canvasX + 18
+        audioPlotY = canvasY + 38
+        audioPlotW = max(50, canvasW - 32)
+        audioPlotH = max(40, canvasH - 68)
+
+        val n = curveScratch.size
+        for (i in 0 until n) {
+            val distRatio = i.toDouble() / (n - 1).toDouble()
+            val gainFactor = evaluateAudioGain(falloff, distRatio)
+            curveScratch[i] = (volume * gainFactor).toFloat()
+        }
+
+        // Y 轴音量虚线参考（1.0x）
+        val y1x = (audioPlotY + audioPlotH - 1f - (1.0f / 2.0f) * (audioPlotH - 3f)).roundToInt()
+        g.fill(audioPlotX, y1x, audioPlotX + audioPlotW, y1x + 1, PanelTheme.SPARKLINE_GRID)
+
+        PanelTheme.drawSparklinePlot(g, audioPlotX, audioPlotY, audioPlotW, audioPlotH, curveScratch, n, 2.0f, PanelTheme.ACCENT_ORANGE)
+
+        // 可拖拽的音量 Y 手柄（左侧竖轴）
+        audioVolHandleX = audioPlotX
+        audioVolHandleY = (audioPlotY + audioPlotH - 1f - (volume / 2.0f) * (audioPlotH - 3f)).roundToInt().coerceIn(audioPlotY, audioPlotY + audioPlotH - 2)
+        g.fill(audioPlotX, audioVolHandleY, audioPlotX + 6, audioVolHandleY + 1, PanelTheme.ACCENT_SKY_BRIGHT)
+        SmoothVectorRenderer.drawSmoothDisc(g, (audioVolHandleX - 2).toFloat(), audioVolHandleY.toFloat(), 3.8f, PanelTheme.ACCENT_ORANGE)
+
+        // 可拖拽的半径 X 手柄（底部横轴）
+        val rangeNorm = ((range - 4.0f) / 124.0f).coerceIn(0f, 1f)
+        audioRangeHandleX = (audioPlotX + rangeNorm * audioPlotW).roundToInt().coerceIn(audioPlotX + 2, audioPlotX + audioPlotW - 2)
+        audioRangeHandleY = audioPlotY + audioPlotH
+        g.fill(audioRangeHandleX, audioPlotY, audioRangeHandleX + 1, audioRangeHandleY, PanelTheme.SPARKLINE_SKY_LINE)
+        SmoothVectorRenderer.drawSmoothDisc(g, audioRangeHandleX.toFloat(), audioRangeHandleY.toFloat(), 3.8f, PanelTheme.ACCENT_SKY_BRIGHT)
+
+        // 鼠标悬停测距读数探针
+        if (mouseX in audioPlotX..(audioPlotX + audioPlotW) && mouseY in audioPlotY..(audioPlotY + audioPlotH)) {
+            val relX = ((mouseX - audioPlotX).toFloat() / max(1, audioPlotW).toFloat()).coerceIn(0f, 1f)
+            val probeDist = relX * range
+            val probeGain = (volume * evaluateAudioGain(falloff, relX.toDouble())).toFloat()
+            val pyCurve = (audioPlotY + audioPlotH - 1f - (probeGain / 2.0f) * (audioPlotH - 3f)).roundToInt().coerceIn(audioPlotY, audioPlotY + audioPlotH)
+            g.fill(mouseX, audioPlotY, mouseX + 1, audioPlotY + audioPlotH, PanelTheme.STUDIO_ANCHOR_GUIDE_LINE)
+            SmoothVectorRenderer.drawSmoothDisc(g, mouseX.toFloat(), pyCurve.toFloat(), 2.6f, PanelTheme.TEXT_ON_DARK)
+            val probeTxt = String.format(Locale.ROOT, "%.1fm -> %.0f%%", probeDist, probeGain * 100f)
+            val pw = font.width(probeTxt) + 8
+            val px = (mouseX + 6).let { if (it + pw > canvasX + canvasW - 4) max(audioPlotX, mouseX - pw - 6) else it }
+            g.fill(px, audioPlotY + 2, px + pw, audioPlotY + 13, PanelTheme.INK_CONSOLE)
+            g.drawString(font, probeTxt, px + 4, audioPlotY + 4, PanelTheme.TEXT_ON_DARK, false)
+        }
+
+        g.drawString(font, "0m", audioPlotX, audioPlotY + audioPlotH + 5, PanelTheme.TEXT_ON_DARK_DIM, false)
         val maxLbl = "${range.roundToInt()}m"
-        g.drawString(font, maxLbl, px + pw - font.width(maxLbl), py + ph + 4, PanelTheme.TEXT_ON_DARK_DIM, false)
+        g.drawString(font, maxLbl, audioPlotX + audioPlotW - font.width(maxLbl), audioPlotY + audioPlotH + 5, PanelTheme.ACCENT_SKY_BRIGHT, false)
+        g.drawString(
+            font,
+            PanelIndustrialWidgets.ellipsize(font, tr("epiphy_surface2d.studio.preview.curveInteractHint"), canvasW - 12),
+            canvasX + 6,
+            canvasY + canvasH - 12,
+            PanelTheme.TEXT_ON_DARK_DIM,
+            false
+        )
+    }
+
+    private fun evaluateAudioGain(falloff: String, distRatio: Double): Double = when (falloff) {
+        FALLOFF_FLAT -> 1.0
+        FALLOFF_CUTOFF -> if (distRatio >= 1.0) 0.0 else 1.0
+        FALLOFF_SMOOTH -> {
+            val t = (1.0 - distRatio).coerceIn(0.0, 1.0)
+            t * t * (3.0 - 2.0 * t)
+        }
+        else -> (1.0 - distRatio).coerceIn(0.0, 1.0)
+    }
+
+    private fun renderEomPipelineDiagram(
+        g: GuiGraphics,
+        font: Font,
+        target: StudioTargetDescriptor,
+        values: Map<String, Any>,
+        mouseX: Int,
+        mouseY: Int
+    ) {
+        g.drawString(font, tr("epiphy_surface2d.studio.preview.eomPipelineTitle"), canvasX + 8, canvasY + 6, PanelTheme.ACCENT_ORANGE, false)
+        val boxPadX = canvasX + 10
+        val stageW = max(90, canvasW - 20)
+        var sy = canvasY + 20
+
+        // Node 1: Target Point
+        val pt = (values["targetPoint"] as? String).orEmpty().ifBlank { "minecraft.level_chunk.set_block_state" }
+        drawPipelineStageCard(g, font, boxPadX, sy, stageW, 24, tr("epiphy_surface2d.studio.preview.eomStagePoint"), pt, PanelTheme.TECH_NAVY)
+        sy += 24
+        drawPipelineArrow(g, boxPadX + stageW / 2, sy, sy + 7)
+        sy += 7
+
+        // Node 2: Scope interactive pills
+        val scope = ((values["scope"] as? String) ?: "SCOPED").uppercase(Locale.ROOT)
+        drawPipelineStageChips(
+            g, font, target.targetId, "scope", boxPadX, sy, stageW,
+            tr("epiphy_surface2d.studio.preview.eomStageScope"),
+            listOf("ISOLATED", "COMPOSABLE", "SCOPED", "GLOBAL"),
+            scope, mouseX, mouseY
+        )
+        sy += 29
+        drawPipelineArrow(g, boxPadX + stageW / 2, sy, sy + 7)
+        sy += 7
+
+        // Node 3: Intrusiveness interactive pills
+        val intru = ((values["intrusiveness"] as? String) ?: "APPEND").uppercase(Locale.ROOT)
+        drawPipelineStageChips(
+            g, font, target.targetId, "intrusiveness", boxPadX, sy, stageW,
+            tr("epiphy_surface2d.studio.preview.eomStageIntru"),
+            listOf("OBSERVE", "APPEND", "WRAP", "REPLACE", "REWIRE"),
+            intru, mouseX, mouseY
+        )
+        sy += 29
+        drawPipelineArrow(g, boxPadX + stageW / 2, sy, sy + 7)
+        sy += 7
+
+        // Node 4: Arbitration Priority Weight bar
+        val prio = ((values["arbitrationPriority"] as? Number)?.toInt() ?: 100).coerceIn(0, 1000)
+        PanelTheme.drawChamferedBox(g, boxPadX, sy, stageW, 24, chamferBottomRight = 4, fillColor = PanelTheme.PAPER_CARD, outlineColor = PanelTheme.LINE_CARD_BORDER)
+        g.drawString(font, "${tr("epiphy_surface2d.studio.preview.eomStagePrio")}: $prio / 1000", boxPadX + 6, sy + 4, PanelTheme.TEXT_INK, false)
+        val barW = stageW - 12
+        g.fill(boxPadX + 6, sy + 15, boxPadX + 6 + barW, sy + 19, PanelTheme.PAPER_SUBPANEL)
+        g.fill(boxPadX + 6, sy + 15, boxPadX + 6 + (barW * (prio / 1000f)).roundToInt(), sy + 19, PanelTheme.ACCENT_ORANGE)
+        sy += 24
+        if (sy + 26 <= canvasY + canvasH - 4) {
+            drawPipelineArrow(g, boxPadX + stageW / 2, sy, sy + 6)
+            sy += 6
+            val redir = (values["presetRedirects"] as? String).orEmpty().ifBlank { "(none)" }
+            drawPipelineStageCard(g, font, boxPadX, sy, stageW, 22, tr("epiphy_surface2d.studio.preview.eomStageRedirects"), redir, PanelTheme.INK_CONSOLE)
+        }
+    }
+
+    private fun drawPipelineStageCard(
+        g: GuiGraphics,
+        font: Font,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        title: String,
+        value: String,
+        accent: Int
+    ) {
+        PanelTheme.drawChamferedBox(g, x, y, w, h, chamferBottomRight = 4, fillColor = PanelTheme.PAPER_CARD, outlineColor = PanelTheme.LINE_CARD_BORDER)
+        g.fill(x, y, x + 3, y + h, accent)
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, title, w - 12), x + 7, y + 3, PanelTheme.TEXT_CAPTION, false)
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, value, w - 12), x + 7, y + 12, PanelTheme.TEXT_INK, false)
+    }
+
+    private fun drawPipelineStageChips(
+        g: GuiGraphics,
+        font: Font,
+        targetId: String,
+        paramId: String,
+        x: Int,
+        y: Int,
+        w: Int,
+        title: String,
+        options: List<String>,
+        selected: String,
+        mouseX: Int,
+        mouseY: Int
+    ) {
+        PanelTheme.drawChamferedBox(g, x, y, w, 29, chamferBottomRight = 4, fillColor = PanelTheme.PAPER_CARD, outlineColor = PanelTheme.LINE_CARD_BORDER)
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, title, w - 10), x + 6, y + 3, PanelTheme.TEXT_CAPTION, false)
+        var cx = x + 6
+        val cy = y + 13
+        val cw = max(24, (w - 12 - (options.size - 1) * 2) / options.size)
+        for (opt in options) {
+            val sel = opt == selected
+            val hov = mouseX in cx until (cx + cw) && mouseY in cy until (cy + 13)
+            val shortLbl = PanelIndustrialWidgets.ellipsize(font, opt.take(4), cw - 4)
+            PanelIndustrialWidgets.drawChamferButton(
+                g, font, motion, wipeScratch, "eom.$paramId.$opt", shortLbl, cx, cy, cw, 13,
+                hovered = hov, primary = sel, accentHighlight = sel
+            )
+            interactiveRegions.add(InteractiveRegion(cx, cy, cw, 13) {
+                viewModel.setParamValue(targetId, paramId, opt)
+            })
+            cx += cw + 2
+        }
+    }
+
+    private fun drawPipelineArrow(g: GuiGraphics, cx: Int, y0: Int, y1: Int) {
+        SmoothVectorRenderer.drawSmoothConnector(g, cx.toFloat(), y0.toFloat(), cx.toFloat(), y1.toFloat(), PanelTheme.ACCENT_SKY_BRIGHT, 1.3f, true, false)
     }
 
     private fun renderGenericParameterSummary(
@@ -478,7 +1096,7 @@ class StudioPreviewCanvas(
         g.drawString(font, target.targetId, canvasX + 10, canvasY + 10, PanelTheme.ACCENT_ORANGE, false)
         var py = canvasY + 26
         for ((k, v) in values.entries.take(8)) {
-            g.drawString(font, font.plainSubstrByWidth("$k = $v", canvasW - 20), canvasX + 10, py, PanelTheme.TEXT_ON_DARK_DIM, false)
+            g.drawString(font, PanelIndustrialWidgets.ellipsize(font, "$k = $v", canvasW - 20), canvasX + 10, py, PanelTheme.TEXT_ON_DARK_DIM, false)
             py += 13
         }
     }
@@ -486,6 +1104,7 @@ class StudioPreviewCanvas(
     private fun drawControlBtn(
         g: GuiGraphics,
         font: Font,
+        id: String,
         x: Int,
         y: Int,
         w: Int,
@@ -496,7 +1115,22 @@ class StudioPreviewCanvas(
         mx: Int,
         my: Int
     ) {
-        StudioUiPrimitives.drawStudioButton(g, font, x, y, w, h, label, primary, active = false, enabled = enabled, mouseX = mx, mouseY = my)
+        val hov = enabled && mx in x until (x + w) && my in y until (y + h)
+        PanelIndustrialWidgets.drawChamferButton(
+            g = g,
+            font = font,
+            motion = motion,
+            wipeSpanScratch = wipeScratch,
+            id = id,
+            label = label,
+            x = x,
+            y = y,
+            w = w,
+            h = h,
+            hovered = hov,
+            primary = primary,
+            enabled = enabled
+        )
     }
 
     fun mouseClicked(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double, button: Int): Boolean {
@@ -504,6 +1138,15 @@ class StudioPreviewCanvas(
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
         val caps = target.previewCapabilities
+
+        // 画布内部交互控件优先命中（3D 暂停/重置、音频衰减模式、EOM 管线阶段）
+        val hitInteractive = interactiveRegions.asReversed().firstOrNull {
+            mx in it.x until (it.x + it.w) && my in it.y until (it.y + it.h)
+        }
+        if (hitInteractive != null) {
+            hitInteractive.action()
+            return true
+        }
 
         // 底部实时预览 / 试听按钮命中
         val barY = canvasY + canvasH + 6
@@ -523,6 +1166,23 @@ class StudioPreviewCanvas(
 
         if (mx !in canvasX until (canvasX + canvasW) || my !in canvasY until (canvasY + canvasH)) {
             return false
+        }
+
+        if (StudioPreviewCapability.CURVE_PLOT in caps) {
+            if (hypot((mx - audioRangeHandleX).toDouble(), (my - audioRangeHandleY).toDouble()) <= 9.0 ||
+                (mx in audioPlotX..(audioPlotX + audioPlotW) && abs(my - audioRangeHandleY) <= 5)
+            ) {
+                dragMode = GizmoDragMode.AUDIO_RANGE
+                applyAudioDrag(target, mouseX, mouseY)
+                return true
+            }
+            if (hypot((mx - audioVolHandleX).toDouble(), (my - audioVolHandleY).toDouble()) <= 10.0 ||
+                my in audioPlotY..(audioPlotY + audioPlotH) && mx in (audioPlotX - 6)..(audioPlotX + audioPlotW)
+            ) {
+                dragMode = GizmoDragMode.AUDIO_VOLUME
+                applyAudioDrag(target, mouseX, mouseY)
+                return true
+            }
         }
 
         if (StudioPreviewCapability.CANVAS_2D_GIZMO in caps) {
@@ -545,10 +1205,39 @@ class StudioPreviewCanvas(
         return false
     }
 
+    fun fullscreen2DMouseClicked(
+        target: StudioTargetDescriptor,
+        screenW: Int,
+        screenH: Int,
+        mouseX: Double,
+        mouseY: Double,
+        button: Int
+    ): Boolean {
+        if (button != 0) return false
+        canvasX = 0; canvasY = 0; canvasW = screenW; canvasH = screenH
+        val mx = mouseX.toInt()
+        val my = mouseY.toInt()
+        if (hypot((mx - rotateHandleX).toDouble(), (my - rotateHandleY).toDouble()) <= 10.0) {
+            dragMode = GizmoDragMode.ROTATE
+            return true
+        }
+        if (mx in (scaleHandleX - 6)..(scaleHandleX + 12) && my in (scaleHandleY - 6)..(scaleHandleY + 12)) {
+            dragMode = GizmoDragMode.SCALE
+            return true
+        }
+        dragMode = GizmoDragMode.MOVE
+        apply2DGizmoDrag(target, mouseX, mouseY)
+        return true
+    }
+
     fun mouseDragged(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double, dragX: Double, dragY: Double): Boolean {
         when (dragMode) {
             GizmoDragMode.MOVE, GizmoDragMode.SCALE, GizmoDragMode.ROTATE -> {
                 apply2DGizmoDrag(target, mouseX, mouseY)
+                return true
+            }
+            GizmoDragMode.AUDIO_VOLUME, GizmoDragMode.AUDIO_RANGE -> {
+                applyAudioDrag(target, mouseX, mouseY)
                 return true
             }
             GizmoDragMode.ROTATE_3D -> {
@@ -557,6 +1246,42 @@ class StudioPreviewCanvas(
                 return true
             }
             GizmoDragMode.NONE -> return false
+        }
+    }
+
+    fun fullscreen2DMouseDragged(target: StudioTargetDescriptor, screenW: Int, screenH: Int, mouseX: Double, mouseY: Double): Boolean {
+        canvasX = 0; canvasY = 0; canvasW = screenW; canvasH = screenH
+        return when (dragMode) {
+            GizmoDragMode.MOVE, GizmoDragMode.SCALE, GizmoDragMode.ROTATE -> {
+                apply2DGizmoDrag(target, mouseX, mouseY)
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun mouseScrolled(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double, delta: Double): Boolean {
+        if (StudioPreviewCapability.MINI_3D_VIEWPORT !in target.previewCapabilities) return false
+        val mx = mouseX.toInt()
+        val my = mouseY.toInt()
+        if (mx !in canvasX until (canvasX + canvasW) || my !in canvasY until (canvasY + canvasH)) return false
+        val step = if (delta > 0.0) 0.10f else -0.10f
+        zoom3D = (zoom3D + step).coerceIn(0.55f, 1.85f)
+        return true
+    }
+
+    private fun applyAudioDrag(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double) {
+        val values = viewModel.snapshotValues(target)
+        val curRange = ((values["range"] as? Number)?.toFloat() ?: 32.0f)
+        val curVol = ((values["volume"] as? Number)?.toFloat() ?: 1.0f)
+        val relX = ((mouseX - audioPlotX) / max(1, audioPlotW)).toFloat()
+        val relY = ((mouseY - audioPlotY) / max(1, audioPlotH)).toFloat()
+        val isRange = dragMode == GizmoDragMode.AUDIO_RANGE
+        val (nextRange, nextVol) = computeAudioDragUpdate(relX, relY, isRange, curRange, curVol)
+        if (isRange) {
+            viewModel.setParamValue(target.targetId, "range", nextRange.toDouble())
+        } else {
+            viewModel.setParamValue(target.targetId, "volume", nextVol.toDouble())
         }
     }
 

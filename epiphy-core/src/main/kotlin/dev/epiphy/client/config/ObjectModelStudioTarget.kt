@@ -68,7 +68,13 @@ internal object ObjectModelStudioTarget : StudioTargetDescriptor {
             defaultOptionId = "APPEND"
         ),
         StudioParamSpec.Range("arbitrationPriority", "epiphy.studio.eom.param.priority", 0.0, 1000.0, 10.0, "", 100.0),
-        StudioParamSpec.Text("presetRedirects", "epiphy.studio.eom.param.presetRedirects", "", 256)
+        StudioParamSpec.Text(
+            paramId = "presetRedirects",
+            labelKey = "epiphy.studio.eom.param.presetRedirects",
+            defaultValue = "",
+            maxLength = 256,
+            tooltipKey = "epiphy.studio.eom.param.presetRedirects.tooltip"
+        )
     )
 
     override fun buildParams(): List<StudioParamSpec> = params

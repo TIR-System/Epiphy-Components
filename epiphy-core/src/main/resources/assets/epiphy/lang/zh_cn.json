@@ -123,5 +123,6 @@
   "epiphy.studio.eom.intrusiveness.replace": "REPLACE（受控替换）",
   "epiphy.studio.eom.intrusiveness.rewire": "REWIRE（通道改线）",
   "epiphy.studio.eom.param.priority": "仲裁优先级",
-  "epiphy.studio.eom.param.presetRedirects": "预设重定向（逗号分隔 domain:from->to）"
+  "epiphy.studio.eom.param.presetRedirects": "预设重定向",
+  "epiphy.studio.eom.param.presetRedirects.tooltip": "逗号分隔的预设域重定向规则（例如 domain:from->to）。"
 }

@@ -3,6 +3,8 @@ package dev.epiphy.surface2d.client.panel.studio
 
 import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.StudioMediaAssetEntry
+import dev.epiphy.surface2d.client.panel.PanelIndustrialWidgets
+import dev.epiphy.surface2d.client.panel.PanelMotionController
 import dev.epiphy.surface2d.client.panel.PanelTheme
 import dev.epiphy.surface2d.client.panel.ScissorStack
 import dev.epiphy.surface2d.client.panel.tr
@@ -44,6 +46,10 @@ class AudioBrowserModal(
         initialSoundId.startsWith("server:", ignoreCase = true) -> SourceTab.SERVER_SHARED
         else -> SourceTab.VANILLA_MOD
     }
+
+    private val motion = PanelMotionController()
+    private val wipeScratch = FloatArray(2)
+    private val listScrollbar = PanelIndustrialWidgets.PanelScrollbar()
 
     private val vanillaEntries: List<StudioMediaAssetEntry>
     private var displayedEntries: List<StudioMediaAssetEntry> = emptyList()
@@ -129,6 +135,13 @@ class AudioBrowserModal(
     }
 
     fun render(g: GuiGraphics, font: Font, screenW: Int, screenH: Int, mouseX: Int, mouseY: Int) {
+        motion.stepFrame(
+            nowNanos = System.nanoTime(),
+            targetTabX = 0.0,
+            targetTabW = 0.0,
+            targetScrollY = 0.0,
+            toastVisible = false
+        )
         clickBoxes.clear()
         val host = ControlPanelRegistry.studioMediaHost()
         if (activeTab == SourceTab.SERVER_SHARED && host != null) {
@@ -223,6 +236,7 @@ class AudioBrowserModal(
         g.fill(listX, listY, listX + listW, listY + listH, PanelTheme.PAPER_TOPO_CANVAS)
         PanelTheme.drawOutline(g, listX, listY, listW, listH, PanelTheme.LINE_CARD_BORDER)
 
+        val innerListW = listW - 10
         val activePlaying = host?.activeAuditionSoundId()
         if (displayedEntries.isEmpty()) {
             val emptyKey = when (activeTab) {
@@ -230,9 +244,9 @@ class AudioBrowserModal(
                 SourceTab.SERVER_SHARED -> "epiphy_surface2d.studio.audio.emptyServer"
                 else -> "epiphy_surface2d.studio.audio.emptyVanilla"
             }
-            g.drawString(font, font.plainSubstrByWidth(tr(emptyKey), listW - 16), listX + 8, listY + 12, PanelTheme.TEXT_CAPTION, false)
+            g.drawString(font, font.plainSubstrByWidth(tr(emptyKey), innerListW - 16), listX + 8, listY + 12, PanelTheme.TEXT_CAPTION, false)
         } else {
-            scissorStack.pushRect(g, listX + 1, listY + 1, listW - 2, listH - 2)
+            scissorStack.pushRect(g, listX + 1, listY + 1, innerListW, listH - 2)
             try {
                 val endIdx = min(displayedEntries.size, scrollRow + visibleRows)
                 for (i in scrollRow until endIdx) {
@@ -241,13 +255,13 @@ class AudioBrowserModal(
                     val selected = item.id == selectedSoundId
                     val hasDeleteBtn = item.sourceKind == "alias" && !readOnlyLocked && host != null
                     val actionsW = if (hasDeleteBtn) 44 else 26
-                    val hovered = mouseX in listX until (listX + listW - actionsW) && mouseY in ry until (ry + 16)
+                    val hovered = mouseX in listX until (listX + innerListW - actionsW) && mouseY in ry until (ry + 16)
                     val rowBg = when {
                         selected -> PanelTheme.ACCENT_ORANGE
                         hovered -> PanelTheme.PAPER_CARD_HOVER
                         else -> PanelTheme.PAPER_CARD
                     }
-                    g.fill(listX + 2, ry, listX + listW - actionsW + 2, ry + 16, rowBg)
+                    g.fill(listX + 2, ry, listX + innerListW - actionsW, ry + 16, rowBg)
                     val fg = if (selected) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_INK
                     val subFg = if (selected) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_CAPTION
                     val sizeSuffix = if (item.sizeBytes > 0L) " · ${formatBytes(item.sizeBytes)}" else ""
@@ -257,17 +271,17 @@ class AudioBrowserModal(
                         else -> ""
                     }
                     val mainTxt = "${item.displayName} (${item.id})$sizeSuffix$badge"
-                    g.drawString(font, font.plainSubstrByWidth(mainTxt, listW - actionsW - 84), listX + 6, ry + 4, fg, false)
+                    g.drawString(font, font.plainSubstrByWidth(mainTxt, innerListW - actionsW - 84), listX + 6, ry + 4, fg, false)
                     val detailW = font.width(item.detail)
                     if (detailW < 76) {
-                        g.drawString(font, item.detail, listX + listW - actionsW - detailW - 2, ry + 4, subFg, false)
+                        g.drawString(font, item.detail, listX + innerListW - actionsW - detailW - 2, ry + 4, subFg, false)
                     }
-                    clickBoxes.add(ClickBox(listX + 2, ry, listW - actionsW, 16) {
+                    clickBoxes.add(ClickBox(listX + 2, ry, innerListW - actionsW - 2, 16) {
                         selectedSoundId = item.id
                     })
 
                     if (hasDeleteBtn) {
-                        drawBtn(g, font, listX + listW - 42, ry, 16, 16, "×", false, mouseX, mouseY) {
+                        drawBtn(g, font, listX + innerListW - 42, ry, 16, 16, "×", false, mouseX, mouseY) {
                             val aliasKey = item.id.removePrefix("alias:")
                             if (host?.deleteLocalAudioAlias(aliasKey) == true) {
                                 if (selectedSoundId == item.id) {
@@ -281,7 +295,7 @@ class AudioBrowserModal(
                     // 每行自带 ▶ / ■ 试听按钮
                     val isPlayingThis = activePlaying != null && activePlaying == item.id
                     val audLbl = if (isPlayingThis) "■" else "▶"
-                    drawBtn(g, font, listX + listW - 24, ry, 20, 16, audLbl, isPlayingThis, mouseX, mouseY) {
+                    drawBtn(g, font, listX + innerListW - 24, ry, 20, 16, audLbl, isPlayingThis, mouseX, mouseY) {
                         if (isPlayingThis) {
                             stopAnyAudition()
                         } else {
@@ -290,9 +304,21 @@ class AudioBrowserModal(
                     }
                 }
             } finally {
+                g.flush()
                 scissorStack.pop(g)
             }
         }
+        listScrollbar.render(
+            g = g,
+            x = listX + listW - 8,
+            y = listY + 2,
+            trackH = listH - 4,
+            viewportH = visibleRows,
+            contentH = max(visibleRows, displayedEntries.size),
+            scrollY = scrollRow.toDouble(),
+            mouseX = mouseX,
+            mouseY = mouseY
+        )
 
         // 本地外部音频别名定义行
         if (showAliasBar) {
@@ -377,17 +403,54 @@ class AudioBrowserModal(
         my: Int,
         onClick: () -> Unit
     ) {
-        StudioUiPrimitives.drawStudioButton(g, font, x, y, w, h, label, primary, primary, true, mx, my)
+        val hov = mx in x until (x + w) && my in y until (y + h)
+        PanelIndustrialWidgets.drawChamferButton(
+            g = g,
+            font = font,
+            motion = motion,
+            wipeSpanScratch = wipeScratch,
+            id = "aud.$x.$y.$w",
+            label = label,
+            x = x,
+            y = y,
+            w = w,
+            h = h,
+            hovered = hov,
+            primary = primary
+        )
         clickBoxes.add(ClickBox(x, y, w, h, onClick))
     }
 
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (button != 0) return true
+        if (listScrollbar.mouseClicked(mouseX, mouseY, scrollRow.toDouble()) { next ->
+                val maxScroll = max(0, displayedEntries.size - visibleRows)
+                scrollRow = kotlin.math.round(next).toInt().coerceIn(0, maxScroll)
+            }
+        ) {
+            return true
+        }
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
         val hit = clickBoxes.asReversed().firstOrNull { mx in it.x until (it.x + it.w) && my in it.y until (it.y + it.h) }
         hit?.action?.invoke()
         return true
+    }
+
+    fun mouseDragged(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (button != 0) return false
+        if (listScrollbar.dragging) {
+            listScrollbar.mouseDragged(mouseY) { next ->
+                val maxScroll = max(0, displayedEntries.size - visibleRows)
+                scrollRow = kotlin.math.round(next).toInt().coerceIn(0, maxScroll)
+            }
+            return true
+        }
+        return false
+    }
+
+    fun mouseReleased() {
+        listScrollbar.mouseReleased()
     }
 
     fun mouseScrolled(delta: Double): Boolean {
