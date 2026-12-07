@@ -502,19 +502,38 @@ object Surface2DPrimitiveRenderer {
         if (drawW <= 0.01f || drawH <= 0.01f) return
 
         val mat = graphics.pose().last().pose()
+        // 当弹幕/HUD 节点处于非轴对齐旋转或倾斜状态时，自动启用物理亚像素解析羽化抗锯齿，消除无 MSAA 帧缓冲上的斜边阶梯锯齿
+        val isRotated = abs(mat.m01()) > 1e-3f || abs(mat.m10()) > 1e-3f
         when (val fill = node.fill) {
             is FillSpec.Solid -> {
-                val buf = batch.acquireBuilder() ?: return
-                putSolidQuad(buf, mat, drawX, drawY, drawX + drawW, drawY + drawH, mulAlpha(fill.argb, effAlpha))
+                val col = mulAlpha(fill.argb, effAlpha)
+                if (isRotated) {
+                    batch.flush()
+                    dev.epiphy.surface2d.client.panel.SmoothVectorRenderer.drawSmoothChamferedBox(
+                        graphics, drawX, drawY, drawW, drawH, 0f, 0f, col
+                    )
+                    graphics.flush()
+                } else {
+                    val buf = batch.acquireBuilder() ?: return
+                    putSolidQuad(buf, mat, drawX, drawY, drawX + drawW, drawY + drawH, col)
+                }
             }
             is FillSpec.Outline -> {
-                val buf = batch.acquireBuilder() ?: return
                 val col = mulAlpha(fill.argb, effAlpha)
                 val t = min(fill.thickness, min(drawW, drawH) * 0.5f)
-                putSolidQuad(buf, mat, drawX, drawY, drawX + drawW, drawY + t, col)
-                putSolidQuad(buf, mat, drawX, drawY + drawH - t, drawX + drawW, drawY + drawH, col)
-                putSolidQuad(buf, mat, drawX, drawY + t, drawX + t, drawY + drawH - t, col)
-                putSolidQuad(buf, mat, drawX + drawW - t, drawY + t, drawX + drawW, drawY + drawH - t, col)
+                if (isRotated) {
+                    batch.flush()
+                    dev.epiphy.surface2d.client.panel.SmoothVectorRenderer.drawSmoothChamferedOutline(
+                        graphics, drawX, drawY, drawW, drawH, 0f, 0f, t, col
+                    )
+                    graphics.flush()
+                } else {
+                    val buf = batch.acquireBuilder() ?: return
+                    putSolidQuad(buf, mat, drawX, drawY, drawX + drawW, drawY + t, col)
+                    putSolidQuad(buf, mat, drawX, drawY + drawH - t, drawX + drawW, drawY + drawH, col)
+                    putSolidQuad(buf, mat, drawX, drawY + t, drawX + t, drawY + drawH - t, col)
+                    putSolidQuad(buf, mat, drawX + drawW - t, drawY + t, drawX + drawW, drawY + drawH - t, col)
+                }
             }
             is FillSpec.Gradient -> {
                 val buf = batch.acquireBuilder() ?: return

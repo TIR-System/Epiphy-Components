@@ -269,7 +269,9 @@ object PanelTheme {
         anchorColor: Int = INK_CONSOLE,
         anchorWidth: Int = 32,
         chamferBottomRight: Int = 5,
-        hatchOffsetShadow: Boolean = false
+        hatchOffsetShadow: Boolean = false,
+        shadowOffsetX: Float = 1.2f,
+        shadowOffsetY: Float = 1.8f
     ) {
         if (w <= 4 || h <= 4) return
         val fx = x.toFloat()
@@ -278,12 +280,12 @@ object PanelTheme {
         val fh = h.toFloat()
         val cbr = chamferBottomRight.toFloat()
 
-        // 1. 底部落差微阴影或工业斜纹衬影
+        // 1. 底部落差微阴影或工业斜纹衬影（支持随深度视差动态偏移投影，增强立体悬浮层次）
         if (hatchOffsetShadow) {
-            SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + 4f, fy + fh, fw - 4f, 4.5f, LINE_HATCH, 5.5f, 1.0f, 0f)
-            SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + fw, fy + 4f, 4.5f, fh - 4f, LINE_HATCH, 5.5f, 1.0f, 0f)
+            SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + 4f + (shadowOffsetX - 1.2f) * 0.4f, fy + fh, fw - 4f, 4.5f, LINE_HATCH, 5.5f, 1.0f, 0f)
+            SmoothVectorRenderer.drawSmoothDiagonalHatch(g, fx + fw, fy + 4f + (shadowOffsetY - 1.8f) * 0.4f, 4.5f, fh - 4f, LINE_HATCH, 5.5f, 1.0f, 0f)
         } else {
-            SmoothVectorRenderer.drawSmoothChamferedBox(g, fx + 1.2f, fy + 1.8f, fw, fh, 0f, cbr, PAPER_CARD_SHADOW)
+            SmoothVectorRenderer.drawSmoothChamferedBox(g, fx + shadowOffsetX, fy + shadowOffsetY, fw, fh, 0f, cbr, PAPER_CARD_SHADOW)
         }
 
         // 2. 抗锯齿斜切面板主体与顶侧 1px 纯白金属高光倒角
@@ -463,20 +465,52 @@ object PanelTheme {
         parallaxX: Float = 0f,
         parallaxY: Float = 0f
     ) {
-        drawOrbitalBackdrop(g, font, x, y, w, h, ageSeconds)
-        if (w < 200 || h < 120) return
-        val px = parallaxX.coerceIn(-1f, 1f) * 10f
-        val py = parallaxY.coerceIn(-1f, 1f) * 7f
-        SmoothVectorRenderer.drawTopographicContourLines(
-            g,
-            x.toFloat() - px * 0.45f,
-            y.toFloat() - py * 0.45f,
-            w.toFloat(),
-            h.toFloat(),
-            ageSeconds,
-            LINE_CONTOUR_TOPO,
-            LINE_CONTOUR_INDEX
-        )
+        g.fillGradient(x, y, x + w, y + h, TRAY_GRADIENT_TOP, TRAY_GRADIENT_BOTTOM)
+        val px = parallaxX.coerceIn(-1f, 1f) * 11f
+        val py = parallaxY.coerceIn(-1f, 1f) * 8f
+
+        // 远景十字测绘靶标点阵（与地形等高线呈错层慢速反向漂移）
+        val gridStep = 48
+        val gxShift = (-px * 0.35f).roundToInt()
+        val gyShift = (-py * 0.35f).roundToInt()
+        var gy = y + 24 + gyShift
+        while (gy < y + h - 8) {
+            if (gy >= y + 6) {
+                var gx = x + 28 + gxShift
+                while (gx < x + w - 8) {
+                    if (gx >= x + 6) {
+                        g.fill(gx - 2, gy, gx + 3, gy + 1, LINE_TOPO_GRID)
+                        g.fill(gx, gy - 2, gx + 1, gy + 3, LINE_TOPO_GRID)
+                    }
+                    gx += gridStep
+                }
+            }
+            gy += gridStep
+        }
+
+        if (w >= 200 && h >= 120) {
+            SmoothVectorRenderer.drawTopographicContourLines(
+                g,
+                x.toFloat() - px * 0.85f,
+                y.toFloat() - py * 0.85f,
+                w.toFloat(),
+                h.toFloat(),
+                ageSeconds,
+                LINE_CONTOUR_TOPO,
+                LINE_CONTOUR_INDEX
+            )
+        }
+
+        if (w >= 300 && h >= 140) {
+            g.drawString(
+                font,
+                "SYS // EPIPHY INDUSTRIAL TELEMETRY & SURFACE PLATFORM",
+                x + 12,
+                y + h - 18,
+                TEXT_WATERMARK,
+                false
+            )
+        }
     }
 
     fun packArgb(a: Int, r: Int, g: Int, b: Int): Int {

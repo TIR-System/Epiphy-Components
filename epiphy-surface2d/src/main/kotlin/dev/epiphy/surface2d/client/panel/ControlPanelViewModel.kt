@@ -461,13 +461,15 @@ class ControlPanelViewModel(
         }
         val built = when (topologyViewMode) {
             PanelTopologyViewMode.GLOBAL_GRAPH -> {
-                runCatching { provider.buildGlobalGraphView(selectedTopologyNodeId, locked) }.getOrNull()
+                val hintId = selectedTopologyNodeId ?: selectedTopologyTargetId
+                runCatching { provider.buildGlobalGraphView(hintId, locked) }.getOrNull()
                     ?: buildFocusedGraphFallback(provider)
             }
             PanelTopologyViewMode.MOD_FOOTPRINT -> {
                 val mid = selectedTopologyModId ?: filteredTopologyTargets().firstOrNull()?.ownerModId.orEmpty()
+                val hintId = selectedTopologyNodeId ?: selectedTopologyTargetId
                 val modGraph = if (mid.isNotEmpty()) {
-                    runCatching { provider.buildModFootprintView(mid, selectedTopologyNodeId, locked) }.getOrNull()
+                    runCatching { provider.buildModFootprintView(mid, hintId, locked) }.getOrNull()
                 } else {
                     null
                 }

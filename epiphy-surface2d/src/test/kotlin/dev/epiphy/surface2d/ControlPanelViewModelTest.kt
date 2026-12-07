@@ -624,10 +624,10 @@ class ControlPanelViewModelTest {
         }
         assertTrue(motion.tracks.channelCount() < beforePruneCount, "Idle dynamic channels should be garbage-collected")
 
-        // 4. 真实包围盒自适应与显式恢复节点
+        // 4. 超高图自适应缩放可读下限保底（>= 0.45f，避免缩成不可辨识的细竖柱）与显式恢复节点
         val cam = GraphCamera2D()
         cam.updateContentFit(minLocalX = 12f, minLocalY = -600f, maxLocalX = 380f, maxLocalY = 800f, canvasW = 420, canvasH = 260)
-        assertTrue(cam.zoom < 0.32f && cam.zoom > 0f, "Auto-fit on tall graph must zoom out to fit bounding box, got ${cam.zoom}")
+        assertTrue(cam.zoom in 0.44f..0.55f, "Auto-fit on tall graph must clamp to readable floor (>=0.45f), got ${cam.zoom}")
         cam.hideNode("mxmod:some_mod")
         assertTrue(cam.isNodeHidden("mxmod:some_mod"))
         cam.pinNode("some_mod")

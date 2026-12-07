@@ -241,6 +241,7 @@ public final class FboCachePool {
         RenderSystem.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         RenderSystem.setShader(GameRenderer::getPositionTexShader);
         RenderSystem.setShaderTexture(0, surface.target.getColorTextureId());
+        surface.target.setFilterMode(GL11.GL_LINEAR);
         RenderSystem.setShaderColor(clampedAlpha, clampedAlpha, clampedAlpha, clampedAlpha);
 
         try {
@@ -323,6 +324,7 @@ public final class FboCachePool {
         }
         TextureTarget created = new TextureTarget(bw, bh, true, Minecraft.ON_OSX);
         created.setClearColor(0f, 0f, 0f, 0f);
+        created.setFilterMode(GL11.GL_LINEAR);
         return created;
     }
 

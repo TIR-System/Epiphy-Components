@@ -49,7 +49,7 @@ public final class SmoothVectorRenderer {
             }
         } catch (Throwable ignored) {
         }
-        cachedFeatherUnits = (float) (0.92 / scale);
+        cachedFeatherUnits = (float) (1.08 / scale);
     }
 
     public static float resolvePhysicalFeatherUnits() {
@@ -1265,7 +1265,8 @@ public final class SmoothVectorRenderer {
     }
 
     /**
-     * 绘制抗锯齿环形扇区瓣（带平滑实心弧带填充与内外弧及双径向边羽化描边，供概览控制中心圆盘开关使用）。
+     * 绘制全周亚像素解析羽化抗锯齿环形扇区瓣（外弧/内弧/首尾径向边与四角均带平滑 Alpha 衰减裙边，
+     * 即使 `outlineWidth == 0` 的纯填充仪表弧也完全无硬边锯齿，供概览控制中心圆盘与比例弧使用）。
      */
     public static void drawAnnularSector(
             GuiGraphics g,
@@ -1286,35 +1287,92 @@ public final class SmoothVectorRenderer {
         Matrix4f pose = g.pose().last().pose();
         VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
-        int segs = Math.max(12, (int) Math.ceil((endRad - startRad) / (Math.PI / 36.0)));
+        float arcSpan = endRad - startRad;
+        int segs = Math.max(24, (int) Math.ceil(arcSpan / (Math.PI / 120.0)));
         float fa = ((fillArgb >>> 24) & 0xFF) / 255f;
         if (fa > 0.004f) {
             float fr = ((fillArgb >>> 16) & 0xFF) / 255f;
             float fg = ((fillArgb >>> 8) & 0xFF) / 255f;
             float fb = (fillArgb & 0xFF) / 255f;
 
+            float halfF = Math.min(feather * 0.58f, (outerR - innerR) * 0.35f);
+            float midR = (innerR + outerR) * 0.5f;
+            float angInset = Math.min(arcSpan * 0.18f, halfF / Math.max(4f, midR));
+            float coreInR = innerR + halfF;
+            float coreOutR = outerR - halfF;
+            float outerFeatherR = outerR + halfF;
+            float innerFeatherR = Math.max(0.2f, innerR - halfF);
+            float coreStart = startRad + angInset;
+            float coreEnd = endRad - angInset;
+            float outStart = startRad - angInset;
+            float outEnd = endRad + angInset;
+
             for (int i = 0; i < segs; i++) {
-                float a0 = startRad + (endRad - startRad) * ((float) i / segs);
-                float a1 = startRad + (endRad - startRad) * ((float) (i + 1) / segs);
+                float t0 = (float) i / segs;
+                float t1 = (float) (i + 1) / segs;
+                float a0 = coreStart + (coreEnd - coreStart) * t0;
+                float a1 = coreStart + (coreEnd - coreStart) * t1;
                 float c0 = (float) Math.cos(a0);
                 float s0 = (float) Math.sin(a0);
                 float c1 = (float) Math.cos(a1);
                 float s1 = (float) Math.sin(a1);
 
-                float ix0 = cx + c0 * innerR;
-                float iy0 = cy + s0 * innerR;
-                float ox0 = cx + c0 * outerR;
-                float oy0 = cy + s0 * outerR;
-                float ox1 = cx + c1 * outerR;
-                float oy1 = cy + s1 * outerR;
-                float ix1 = cx + c1 * innerR;
-                float iy1 = cy + s1 * innerR;
+                // 1. 实心内核心弧带
+                float cix0 = cx + c0 * coreInR;
+                float ciy0 = cy + s0 * coreInR;
+                float cix1 = cx + c1 * coreInR;
+                float ciy1 = cy + s1 * coreInR;
+                float cox0 = cx + c0 * coreOutR;
+                float coy0 = cy + s0 * coreOutR;
+                float cox1 = cx + c1 * coreOutR;
+                float coy1 = cy + s1 * coreOutR;
 
-                // Ensure CCW vertex order on screen (+Y down)
-                buf.vertex(pose, ix0, iy0, 0f).color(fr, fg, fb, fa).endVertex();
-                buf.vertex(pose, ix1, iy1, 0f).color(fr, fg, fb, fa).endVertex();
-                buf.vertex(pose, ox1, oy1, 0f).color(fr, fg, fb, fa).endVertex();
-                buf.vertex(pose, ox0, oy0, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cix0, ciy0, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cix1, ciy1, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cox1, coy1, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cox0, coy0, 0f).color(fr, fg, fb, fa).endVertex();
+
+                // 2. 外弧羽化裙边（coreOutR -> outerFeatherR）
+                float fo0x = cx + c0 * outerFeatherR;
+                float fo0y = cy + s0 * outerFeatherR;
+                float fo1x = cx + c1 * outerFeatherR;
+                float fo1y = cy + s1 * outerFeatherR;
+                buf.vertex(pose, cox0, coy0, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cox1, coy1, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, fo1x, fo1y, 0f).color(fr, fg, fb, 0f).endVertex();
+                buf.vertex(pose, fo0x, fo0y, 0f).color(fr, fg, fb, 0f).endVertex();
+
+                // 3. 内弧羽化裙边（innerFeatherR -> coreInR）
+                float fi0x = cx + c0 * innerFeatherR;
+                float fi0y = cy + s0 * innerFeatherR;
+                float fi1x = cx + c1 * innerFeatherR;
+                float fi1y = cy + s1 * innerFeatherR;
+                buf.vertex(pose, fi0x, fi0y, 0f).color(fr, fg, fb, 0f).endVertex();
+                buf.vertex(pose, fi1x, fi1y, 0f).color(fr, fg, fb, 0f).endVertex();
+                buf.vertex(pose, cix1, ciy1, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cix0, ciy0, 0f).color(fr, fg, fb, fa).endVertex();
+            }
+
+            // 4. 起始径向端面羽化裙边（含内外拐角斜接闭合）
+            if (arcSpan < (float) (Math.PI * 1.995)) {
+                float csIn = (float) Math.cos(coreStart);
+                float ssIn = (float) Math.sin(coreStart);
+                float csOut = (float) Math.cos(outStart);
+                float ssOut = (float) Math.sin(outStart);
+                buf.vertex(pose, cx + csOut * innerFeatherR, cy + ssOut * innerFeatherR, 0f).color(fr, fg, fb, 0f).endVertex();
+                buf.vertex(pose, cx + csIn * coreInR, cy + ssIn * coreInR, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cx + csIn * coreOutR, cy + ssIn * coreOutR, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cx + csOut * outerFeatherR, cy + ssOut * outerFeatherR, 0f).color(fr, fg, fb, 0f).endVertex();
+
+                // 5. 终止径向端面羽化裙边（含内外拐角斜接闭合）
+                float ceIn = (float) Math.cos(coreEnd);
+                float seIn = (float) Math.sin(coreEnd);
+                float ceOut = (float) Math.cos(outEnd);
+                float seOut = (float) Math.sin(outEnd);
+                buf.vertex(pose, cx + ceIn * coreInR, cy + seIn * coreInR, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, cx + ceOut * innerFeatherR, cy + seOut * innerFeatherR, 0f).color(fr, fg, fb, 0f).endVertex();
+                buf.vertex(pose, cx + ceOut * outerFeatherR, cy + seOut * outerFeatherR, 0f).color(fr, fg, fb, 0f).endVertex();
+                buf.vertex(pose, cx + ceIn * coreOutR, cy + seIn * coreOutR, 0f).color(fr, fg, fb, fa).endVertex();
             }
         }
 
@@ -1327,13 +1385,15 @@ public final class SmoothVectorRenderer {
             emitArcSegments(buf, pose, cx, cy, outerR, startRad, endRad, segs, false, outlineWidth, feather, or, og, ob, oa);
             emitArcSegments(buf, pose, cx, cy, innerR, startRad, endRad, segs, false, outlineWidth, feather, or, og, ob, oa);
 
-            float cs = (float) Math.cos(startRad);
-            float ss = (float) Math.sin(startRad);
-            emitFeatheredSegment(buf, pose, cx + cs * innerR, cy + ss * innerR, cx + cs * outerR, cy + ss * outerR, outlineWidth, feather, or, og, ob, oa);
+            if (arcSpan < (float) (Math.PI * 1.995)) {
+                float cs = (float) Math.cos(startRad);
+                float ss = (float) Math.sin(startRad);
+                emitFeatheredSegment(buf, pose, cx + cs * innerR, cy + ss * innerR, cx + cs * outerR, cy + ss * outerR, outlineWidth, feather, or, og, ob, oa);
 
-            float ce = (float) Math.cos(endRad);
-            float se = (float) Math.sin(endRad);
-            emitFeatheredSegment(buf, pose, cx + ce * innerR, cy + se * innerR, cx + ce * outerR, cy + se * outerR, outlineWidth, feather, or, og, ob, oa);
+                float ce = (float) Math.cos(endRad);
+                float se = (float) Math.sin(endRad);
+                emitFeatheredSegment(buf, pose, cx + ce * innerR, cy + se * innerR, cx + ce * outerR, cy + se * outerR, outlineWidth, feather, or, og, ob, oa);
+            }
         }
     }
 

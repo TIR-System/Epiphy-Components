@@ -586,4 +586,46 @@ class StudioAndOverviewTest {
             ControlPanelRegistry.clearAllForTest()
         }
     }
+
+    @Test
+    fun `overview 5-layer depth parallax, tangential upright sector labels, and large topology camera readable zoom floor hold`() {
+        // 1. 概览五层深度视差偏移随深度单调区分（远景负移、中景/前景递增）
+        val offBg = FloatArray(2)
+        val offCard = FloatArray(2)
+        val offDial = FloatArray(2)
+        val offCore = FloatArray(2)
+        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeOverviewLayerOffset(0.8f, -0.6f, 1.0f, -0.85f, offBg)
+        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeOverviewLayerOffset(0.8f, -0.6f, 1.0f, 0.62f, offCard)
+        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeOverviewLayerOffset(0.8f, -0.6f, 1.0f, 1.12f, offDial)
+        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeOverviewLayerOffset(0.8f, -0.6f, 1.0f, 1.68f, offCore)
+        assertTrue(offBg[0] < 0f && offCard[0] > 0f && offDial[0] > offCard[0] && offCore[0] > offDial[0])
+        assertTrue(offBg[1] > 0f && offCard[1] < 0f && offDial[1] < offCard[1] && offCore[1] < offDial[1])
+
+        // 2. 6 瓣扇区切向旋转角全部处于 [-90°, +90°] 正向可读区间（12 点与 6 点为 0°，其余 4 瓣为 ±60°）
+        val centers = doubleArrayOf(-90.0, -30.0, 30.0, 90.0, 150.0, 210.0)
+        for (c in centers) {
+            val rot = dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeSectorLabelAngleDeg(c)
+            assertTrue(rot in -90.0f..90.0f, "Sector label at $c deg must stay upright, got $rot")
+        }
+        assertEquals(0f, dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeSectorLabelAngleDeg(-90.0), 1e-3f)
+        assertEquals(0f, dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeSectorLabelAngleDeg(90.0), 1e-3f)
+        assertEquals(60f, dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeSectorLabelAngleDeg(-30.0), 1e-3f)
+        assertEquals(-60f, dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeSectorLabelAngleDeg(30.0), 1e-3f)
+
+        // 3. 超大拓扑图（模拟 1444 节点高 46,000px）自动适配后缩放保持 >= 0.45f，杜绝 0%/4% 条码柱退化
+        val cam = dev.epiphy.surface2d.client.panel.GraphCamera2D()
+        cam.updateContentFit(
+            minLocalX = 12f,
+            minLocalY = 25f,
+            maxLocalX = 380f,
+            maxLocalY = 46_200f,
+            canvasW = 420,
+            canvasH = 220,
+            anchorFocusY = 180f
+        )
+        assertTrue(cam.zoom >= 0.45f, "Large topology initial auto-fit zoom must stay readable (>=0.45f), got ${cam.zoom}")
+        cam.focusOnLocalPoint(200f, 1200f, 420, 220)
+        repeat(40) { cam.step(0.05f) }
+        assertTrue(cam.zoom >= 0.74f, "Focused node zoom should settle at readable scale, got ${cam.zoom}")
+    }
 }

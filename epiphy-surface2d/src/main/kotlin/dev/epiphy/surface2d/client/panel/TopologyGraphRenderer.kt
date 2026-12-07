@@ -45,9 +45,10 @@ class GraphCamera2D {
     private var fitPanX: Float = 0f
     private var fitPanY: Float = 0f
     private var fitZoom: Float = 1f
-    private var minimumZoom: Float = 0.30f
+    private var minimumZoom: Float = 0.25f
     private var hasComputedFit: Boolean = false
     internal var pendingInitialFit: Boolean = true
+    private var pendingFocusNodeId: String? = null
 
     private val nodeOffsets = HashMap<String, FloatArray>()
     private val hiddenNodes = LinkedHashSet<String>()
@@ -78,13 +79,34 @@ class GraphCamera2D {
         targetZoom = nextZoom
     }
 
+    fun requestFocusNode(nodeId: String?) {
+        pendingFocusNodeId = nodeId?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun consumePendingFocusNodeId(): String? {
+        val id = pendingFocusNodeId
+        pendingFocusNodeId = null
+        return id
+    }
+
+    internal fun focusOnLocalPoint(localX: Float, localY: Float, canvasW: Int, canvasH: Int) {
+        val focusZoom = max(0.75f, targetZoom.coerceIn(0.45f, 1.15f))
+        val targetCenterX = canvasW * 0.5f
+        val targetCenterY = 21f + (canvasH - 21f) * 0.5f
+        targetZoom = focusZoom
+        targetPanX = targetCenterX - localX * focusZoom
+        targetPanY = targetCenterY - localY * focusZoom
+        pendingInitialFit = false
+    }
+
     internal fun updateContentFit(
         minLocalX: Float,
         minLocalY: Float,
         maxLocalX: Float,
         maxLocalY: Float,
         canvasW: Int,
-        canvasH: Int
+        canvasH: Int,
+        anchorFocusY: Float = Float.NaN
     ) {
         val contentW = (maxLocalX - minLocalX).coerceAtLeast(40f)
         val contentH = (maxLocalY - minLocalY).coerceAtLeast(32f)
@@ -92,11 +114,21 @@ class GraphCamera2D {
         val availH = (canvasH - 36).coerceAtLeast(44).toFloat()
         val zX = availW / contentW
         val zY = availH / contentH
-        val idealZoom = min(1.05f, min(zX, zY))
-        minimumZoom = min(0.30f, idealZoom)
+        // 设定可读缩放保底（>= 0.45f），杜绝大整合包上千节点自动缩成 0%~4% 竖条码柱
+        val rawFit = min(zX, zY)
+        val idealZoom = min(1.05f, max(0.45f, rawFit))
+        minimumZoom = 0.25f
 
         val contentCenterX = (minLocalX + maxLocalX) * 0.5f
-        val contentCenterY = (minLocalY + maxLocalY) * 0.5f
+        val contentCenterY = if (rawFit < 0.45f) {
+            if (anchorFocusY.isFinite()) {
+                anchorFocusY
+            } else {
+                minLocalY + (availH / idealZoom) * 0.44f
+            }
+        } else {
+            (minLocalY + maxLocalY) * 0.5f
+        }
         val targetCenterX = canvasW * 0.5f
         val targetCenterY = 21f + (canvasH - 21f) * 0.5f
 
@@ -356,7 +388,25 @@ object TopologyGraphRenderer {
         }
 
         if (useCam && minLocalX.isFinite()) {
-            camera!!.updateContentFit(minLocalX, minLocalY, maxLocalX, maxLocalY, w, h)
+            var anchorY = Float.NaN
+            val focusReq = camera!!.consumePendingFocusNodeId()
+            var focusFoundX = Float.NaN
+            var focusFoundY = Float.NaN
+            for (i in localBoxSpecs.indices) {
+                val (node, lx, ly) = localBoxSpecs[i]
+                val (bw, bh) = localSizeSpecs[i]
+                if (node.selected && !anchorY.isFinite()) {
+                    anchorY = ly + bh * 0.5f
+                }
+                if (focusReq != null && (node.nodeId == focusReq || node.nodeId.endsWith(":$focusReq") || node.rawTooltip == focusReq)) {
+                    focusFoundX = lx + bw * 0.5f
+                    focusFoundY = ly + bh * 0.5f
+                }
+            }
+            camera.updateContentFit(minLocalX, minLocalY, maxLocalX, maxLocalY, w, h, anchorY)
+            if (focusFoundX.isFinite() && focusFoundY.isFinite()) {
+                camera.focusOnLocalPoint(focusFoundX, focusFoundY, w, h)
+            }
         }
 
         val camZoom = if (useCam) camera!!.zoom else 1f

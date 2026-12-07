@@ -746,27 +746,99 @@ object BusMixinPanelContributor : PanelTopologyContributor {
 
     /**
      * 构建 Mixin 宿主共存整体结构全景图（Col 0 来源 Mod ➔ Col 1 共存宿主目标类），支持平移缩放与双击下钻。
+     * 当大型整合包宿主类总数超过可读阈值（24）时，自动构建焦点感知的热点全景窗口：
+     * 优先保留当前选中节点（或选中 Mod 关联目标）、受保护包越界目标、涉及 Epiphy 共存目标及高 Mixin 共存热点，
+     * 避免上千节点纵向堆叠导致画布缩至 0%~4% 不可用；底部检视器仍如实保留全量统计。
      */
     override fun buildGlobalGraphView(selectedNodeId: String?, writeLocked: Boolean): PanelTopologyGraphView? {
         if (!snapshotInitialized) {
             refreshSnapshot()
         }
-        val focusTargets = cachedTargets
-        if (focusTargets.isEmpty()) return null
+        if (cachedTargets.isEmpty()) return null
+
+        val allModsMap = LinkedHashMap<String, ModAttribution>()
+        for (t in cachedTargets) {
+            for (m in t.items) {
+                allModsMap.putIfAbsent(m.sourceMod.modId, m.sourceMod)
+            }
+        }
+
+        val selHostCls = selectedNodeId?.let { raw ->
+            if (raw.startsWith("mxtgt:")) raw.removePrefix("mxtgt:")
+            else if (!raw.startsWith("mxmod:")) raw
+            else null
+        }
+        val maxGlobalTargets = 24
+        val focusTargets = if (cachedTargets.size <= maxGlobalTargets) {
+            cachedTargets
+        } else {
+            val picked = LinkedHashMap<String, HostTargetSnapshot>(maxGlobalTargets + 4)
+            if (selHostCls != null) {
+                cachedTargets.firstOrNull { it.targetClass == selHostCls }?.let { picked[it.targetClass] = it }
+            }
+            val selModId = selectedNodeId?.takeIf { it.startsWith("mxmod:") }?.removePrefix("mxmod:")
+            if (selModId != null) {
+                for (t in cachedTargets) {
+                    if (picked.size >= 12) break
+                    if (t.items.any { it.sourceMod.modId.equals(selModId, ignoreCase = true) }) {
+                        picked.putIfAbsent(t.targetClass, t)
+                    }
+                }
+            }
+            val prioritized = cachedTargets.sortedWith(
+                compareByDescending<HostTargetSnapshot> { it.hitsProtectedPkg && it.items.any { m -> !m.ownedByEpiphy } }
+                    .thenByDescending { it.touchesEpiphy }
+                    .thenByDescending { it.items.size }
+                    .thenBy { it.shortClass }
+            )
+            for (t in prioritized) {
+                if (picked.size >= maxGlobalTargets) break
+                picked.putIfAbsent(t.targetClass, t)
+            }
+            picked.values.toList()
+        }
 
         val nodes = ArrayList<PanelTopologyNode>(focusTargets.size * 2 + 6)
         val edges = ArrayList<PanelTopologyEdge>(focusTargets.size * 3)
         val seenMods = LinkedHashMap<String, ModAttribution>()
+        val modTouchCounts = HashMap<String, Int>()
 
         for (t in focusTargets) {
             for (m in t.items) {
-                seenMods.putIfAbsent(m.sourceMod.modId, m.sourceMod)
+                val mid = m.sourceMod.modId
+                seenMods.putIfAbsent(mid, m.sourceMod)
+                modTouchCounts[mid] = (modTouchCounts[mid] ?: 0) + 1
             }
+        }
+
+        val maxGlobalMods = 26
+        val visibleMods: Map<String, ModAttribution> = if (seenMods.size <= maxGlobalMods) {
+            seenMods
+        } else {
+            val selModId = selectedNodeId?.takeIf { it.startsWith("mxmod:") }?.removePrefix("mxmod:")
+            val selHostMods = if (selHostCls != null) {
+                focusTargets.firstOrNull { it.targetClass == selHostCls }?.items?.map { it.sourceMod.modId }?.toSet().orEmpty()
+            } else {
+                emptySet()
+            }
+            val orderedMods = seenMods.entries.sortedWith(
+                compareByDescending<Map.Entry<String, ModAttribution>> { it.key == selModId }
+                    .thenByDescending { it.key in selHostMods }
+                    .thenByDescending { it.key.startsWith("epiphy") }
+                    .thenByDescending { modTouchCounts[it.key] ?: 0 }
+                    .thenBy { it.value.displayName }
+            )
+            val kept = LinkedHashMap<String, ModAttribution>(maxGlobalMods + 2)
+            for (e in orderedMods) {
+                if (kept.size >= maxGlobalMods && e.key !in selHostMods && e.key != selModId) break
+                kept[e.key] = e.value
+            }
+            kept
         }
 
         // Col 0: 来源 Mod 节点（含未走 EOM 的外部 Mod，双击直达其改动足迹）
         var modRow = 0
-        for ((modId, attr) in seenMods) {
+        for ((modId, attr) in visibleMods) {
             val nid = "mxmod:$modId"
             val ownEpiphy = modId.startsWith("epiphy")
             val pivotFp = PanelTopologyPivotLink(
@@ -818,7 +890,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     secondaryText = "${t.items.size} Mixin · ${t.targetClass.substringBeforeLast('.', "")}",
                     tone = tone,
                     selectable = true,
-                    selected = selectedNodeId == tid || (selectedNodeId == null && tIdx == 0),
+                    selected = selectedNodeId == tid || selectedNodeId == t.targetClass || (selectedNodeId == null && tIdx == 0),
                     rawTooltip = t.targetClass,
                     pivotLinks = listOf(pivotFocus),
                     doubleClickPivot = pivotFocus
@@ -826,6 +898,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             )
             val byMod = t.items.groupBy { it.sourceMod.modId }
             for ((mid, items) in byMod) {
+                if (mid !in visibleMods) continue
                 val observed = items.any { it.evidence == MixinEvidence.RUNTIME }
                 val isOwn = mid.startsWith("epiphy")
                 edges.add(
@@ -854,7 +927,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             nodes = nodes,
             edges = edges,
             inspectorPrimaryKey = "epiphy_bus.panel.mixin.globalSummary",
-            inspectorPrimaryArgs = listOf(seenMods.size, focusTargets.size, totalConfigsCount),
+            inspectorPrimaryArgs = listOf(allModsMap.size, cachedTargets.size, totalConfigsCount),
             inspectorSecondaryRaw = sel?.rawTooltip.orEmpty(),
             inspectorPivots = sel?.pivotLinks.orEmpty(),
             inspectorDetailRows = globalDetailRows,
@@ -875,8 +948,22 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         if (matchedTargets.isEmpty()) return null
 
         val attr = matchedTargets.first().items.first { it.sourceMod.modId.equals(modId, ignoreCase = true) }.sourceMod
-        val configs = matchedTargets.flatMap { t -> t.items.filter { it.sourceMod.modId.equals(modId, ignoreCase = true) }.map { it.configName } }.distinct()
-        val visibleTargets = matchedTargets
+        val maxFootprintTargets = 32
+        val visibleTargets = if (matchedTargets.size <= maxFootprintTargets) {
+            matchedTargets
+        } else {
+            val picked = LinkedHashMap<String, HostTargetSnapshot>(maxFootprintTargets + 2)
+            val selCls = selectedNodeId?.takeIf { it.startsWith("mxfptgt:") }?.removePrefix("mxfptgt:")
+            if (selCls != null) {
+                matchedTargets.firstOrNull { it.targetClass == selCls }?.let { picked[it.targetClass] = it }
+            }
+            for (t in matchedTargets.sortedByDescending { it.items.size }) {
+                if (picked.size >= maxFootprintTargets) break
+                picked.putIfAbsent(t.targetClass, t)
+            }
+            picked.values.toList()
+        }
+        val configs = visibleTargets.flatMap { t -> t.items.filter { it.sourceMod.modId.equals(modId, ignoreCase = true) }.map { it.configName } }.distinct()
 
         val nodes = ArrayList<PanelTopologyNode>(configs.size + visibleTargets.size + 2)
         val edges = ArrayList<PanelTopologyEdge>(configs.size + visibleTargets.size * 2)
@@ -938,7 +1025,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
                     secondaryText = "${t.items.size} Mixin",
                     tone = tone,
                     selectable = true,
-                    selected = selectedNodeId == tid || (selectedNodeId == null && tIdx == 0),
+                    selected = selectedNodeId == tid || selectedNodeId == t.targetClass || (selectedNodeId == null && tIdx == 0),
                     rawTooltip = t.targetClass,
                     pivotLinks = listOf(pivotTarget),
                     doubleClickPivot = pivotTarget
