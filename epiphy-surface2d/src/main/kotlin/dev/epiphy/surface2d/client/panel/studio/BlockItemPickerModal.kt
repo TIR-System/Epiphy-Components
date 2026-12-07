@@ -57,6 +57,10 @@ class BlockItemPickerModal(
     private var filteredEntries: List<PickerEntry> = emptyList()
 
     private var searchQuery: String = ""
+    enum class GridViewMode { SCROLL_LIST, PAGED_GRID }
+
+    private var gridViewMode: GridViewMode = GridViewMode.SCROLL_LIST
+    private var currentGridPage: Int = 0
     private var modFilterQuery: String = ""
     private var focusedField: Int = 0 // 0=search, 1=modFilter, -1=none
     private var searchSelectAll: Boolean = false
@@ -83,16 +87,21 @@ class BlockItemPickerModal(
     private var searchX = 0
     private var searchY = 0
     private var searchW = 200
+    private var viewModeBtnX = 0
+    private var viewModeBtnY = 0
+    private var viewModeBtnW = 62
     private var techBtnX = 0
     private var techBtnY = 0
     private var techBtnW = 72
+    private var pagePrevBounds = IntArray(4)
+    private var pageNextBounds = IntArray(4)
     private var gridX = 0
     private var gridY = 0
     private var gridW = 360
     private var gridH = 190
     private var cols = 14
     private var visibleRows = 7
-    private var modBtnBounds = ArrayList<IntArray>() // x, y, w, h, filteredModIdx (-1=prev, -2=next)
+    private var modBtnBounds = ArrayList<IntArray>() // x, y, w, h, filteredModIdx
 
     companion object {
         @Volatile
@@ -100,6 +109,17 @@ class BlockItemPickerModal(
 
         @Volatile
         private var cachedItems: Pair<List<PickerEntry>, List<String>>? = null
+
+        /**
+         * 计算分页网格切片，返回 `(clampedPageIndex, totalPages, startIndex)`（页码自 `0` 计）。
+         */
+        @JvmStatic
+        fun computePageSlice(totalItems: Int, pageSize: Int, requestedPage: Int): Triple<Int, Int, Int> {
+            val safeSize = max(1, pageSize)
+            val totalPages = max(1, (max(0, totalItems) + safeSize - 1) / safeSize)
+            val clamped = requestedPage.coerceIn(0, totalPages - 1)
+            return Triple(clamped, totalPages, clamped * safeSize)
+        }
 
         private fun getOrBuildRegistryCatalog(pickBlocks: Boolean): Pair<List<PickerEntry>, List<String>> {
             val regSize = if (pickBlocks) ForgeRegistries.BLOCKS.entries.size else ForgeRegistries.ITEMS.entries.size
@@ -175,23 +195,8 @@ class BlockItemPickerModal(
         val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)
         val maxScroll = max(0, totalRows - visibleRows)
         scrollOffsetRows = scrollOffsetRows.coerceIn(0, maxScroll)
-    }
-
-    private fun cycleMod(step: Int) {
-        if (modNamespaces.isEmpty()) return
-        val curIdx = modNamespaces.indexOf(selectedModNs).coerceAtLeast(0)
-        val nextIdx = (curIdx + step + modNamespaces.size) % modNamespaces.size
-        selectedModNs = modNamespaces[nextIdx]
-        scrollOffsetRows = 0
-        val filtIdx = filteredMods.indexOfFirst { it.first == selectedModNs }
-        if (filtIdx >= 0) {
-            if (filtIdx < modScrollOffset) {
-                modScrollOffset = filtIdx
-            } else if (filtIdx >= modScrollOffset + modVisibleRows) {
-                modScrollOffset = (filtIdx - modVisibleRows + 1).coerceAtLeast(0)
-            }
-        }
-        rebuildFilter()
+        val (clampedPage, _, _) = computePageSlice(filteredEntries.size, max(1, cols * visibleRows), currentGridPage)
+        currentGridPage = clampedPage
     }
 
     fun render(g: GuiGraphics, font: Font, screenW: Int, screenH: Int, mouseX: Int, mouseY: Int) {
@@ -202,8 +207,8 @@ class BlockItemPickerModal(
             targetScrollY = 0.0,
             toastVisible = false
         )
-        modalW = min(screenW - 24, 540)
-        modalH = min(screenH - 24, 312)
+        modalW = min(screenW - 24, 548)
+        modalH = min(screenH - 24, 316)
         modalX = (screenW - modalW) / 2
         modalY = (screenH - modalH) / 2
 
@@ -219,36 +224,23 @@ class BlockItemPickerModal(
         val quickY = modalY + 5
         drawActionButton(g, font, "picker.quick", quickX, quickY, quickW, 16, quickLabel, true, mouseX, mouseY)
 
-        // 左侧 Mod 命名空间侧边栏（< / > 切页 + 搜索 + 可滚动列表 + PanelScrollbar）
+        // 左侧纯 Mod 筛选搜索 + 完整 Mod 列表（移除反直觉切 Mod 左右箭头，左右箭头专属右侧方块/物品分页模式）
         modBtnBounds.clear()
         sideX = modalX + 10
         sideY = modalY + 26
         sideW = min(148, max(112, (modalW * 0.27f).roundToInt()))
         sideH = modalH - 68
 
-        val arrowW = 18
-        drawActionButton(g, font, "picker.modPrev", sideX, sideY, arrowW, 16, "<", false, mouseX, mouseY)
-        modBtnBounds.add(intArrayOf(sideX, sideY, arrowW, 16, -1))
-        drawActionButton(g, font, "picker.modNext", sideX + sideW - arrowW, sideY, arrowW, 16, ">", false, mouseX, mouseY)
-        modBtnBounds.add(intArrayOf(sideX + sideW - arrowW, sideY, arrowW, 16, -2))
-
-        val curModIdx = modNamespaces.indexOf(selectedModNs).coerceAtLeast(0) + 1
-        val curModTitle = if (selectedModNs == "*") tr("epiphy_surface2d.studio.picker.allMods") else selectedModNs
-        val modSummary = "${PanelIndustrialWidgets.ellipsize(font, curModTitle, sideW - arrowW * 2 - 34)} $curModIdx/${modNamespaces.size}"
-        g.fill(sideX + arrowW + 2, sideY, sideX + sideW - arrowW - 2, sideY + 16, PanelTheme.PAPER_SUBPANEL)
-        PanelTheme.drawOutline(g, sideX + arrowW + 2, sideY, sideW - arrowW * 2 - 4, 16, PanelTheme.LINE_HAIRLINE)
-        g.drawCenteredString(font, PanelIndustrialWidgets.ellipsize(font, modSummary, sideW - arrowW * 2 - 8), sideX + sideW / 2, sideY + 4, PanelTheme.TEXT_INK)
-
         modSearchX = sideX
-        modSearchY = sideY + 19
+        modSearchY = sideY
         modSearchW = sideW
-        g.fill(modSearchX, modSearchY, modSearchX + modSearchW, modSearchY + 15, PanelTheme.PAPER_INPUT)
-        PanelTheme.drawOutline(g, modSearchX, modSearchY, modSearchW, 15, if (focusedField == 1) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER)
+        g.fill(modSearchX, modSearchY, modSearchX + modSearchW, modSearchY + 16, PanelTheme.PAPER_INPUT)
+        PanelTheme.drawOutline(g, modSearchX, modSearchY, modSearchW, 16, if (focusedField == 1) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER)
         val modPh = tr("epiphy_surface2d.studio.picker.modSearchHint")
         val modDisp = if (modFilterQuery.isEmpty() && focusedField != 1) modPh else (modFilterQuery + if (focusedField == 1) "|" else "")
-        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, modDisp, modSearchW - 8), modSearchX + 4, modSearchY + 3, if (modFilterQuery.isEmpty() && focusedField != 1) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK, false)
+        g.drawString(font, PanelIndustrialWidgets.ellipsize(font, modDisp, modSearchW - 8), modSearchX + 4, modSearchY + 4, if (modFilterQuery.isEmpty() && focusedField != 1) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK, false)
 
-        modListY = modSearchY + 18
+        modListY = modSearchY + 20
         modListH = max(40, sideY + sideH - modListY)
         val modRowH = 16
         modVisibleRows = max(2, modListH / modRowH)
@@ -306,19 +298,26 @@ class BlockItemPickerModal(
             mouseY = mouseY
         )
 
-        // 右栏顶部搜索框 + 技术方块过滤切换
+        // 右栏顶部：搜索框 + 并行视图切换（滚动列表 / 分页网格）+ 技术方块过滤切换
         val rightColX = sideX + sideW + 8
         val rightColW = modalX + modalW - 10 - rightColX
+        val viewLbl = tr(if (gridViewMode == GridViewMode.SCROLL_LIST) "epiphy_surface2d.studio.picker.viewScroll" else "epiphy_surface2d.studio.picker.viewPaged")
+        viewModeBtnW = min(84, font.width(viewLbl) + 14)
+
         val techLabel = if (pickBlocks) {
             tr(if (hideTechnicalNoItem) "epiphy_surface2d.studio.picker.techHidden" else "epiphy_surface2d.studio.picker.techShown")
         } else ""
-        techBtnW = if (pickBlocks) min(104, font.width(techLabel) + 14) else 0
+        techBtnW = if (pickBlocks) min(96, font.width(techLabel) + 14) else 0
+
+        val toolsTotalW = viewModeBtnW + (if (techBtnW > 0) techBtnW + 4 else 0)
         techBtnY = sideY
         techBtnX = rightColX + rightColW - techBtnW
+        viewModeBtnY = sideY
+        viewModeBtnX = rightColX + rightColW - toolsTotalW
 
         searchX = rightColX
         searchY = sideY
-        searchW = if (techBtnW > 0) (rightColW - techBtnW - 6) else rightColW
+        searchW = max(60, rightColW - toolsTotalW - 6)
         g.fill(searchX, searchY, searchX + searchW, searchY + 16, PanelTheme.PAPER_INPUT)
         PanelTheme.drawOutline(
             g,
@@ -333,22 +332,28 @@ class BlockItemPickerModal(
         val txtCol = if (searchQuery.isEmpty() && focusedField != 0) PanelTheme.TEXT_MUTED else PanelTheme.TEXT_INK
         g.drawString(font, PanelIndustrialWidgets.ellipsize(font, txt, searchW - 10), searchX + 5, searchY + 4, txtCol, false)
 
+        drawActionButton(g, font, "picker.viewMode", viewModeBtnX, viewModeBtnY, viewModeBtnW, 16, viewLbl, gridViewMode == GridViewMode.PAGED_GRID, mouseX, mouseY)
         if (techBtnW > 0) {
             drawActionButton(g, font, "picker.tech", techBtnX, techBtnY, techBtnW, 16, techLabel, !hideTechnicalNoItem, mouseX, mouseY)
         }
 
-        // 右栏图标网格（g.flush() + scissor + 右侧 PanelScrollbar）
+        // 右栏图标网格（根据并行视图模式渲染：SCROLL_LIST 滚动条 vs PAGED_GRID 左右页码翻页）
+        val pagerBarH = if (gridViewMode == GridViewMode.PAGED_GRID) 20 else 0
         gridX = rightColX
         gridY = sideY + 20
         gridW = rightColW
-        gridH = sideH - 20
+        gridH = sideH - 20 - pagerBarH
         val slotSize = 22
-        val innerGridW = gridW - 12
+        val innerGridW = if (gridViewMode == GridViewMode.SCROLL_LIST) (gridW - 12) else (gridW - 6)
         cols = max(4, (innerGridW - 4) / slotSize)
         visibleRows = max(2, (gridH - 6) / slotSize)
         val totalRows = (filteredEntries.size + cols - 1) / cols
         val maxScroll = max(0, totalRows - visibleRows)
         scrollOffsetRows = scrollOffsetRows.coerceIn(0, maxScroll)
+
+        val pageSize = max(1, cols * visibleRows)
+        val (clampedPage, totalPages, pageStartIdx) = computePageSlice(filteredEntries.size, pageSize, currentGridPage)
+        currentGridPage = clampedPage
 
         g.fill(gridX, gridY, gridX + gridW, gridY + gridH, PanelTheme.PAPER_TOPO_CANVAS)
         PanelTheme.drawOutline(g, gridX, gridY, gridW, gridH, PanelTheme.LINE_CARD_BORDER)
@@ -357,10 +362,15 @@ class BlockItemPickerModal(
         if (filteredEntries.isEmpty()) {
             g.drawString(font, PanelIndustrialWidgets.ellipsize(font, tr("epiphy_surface2d.studio.picker.emptyGrid"), innerGridW - 8), gridX + 8, gridY + 10, PanelTheme.TEXT_CAPTION, false)
         } else {
-            scissorStack.pushRect(g, gridX + 1, gridY + 1, gridW - 10, gridH - 2)
+            val clipW = if (gridViewMode == GridViewMode.SCROLL_LIST) (gridW - 10) else (gridW - 2)
+            scissorStack.pushRect(g, gridX + 1, gridY + 1, clipW, gridH - 2)
             try {
-                val startIdx = scrollOffsetRows * cols
-                val endIdx = min(filteredEntries.size, startIdx + (visibleRows + 1) * cols)
+                val startIdx = if (gridViewMode == GridViewMode.PAGED_GRID) pageStartIdx else (scrollOffsetRows * cols)
+                val endIdx = if (gridViewMode == GridViewMode.PAGED_GRID) {
+                    min(filteredEntries.size, pageStartIdx + pageSize)
+                } else {
+                    min(filteredEntries.size, startIdx + (visibleRows + 1) * cols)
+                }
                 for (i in startIdx until endIdx) {
                     val entry = filteredEntries[i]
                     val rel = i - startIdx
@@ -393,17 +403,30 @@ class BlockItemPickerModal(
                 scissorStack.pop(g)
             }
         }
-        gridScrollbar.render(
-            g = g,
-            x = gridX + gridW - 8,
-            y = gridY + 2,
-            trackH = gridH - 4,
-            viewportH = visibleRows,
-            contentH = max(visibleRows, totalRows),
-            scrollY = scrollOffsetRows.toDouble(),
-            mouseX = mouseX,
-            mouseY = mouseY
-        )
+        if (gridViewMode == GridViewMode.SCROLL_LIST) {
+            gridScrollbar.render(
+                g = g,
+                x = gridX + gridW - 8,
+                y = gridY + 2,
+                trackH = gridH - 4,
+                viewportH = visibleRows,
+                contentH = max(visibleRows, totalRows),
+                scrollY = scrollOffsetRows.toDouble(),
+                mouseX = mouseX,
+                mouseY = mouseY
+            )
+            pagePrevBounds = IntArray(4)
+            pageNextBounds = IntArray(4)
+        } else {
+            val py = gridY + gridH + 3
+            val arrowW = 24
+            drawActionButton(g, font, "picker.pagePrev", gridX, py, arrowW, 15, "<", false, mouseX, mouseY)
+            pagePrevBounds = intArrayOf(gridX, py, arrowW, 15)
+            drawActionButton(g, font, "picker.pageNext", gridX + gridW - arrowW, py, arrowW, 15, ">", false, mouseX, mouseY)
+            pageNextBounds = intArrayOf(gridX + gridW - arrowW, py, arrowW, 15)
+            val pgTxt = tr("epiphy_surface2d.studio.picker.pageFmt", clampedPage + 1, totalPages)
+            g.drawCenteredString(font, pgTxt, gridX + gridW / 2, py + 4, PanelTheme.TEXT_INK)
+        }
 
         // 底部悬停/选中说明 + 取消/确认
         val footerY = modalY + modalH - 36
@@ -463,13 +486,36 @@ class BlockItemPickerModal(
         ) {
             return true
         }
-        if (gridScrollbar.mouseClicked(mouseX, mouseY, scrollOffsetRows.toDouble()) { next ->
+        if (gridViewMode == GridViewMode.SCROLL_LIST && gridScrollbar.mouseClicked(mouseX, mouseY, scrollOffsetRows.toDouble()) { next ->
                 val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)
                 val maxScroll = max(0, totalRows - visibleRows)
                 scrollOffsetRows = next.roundToInt().coerceIn(0, maxScroll)
             }
         ) {
             return true
+        }
+
+        if (mx in viewModeBtnX until (viewModeBtnX + viewModeBtnW) && my in viewModeBtnY until (viewModeBtnY + 16)) {
+            gridViewMode = if (gridViewMode == GridViewMode.SCROLL_LIST) GridViewMode.PAGED_GRID else GridViewMode.SCROLL_LIST
+            scrollOffsetRows = 0
+            currentGridPage = 0
+            return true
+        }
+        if (gridViewMode == GridViewMode.PAGED_GRID) {
+            val pageSize = max(1, cols * visibleRows)
+            val totalPages = max(1, (filteredEntries.size + pageSize - 1) / pageSize)
+            if (pagePrevBounds[2] > 0 && mx in pagePrevBounds[0] until (pagePrevBounds[0] + pagePrevBounds[2]) &&
+                my in pagePrevBounds[1] until (pagePrevBounds[1] + pagePrevBounds[3])
+            ) {
+                currentGridPage = (currentGridPage - 1 + totalPages) % totalPages
+                return true
+            }
+            if (pageNextBounds[2] > 0 && mx in pageNextBounds[0] until (pageNextBounds[0] + pageNextBounds[2]) &&
+                my in pageNextBounds[1] until (pageNextBounds[1] + pageNextBounds[3])
+            ) {
+                currentGridPage = (currentGridPage + 1) % totalPages
+                return true
+            }
         }
 
         val quickLabel = tr(if (pickBlocks) "epiphy_surface2d.studio.picker.pickCrosshair" else "epiphy_surface2d.studio.picker.pickMainhand")
@@ -502,28 +548,29 @@ class BlockItemPickerModal(
         focusedField = -1
         for (b in modBtnBounds) {
             if (mx in b[0] until (b[0] + b[2]) && my in b[1] until (b[1] + b[3])) {
-                when (b[4]) {
-                    -1 -> cycleMod(-1)
-                    -2 -> cycleMod(1)
-                    else -> {
-                        val picked = filteredMods.getOrNull(b[4])?.first
-                        if (picked != null) {
-                            selectedModNs = picked
-                            scrollOffsetRows = 0
-                            rebuildFilter()
-                        }
-                    }
+                val picked = filteredMods.getOrNull(b[4])?.first
+                if (picked != null) {
+                    selectedModNs = picked
+                    scrollOffsetRows = 0
+                    currentGridPage = 0
+                    rebuildFilter()
                 }
                 focusedField = prevFocused
                 return true
             }
         }
-        if (mx in (gridX + 4) until (gridX + gridW - 10) && my in (gridY + 4) until (gridY + gridH)) {
+        val gridRightBound = if (gridViewMode == GridViewMode.SCROLL_LIST) (gridX + gridW - 10) else (gridX + gridW - 2)
+        if (mx in (gridX + 4) until gridRightBound && my in (gridY + 4) until (gridY + gridH)) {
             val slotSize = 22
             val colIdx = (mx - gridX - 4) / slotSize
             val rowIdx = (my - gridY - 4) / slotSize
-            if (colIdx in 0 until cols && rowIdx >= 0) {
-                val idx = (scrollOffsetRows + rowIdx) * cols + colIdx
+            if (colIdx in 0 until cols && rowIdx in 0 until visibleRows) {
+                val baseIdx = if (gridViewMode == GridViewMode.PAGED_GRID) {
+                    currentGridPage * max(1, cols * visibleRows)
+                } else {
+                    scrollOffsetRows * cols
+                }
+                val idx = baseIdx + rowIdx * cols + colIdx
                 val hit = filteredEntries.getOrNull(idx)
                 if (hit != null) {
                     if (selectedId == hit.id) {
@@ -606,6 +653,12 @@ class BlockItemPickerModal(
         if (mx in sideX..(sideX + sideW) && my in modListY..(modListY + modListH)) {
             val maxMod = max(0, filteredMods.size - modVisibleRows)
             modScrollOffset = (modScrollOffset + step).coerceIn(0, maxMod)
+            return true
+        }
+        if (gridViewMode == GridViewMode.PAGED_GRID) {
+            val pageSize = max(1, cols * visibleRows)
+            val totalPages = max(1, (filteredEntries.size + pageSize - 1) / pageSize)
+            currentGridPage = (currentGridPage + step).coerceIn(0, totalPages - 1)
             return true
         }
         val totalRows = (filteredEntries.size + cols - 1) / max(1, cols)

@@ -49,8 +49,8 @@ object PanelTheme {
     const val LINE_HATCH: Int = 0xFFBEB9AC.toInt()
     const val LINE_ASTROLABE_MAIN: Int = 0x386E7078
     const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
-    const val LINE_ASTROLABE_SKY: Int = 0x345D8AA8
-    const val LINE_CONTOUR_TOPO: Int = 0x525D7C96
+    const val LINE_ASTROLABE_SKY: Int = 0x485D8AA8
+    const val LINE_CONTOUR_TOPO: Int = 0x6E56738C
     const val LINE_TOPO_GRID: Int = 0x5EBDB8AA
     const val TRANSPARENT: Int = 0x00000000
 
@@ -639,8 +639,9 @@ object PanelTheme {
     }
 
     /**
-     * 按真实时间窗口渲染帧耗时性能曲线，含 60/30 FPS 参考线、时间刻度与悬停毫秒探针。
+     * 按真实时间窗口渲染帧耗时性能曲线，含清晰 Y 轴毫秒刻度、防重叠 60/30 FPS 参考线、时间刻度与悬停毫秒探针。
      */
+    @JvmOverloads
     fun drawTimeSeriesPerformancePlot(
         g: GuiGraphics,
         font: Font,
@@ -654,47 +655,82 @@ object PanelTheme {
         maxScale: Float,
         windowSec: Int,
         mouseX: Int,
-        mouseY: Int
+        mouseY: Int,
+        p95Ms: Float = 0f
     ) {
-        if (w < 40 || h < 28) return
-        val plotTop = y + 2
+        if (w < 68 || h < 34) return
+        val yAxisW = 28
+        val gx = x + yAxisW
+        val gw = (w - yAxisW).coerceAtLeast(24)
+        val plotTop = y + 3
         val plotBottom = y + h - 11
-        val plotH = (plotBottom - plotTop).coerceAtLeast(10)
-        val peak = maxScale.coerceAtLeast(18f)
+        val plotH = (plotBottom - plotTop).coerceAtLeast(12)
 
-        // 背景细网格与基准参考线（30 FPS = 33.3ms，60 FPS = 16.7ms）
-        g.fill(x, plotTop + (plotH * 0.33f).roundToInt(), x + w, plotTop + (plotH * 0.33f).roundToInt() + 1, SPARKLINE_GRID)
-        g.fill(x, plotTop + (plotH * 0.67f).roundToInt(), x + w, plotTop + (plotH * 0.67f).roundToInt() + 1, SPARKLINE_GRID)
-        g.fill(x, plotBottom, x + w, plotBottom + 1, LINE_HAIRLINE)
-
-        if (peak >= 16.7f) {
-            val y60 = (plotBottom - (16.67f / peak) * (plotH - 2f)).roundToInt().coerceIn(plotTop, plotBottom - 1)
-            g.fill(x, y60, x + w, y60 + 1, SPARKLINE_REF_60FPS)
-            g.drawString(font, "60F", x + w - font.width("60F") - 1, (y60 - 8).coerceAtLeast(plotTop), STATE_OK, false)
+        // 按 P95 自适应收敛量程上限，避免单次大尖峰压平全曲线
+        val refScale = if (p95Ms > 1f) (p95Ms * 1.45f) else maxScale
+        val peak = when {
+            refScale <= 36f -> 36f
+            refScale <= 50f -> 50f
+            refScale <= 80f -> 80f
+            refScale <= 120f -> 120f
+            else -> 160f
         }
-        if (peak >= 33.3f) {
-            val y30 = (plotBottom - (33.33f / peak) * (plotH - 2f)).roundToInt().coerceIn(plotTop, plotBottom - 1)
-            g.fill(x, y30, x + w, y30 + 1, SPARKLINE_REF_30FPS)
-            g.drawString(font, "30F", x + w - font.width("30F") - 1, (y30 - 8).coerceAtLeast(plotTop), ACCENT_ORANGE, false)
+
+        // 左侧 Y 轴毫秒刻度与网格线
+        val yMid = plotTop + (plotH * 0.5f).roundToInt()
+        g.fill(gx, plotTop, gx + gw, plotTop + 1, SPARKLINE_GRID)
+        g.fill(gx, yMid, gx + gw, yMid + 1, SPARKLINE_GRID)
+        g.fill(gx, plotBottom, gx + gw, plotBottom + 1, LINE_HAIRLINE)
+        g.fill(gx, plotTop, gx + 1, plotBottom + 1, LINE_HAIRLINE)
+
+        val topLbl = "${peak.roundToInt()}ms"
+        val midLbl = "${(peak * 0.5f).roundToInt()}"
+        val botLbl = "0"
+        g.drawString(font, topLbl, gx - font.width(topLbl) - 3, plotTop, TEXT_CAPTION, false)
+        g.drawString(font, midLbl, gx - font.width(midLbl) - 3, yMid - 4, TEXT_CAPTION, false)
+        g.drawString(font, botLbl, gx - font.width(botLbl) - 3, plotBottom - 7, TEXT_CAPTION, false)
+
+        // 60F (16.7ms) / 30F (33.3ms) 参考线与自动错开防重叠标签
+        val has60 = peak >= 17f
+        val has30 = peak >= 34f
+        val y60 = if (has60) (plotBottom - (16.67f / peak) * (plotH - 2f)).roundToInt().coerceIn(plotTop + 2, plotBottom - 2) else -100
+        val y30 = if (has30) (plotBottom - (33.33f / peak) * (plotH - 2f)).roundToInt().coerceIn(plotTop + 2, plotBottom - 2) else -100
+        val collide = has60 && has30 && kotlin.math.abs(y60 - y30) < 10
+
+        if (has60) {
+            g.fill(gx + 1, y60, gx + gw, y60 + 1, SPARKLINE_REF_60FPS)
+            val l60X = if (collide) (gx + 3) else (gx + gw - font.width("60F") - 2)
+            g.drawString(font, "60F", l60X, (y60 - 8).coerceAtLeast(plotTop), STATE_OK, false)
+        }
+        if (has30) {
+            g.fill(gx + 1, y30, gx + gw, y30 + 1, SPARKLINE_REF_30FPS)
+            g.drawString(font, "30F", gx + gw - font.width("30F") - 2, (y30 - 8).coerceAtLeast(plotTop), ACCENT_ORANGE, false)
         }
 
         val n = min(count, min(timesMs.size, normXs.size))
         if (n >= 2) {
-            var prevX = x + normXs[0].coerceIn(0f, 1f) * (w - 1f)
+            var prevX = gx + normXs[0].coerceIn(0f, 1f) * (gw - 1f)
             var prevY = plotBottom - (timesMs[0].coerceIn(0f, peak) / peak) * (plotH - 2f)
             for (i in 1 until n) {
-                val curX = x + normXs[i].coerceIn(0f, 1f) * (w - 1f)
+                val curX = gx + normXs[i].coerceIn(0f, 1f) * (gw - 1f)
                 val curY = plotBottom - (timesMs[i].coerceIn(0f, peak) / peak) * (plotH - 2f)
-                val rx0 = prevX.roundToInt().coerceIn(x, x + w - 1)
-                val rx1 = curX.roundToInt().coerceIn(rx0 + 1, x + w)
-                val ryMid = ((prevY + curY) * 0.5f).roundToInt().coerceIn(plotTop, plotBottom)
-                g.fill(rx0, ryMid, rx1, plotBottom, SPARKLINE_FILL_SOFT)
-                SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, ACCENT_ORANGE, 1.35f, false, false)
+                val dxNorm = normXs[i] - normXs[i - 1]
+                if (dxNorm <= 0.12f) {
+                    val rx0 = prevX.roundToInt().coerceIn(gx + 1, gx + gw - 1)
+                    val rx1 = curX.roundToInt().coerceIn(rx0 + 1, gx + gw)
+                    val ryMid = ((prevY + curY) * 0.5f).roundToInt().coerceIn(plotTop, plotBottom)
+                    g.fill(rx0, ryMid, rx1, plotBottom, SPARKLINE_FILL_SOFT)
+                    SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, ACCENT_ORANGE, 1.35f, false, false)
+                }
+                if (timesMs[i] > peak) {
+                    val clipX = curX.roundToInt().coerceIn(gx + 1, gx + gw - 2)
+                    g.fill(clipX - 1, plotTop, clipX + 1, plotTop + 3, STATE_DANGER)
+                }
                 prevX = curX
                 prevY = curY
             }
         } else if (n == 1) {
-            val px = x + normXs[0].coerceIn(0f, 1f) * (w - 1f)
+            val px = gx + normXs[0].coerceIn(0f, 1f) * (gw - 1f)
             val py = plotBottom - (timesMs[0].coerceIn(0f, peak) / peak) * (plotH - 2f)
             SmoothVectorRenderer.drawSmoothDisc(g, px, py, 2.0f, ACCENT_ORANGE)
         }
@@ -703,32 +739,32 @@ object PanelTheme {
         val leftTick = "-${windowSec}s"
         val midTick = "-${(windowSec / 2)}s"
         val rightTick = "NOW"
-        g.drawString(font, leftTick, x, plotBottom + 2, TEXT_CAPTION, false)
-        g.drawString(font, midTick, x + w / 2 - font.width(midTick) / 2, plotBottom + 2, TEXT_CAPTION, false)
-        g.drawString(font, rightTick, x + w - font.width(rightTick), plotBottom + 2, TEXT_CAPTION, false)
+        g.drawString(font, leftTick, gx, plotBottom + 2, TEXT_CAPTION, false)
+        g.drawString(font, midTick, gx + gw / 2 - font.width(midTick) / 2, plotBottom + 2, TEXT_CAPTION, false)
+        g.drawString(font, rightTick, gx + gw - font.width(rightTick), plotBottom + 2, TEXT_CAPTION, false)
 
         // 悬停准星与即时帧耗时探针
-        if (n >= 1 && mouseX in x..(x + w) && mouseY in y..(y + h)) {
+        if (n >= 1 && mouseX in gx..(gx + gw) && mouseY in y..(y + h)) {
             var bestIdx = 0
             var bestDist = Float.MAX_VALUE
             for (i in 0 until n) {
-                val px = x + normXs[i].coerceIn(0f, 1f) * (w - 1f)
+                val px = gx + normXs[i].coerceIn(0f, 1f) * (gw - 1f)
                 val dist = kotlin.math.abs(px - mouseX.toFloat())
                 if (dist < bestDist) {
                     bestDist = dist
                     bestIdx = i
                 }
             }
-            val hitX = x + normXs[bestIdx].coerceIn(0f, 1f) * (w - 1f)
+            val hitX = gx + normXs[bestIdx].coerceIn(0f, 1f) * (gw - 1f)
             val hitY = plotBottom - (timesMs[bestIdx].coerceIn(0f, peak) / peak) * (plotH - 2f)
-            val hitXi = hitX.roundToInt().coerceIn(x, x + w - 1)
+            val hitXi = hitX.roundToInt().coerceIn(gx + 1, gx + gw - 1)
             g.fill(hitXi, plotTop, hitXi + 1, plotBottom, SPARKLINE_SKY_LINE)
             SmoothVectorRenderer.drawSmoothDisc(g, hitX, hitY, 2.3f, ACCENT_ORANGE)
             val ms = timesMs[bestIdx].coerceAtLeast(0.1f)
             val instFps = (1000f / ms).roundToInt()
             val probeText = String.format(java.util.Locale.ROOT, "%.1fms / %dFPS", ms, instFps)
             val pillW = font.width(probeText) + 8
-            val pillX = (hitXi + 5).let { if (it + pillW > x + w) (hitXi - pillW - 5).coerceAtLeast(x) else it }
+            val pillX = (hitXi + 5).let { if (it + pillW > gx + gw) (hitXi - pillW - 5).coerceAtLeast(gx + 1) else it }
             val pillY = plotTop + 1
             g.fill(pillX, pillY, pillX + pillW, pillY + 11, INK_CONSOLE)
             g.drawString(font, probeText, pillX + 4, pillY + 2, TEXT_ON_DARK, false)

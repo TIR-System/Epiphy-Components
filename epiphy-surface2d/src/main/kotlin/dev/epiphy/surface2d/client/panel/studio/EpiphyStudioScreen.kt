@@ -15,6 +15,7 @@ import dev.epiphy.surface2d.client.panel.PanelTheme
 import dev.epiphy.surface2d.client.panel.ScissorStack
 import dev.epiphy.surface2d.client.panel.SmoothVectorRenderer
 import dev.epiphy.surface2d.client.panel.tr
+import dev.epiphy.surface2d.client.scene.Surface2DClientEngine
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
@@ -94,6 +95,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
 
     private var hoveredTooltipKeyId: String = ""
     private var hoveredTooltipStartMs: Long = 0L
+    private var lastDisplayedFeedback: StudioViewModel.FeedbackBanner? = null
 
     private data class HitBox(
         val x: Int,
@@ -148,7 +150,14 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         if (fullscreen2DPreview && activeTarget != null) {
             val values = viewModel.snapshotValues(activeTarget)
             previewCanvas.renderFullscreen2DPreview(g, this.font, this.width, this.height, values, showSafeZone = fullscreenSafeZone)
+            g.flush()
+            g.pose().withPose {
+                translate(0.0, 0.0, 260.0)
+                Surface2DClientEngine.renderStudioPreviewOverlay(g)
+                g.flush()
+            }
             renderFullscreen2DTopBar(g, activeTarget, mouseX, mouseY)
+            renderFeedbackBannerIfActive(g, 8, 42, max(320, this.width - 16))
             g.flush()
             return
         }
@@ -206,12 +215,21 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             }
 
             renderExportBottomBar(g, sx + 8, bodyY + bodyH + 6, sw - 16, bottomBarH - 6, mouseX, mouseY)
-            renderFeedbackBannerIfActive(g, sx, sy + sh - bottomBarH - 22, sw)
-            PanelIndustrialWidgets.IndustrialBootTransition.drawScanLeadingEdge(g, sx, sy, sw, revealH, openProgress)
+            PanelIndustrialWidgets.IndustrialBootTransition.drawScanLeadingEdge(g = g, sx = sx, sy = sy, sw = sw, revealH = revealH, openProgress = openProgress)
             g.flush()
         } finally {
             scissorStack.pop(g)
         }
+
+        // Studio 实景 2D 试播层（Z=260，工作台之上、弹窗之下实时叠加）
+        g.pose().withPose {
+            translate(0.0, 0.0, 260.0)
+            Surface2DClientEngine.renderStudioPreviewOverlay(g)
+            g.flush()
+        }
+
+        // 右上角带柔和下拉与淡入淡出的操作反馈横幅（不遮挡底部试播区与检查器）
+        renderFeedbackBannerIfActive(g, sx, sy + topH + PanelTheme.RIBBON_HEIGHT + 8, sw)
 
         // 活跃模态遮罩弹窗（先冲刷底层 3D/RenderItem，再抬升至 Z=300 渲染并清空底板热区，避免 Z 穿透与透点）
         if (viewModel.activeModal != StudioViewModel.ModalState.None) {
@@ -350,8 +368,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             "audio.field" -> when (op) {
                 "stop" -> id == "op"
                 "unbind" -> id == "op" || id == "bindBlock"
-                "bind" -> id != "anchorMode"
-                else -> id != "bindBlock"
+                "bind" -> id != "anchorMode" && (id != "curvePoints" || ((values["falloff"] as? String)?.equals("custom", ignoreCase = true) == true))
+                else -> id != "bindBlock" && (id != "curvePoints" || ((values["falloff"] as? String)?.equals("custom", ignoreCase = true) == true))
             }
             "object_model" -> if (op == "revoke") id == "op" || id == "target" else true
             else -> true
@@ -1056,15 +1074,44 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         }
     }
 
-    private fun renderFeedbackBannerIfActive(g: GuiGraphics, sx: Int, y: Int, sw: Int) {
-        val fb = viewModel.feedbackBanner ?: return
+    private fun renderFeedbackBannerIfActive(g: GuiGraphics, sx: Int, baseY: Int, sw: Int) {
+        val activeFb = viewModel.feedbackBanner
+        if (activeFb != null) {
+            lastDisplayedFeedback = activeFb
+        }
+        val reveal = motion.currentToastReveal()
+        val fb = activeFb ?: if (reveal > 0.02f) lastDisplayedFeedback else null
+        if (fb == null || reveal <= 0.02f) return
+
         val msg = tr(fb.messageKey, *fb.args.toTypedArray())
         val boxW = min(sw - 32, max(160, this.font.width(msg) + 28))
-        val boxX = sx + (sw - boxW) / 2
-        PanelTheme.drawChamferedBox(g, boxX, y, boxW, 20, chamferBottomRight = 4, fillColor = PanelTheme.INK_CONSOLE)
-        val col = if (fb.ok) PanelTheme.ACCENT_ORANGE else PanelTheme.STATE_DANGER
-        g.fill(boxX, y, boxX + 4, y + 20, col)
-        g.drawString(this.font, ellipsize(msg, boxW - 16), boxX + 10, y + 6, PanelTheme.TEXT_ON_DARK, false)
+        val boxX = sx + sw - boxW - 10
+        val y = baseY - ((1f - reveal) * 8f).roundToInt()
+
+        g.flush()
+        g.pose().withPose {
+            translate(0.0, 0.0, 290.0)
+            PanelTheme.drawChamferedBox(
+                g,
+                boxX,
+                y,
+                boxW,
+                20,
+                chamferBottomRight = 4,
+                fillColor = PanelTheme.withAlpha(PanelTheme.INK_CONSOLE, reveal)
+            )
+            val col = if (fb.ok) PanelTheme.ACCENT_ORANGE else PanelTheme.STATE_DANGER
+            g.fill(boxX, y, boxX + 4, y + 20, PanelTheme.withAlpha(col, reveal))
+            g.drawString(
+                this@EpiphyStudioScreen.font,
+                ellipsize(msg, boxW - 16),
+                boxX + 10,
+                y + 6,
+                PanelTheme.withAlpha(PanelTheme.TEXT_ON_DARK, reveal),
+                false
+            )
+            g.flush()
+        }
     }
 
     private fun renderHoveredTooltip(g: GuiGraphics, mouseX: Int, mouseY: Int, topBoundaryY: Int) {

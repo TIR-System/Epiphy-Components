@@ -171,21 +171,14 @@ class ColorPickerWidget(
     }
 
     private fun drawSvSpectrumBoard(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int) {
-        val step = 8
-        var py = 0
-        while (py < h) {
-            val v = 1f - ((py + step * 0.5f) / h.toFloat()).coerceIn(0f, 1f)
-            val yEnd = minOf(y + h, y + py + step)
-            var px = 0
-            while (px < w) {
-                val s = ((px + step * 0.5f) / w.toFloat()).coerceIn(0f, 1f)
-                val xEnd = minOf(x + w, x + px + step)
-                val col = PanelTheme.hsvToArgb(hueDeg, s, v, 1f)
-                g.fill(x + px, y + py, xEnd, yEnd, col)
-                px += step
-            }
-            py += step
-        }
+        val pureHue = PanelTheme.hsvToArgb(hueDeg, 1f, 1f, 1f)
+        val fx0 = x.toFloat()
+        val fy0 = y.toFloat()
+        val fx1 = (x + w).toFloat()
+        val fy1 = (y + h).toFloat()
+        // GPU 双线性插值渐变叠加（白 -> 纯色相 + 透明 -> 纯黑），完全消除像素色块感
+        SmoothVectorRenderer.drawGradientQuad(g, fx0, fy0, fx1, fy1, PanelTheme.PICKER_WHITE, pureHue, pureHue, PanelTheme.PICKER_WHITE)
+        SmoothVectorRenderer.drawGradientQuad(g, fx0, fy0, fx1, fy1, PanelTheme.TRANSPARENT, PanelTheme.TRANSPARENT, PanelTheme.PICKER_BLACK, PanelTheme.PICKER_BLACK)
         PanelTheme.drawOutline(g, x, y, w, h, PanelTheme.INK_CONSOLE)
 
         val curX = (x + saturation * w).roundToInt().coerceIn(x, x + w)
@@ -195,13 +188,15 @@ class ColorPickerWidget(
     }
 
     private fun drawHueBar(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int) {
-        val segs = 24
-        val stepW = w.toFloat() / segs
+        val segs = 6
+        val fy0 = y.toFloat()
+        val fy1 = (y + h).toFloat()
         for (i in 0 until segs) {
-            val x0 = (x + i * stepW).roundToInt()
-            val x1 = (x + (i + 1) * stepW).roundToInt()
-            val hue = (i.toFloat() / segs) * 360f
-            g.fill(x0, y, x1, y + h, PanelTheme.hsvToArgb(hue, 1f, 1f, 1f))
+            val fx0 = x + (w * (i.toFloat() / segs))
+            val fx1 = x + (w * ((i + 1).toFloat() / segs))
+            val colL = PanelTheme.hsvToArgb((i * 60f) % 360f, 1f, 1f, 1f)
+            val colR = PanelTheme.hsvToArgb(((i + 1) * 60f) % 360f, 1f, 1f, 1f)
+            SmoothVectorRenderer.drawGradientQuad(g, fx0, fy0, fx1, fy1, colL, colR, colR, colL)
         }
         PanelTheme.drawOutline(g, x, y, w, h, PanelTheme.INK_CONSOLE)
         val kx = (x + (hueDeg / 360f) * w).roundToInt().coerceIn(x + 1, x + w - 2)
@@ -210,14 +205,18 @@ class ColorPickerWidget(
     }
 
     private fun drawBrightnessBar(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int) {
-        val segs = 16
-        val stepW = w.toFloat() / segs
-        for (i in 0 until segs) {
-            val x0 = (x + i * stepW).roundToInt()
-            val x1 = (x + (i + 1) * stepW).roundToInt()
-            val v = i.toFloat() / (segs - 1).toFloat()
-            g.fill(x0, y, x1, y + h, PanelTheme.hsvToArgb(hueDeg, saturation, v, 1f))
-        }
+        val fullCol = PanelTheme.hsvToArgb(hueDeg, saturation, 1f, 1f)
+        SmoothVectorRenderer.drawGradientQuad(
+            g,
+            x.toFloat(),
+            y.toFloat(),
+            (x + w).toFloat(),
+            (y + h).toFloat(),
+            PanelTheme.PICKER_BLACK,
+            fullCol,
+            fullCol,
+            PanelTheme.PICKER_BLACK
+        )
         PanelTheme.drawOutline(g, x, y, w, h, PanelTheme.INK_CONSOLE)
         val kx = (x + brightness * w).roundToInt().coerceIn(x + 1, x + w - 2)
         g.fill(kx - 1, y - 2, kx + 2, y + h + 2, PanelTheme.ACCENT_ORANGE)
@@ -225,14 +224,19 @@ class ColorPickerWidget(
 
     private fun drawAlphaBar(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int) {
         PanelTheme.drawCheckerboardRect(g, x, y, w, h, cellSize = 4)
-        val segs = 16
-        val stepW = w.toFloat() / segs
-        for (i in 0 until segs) {
-            val x0 = (x + i * stepW).roundToInt()
-            val x1 = (x + (i + 1) * stepW).roundToInt()
-            val a = i.toFloat() / (segs - 1).toFloat()
-            g.fill(x0, y, x1, y + h, PanelTheme.hsvToArgb(hueDeg, saturation, brightness, a))
-        }
+        val colZero = PanelTheme.hsvToArgb(hueDeg, saturation, brightness, 0f)
+        val colFull = PanelTheme.hsvToArgb(hueDeg, saturation, brightness, 1f)
+        SmoothVectorRenderer.drawGradientQuad(
+            g,
+            x.toFloat(),
+            y.toFloat(),
+            (x + w).toFloat(),
+            (y + h).toFloat(),
+            colZero,
+            colFull,
+            colFull,
+            colZero
+        )
         PanelTheme.drawOutline(g, x, y, w, h, PanelTheme.INK_CONSOLE)
         val kx = (x + alpha * w).roundToInt().coerceIn(x + 1, x + w - 2)
         g.fill(kx - 1, y - 2, kx + 2, y + h + 2, PanelTheme.INK_CONSOLE)

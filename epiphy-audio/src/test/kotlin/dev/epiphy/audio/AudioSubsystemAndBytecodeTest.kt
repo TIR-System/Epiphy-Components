@@ -353,4 +353,55 @@ class AudioSubsystemAndBytecodeTest {
         assertTrue(scannedCount >= 5, "Expected >= 5 server-safe audio classes scanned, got $scannedCount")
         assertEquals(emptyList<String>(), violations, "Client-only class references leaked into server-safe audio bytecode: $violations")
     }
+
+    @Test
+    fun `Custom audio attenuation curve supports rear-louder-than-front gains and wire codec round trip`() {
+        val spec = "0.0:0.20,0.75:1.60,1.0:0.0"
+        val parsed = AudioAttenuationMath.parseCustomCurve(spec)
+        val distStops = parsed[0]
+        val gainStops = parsed[1]
+
+        assertEquals(0.20f, AudioAttenuationMath.computeCustomCurveFactor(0.0, 20.0, distStops, gainStops), 1e-4f)
+        assertEquals(1.60f, AudioAttenuationMath.computeCustomCurveFactor(15.0, 20.0, distStops, gainStops), 1e-4f)
+        assertEquals(0.0f, AudioAttenuationMath.computeCustomCurveFactor(20.0, 20.0, distStops, gainStops), 1e-4f)
+        assertEquals(1.60f, AudioAttenuationMath.computeEffectiveGain(1.0f, 15.0, 20.0, AudioAttenuationMath.FALLOFF_CUSTOM, 1.0f, distStops, gainStops), 1e-4f)
+
+        val frame = AudioWireFrame(
+            action = AudioAction.START,
+            sessionId = 42L,
+            handleId = 7,
+            soundId = "minecraft:music_disc.otherside",
+            category = AudioCategory.RECORDS,
+            falloff = AudioFalloff.CUSTOM,
+            anchorKind = AudioAnchorKind.POS,
+            dimension = "minecraft:overworld",
+            x = 1.0,
+            y = 64.0,
+            z = 2.0,
+            followEntityId = -1,
+            volume = 1.0f,
+            pitch = 1.0f,
+            range = 20.0f,
+            loop = true,
+            fadeInMs = 100,
+            fadeOutMs = 200,
+            duckVanillaMusic = false,
+            priority = 2,
+            isPlayerTier = false,
+            customCurveSpec = spec
+        )
+        val bytes = AudioBinaryCodec.encode(frame)
+        val decoded = AudioBinaryCodec.decode(bytes)
+        assertEquals(AudioFalloff.CUSTOM, decoded.falloff)
+        assertEquals(spec, decoded.customCurveSpec)
+
+        val req = dev.epiphy.audio.common.AudioSpecParser.parsePlayRequest(
+            soundId = "minecraft:music_disc.otherside",
+            anchor = AudioAnchor.FixedPos("minecraft:overworld", 0.0, 64.0, 0.0),
+            audience = AudioServerScheduler.AudienceMode.NEAR,
+            rawOpts = mapOf("falloff" to "custom", "curvePoints" to spec, "range" to 20.0)
+        )
+        assertEquals(AudioFalloff.CUSTOM, req.falloff)
+        assertEquals(spec, req.customCurveSpec)
+    }
 }

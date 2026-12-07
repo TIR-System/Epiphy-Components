@@ -65,6 +65,8 @@ public final class AudioClientPlayerEngine {
         final boolean playerTier;
         final long createdMs;
         final long createdTick;
+        final float[] customDistStops;
+        final float[] customGainStops;
 
         double x;
         double y;
@@ -105,6 +107,14 @@ public final class AudioClientPlayerEngine {
             this.volume = f.getVolume();
             this.pitch = f.getPitch();
             this.range = f.getRange();
+            if (this.falloff == AudioFalloff.CUSTOM) {
+                float[][] parsed = AudioAttenuationMath.parseCustomCurve(f.getCustomCurveSpec());
+                this.customDistStops = parsed[0];
+                this.customGainStops = parsed[1];
+            } else {
+                this.customDistStops = null;
+                this.customGainStops = null;
+            }
         }
     }
 
@@ -354,7 +364,7 @@ public final class AudioClientPlayerEngine {
                 nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
             );
             float targetGain = AudioAttenuationMath.computeEffectiveGain(
-                e.volume, dist, e.range, e.falloff.getCode(), fadeFactor
+                e.volume, dist, e.range, e.falloff.getCode(), fadeFactor, e.customDistStops, e.customGainStops
             );
             e.smoothGain = AudioAttenuationMath.smoothApproach(e.smoothGain, targetGain, 0.35f);
             float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(e.source.name());
@@ -411,7 +421,7 @@ public final class AudioClientPlayerEngine {
             nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
         );
         float targetGain = AudioAttenuationMath.computeEffectiveGain(
-            e.volume, dist, e.range, e.falloff.getCode(), fadeFactor
+            e.volume, dist, e.range, e.falloff.getCode(), fadeFactor, e.customDistStops, e.customGainStops
         );
         e.smoothGain = AudioAttenuationMath.smoothApproach(e.smoothGain, targetGain, 0.35f);
         float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(e.source.name());
@@ -536,7 +546,9 @@ public final class AudioClientPlayerEngine {
                 + (mc.player.getEyeY() - entry.y) * (mc.player.getEyeY() - entry.y)
                 + (mc.player.getZ() - entry.z) * (mc.player.getZ() - entry.z)
         );
-        float initGain = AudioAttenuationMath.computeEffectiveGain(entry.volume, dist, entry.range, entry.falloff.getCode(), entry.fadeInMs > 0 ? 0.05f : 1.0f);
+        float initGain = AudioAttenuationMath.computeEffectiveGain(
+            entry.volume, dist, entry.range, entry.falloff.getCode(), entry.fadeInMs > 0 ? 0.05f : 1.0f, entry.customDistStops, entry.customGainStops
+        );
         entry.smoothGain = initGain;
         float initVol = Math.max(0.001f, Math.min(2.0f, initGain));
 
@@ -640,6 +652,18 @@ public final class AudioClientPlayerEngine {
         AudioFalloff falloff,
         boolean spatial3D
     ) {
+        return playLocalAudition(rawSoundId, volume, pitch, range, falloff, spatial3D, "");
+    }
+
+    public synchronized boolean playLocalAudition(
+        String rawSoundId,
+        float volume,
+        float pitch,
+        float range,
+        AudioFalloff falloff,
+        boolean spatial3D,
+        String customCurveSpec
+    ) {
         stopLocalAudition();
         String trimmed = rawSoundId == null ? "" : rawSoundId.trim();
         if (trimmed.isEmpty()) return false;
@@ -651,6 +675,7 @@ public final class AudioClientPlayerEngine {
         float safePitch = Math.max(0.5f, Math.min(2.0f, Float.isFinite(pitch) ? pitch : 1.0f));
         float safeRange = Math.max(1.0f, Math.min(512.0f, Float.isFinite(range) ? range : 24.0f));
         AudioFalloff effFalloff = (falloff == null) ? AudioFalloff.SMOOTH : falloff;
+        String safeCurve = (effFalloff == AudioFalloff.CUSTOM && customCurveSpec != null) ? customCurveSpec.trim() : "";
 
         if (mc.level != null && mc.player != null) {
             if (!EpiphyAudioConfig.spatialAudioEnabled) {
@@ -680,7 +705,8 @@ public final class AudioClientPlayerEngine {
                 250,
                 false,
                 5,
-                true
+                true,
+                safeCurve
             );
             ActiveEntry entry = new ActiveEntry(frame, System.currentTimeMillis(), clientTicks);
             auditionEntry = entry;

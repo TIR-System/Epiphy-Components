@@ -72,6 +72,9 @@ public final class AudioBinaryCodec {
                     out.writeInt(frame.getFadeInMs());
                     out.writeInt(frame.getFadeOutMs());
                     out.writeByte(frame.getPriority());
+                    if (frame.getFalloff() == AudioFalloff.CUSTOM) {
+                        BinaryWire.writeBoundedUtf8(out, frame.getCustomCurveSpec(), 256);
+                    }
                 }
             }
         } catch (IOException ex) {
@@ -99,7 +102,7 @@ public final class AudioBinaryCodec {
                     action, sessionId, handleId,
                     "", AudioCategory.RECORDS, AudioFalloff.LINEAR, AudioAnchorKind.NONE,
                     "", 0.0, 0.0, 0.0, -1, 1.0f, 1.0f, AudioConstants.DEFAULT_RANGE,
-                    false, 0, 0, false, 2, false
+                    false, 0, 0, false, 2, false, ""
                 );
                 case STOP_ALL -> {
                     int fadeOutMs = clampInt(inp.readInt(), 0, 60_000);
@@ -108,7 +111,7 @@ public final class AudioBinaryCodec {
                         action, sessionId, handleId,
                         "", AudioCategory.RECORDS, AudioFalloff.LINEAR, AudioAnchorKind.NONE,
                         "", 0.0, 0.0, 0.0, -1, 1.0f, 1.0f, AudioConstants.DEFAULT_RANGE,
-                        false, 0, fadeOutMs, false, maxPri, false
+                        false, 0, fadeOutMs, false, maxPri, false, ""
                     );
                 }
                 case STOP -> {
@@ -117,7 +120,7 @@ public final class AudioBinaryCodec {
                         action, sessionId, handleId,
                         "", AudioCategory.RECORDS, AudioFalloff.LINEAR, AudioAnchorKind.NONE,
                         "", 0.0, 0.0, 0.0, -1, 1.0f, 1.0f, AudioConstants.DEFAULT_RANGE,
-                        false, 0, fadeOutMs, false, 2, false
+                        false, 0, fadeOutMs, false, 2, false, ""
                     );
                 }
                 case UPDATE -> {
@@ -131,7 +134,7 @@ public final class AudioBinaryCodec {
                         action, sessionId, handleId,
                         "", AudioCategory.RECORDS, AudioFalloff.LINEAR, AudioAnchorKind.POS,
                         "", x, y, z, -1, vol, pitch, range,
-                        false, 0, 600, false, 2, false
+                        false, 0, 600, false, 2, false, ""
                     );
                 }
                 case START -> {
@@ -154,11 +157,14 @@ public final class AudioBinaryCodec {
                     int fadeInMs = clampInt(inp.readInt(), 0, 60_000);
                     int fadeOutMs = clampInt(inp.readInt(), 0, 60_000);
                     int pri = clampInt(inp.readByte(), 0, 10);
+                    String customCurveSpec = falloff == AudioFalloff.CUSTOM
+                        ? BinaryWire.readBoundedUtf8(inp, 256)
+                        : "";
                     yield new AudioWireFrame(
                         action, sessionId, handleId,
                         soundId, cat, falloff, anchorKind,
                         dim, x, y, z, followEntityId, vol, pitch, range,
-                        loop, fadeInMs, fadeOutMs, duck, pri, playerTier
+                        loop, fadeInMs, fadeOutMs, duck, pri, playerTier, customCurveSpec
                     );
                 }
             };

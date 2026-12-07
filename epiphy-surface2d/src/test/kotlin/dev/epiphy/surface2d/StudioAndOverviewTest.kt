@@ -384,6 +384,7 @@ class StudioAndOverviewTest {
         ControlPanelRegistry.clearAllForTest()
 
         // 5. OverviewRuntimeSampler 真实时间窗口映射验证
+        OverviewRuntimeSampler.resetFrameStateForTest()
         val t0 = 1_000_000L
         OverviewRuntimeSampler.recordFrameSample(1_000_000_000L, t0 - 16_000L)
         OverviewRuntimeSampler.recordFrameSample(1_016_000_000L, t0 - 4_000L)
@@ -393,5 +394,52 @@ class StudioAndOverviewTest {
         val n5s = OverviewRuntimeSampler.sampleTimeWindow(5_000L, t0, outMs, outX)
         assertTrue(n5s >= 2)
         assertTrue(outX[n5s - 1] > outX[n5s - 2])
+    }
+
+    @Test
+    fun `overview 30s time buckets reject screen-open gap spikes, picker page slice clamps bounds, and studio supports non-monotonic audio curves`() {
+        // 1. 100ms 时间桶覆盖 30s 窗口，且 >500ms 断档不写入 250ms 虚高尖峰
+        OverviewRuntimeSampler.resetFrameStateForTest()
+        val baseMs = 50_000_000L
+        var ns = 50_000_000_000L
+        // 30s 跨度内每隔 1s 写入一个 16ms 样本，中间包含一次 900ms 切屏断档
+        for (sec in 0..30) {
+            val wall = baseMs + sec * 1_000L
+            ns += if (sec == 15) 900_000_000L else 16_000_000L
+            OverviewRuntimeSampler.recordFrameSample(ns, wall)
+            if (sec == 15) {
+                // 断档后紧跟正常一帧，确认基准时间已刷新且无 250ms 尖峰
+                ns += 16_000_000L
+                OverviewRuntimeSampler.recordFrameSample(ns, wall + 16L)
+            }
+        }
+        val ms30 = FloatArray(400)
+        val x30 = FloatArray(400)
+        val count30 = OverviewRuntimeSampler.sampleTimeWindow(30_000L, baseMs + 30_000L, ms30, x30)
+        assertTrue(count30 >= 25, "Expected >= 25 bucketed points across 30s window, got $count30")
+        assertTrue(x30[0] <= 0.10f && x30[count30 - 1] >= 0.90f, "30s window must span start to NOW without truncation")
+        for (i in 0 until count30) {
+            assertTrue(ms30[i] <= 25.0f, "Screen-open >500ms gap must not inject spike at idx=$i: ${ms30[i]}ms")
+        }
+
+        // 2. BlockItemPickerModal 分页切分边界验证
+        val pValid = dev.epiphy.surface2d.client.panel.studio.BlockItemPickerModal.computePageSlice(250, 80, 2)
+        assertEquals(Triple(2, 4, 160), pValid)
+        val pClamped = dev.epiphy.surface2d.client.panel.studio.BlockItemPickerModal.computePageSlice(250, 80, 99)
+        assertEquals(Triple(3, 4, 240), pClamped)
+        val pEmpty = dev.epiphy.surface2d.client.panel.studio.BlockItemPickerModal.computePageSlice(0, 80, 5)
+        assertEquals(Triple(0, 1, 0), pEmpty)
+
+        // 3. StudioPreviewCanvas 自定义非单调衰减曲线（允许后段高于前段）
+        val parsed = StudioPreviewCanvas.parseCurvePoints("0.0:0.25,0.70:1.65,1.0:0.0")
+        assertEquals(3, parsed.size)
+        val gStart = StudioPreviewCanvas.evaluateCurvePoints(parsed, 0.0)
+        val gPeak = StudioPreviewCanvas.evaluateCurvePoints(parsed, 0.70)
+        val gEnd = StudioPreviewCanvas.evaluateCurvePoints(parsed, 1.0)
+        assertEquals(0.25, gStart, 1e-4)
+        assertEquals(1.65, gPeak, 1e-4)
+        assertTrue(gPeak > gStart, "Rear distance stop must allow higher gain than origin")
+        assertEquals(0.0, gEnd, 1e-4)
+        assertEquals("0.00:0.25,0.70:1.65,1.00:0.00", StudioPreviewCanvas.formatCurvePoints(parsed))
     }
 }

@@ -927,7 +927,9 @@ object EpiphySurface2DClientBootstrap {
                 "shakeMode" to ((values["shakeMode"] as? String) ?: "none"),
                 "outlineMode" to ((values["outlineMode"] as? String) ?: "none"),
                 "typewriter" to ((values["typewriter"] as? Boolean) ?: false),
-                "lifeMode" to ((values["lifeMode"] as? String) ?: "timed")
+                "lifeMode" to ((values["lifeMode"] as? String) ?: "timed"),
+                "showInGui" to true,
+                "renderPriority" to 200
             )
             if (nodesList.isNotEmpty()) envMap["nodes"] = nodesList
             if (tracksMap.isNotEmpty()) {
@@ -935,7 +937,7 @@ object EpiphySurface2DClientBootstrap {
                 envMap["tracks"] = tracksMap
             }
             Surface2DClientEngine.enqueueEnvelope(Surface2DEnvelopeParser.parsePureEnvelope(envMap))
-            return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+            return PanelActionFeedback(true, "epiphy_surface2d.studio.toast.previewStarted")
         }
 
         override fun stopPreview() {

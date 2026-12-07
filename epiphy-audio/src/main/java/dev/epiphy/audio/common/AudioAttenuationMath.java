@@ -16,8 +16,109 @@ public final class AudioAttenuationMath {
     public static final int FALLOFF_SMOOTH = 1;
     public static final int FALLOFF_CUTOFF = 2;
     public static final int FALLOFF_FLAT = 3;
+    public static final int FALLOFF_CUSTOM = 4;
 
     private AudioAttenuationMath() {}
+
+    /**
+     * Parses a custom curve string (`"d0:g0,d1:g1,..."`) into `[distStops, gainStops]` sorted by distance.
+     */
+    public static float[][] parseCustomCurve(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return defaultCustomCurve();
+        }
+        String body = raw.trim();
+        if (body.startsWith("custom:")) {
+            body = body.substring("custom:".length()).trim();
+        }
+        String[] parts = body.split("[,;\\s]+");
+        float[] tmpD = new float[8];
+        float[] tmpG = new float[8];
+        int count = 0;
+        for (String token : parts) {
+            if (token == null || token.isEmpty() || count >= 8) continue;
+            int sep = token.indexOf(':');
+            if (sep <= 0 || sep >= token.length() - 1) continue;
+            try {
+                float d = Float.parseFloat(token.substring(0, sep));
+                float g = Float.parseFloat(token.substring(sep + 1));
+                if (!Float.isFinite(d) || !Float.isFinite(g)) continue;
+                tmpD[count] = Math.max(0.0f, Math.min(1.0f, d));
+                tmpG[count] = Math.max(0.0f, Math.min(2.0f, g));
+                count++;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (count < 2) {
+            return defaultCustomCurve();
+        }
+        for (int i = 1; i < count; i++) {
+            float kd = tmpD[i];
+            float kg = tmpG[i];
+            int j = i - 1;
+            while (j >= 0 && tmpD[j] > kd) {
+                tmpD[j + 1] = tmpD[j];
+                tmpG[j + 1] = tmpG[j];
+                j--;
+            }
+            tmpD[j + 1] = kd;
+            tmpG[j + 1] = kg;
+        }
+        float[] distStops = new float[count];
+        float[] gainStops = new float[count];
+        System.arraycopy(tmpD, 0, distStops, 0, count);
+        System.arraycopy(tmpG, 0, gainStops, 0, count);
+        return new float[][] { distStops, gainStops };
+    }
+
+    private static float[][] defaultCustomCurve() {
+        return new float[][] {
+            new float[] { 0.0f, 0.35f, 0.7f, 1.0f },
+            new float[] { 1.0f, 0.85f, 0.35f, 0.0f }
+        };
+    }
+
+    /**
+     * Evaluates a piecewise-linear custom distance curve allowing rear points to exceed front points.
+     */
+    public static float computeCustomCurveFactor(
+        double distance,
+        double range,
+        float[] distStops,
+        float[] gainStops
+    ) {
+        if (range <= 1.0e-4 || !Double.isFinite(range)) return 0.0f;
+        if (!Double.isFinite(distance) || distance >= range) return 0.0f;
+        if (distStops == null || gainStops == null || distStops.length == 0 || distStops.length != gainStops.length) {
+            return computeDistanceFactor(distance, range, FALLOFF_SMOOTH);
+        }
+        float t = distance <= 0.0 ? 0.0f : (float) Math.min(1.0, distance / range);
+        int last = distStops.length - 1;
+        if (t <= distStops[0]) {
+            return clampGain(gainStops[0]);
+        }
+        if (t >= distStops[last]) {
+            return clampGain(gainStops[last]);
+        }
+        for (int i = 0; i < last; i++) {
+            float d0 = distStops[i];
+            float d1 = distStops[i + 1];
+            if (t <= d1) {
+                float span = d1 - d0;
+                if (span <= 1.0e-5f) {
+                    return clampGain(gainStops[i + 1]);
+                }
+                float alpha = (t - d0) / span;
+                return clampGain(gainStops[i] + (gainStops[i + 1] - gainStops[i]) * alpha);
+            }
+        }
+        return clampGain(gainStops[last]);
+    }
+
+    private static float clampGain(float g) {
+        if (!Float.isFinite(g) || g <= 0.0f) return 0.0f;
+        return Math.min(2.0f, g);
+    }
 
     public static float computeDistanceFactor(double distance, double range, int falloffCode) {
         if (falloffCode == FALLOFF_FLAT) {
@@ -63,10 +164,24 @@ public final class AudioAttenuationMath {
         int falloffCode,
         float fadeFactor
     ) {
+        return computeEffectiveGain(baseVolume, distance, range, falloffCode, fadeFactor, null, null);
+    }
+
+    public static float computeEffectiveGain(
+        float baseVolume,
+        double distance,
+        double range,
+        int falloffCode,
+        float fadeFactor,
+        float[] customDistStops,
+        float[] customGainStops
+    ) {
         if (!Float.isFinite(baseVolume) || baseVolume <= 0.0f || !Float.isFinite(fadeFactor) || fadeFactor <= 0.0f) {
             return 0.0f;
         }
-        float distFactor = computeDistanceFactor(distance, range, falloffCode);
+        float distFactor = falloffCode == FALLOFF_CUSTOM
+            ? computeCustomCurveFactor(distance, range, customDistStops, customGainStops)
+            : computeDistanceFactor(distance, range, falloffCode);
         float raw = baseVolume * distFactor * fadeFactor;
         if (!Float.isFinite(raw) || raw <= 0.0f) return 0.0f;
         return Math.min(2.0f, raw);

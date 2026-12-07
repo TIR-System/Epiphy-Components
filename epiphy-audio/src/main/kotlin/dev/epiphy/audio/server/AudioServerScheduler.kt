@@ -79,7 +79,8 @@ object AudioServerScheduler {
         val fadeOutMs: Int = 600,
         val duckVanillaMusic: Boolean = false,
         val priority: Int = 2,
-        val isPlayerTier: Boolean = false
+        val isPlayerTier: Boolean = false,
+        val customCurveSpec: String = ""
     )
 
     data class AudioHandle(
@@ -114,7 +115,8 @@ object AudioServerScheduler {
         val fadeOutMs: Int,
         val duckVanillaMusic: Boolean,
         val priority: Int,
-        val mergeClusters: Boolean
+        val mergeClusters: Boolean,
+        val customCurveSpec: String = ""
     )
 
     private val sessionId = System.nanoTime()
@@ -518,7 +520,8 @@ object AudioServerScheduler {
                     fadeInMs = binding.fadeInMs,
                     fadeOutMs = binding.fadeOutMs,
                     duckVanillaMusic = binding.duckVanillaMusic,
-                    priority = binding.priority
+                    priority = binding.priority,
+                    customCurveSpec = binding.customCurveSpec
                 )
             )
             if (id > 0) keptIds.add(id)
@@ -692,7 +695,8 @@ object AudioServerScheduler {
                     fadeOutMs = h.request.fadeOutMs,
                     duckVanillaMusic = h.request.duckVanillaMusic,
                     priority = h.request.priority,
-                    isPlayerTier = h.request.isPlayerTier
+                    isPlayerTier = h.request.isPlayerTier,
+                    customCurveSpec = h.request.customCurveSpec
                 )
             )
         }

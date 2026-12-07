@@ -40,7 +40,8 @@ enum class AudioFalloff(val code: Int, val wireName: String) {
     LINEAR(AudioAttenuationMath.FALLOFF_LINEAR, "linear"),
     SMOOTH(AudioAttenuationMath.FALLOFF_SMOOTH, "smooth"),
     CUTOFF(AudioAttenuationMath.FALLOFF_CUTOFF, "cutoff"),
-    FLAT(AudioAttenuationMath.FALLOFF_FLAT, "flat");
+    FLAT(AudioAttenuationMath.FALLOFF_FLAT, "flat"),
+    CUSTOM(AudioAttenuationMath.FALLOFF_CUSTOM, "custom");
 
     companion object {
         @JvmStatic
@@ -49,12 +50,25 @@ enum class AudioFalloff(val code: Int, val wireName: String) {
         @JvmStatic
         fun parse(raw: String?): AudioFalloff {
             if (raw.isNullOrBlank()) return LINEAR
-            return when (raw.trim().lowercase(Locale.ROOT)) {
+            val normalized = raw.trim().lowercase(Locale.ROOT)
+            if (normalized.startsWith("custom:")) return CUSTOM
+            return when (normalized) {
                 "linear" -> LINEAR
                 "smooth" -> SMOOTH
                 "cutoff", "step" -> CUTOFF
                 "flat", "2d" -> FLAT
+                "custom" -> CUSTOM
                 else -> LINEAR
+            }
+        }
+
+        fun extractCustomCurveSpec(raw: String?): String {
+            if (raw.isNullOrBlank()) return ""
+            val trimmed = raw.trim()
+            return if (trimmed.lowercase(Locale.ROOT).startsWith("custom:")) {
+                trimmed.substring("custom:".length).trim()
+            } else {
+                ""
             }
         }
     }
@@ -140,5 +154,6 @@ data class AudioWireFrame(
     val fadeOutMs: Int = 600,
     val duckVanillaMusic: Boolean = false,
     val priority: Int = 2,
-    val isPlayerTier: Boolean = false
+    val isPlayerTier: Boolean = false,
+    val customCurveSpec: String = ""
 )

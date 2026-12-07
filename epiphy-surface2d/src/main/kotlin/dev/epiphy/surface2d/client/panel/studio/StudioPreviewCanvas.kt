@@ -47,6 +47,93 @@ class StudioPreviewCanvas(
         private const val FALLOFF_LINEAR = "linear"
         private const val FALLOFF_CUTOFF = "cutoff"
         private const val FALLOFF_FLAT = "flat"
+        private const val FALLOFF_CUSTOM = "custom"
+        const val DEFAULT_CUSTOM_CURVE = "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0"
+
+        /**
+         * Parses `"d0:g0,d1:g1,..."` (`d` in `[0,1]`, `g` in `[0,2]`) sorted ascending by `d`.
+         */
+        @JvmStatic
+        fun parseCurvePoints(raw: String?): List<Pair<Float, Float>> {
+            if (raw.isNullOrBlank()) return defaultCurvePointList()
+            val body = raw.trim().removePrefix("custom:").trim()
+            val tokens = body.split(',', ';', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+            val out = ArrayList<Pair<Float, Float>>(8)
+            for (tok in tokens) {
+                if (out.size >= 8) break
+                val sep = tok.indexOf(':')
+                if (sep <= 0 || sep >= tok.length - 1) continue
+                val d = tok.substring(0, sep).toFloatOrNull() ?: continue
+                val g = tok.substring(sep + 1).toFloatOrNull() ?: continue
+                if (!d.isFinite() || !g.isFinite()) continue
+                out.add(d.coerceIn(0.0f, 1.0f) to g.coerceIn(0.0f, 2.0f))
+            }
+            if (out.size < 2) return defaultCurvePointList()
+            return out.sortedBy { it.first }
+        }
+
+        private fun defaultCurvePointList(): List<Pair<Float, Float>> = listOf(
+            0.0f to 1.0f,
+            0.35f to 0.85f,
+            0.70f to 0.35f,
+            1.0f to 0.0f
+        )
+
+        /**
+         * Formats curve stops back into `"d0:g0,d1:g1,..."`.
+         */
+        @JvmStatic
+        fun formatCurvePoints(pts: List<Pair<Float, Float>>): String {
+            return pts.sortedBy { it.first }
+                .take(8)
+                .joinToString(",") { (d, g) ->
+                    String.format(Locale.ROOT, "%.2f:%.2f", d.coerceIn(0f, 1f), g.coerceIn(0f, 2f))
+                }
+        }
+
+        /**
+         * Evaluates piecewise-linear custom curve gain for `distRatio` in `[0,1]` (allows non-monotonic peaks > 1.0x).
+         */
+        @JvmStatic
+        fun evaluateCurvePoints(pts: List<Pair<Float, Float>>, distRatio: Double): Double {
+            if (pts.isEmpty()) return 1.0
+            if (distRatio >= 1.0) return 0.0
+            val t = distRatio.coerceIn(0.0, 1.0).toFloat()
+            val sorted = pts.sortedBy { it.first }
+            if (t <= sorted.first().first) return sorted.first().second.toDouble().coerceIn(0.0, 2.0)
+            if (t >= sorted.last().first) return sorted.last().second.toDouble().coerceIn(0.0, 2.0)
+            for (i in 0 until sorted.size - 1) {
+                val (d0, g0) = sorted[i]
+                val (d1, g1) = sorted[i + 1]
+                if (t <= d1) {
+                    val span = d1 - d0
+                    if (span <= 1.0e-5f) return g1.toDouble().coerceIn(0.0, 2.0)
+                    val a = (t - d0) / span
+                    return (g0 + (g1 - g0) * a).toDouble().coerceIn(0.0, 2.0)
+                }
+            }
+            return sorted.last().second.toDouble().coerceIn(0.0, 2.0)
+        }
+
+        /**
+         * Samples a preset falloff curve into editable custom control points.
+         */
+        @JvmStatic
+        fun samplePresetToCurvePoints(falloff: String): List<Pair<Float, Float>> {
+            val stops = floatArrayOf(0.0f, 0.25f, 0.50f, 0.75f, 1.0f)
+            return stops.map { d ->
+                val g = when (falloff) {
+                    FALLOFF_FLAT -> 1.0f
+                    FALLOFF_CUTOFF -> if (d >= 0.99f) 0.0f else 1.0f
+                    FALLOFF_SMOOTH -> {
+                        val t = (1.0f - d).coerceIn(0f, 1f)
+                        t * t * (3.0f - 2.0f * t)
+                    }
+                    else -> (1.0f - d).coerceIn(0f, 1f)
+                }
+                d to g
+            }
+        }
 
         /**
          * 计算 `fx3d.item` `ribbon_ring` 的三维闭环采样点（确保 `step = 0` 与 `step = segs` 的 Y 坐标完全重合闭合）。
@@ -81,7 +168,7 @@ class StudioPreviewCanvas(
         }
     }
 
-    private enum class GizmoDragMode { NONE, MOVE, SCALE, ROTATE, ROTATE_3D, AUDIO_VOLUME, AUDIO_RANGE }
+    private enum class GizmoDragMode { NONE, MOVE, SCALE, ROTATE, ROTATE_3D, AUDIO_VOLUME, AUDIO_RANGE, AUDIO_CURVE_POINT }
 
     private data class InteractiveRegion(val x: Int, val y: Int, val w: Int, val h: Int, val action: () -> Unit)
 
@@ -99,7 +186,7 @@ class StudioPreviewCanvas(
     private var pause3DAnim = false
     private var pausedPhaseMs = 0L
 
-    private val curveScratch = FloatArray(40)
+    private val curveScratch = FloatArray(48)
     private var audioPlotX = 0
     private var audioPlotY = 0
     private var audioPlotW = 100
@@ -107,7 +194,9 @@ class StudioPreviewCanvas(
     private var audioVolHandleX = 0
     private var audioVolHandleY = 0
     private var audioRangeHandleX = 0
-    private var audioRangeHandleY = 0
+    private var audioRangeTrackY = 0
+    private var activeCurvePointIdx = -1
+    private var activeCustomNodes: List<Pair<Float, Float>> = emptyList()
 
     private var scaleHandleX = 0
     private var scaleHandleY = 0
@@ -876,8 +965,14 @@ class StudioPreviewCanvas(
         val falloff = ((values["falloff"] as? String) ?: FALLOFF_SMOOTH).lowercase(Locale.ROOT)
         val range = ((values["range"] as? Number)?.toFloat() ?: 32.0f).coerceIn(4.0f, 128.0f)
         val volume = ((values["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.1f, 2.0f)
+        val customNodes = if (falloff == FALLOFF_CUSTOM) {
+            parseCurvePoints(values["curvePoints"] as? String)
+        } else {
+            samplePresetToCurvePoints(falloff)
+        }
+        activeCustomNodes = customNodes
 
-        // 顶部标题与 4 枚直接可点的衰减曲线药丸按钮
+        // 顶部标题与 5 枚直接可点的衰减模式按钮（含 custom）
         g.drawString(
             font,
             "${tr("epiphy_surface2d.studio.preview.curveLabel")} [$falloff · ${range.roundToInt()}b · ${String.format(Locale.ROOT, "%.1fx", volume)}]",
@@ -886,10 +981,10 @@ class StudioPreviewCanvas(
             PanelTheme.TEXT_ON_DARK,
             false
         )
-        val modes = listOf(FALLOFF_SMOOTH, FALLOFF_LINEAR, FALLOFF_CUTOFF, FALLOFF_FLAT)
+        val modes = listOf(FALLOFF_SMOOTH, FALLOFF_LINEAR, FALLOFF_CUTOFF, FALLOFF_FLAT, FALLOFF_CUSTOM)
         var chipX = canvasX + 8
         val chipY = canvasY + 18
-        val chipW = max(36, (canvasW - 16 - 9) / 4)
+        val chipW = max(28, (canvasW - 16 - 12) / 5)
         for (m in modes) {
             val sel = falloff == m
             val hov = mouseX in chipX until (chipX + chipW) && mouseY in chipY until (chipY + 14)
@@ -899,70 +994,125 @@ class StudioPreviewCanvas(
             )
             interactiveRegions.add(InteractiveRegion(chipX, chipY, chipW, 14) {
                 viewModel.setParamValue(target.targetId, "falloff", m)
+                if (m == FALLOFF_CUSTOM && (values["curvePoints"] as? String).isNullOrBlank()) {
+                    viewModel.setParamValue(target.targetId, "curvePoints", DEFAULT_CUSTOM_CURVE)
+                }
             })
             chipX += chipW + 3
         }
 
-        audioPlotX = canvasX + 18
-        audioPlotY = canvasY + 38
-        audioPlotW = max(50, canvasW - 32)
-        audioPlotH = max(40, canvasH - 68)
+        audioPlotX = canvasX + 32
+        audioPlotY = canvasY + 37
+        audioPlotW = max(56, canvasW - 42)
+        audioPlotH = max(44, canvasH - 80)
 
+        // 绘制 2.0x / 1.0x / 0.0x Y 轴刻度与比例参考网格（X 轴全程恒为 0m .. range m，绝不画误导性截断竖线）
+        fun yForValue(v: Float): Int =
+            (audioPlotY + audioPlotH - 1f - (v.coerceIn(0f, 2f) / 2.0f) * (audioPlotH - 3f)).roundToInt()
+
+        val yTop = yForValue(2.0f)
+        val yMid = yForValue(1.0f)
+        val yBot = yForValue(0.0f)
+        g.fill(audioPlotX, yMid, audioPlotX + audioPlotW, yMid + 1, PanelTheme.SPARKLINE_GRID)
+        g.fill(audioPlotX, yForValue(0.5f), audioPlotX + audioPlotW, yForValue(0.5f) + 1, PanelTheme.LINE_HAIRLINE)
+        g.fill(audioPlotX, yForValue(1.5f), audioPlotX + audioPlotW, yForValue(1.5f) + 1, PanelTheme.LINE_HAIRLINE)
+        for (q in 1..3) {
+            val gx = audioPlotX + (audioPlotW * q / 4)
+            g.fill(gx, audioPlotY + 1, gx + 1, audioPlotY + audioPlotH - 1, PanelTheme.LINE_HAIRLINE)
+        }
+        g.drawString(font, "2.0x", canvasX + 4, yTop - 3, PanelTheme.TEXT_ON_DARK_DIM, false)
+        g.drawString(font, "1.0x", canvasX + 4, yMid - 4, PanelTheme.TEXT_ON_DARK_DIM, false)
+        g.drawString(font, "0.0x", canvasX + 4, yBot - 6, PanelTheme.TEXT_ON_DARK_DIM, false)
+
+        // 主包络线始终反映 0m..range 的实际倍率曲线（允许自定义后段高增益）
         val n = curveScratch.size
         for (i in 0 until n) {
             val distRatio = i.toDouble() / (n - 1).toDouble()
-            val gainFactor = evaluateAudioGain(falloff, distRatio)
-            curveScratch[i] = (volume * gainFactor).toFloat()
+            val gainFactor = evaluateAudioGain(falloff, customNodes, distRatio)
+            curveScratch[i] = gainFactor.toFloat().coerceIn(0f, 2.0f)
         }
-
-        // Y 轴音量虚线参考（1.0x）
-        val y1x = (audioPlotY + audioPlotH - 1f - (1.0f / 2.0f) * (audioPlotH - 3f)).roundToInt()
-        g.fill(audioPlotX, y1x, audioPlotX + audioPlotW, y1x + 1, PanelTheme.SPARKLINE_GRID)
-
         PanelTheme.drawSparklinePlot(g, audioPlotX, audioPlotY, audioPlotW, audioPlotH, curveScratch, n, 2.0f, PanelTheme.ACCENT_ORANGE)
 
-        // 可拖拽的音量 Y 手柄（左侧竖轴）
-        audioVolHandleX = audioPlotX
-        audioVolHandleY = (audioPlotY + audioPlotH - 1f - (volume / 2.0f) * (audioPlotH - 3f)).roundToInt().coerceIn(audioPlotY, audioPlotY + audioPlotH - 2)
-        g.fill(audioPlotX, audioVolHandleY, audioPlotX + 6, audioVolHandleY + 1, PanelTheme.ACCENT_SKY_BRIGHT)
-        SmoothVectorRenderer.drawSmoothDisc(g, (audioVolHandleX - 2).toFloat(), audioVolHandleY.toFloat(), 3.8f, PanelTheme.ACCENT_ORANGE)
+        // 若基础 volume 偏离 1.0x，额外用天蓝色平滑折线展示 volume * curve 有效听感包络
+        if (abs(volume - 1.0f) > 0.05f) {
+            var prevEffX = audioPlotX.toFloat()
+            var prevEffY = yForValue((curveScratch[0] * volume).coerceIn(0f, 2f)).toFloat()
+            for (i in 1 until n) {
+                val nx = audioPlotX + (i.toFloat() / (n - 1).toFloat()) * (audioPlotW - 1)
+                val ny = yForValue((curveScratch[i] * volume).coerceIn(0f, 2f)).toFloat()
+                SmoothVectorRenderer.drawSmoothConnector(g, prevEffX, prevEffY, nx, ny, PanelTheme.ACCENT_SKY_BRIGHT, 1.25f, false, false)
+                prevEffX = nx; prevEffY = ny
+            }
+        }
 
-        // 可拖拽的半径 X 手柄（底部横轴）
+        // 绘制可拖拽的曲线控制点（custom 模式高亮实心节点，其它模式也直接显示节点以支持拖即转自定义）
+        for (idx in customNodes.indices) {
+            val (d, gain) = customNodes[idx]
+            val nx = audioPlotX + (d.coerceIn(0f, 1f) * (audioPlotW - 1)).roundToInt()
+            val ny = yForValue(gain)
+            val near = hypot((mouseX - nx).toDouble(), (mouseY - ny).toDouble()) <= 7.0
+            val active = idx == activeCurvePointIdx || near
+            val nodeCol = when {
+                active -> PanelTheme.TEXT_ON_DARK
+                falloff == FALLOFF_CUSTOM -> PanelTheme.ACCENT_SKY_BRIGHT
+                else -> PanelTheme.ACCENT_ORANGE
+            }
+            SmoothVectorRenderer.drawSmoothDisc(g, nx.toFloat(), ny.toFloat(), if (active) 4.4f else 3.3f, PanelTheme.INK_CONSOLE)
+            SmoothVectorRenderer.drawSmoothDisc(g, nx.toFloat(), ny.toFloat(), if (active) 3.2f else 2.3f, nodeCol)
+        }
+
+        // 左侧竖轴基础音量手柄（独立于曲线节点，向左突出标示 BASE VOL）
+        audioVolHandleX = audioPlotX - 3
+        audioVolHandleY = yForValue(volume).coerceIn(audioPlotY + 2, audioPlotY + audioPlotH - 2)
+        g.fill(audioPlotX - 5, audioVolHandleY, audioPlotX + 2, audioVolHandleY + 1, PanelTheme.ACCENT_ORANGE)
+        SmoothVectorRenderer.drawSmoothDisc(g, audioVolHandleX.toFloat(), audioVolHandleY.toFloat(), 3.3f, PanelTheme.ACCENT_ORANGE)
+
+        // X 轴距离刻度标签（左 0m / 中 50% / 右 range m — 完整反映衰减边界，绝不截断曲线）
+        val axisLabelY = audioPlotY + audioPlotH + 3
+        g.drawString(font, "0m", audioPlotX, axisLabelY, PanelTheme.TEXT_ON_DARK_DIM, false)
+        val midLbl = "${(range * 0.5f).roundToInt()}m"
+        g.drawString(font, midLbl, audioPlotX + (audioPlotW - font.width(midLbl)) / 2, axisLabelY, PanelTheme.TEXT_ON_DARK_DIM, false)
+        val maxLbl = "${range.roundToInt()}m"
+        g.drawString(font, maxLbl, audioPlotX + audioPlotW - font.width(maxLbl), axisLabelY, PanelTheme.ACCENT_SKY_BRIGHT, false)
+
+        // 独立位于 X 轴下方的最大半径横向缩放轨（只缩整体半径标尺，不穿过上方曲线区域）
+        audioRangeTrackY = audioPlotY + audioPlotH + 17
+        val maxPrefix = tr("epiphy_surface2d.studio.preview.maxRangeAxis")
+        g.drawString(font, maxPrefix, canvasX + 4, audioRangeTrackY - 3, PanelTheme.TEXT_ON_DARK_DIM, false)
         val rangeNorm = ((range - 4.0f) / 124.0f).coerceIn(0f, 1f)
-        audioRangeHandleX = (audioPlotX + rangeNorm * audioPlotW).roundToInt().coerceIn(audioPlotX + 2, audioPlotX + audioPlotW - 2)
-        audioRangeHandleY = audioPlotY + audioPlotH
-        g.fill(audioRangeHandleX, audioPlotY, audioRangeHandleX + 1, audioRangeHandleY, PanelTheme.SPARKLINE_SKY_LINE)
-        SmoothVectorRenderer.drawSmoothDisc(g, audioRangeHandleX.toFloat(), audioRangeHandleY.toFloat(), 3.8f, PanelTheme.ACCENT_SKY_BRIGHT)
+        audioRangeHandleX = (audioPlotX + rangeNorm * audioPlotW).roundToInt().coerceIn(audioPlotX + 3, audioPlotX + audioPlotW - 3)
+        g.fill(audioPlotX, audioRangeTrackY, audioPlotX + audioPlotW, audioRangeTrackY + 2, PanelTheme.SPARKLINE_GRID)
+        g.fill(audioPlotX, audioRangeTrackY, audioRangeHandleX, audioRangeTrackY + 2, PanelTheme.ACCENT_SKY_BRIGHT)
+        SmoothVectorRenderer.drawSmoothDisc(g, audioRangeHandleX.toFloat(), (audioRangeTrackY + 1).toFloat(), 4.0f, PanelTheme.ACCENT_SKY_BRIGHT)
 
         // 鼠标悬停测距读数探针
         if (mouseX in audioPlotX..(audioPlotX + audioPlotW) && mouseY in audioPlotY..(audioPlotY + audioPlotH)) {
             val relX = ((mouseX - audioPlotX).toFloat() / max(1, audioPlotW).toFloat()).coerceIn(0f, 1f)
             val probeDist = relX * range
-            val probeGain = (volume * evaluateAudioGain(falloff, relX.toDouble())).toFloat()
-            val pyCurve = (audioPlotY + audioPlotH - 1f - (probeGain / 2.0f) * (audioPlotH - 3f)).roundToInt().coerceIn(audioPlotY, audioPlotY + audioPlotH)
+            val curveFactor = evaluateAudioGain(falloff, customNodes, relX.toDouble()).toFloat()
+            val effGain = (volume * curveFactor).coerceIn(0f, 2f)
+            val pyCurve = yForValue(curveFactor).coerceIn(audioPlotY, audioPlotY + audioPlotH)
             g.fill(mouseX, audioPlotY, mouseX + 1, audioPlotY + audioPlotH, PanelTheme.STUDIO_ANCHOR_GUIDE_LINE)
             SmoothVectorRenderer.drawSmoothDisc(g, mouseX.toFloat(), pyCurve.toFloat(), 2.6f, PanelTheme.TEXT_ON_DARK)
-            val probeTxt = String.format(Locale.ROOT, "%.1fm -> %.0f%%", probeDist, probeGain * 100f)
+            val probeTxt = String.format(Locale.ROOT, "%.1fm -> %.0f%% (x%.2f)", probeDist, curveFactor * 100f, effGain)
             val pw = font.width(probeTxt) + 8
             val px = (mouseX + 6).let { if (it + pw > canvasX + canvasW - 4) max(audioPlotX, mouseX - pw - 6) else it }
             g.fill(px, audioPlotY + 2, px + pw, audioPlotY + 13, PanelTheme.INK_CONSOLE)
             g.drawString(font, probeTxt, px + 4, audioPlotY + 4, PanelTheme.TEXT_ON_DARK, false)
         }
 
-        g.drawString(font, "0m", audioPlotX, audioPlotY + audioPlotH + 5, PanelTheme.TEXT_ON_DARK_DIM, false)
-        val maxLbl = "${range.roundToInt()}m"
-        g.drawString(font, maxLbl, audioPlotX + audioPlotW - font.width(maxLbl), audioPlotY + audioPlotH + 5, PanelTheme.ACCENT_SKY_BRIGHT, false)
         g.drawString(
             font,
             PanelIndustrialWidgets.ellipsize(font, tr("epiphy_surface2d.studio.preview.curveInteractHint"), canvasW - 12),
             canvasX + 6,
-            canvasY + canvasH - 12,
+            canvasY + canvasH - 11,
             PanelTheme.TEXT_ON_DARK_DIM,
             false
         )
     }
 
-    private fun evaluateAudioGain(falloff: String, distRatio: Double): Double = when (falloff) {
+    private fun evaluateAudioGain(falloff: String, customNodes: List<Pair<Float, Float>>, distRatio: Double): Double = when (falloff) {
+        FALLOFF_CUSTOM -> evaluateCurvePoints(customNodes, distRatio)
         FALLOFF_FLAT -> 1.0
         FALLOFF_CUTOFF -> if (distRatio >= 1.0) 0.0 else 1.0
         FALLOFF_SMOOTH -> {
@@ -1134,10 +1284,27 @@ class StudioPreviewCanvas(
     }
 
     fun mouseClicked(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double, button: Int): Boolean {
-        if (button != 0) return false
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
         val caps = target.previewCapabilities
+
+        // 右键支持删除自定义曲线上的中间控制点
+        if (button == 1) {
+            if (StudioPreviewCapability.CURVE_PLOT in caps &&
+                mx in (audioPlotX - 8)..(audioPlotX + audioPlotW + 8) &&
+                my in (audioPlotY - 8)..(audioPlotY + audioPlotH + 8)
+            ) {
+                val hitIdx = findNearestCurvePoint(mouseX, mouseY, 8.5)
+                if (hitIdx >= 0 && activeCustomNodes.size > 2) {
+                    val nextList = activeCustomNodes.toMutableList()
+                    nextList.removeAt(hitIdx)
+                    commitCustomCurveNodes(target.targetId, nextList)
+                    return true
+                }
+            }
+            return false
+        }
+        if (button != 0) return false
 
         // 画布内部交互控件优先命中（3D 暂停/重置、音频衰减模式、EOM 管线阶段）
         val hitInteractive = interactiveRegions.asReversed().firstOrNull {
@@ -1169,19 +1336,44 @@ class StudioPreviewCanvas(
         }
 
         if (StudioPreviewCapability.CURVE_PLOT in caps) {
-            if (hypot((mx - audioRangeHandleX).toDouble(), (my - audioRangeHandleY).toDouble()) <= 9.0 ||
-                (mx in audioPlotX..(audioPlotX + audioPlotW) && abs(my - audioRangeHandleY) <= 5)
+            // 1. 优先命中下方独立 Max Range 滑轨
+            if (hypot((mx - audioRangeHandleX).toDouble(), (my - audioRangeTrackY).toDouble()) <= 9.0 ||
+                (mx in audioPlotX..(audioPlotX + audioPlotW) && abs(my - audioRangeTrackY) <= 6)
             ) {
                 dragMode = GizmoDragMode.AUDIO_RANGE
                 applyAudioDrag(target, mouseX, mouseY)
                 return true
             }
-            if (hypot((mx - audioVolHandleX).toDouble(), (my - audioVolHandleY).toDouble()) <= 10.0 ||
-                my in audioPlotY..(audioPlotY + audioPlotH) && mx in (audioPlotX - 6)..(audioPlotX + audioPlotW)
+            // 2. 命中既有曲线控制点 -> 进入自由拖拽（若为预设则转为 custom）
+            val hitPtIdx = findNearestCurvePoint(mouseX, mouseY, 8.0)
+            if (hitPtIdx >= 0) {
+                activeCurvePointIdx = hitPtIdx
+                dragMode = GizmoDragMode.AUDIO_CURVE_POINT
+                applyCurvePointDrag(target, mouseX, mouseY)
+                return true
+            }
+            // 3. 命中左侧基础音量竖轨
+            if (hypot((mx - audioVolHandleX).toDouble(), (my - audioVolHandleY).toDouble()) <= 8.0 ||
+                (mx in (canvasX + 2)..(audioPlotX - 1) && my in audioPlotY..(audioPlotY + audioPlotH))
             ) {
                 dragMode = GizmoDragMode.AUDIO_VOLUME
                 applyAudioDrag(target, mouseX, mouseY)
                 return true
+            }
+            // 4. 点击空白波形绘图区 -> 插入新控制点并进入拖拽（最多 8 个点，支持后段高增益）
+            if (mx in audioPlotX..(audioPlotX + audioPlotW) && my in audioPlotY..(audioPlotY + audioPlotH)) {
+                val baseList = activeCustomNodes.toMutableList()
+                if (baseList.size < 8) {
+                    val nd = ((mouseX - audioPlotX).toFloat() / max(1, audioPlotW - 1)).coerceIn(0f, 1f)
+                    val ng = (2.0f * (1.0f - (mouseY - audioPlotY).toFloat() / max(1, audioPlotH - 3))).coerceIn(0f, 2f)
+                    val snappedPt = ((round(nd * 20f) / 20f).coerceIn(0f, 1f)) to ((round(ng * 20f) / 20f).coerceIn(0f, 2f))
+                    baseList.add(snappedPt)
+                    val sorted = baseList.sortedBy { it.first }
+                    activeCurvePointIdx = sorted.indexOf(snappedPt).coerceAtLeast(0)
+                    commitCustomCurveNodes(target.targetId, sorted)
+                    dragMode = GizmoDragMode.AUDIO_CURVE_POINT
+                    return true
+                }
             }
         }
 
@@ -1240,6 +1432,10 @@ class StudioPreviewCanvas(
                 applyAudioDrag(target, mouseX, mouseY)
                 return true
             }
+            GizmoDragMode.AUDIO_CURVE_POINT -> {
+                applyCurvePointDrag(target, mouseX, mouseY)
+                return true
+            }
             GizmoDragMode.ROTATE_3D -> {
                 rot3DYaw += (dragX * 0.025).toFloat()
                 rot3DPitch = (rot3DPitch + (dragY * 0.025).toFloat()).coerceIn(-1.2f, 1.2f)
@@ -1285,6 +1481,44 @@ class StudioPreviewCanvas(
         }
     }
 
+    private fun findNearestCurvePoint(mouseX: Double, mouseY: Double, maxRadius: Double): Int {
+        var bestIdx = -1
+        var bestDist = maxRadius
+        for (i in activeCustomNodes.indices) {
+            val (d, g) = activeCustomNodes[i]
+            val px = audioPlotX + d.coerceIn(0f, 1f) * (audioPlotW - 1)
+            val py = audioPlotY + audioPlotH - 1f - (g.coerceIn(0f, 2f) / 2.0f) * (audioPlotH - 3f)
+            val dist = hypot(mouseX - px, mouseY - py)
+            if (dist <= bestDist) {
+                bestDist = dist
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    private fun applyCurvePointDrag(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double) {
+        if (activeCustomNodes.isEmpty()) return
+        val idx = activeCurvePointIdx.coerceIn(0, activeCustomNodes.size - 1)
+        val rawD = ((mouseX - audioPlotX) / max(1, audioPlotW - 1)).toFloat().coerceIn(0f, 1f)
+        val rawG = (2.0f * (1.0f - ((mouseY - audioPlotY) / max(1, audioPlotH - 3)).toFloat())).coerceIn(0f, 2f)
+        val snappedD = (round(rawD * 20f) / 20f).coerceIn(0f, 1f)
+        val snappedG = (round(rawG * 20f) / 20f).coerceIn(0f, 2f)
+        val updatedPt = snappedD to snappedG
+        val nextList = activeCustomNodes.toMutableList()
+        nextList[idx] = updatedPt
+        val sorted = nextList.sortedBy { it.first }
+        activeCurvePointIdx = sorted.indexOf(updatedPt).coerceAtLeast(0)
+        commitCustomCurveNodes(target.targetId, sorted)
+    }
+
+    private fun commitCustomCurveNodes(targetId: String, nodes: List<Pair<Float, Float>>) {
+        activeCustomNodes = nodes
+        val encoded = formatCurvePoints(nodes)
+        viewModel.setParamValue(targetId, "falloff", FALLOFF_CUSTOM)
+        viewModel.setParamValue(targetId, "curvePoints", encoded)
+    }
+
     private fun apply2DGizmoDrag(target: StudioTargetDescriptor, mouseX: Double, mouseY: Double) {
         val values = viewModel.snapshotValues(target)
         val cur = (values["transform"] as? StudioTransform2D) ?: StudioTransform2D()
@@ -1324,5 +1558,6 @@ class StudioPreviewCanvas(
 
     fun mouseReleased() {
         dragMode = GizmoDragMode.NONE
+        activeCurvePointIdx = -1
     }
 }

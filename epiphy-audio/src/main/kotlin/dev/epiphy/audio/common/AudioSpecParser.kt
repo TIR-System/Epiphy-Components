@@ -56,7 +56,12 @@ object AudioSpecParser {
             PureDataGuard.assertPureDataTree(rawOpts, "audio.play")
         }
         val m = rawOpts ?: emptyMap<Any?, Any?>()
+        val rawFalloff = text(m["falloff"])
+        val falloff = AudioFalloff.parse(rawFalloff)
+        val customSpec = text(m["curvePoints"])?.trim().orEmpty()
+            .ifEmpty { AudioFalloff.extractCustomCurveSpec(rawFalloff) }
         val range = PureDataGuard.readWorldBlocks(m["range"] ?: m["radius"], AudioConstants.DEFAULT_RANGE)
+            .coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
         val fadeInMs = PureDataGuard.readDurationMillis(m["fadeIn"], TICK_CTX, 0.0).roundToInt().coerceIn(0, 60_000)
         val fadeOutMs = PureDataGuard.readDurationMillis(m["fadeOut"], TICK_CTX, 600.0).roundToInt().coerceIn(0, 60_000)
         val durationMs = PureDataGuard.readDurationMillis(m["duration"], TICK_CTX, 0.0)
@@ -67,7 +72,7 @@ object AudioSpecParser {
             group = text(m["group"])?.trim().orEmpty(),
             ownerProgramId = ownerProgramId,
             category = AudioCategory.parse(text(m["category"])),
-            falloff = AudioFalloff.parse(text(m["falloff"])),
+            falloff = falloff,
             anchor = anchor,
             audience = audience,
             targetPlayerUuids = targetPlayers,
@@ -80,7 +85,8 @@ object AudioSpecParser {
             fadeOutMs = fadeOutMs,
             duckVanillaMusic = flag(m["duckMusic"]) ?: flag(m["duckVanillaMusic"]) ?: false,
             priority = priority(m["priority"]),
-            isPlayerTier = isPlayerTier
+            isPlayerTier = isPlayerTier,
+            customCurveSpec = if (falloff == AudioFalloff.CUSTOM) customSpec else ""
         )
     }
 
@@ -94,6 +100,10 @@ object AudioSpecParser {
             PureDataGuard.assertPureDataTree(rawParams, "audio.bindBlock")
         }
         val params = rawParams ?: emptyMap<Any?, Any?>()
+        val rawFalloff = text(params["falloff"])
+        val falloff = AudioFalloff.parse(rawFalloff)
+        val customSpec = text(params["curvePoints"])?.trim().orEmpty()
+            .ifEmpty { AudioFalloff.extractCustomCurveSpec(rawFalloff) }
         val range = PureDataGuard.readWorldBlocks(params["range"] ?: params["radius"], AudioConstants.DEFAULT_RANGE)
             .coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
         val volume = (scalar(params["volume"])?.toFloat() ?: 1.0f).coerceIn(0f, 2f)
@@ -106,7 +116,7 @@ object AudioSpecParser {
             soundId = soundId.trim(),
             group = text(params["group"])?.trim().orEmpty().ifEmpty { "block:$normBlockId" },
             category = AudioCategory.parse(text(params["category"])),
-            falloff = AudioFalloff.parse(text(params["falloff"])),
+            falloff = falloff,
             volume = volume,
             pitch = pitch,
             range = range,
@@ -115,7 +125,8 @@ object AudioSpecParser {
             fadeOutMs = fadeOutMs,
             duckVanillaMusic = flag(params["duckMusic"]) ?: flag(params["duckVanillaMusic"]) ?: false,
             priority = priority(params["priority"]),
-            mergeClusters = flag(params["mergeClusters"]) ?: true
+            mergeClusters = flag(params["mergeClusters"]) ?: true,
+            customCurveSpec = if (falloff == AudioFalloff.CUSTOM) customSpec else ""
         )
     }
 

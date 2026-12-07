@@ -724,7 +724,7 @@ public final class SmoothVectorRenderer {
     }
 
     /**
-     * 绘制极低对比度的工业地形等高曲线与深度扫描线（参考图 4 纸面等高线底纹，带柔和雾蓝呼吸过渡）。
+     * 绘制清晰可读的闭合工程地形等高线簇与高程测量准星（仅概览控制中心使用，含首曲线与加粗计曲线层次）。
      */
     public static void drawTopographicContourLines(
             GuiGraphics g,
@@ -753,32 +753,52 @@ public final class SmoothVectorRenderer {
         Matrix4f pose = g.pose().last().pose();
         VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
 
-        // 5 组缓慢起伏的水平深度等高曲线（柔和贯通视口，不遮挡卡片文字）
-        int bands = 5;
-        int steps = 22;
-        float drift = (float) (ageSeconds * 0.22);
-        for (int b = 0; b < bands; b++) {
-            float baseY = vy + vh * (0.14f + b * 0.18f);
-            float amp1 = 10f + (b % 3) * 5.5f;
-            float amp2 = 5.5f + (b % 2) * 3.5f;
-            float phase = b * 1.15f + drift;
-            boolean skyBand = (b == 1 || b == 3);
-            float cr = skyBand ? sr : br;
-            float cg = skyBand ? sg : bg;
-            float cb = skyBand ? sb : bb;
-            float ca = skyBand ? (sa * 0.45f) : (ba * 0.65f);
+        float[][] clusters = new float[][] {
+            { vx + vw * 0.22f, vy + vh * 0.28f, Math.min(vw, vh) * 0.54f, 0.4f },
+            { vx + vw * 0.80f, vy + vh * 0.68f, Math.min(vw, vh) * 0.58f, 1.9f },
+            { vx + vw * 0.52f, vy + vh * 0.46f, Math.max(vw, vh) * 0.44f, 3.2f }
+        };
+        float drift = (float) (ageSeconds * 0.14);
+        int segs = 44;
 
-            float prevX = vx;
-            float prevY = baseY + (float) (Math.sin(phase) * amp1 + Math.cos(phase * 0.6) * amp2);
-            for (int s = 1; s <= steps; s++) {
-                float t = (float) s / (float) steps;
-                float cx = vx + vw * t;
-                float ang = t * 5.2f + phase;
-                float cy = baseY + (float) (Math.sin(ang) * amp1 + Math.cos(ang * 1.65f - b * 0.7f) * amp2);
-                emitFeatheredSegment(buf, pose, prevX, prevY, cx, cy, 0.75f, feather, cr, cg, cb, ca);
-                prevX = cx;
-                prevY = cy;
+        for (int c = 0; c < clusters.length; c++) {
+            float ccx = clusters[c][0];
+            float ccy = clusters[c][1];
+            float maxR = clusters[c][2];
+            float seed = clusters[c][3];
+            int rings = (c == 2) ? 5 : 6;
+            for (int ring = 1; ring <= rings; ring++) {
+                float rBase = maxR * ((float) ring / (float) rings);
+                boolean indexContour = (ring % 3 == 0);
+                boolean skyTint = (c == 1 && ring % 2 == 0) || (c == 2 && ring == 3);
+                float strokeW = indexContour ? 1.35f : 0.85f;
+                float cr = skyTint ? sr : br;
+                float cg = skyTint ? sg : bg;
+                float cb = skyTint ? sb : bb;
+                float ca = skyTint
+                    ? Math.min(0.62f, sa * (indexContour ? 1.35f : 0.92f))
+                    : Math.min(0.68f, ba * (indexContour ? 1.15f : 0.78f));
+
+                float prevX = 0f;
+                float prevY = 0f;
+                for (int s = 0; s <= segs; s++) {
+                    double theta = (Math.PI * 2.0 * s) / segs;
+                    float mod = 1.0f
+                        + 0.14f * (float) Math.sin(theta * 2.0 + seed + ring * 0.45f + drift * 0.35f)
+                        + 0.08f * (float) Math.cos(theta * 3.0 - seed * 0.7f - drift * 0.25f);
+                    float rr = rBase * mod;
+                    float px = ccx + (float) Math.cos(theta) * rr * 1.18f;
+                    float py = ccy + (float) Math.sin(theta) * rr * 0.82f;
+                    if (s > 0) {
+                        emitFeatheredSegment(buf, pose, prevX, prevY, px, py, strokeW, feather, cr, cg, cb, ca);
+                    }
+                    prevX = px;
+                    prevY = py;
+                }
             }
+            // 高程测量中心十字标
+            emitFeatheredSegment(buf, pose, ccx - 5f, ccy, ccx + 5f, ccy, 0.9f, feather, sr, sg, sb, Math.min(0.75f, sa * 1.35f));
+            emitFeatheredSegment(buf, pose, ccx, ccy - 5f, ccx, ccy + 5f, 0.9f, feather, sr, sg, sb, Math.min(0.75f, sa * 1.35f));
         }
     }
 
@@ -1128,6 +1148,39 @@ public final class SmoothVectorRenderer {
                 buf.vertex(pose, x0, y0, 0f).color(r, gr, b, a).endVertex();
             }
         }
+    }
+
+    /**
+     * 发出四角独立 ARGB 颜色的 GPU 硬件双线性平滑渐变四边形，用于无色阶方块感的拾色器光谱面板与拉杆条。
+     */
+    public static void drawGradientQuad(
+            GuiGraphics g,
+            float x0,
+            float y0,
+            float x1,
+            float y1,
+            int colTL,
+            int colTR,
+            int colBR,
+            int colBL
+    ) {
+        if (x1 <= x0 || y1 <= y0) {
+            return;
+        }
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+        buf.vertex(pose, x0, y1, 0f)
+                .color(((colBL >>> 16) & 0xFF) / 255f, ((colBL >>> 8) & 0xFF) / 255f, (colBL & 0xFF) / 255f, ((colBL >>> 24) & 0xFF) / 255f)
+                .endVertex();
+        buf.vertex(pose, x1, y1, 0f)
+                .color(((colBR >>> 16) & 0xFF) / 255f, ((colBR >>> 8) & 0xFF) / 255f, (colBR & 0xFF) / 255f, ((colBR >>> 24) & 0xFF) / 255f)
+                .endVertex();
+        buf.vertex(pose, x1, y0, 0f)
+                .color(((colTR >>> 16) & 0xFF) / 255f, ((colTR >>> 8) & 0xFF) / 255f, (colTR & 0xFF) / 255f, ((colTR >>> 24) & 0xFF) / 255f)
+                .endVertex();
+        buf.vertex(pose, x0, y0, 0f)
+                .color(((colTL >>> 16) & 0xFF) / 255f, ((colTL >>> 8) & 0xFF) / 255f, (colTL & 0xFF) / 255f, ((colTL >>> 24) & 0xFF) / 255f)
+                .endVertex();
     }
 
     private static float clamp(float v, float minVal, float maxVal) {

@@ -87,20 +87,37 @@ object OverviewRuntimeSampler {
     )
 
     private const val HISTORY_CAP = 360
-    private const val SNAPSHOT_INTERVAL_MS = 250L
+    private const val BUCKET_MS = 100L
+    private const val BUCKET_CAP = 320
+    private const val SNAPSHOT_INTERVAL_MS = 500L
+    private const val GC_INTERVAL_MS = 2000L
+    private const val STATIC_PROBE_INTERVAL_MS = 5000L
 
     private val frameRingMs = FloatArray(HISTORY_CAP)
-    private val frameRingStampMs = LongArray(HISTORY_CAP)
     private var ringCursor = 0
     private var ringCount = 0
     private var lastFrameNano = 0L
     private val orderedCopy = FloatArray(HISTORY_CAP)
     private val statsScratch = FloatArray(HISTORY_CAP)
 
+    private val bucketEpoch = LongArray(BUCKET_CAP)
+    private val bucketSumMs = FloatArray(BUCKET_CAP)
+    private val bucketCount = IntArray(BUCKET_CAP)
+    private val bucketMaxMs = FloatArray(BUCKET_CAP)
+    private val bucketStampMs = LongArray(BUCKET_CAP)
+
     private var lastSnapshotMs = 0L
     private var prevGcTotalCount = -1L
     private var prevGcSampleMs = 0L
     private var smoothedGcPerMin = 0f
+    private var lastStaticProbeMs = 0L
+    private var cachedModCount = 0
+    private var cachedShaderState = ShaderPackState.NOT_INSTALLED
+    private var cachedShaderLabel = ""
+
+    private val cachedGcBeans by lazy {
+        runCatching { ManagementFactory.getGarbageCollectorMXBeans() }.getOrDefault(emptyList())
+    }
 
     @Volatile
     private var cachedGpuSummary: String? = null
@@ -146,22 +163,56 @@ object OverviewRuntimeSampler {
         return privacyMaskEnabled
     }
 
+    @JvmStatic
+    internal fun resetFrameStateForTest() {
+        ringCursor = 0
+        ringCount = 0
+        lastFrameNano = 0L
+        bucketEpoch.fill(0L)
+        bucketSumMs.fill(0f)
+        bucketCount.fill(0)
+        bucketMaxMs.fill(0f)
+        bucketStampMs.fill(0L)
+    }
+
     @JvmOverloads
     fun recordFrameSample(nowNanos: Long, nowMs: Long = System.currentTimeMillis()) {
         val prev = lastFrameNano
+        if (prev <= 0L || nowNanos < prev) {
+            lastFrameNano = nowNanos
+            return
+        }
+        val rawDtMs = (nowNanos - prev) / 1_000_000.0
+        // 同帧内多入口防抖：极短间隔不更新基准时间也不入环，避免把单帧切碎
+        if (rawDtMs < 0.4) return
         lastFrameNano = nowNanos
-        if (prev <= 0L || nowNanos <= prev) return
-        val dtMs = ((nowNanos - prev) / 1_000_000.0).toFloat().coerceIn(0.1f, 250f)
+        // 打开界面/暂停恢复产生的 >500ms 断档不写入 250ms 虚高尖峰
+        if (rawDtMs > 500.0) return
+
+        val dtMs = rawDtMs.toFloat().coerceIn(0.4f, 250f)
         frameRingMs[ringCursor] = dtMs
-        frameRingStampMs[ringCursor] = nowMs
         ringCursor = (ringCursor + 1) % HISTORY_CAP
         if (ringCount < HISTORY_CAP) {
             ringCount++
         }
+
+        val epoch = nowMs / BUCKET_MS
+        val slot = (((epoch % BUCKET_CAP) + BUCKET_CAP) % BUCKET_CAP).toInt()
+        if (bucketEpoch[slot] != epoch) {
+            bucketEpoch[slot] = epoch
+            bucketSumMs[slot] = dtMs
+            bucketCount[slot] = 1
+            bucketMaxMs[slot] = dtMs
+            bucketStampMs[slot] = epoch * BUCKET_MS + (BUCKET_MS / 2L)
+        } else {
+            bucketSumMs[slot] += dtMs
+            bucketCount[slot] += 1
+            if (dtMs > bucketMaxMs[slot]) bucketMaxMs[slot] = dtMs
+        }
     }
 
     /**
-     * 按真实时间窗口提取帧耗时样本与归一化 X 轴位置 [0f, 1f]（从窗口左端到右端 NOW）。
+     * 按真实 100ms 时间桶覆盖提取 [windowMs] 窗口的平滑帧耗时曲线与归一化 X 坐标 [0f, 1f]。
      */
     @JvmOverloads
     fun sampleTimeWindow(
@@ -170,21 +221,24 @@ object OverviewRuntimeSampler {
         outMs: FloatArray,
         outNormX: FloatArray
     ): Int {
-        val count = ringCount
-        if (count <= 0) return 0
         val safeWindow = windowMs.coerceAtLeast(1L)
-        val oldestIdx = (ringCursor - count + HISTORY_CAP) % HISTORY_CAP
+        val startEpoch = (nowMs - safeWindow) / BUCKET_MS
+        val endEpoch = nowMs / BUCKET_MS
         var outCount = 0
-        for (i in 0 until count) {
+        var epoch = startEpoch
+        while (epoch <= endEpoch) {
             if (outCount >= outMs.size || outCount >= outNormX.size) break
-            val idx = (oldestIdx + i) % HISTORY_CAP
-            val stamp = frameRingStampMs[idx]
-            if (stamp <= 0L) continue
-            val ageMs = nowMs - stamp
-            if (ageMs < 0L || ageMs > safeWindow) continue
-            outMs[outCount] = frameRingMs[idx]
-            outNormX[outCount] = (1.0f - ageMs.toFloat() / safeWindow.toFloat()).coerceIn(0f, 1f)
-            outCount++
+            val slot = (((epoch % BUCKET_CAP) + BUCKET_CAP) % BUCKET_CAP).toInt()
+            if (bucketEpoch[slot] == epoch && bucketCount[slot] > 0) {
+                val stamp = bucketStampMs[slot]
+                val ageMs = nowMs - stamp
+                if (ageMs in -BUCKET_MS..safeWindow) {
+                    outMs[outCount] = bucketSumMs[slot] / bucketCount[slot].toFloat()
+                    outNormX[outCount] = (1.0f - (ageMs.coerceAtLeast(0L)).toFloat() / safeWindow.toFloat()).coerceIn(0f, 1f)
+                    outCount++
+                }
+            }
+            epoch++
         }
         return outCount
     }
@@ -213,19 +267,21 @@ object OverviewRuntimeSampler {
         val heapUsedMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).coerceAtLeast(0L)
         val heapRatio = (heapUsedMb.toFloat() / heapMaxMb.toFloat()).coerceIn(0f, 1f)
 
-        var totalGcCount = 0L
-        for (bean in ManagementFactory.getGarbageCollectorMXBeans()) {
-            val c = bean.collectionCount
-            if (c > 0L) totalGcCount += c
+        if (prevGcSampleMs == 0L || (nowMs - prevGcSampleMs) >= GC_INTERVAL_MS) {
+            var totalGcCount = 0L
+            for (bean in cachedGcBeans) {
+                val c = bean.collectionCount
+                if (c > 0L) totalGcCount += c
+            }
+            if (prevGcTotalCount >= 0L && prevGcSampleMs > 0L && nowMs > prevGcSampleMs) {
+                val dtMin = (nowMs - prevGcSampleMs) / 60_000f
+                val deltaCount = (totalGcCount - prevGcTotalCount).coerceAtLeast(0L)
+                val instRate = if (dtMin > 0.0001f) deltaCount / dtMin else 0f
+                smoothedGcPerMin = if (smoothedGcPerMin <= 0f) instRate else (smoothedGcPerMin * 0.65f + instRate * 0.35f)
+            }
+            prevGcTotalCount = totalGcCount
+            prevGcSampleMs = nowMs
         }
-        if (prevGcTotalCount >= 0L && prevGcSampleMs > 0L && nowMs > prevGcSampleMs) {
-            val dtMin = (nowMs - prevGcSampleMs) / 60_000f
-            val deltaCount = (totalGcCount - prevGcTotalCount).coerceAtLeast(0L)
-            val instRate = if (dtMin > 0.0001f) deltaCount / dtMin else 0f
-            smoothedGcPerMin = if (smoothedGcPerMin <= 0f) instRate else (smoothedGcPerMin * 0.65f + instRate * 0.35f)
-        }
-        prevGcTotalCount = totalGcCount
-        prevGcSampleMs = nowMs
 
         val mc = runCatching { Minecraft.getInstance() }.getOrNull()
         val fps = mc?.let { runCatching { it.fps }.getOrDefault(0) } ?: 0
@@ -282,16 +338,24 @@ object OverviewRuntimeSampler {
             SessionModeKind.MENU -> "-"
         }
 
-        val modList = runCatching { ModList.get() }.getOrNull()
-        val (shaderState, shaderModLabel) = ShaderPackRuntimeProbe.probe(modList)
+        if (lastStaticProbeMs == 0L || (nowMs - lastStaticProbeMs) >= STATIC_PROBE_INTERVAL_MS) {
+            lastStaticProbeMs = nowMs
+            val modList = runCatching { ModList.get() }.getOrNull()
+            val (probeState, probeLbl) = ShaderPackRuntimeProbe.probe(modList)
+            cachedModCount = modList?.size() ?: 0
+            cachedShaderState = probeState
+            cachedShaderLabel = probeLbl
+        }
+        val shaderState = cachedShaderState
+        val shaderModLabel = cachedShaderLabel
         val mcVer = cachedMcVersion
         val forgeVer = cachedForgeVersion
         val kffVer = cachedKffVersion
-        val modCount = modList?.size() ?: 0
+        val modCount = cachedModCount
 
         val next = OverviewRuntimeSnapshot(
             fps = fps,
-            frameTimeHistoryMs = orderedCopy.copyOf(count),
+            frameTimeHistoryMs = FloatArray(0),
             frameTimeCount = count,
             p50Ms = stats.first,
             p95Ms = stats.second,

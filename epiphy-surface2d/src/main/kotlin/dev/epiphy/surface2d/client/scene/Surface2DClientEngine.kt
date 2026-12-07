@@ -898,6 +898,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     }
 
     private fun renderScreenPass(graphics: GuiGraphics, isPostPass: Boolean) {
+        if (isPostPass) {
+            dev.epiphy.surface2d.client.panel.OverviewRuntimeSampler.recordFrameSample(System.nanoTime())
+        }
         if (!Surface2DConfig.surface2DEnabled) {
             if (!isPostPass) {
                 // 总开关关闭期间保持排空待处理队列并清理过期实例，避免重新开启时堆积的陈旧弹幕瞬间爆发
@@ -958,6 +961,38 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             graphics.flush()
         }
         recordCompositorNanos(max(0L, System.nanoTime() - nowNs0))
+    }
+
+    /**
+     * 在独立 Studio 创作台 Screen 之上主动投影指定命名空间的实时 2D 试播层，不受 Screen 遮罩掩盖。
+     */
+    fun renderStudioPreviewOverlay(graphics: GuiGraphics, namespace: String = "studio_preview") {
+        if (!Surface2DConfig.surface2DEnabled || circuitBreaker.isTripped) return
+        val mc = Minecraft.getInstance() ?: return
+        val screenW = graphics.guiWidth()
+        val screenH = graphics.guiHeight()
+        val font = mc.font
+        val nowMs = (readMonotonicNowNano() - baseNanoOrigin) / 1_000_000.0
+        pumpQueueAndLifecycle(nowMs, screenW, font, screenH)
+        ensureCarrierBucketsFresh()
+        if (screenInstances.isEmpty()) return
+
+        var renderedAny = false
+        for (i in screenInstances.indices) {
+            val inst = screenInstances[i]
+            if (inst.env.namespace != namespace) continue
+            if (inst.textCompiled != null && inst.compiledForScreenW != screenW && inst.env.wrap && inst.env.maxWidth <= 0) {
+                inst.textCompiled = RichTextLayoutCompiler.compileEnvelopeText(inst.env, font, screenW)
+                inst.compiledForScreenW = screenW
+            }
+            renderedAny = true
+            PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "studio:${inst.resolvedKey}") {
+                renderSingleInstance2D(graphics, font, inst, nowMs, screenW.toFloat(), screenH.toFloat(), inWorldPlane = false)
+            }
+        }
+        if (renderedAny) {
+            graphics.flush()
+        }
     }
 
     private fun renderSingleInstance2D(

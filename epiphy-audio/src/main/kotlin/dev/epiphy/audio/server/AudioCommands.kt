@@ -42,7 +42,8 @@ object AudioCommands {
 
     val SPEC_SCHEMA: V7FlatSpecParser.Schema = V7FlatSpecParser.Schema.builder(false)
         .field("loop", V7FlatSpecParser.FieldType.BOOLEAN, "epiphy_audio.cmd.param.loop")
-        .field("falloff", V7FlatSpecParser.FieldType.ENUM, "epiphy_audio.cmd.param.falloff", "linear", "smooth", "cutoff", "flat")
+        .field("falloff", V7FlatSpecParser.FieldType.ENUM, "epiphy_audio.cmd.param.falloff", "linear", "smooth", "cutoff", "flat", "custom")
+        .field("curvePoints", V7FlatSpecParser.FieldType.STRING, "epiphy_audio.cmd.param.curvePoints")
         .field("range", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_audio.cmd.param.range")
         .field("volume", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_audio.cmd.param.volume")
         .field("pitch", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_audio.cmd.param.pitch")
@@ -77,6 +78,7 @@ object AudioCommands {
         .bareWord("smooth", "falloff", "smooth")
         .bareWord("cutoff", "falloff", "cutoff")
         .bareWord("flat", "falloff", "flat")
+        .bareWord("custom", "falloff", "custom")
         .bareWord("duck", "duck", "true")
         .build()
 
@@ -676,6 +678,7 @@ object AudioCommands {
         val falloff = AudioFalloff.parse(
             parsed.getString("falloff", if (anchor is AudioAnchor.Global2D) "flat" else "linear")
         )
+        val customCurveSpec = if (falloff == AudioFalloff.CUSTOM) parsed.getString("curvePoints", "").trim() else ""
         val range = parsed.getDouble("range", AudioConstants.DEFAULT_RANGE.toDouble()).toFloat()
             .coerceIn(AudioConstants.MIN_RANGE, AudioConstants.MAX_RANGE)
         val volume = parsed.getDouble("volume", 1.0).toFloat().coerceIn(0.0f, 2.0f)
@@ -713,7 +716,8 @@ object AudioCommands {
                 fadeInMs = fadeInMs,
                 fadeOutMs = fadeOutMs,
                 duckVanillaMusic = duck,
-                priority = priority.coerceIn(0, 10)
+                priority = priority.coerceIn(0, 10),
+                customCurveSpec = customCurveSpec
             )
         )
         return if (id > 0) {

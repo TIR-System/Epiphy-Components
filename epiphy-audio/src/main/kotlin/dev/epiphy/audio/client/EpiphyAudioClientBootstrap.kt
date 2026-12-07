@@ -142,9 +142,16 @@ object EpiphyAudioClientBootstrap {
                     PanelChoiceOption("smooth", "epiphy_audio.studio.falloff.smooth"),
                     PanelChoiceOption("linear", "epiphy_audio.studio.falloff.linear"),
                     PanelChoiceOption("cutoff", "epiphy_audio.studio.falloff.cutoff"),
-                    PanelChoiceOption("flat", "epiphy_audio.studio.falloff.flat")
+                    PanelChoiceOption("flat", "epiphy_audio.studio.falloff.flat"),
+                    PanelChoiceOption("custom", "epiphy_audio.studio.falloff.custom")
                 ),
                 defaultOptionId = "smooth"
+            ),
+            StudioParamSpec.Text(
+                paramId = "curvePoints",
+                labelKey = "epiphy_audio.studio.param.curvePoints",
+                defaultValue = "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0",
+                maxLength = 160
             ),
             StudioParamSpec.Range("range", "epiphy_audio.studio.param.range", 4.0, 128.0, 4.0, " block", 32.0),
             StudioParamSpec.Range("volume", "epiphy_audio.studio.param.volume", 0.1, 2.0, 0.1, "x", 1.0),
@@ -204,7 +211,9 @@ object EpiphyAudioClientBootstrap {
 
             val anchorMode = if ((values["anchorMode"] as? String)?.trim()?.lowercase(Locale.ROOT) == "global_2d") "global_2d" else "pos"
             val falloffRaw = ((values["falloff"] as? String) ?: "smooth").trim().lowercase(Locale.ROOT)
-            val falloff = if (falloffRaw in setOf("smooth", "linear", "cutoff", "flat")) falloffRaw else "smooth"
+            val falloff = if (falloffRaw in setOf("smooth", "linear", "cutoff", "flat", "custom")) falloffRaw else "smooth"
+            val curvePoints = ((values["curvePoints"] as? String) ?: "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0").trim()
+                .ifBlank { "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0" }
             val range = ((values["range"] as? Number)?.toDouble() ?: 32.0).coerceIn(4.0, 128.0)
             val volume = ((values["volume"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.1, 2.0)
             val pitch = ((values["pitch"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.5, 2.0)
@@ -225,6 +234,9 @@ object EpiphyAudioClientBootstrap {
                 "loop" to V7TypedValue.Flag(loop),
                 "duckVanillaMusic" to V7TypedValue.Flag(duck)
             )
+            if (falloff == "custom") {
+                stepParams["curvePoints"] = V7TypedValue.Text(curvePoints)
+            }
 
             if (op == "bind") {
                 val bindTarget = sanitizeBlockId(values["bindBlock"] as? String)
@@ -235,10 +247,13 @@ object EpiphyAudioClientBootstrap {
                 return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
             }
 
+            val flatCurveSuffix = if (falloff == "custom") " curvePoints=$curvePoints" else ""
+            val kjsCurveField = if (falloff == "custom") """, curvePoints: ${com.google.gson.JsonPrimitive(curvePoints)}""" else ""
+
             if (anchorMode == "global_2d") {
                 val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "play", stepParams)
-                val flat = """/epiphy audio all $quotedSound $falloff range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
-                val kjs = """EpiphyAudio.toAll($quotedSound, { falloff: "$falloff", range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
+                val flat = """/epiphy audio all $quotedSound $falloff$flatCurveSuffix range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
+                val kjs = """EpiphyAudio.toAll($quotedSound, { falloff: "$falloff"$kjsCurveField, range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
                 return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
             }
 
@@ -247,23 +262,28 @@ object EpiphyAudioClientBootstrap {
             stepParams["y"] = V7TypedValue.Scalar(64.0)
             stepParams["z"] = V7TypedValue.Scalar(0.0)
             val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "play", stepParams)
-            val flat = """/epiphy audio at ~ ~ ~ $quotedSound $falloff range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
-            val kjs = """EpiphyAudio.at(pos.x, pos.y, pos.z, level, $quotedSound, { falloff: "$falloff", range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
+            val flat = """/epiphy audio at ~ ~ ~ $quotedSound $falloff$flatCurveSuffix range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
+            val kjs = """EpiphyAudio.at(pos.x, pos.y, pos.z, level, $quotedSound, { falloff: "$falloff"$kjsCurveField, range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
             return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
         }
 
         override fun triggerPreview(values: Map<String, Any>): PanelActionFeedback {
             val sound = normalizeSoundId((values["sound"] as? String).orEmpty())
             val anchorMode = ((values["anchorMode"] as? String) ?: "pos").trim().lowercase(Locale.ROOT)
-            val falloff = (values["falloff"] as? String) ?: "smooth"
+            val falloff = ((values["falloff"] as? String) ?: "smooth").trim().lowercase(Locale.ROOT)
+            val curvePoints = ((values["curvePoints"] as? String) ?: "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0").trim()
+            val wireFalloff = if (falloff == "custom") "custom:$curvePoints" else falloff
             val range = ((values["range"] as? Number)?.toFloat() ?: 32.0f).coerceIn(4f, 128f)
             val volume = ((values["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.1f, 2.0f)
             val pitch = ((values["pitch"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
             val ok = AudioStudioHostImpl.auditionSound(
-                sound, volume, pitch, range, falloff,
+                sound, volume, pitch, range, wireFalloff,
                 spatial3D = (anchorMode != "global_2d" && falloff != "flat")
             )
-            return PanelActionFeedback(ok, "epiphy_audio.studio.field.title")
+            return PanelActionFeedback(
+                ok,
+                if (ok) "epiphy_audio.studio.toast.auditionStarted" else "epiphy_surface2d.panel.toast.actionFailed"
+            )
         }
 
         override fun stopPreview() {
@@ -288,6 +308,7 @@ object EpiphyAudioClientBootstrap {
                         out["anchorMode"] = if (p.has("x") || p.has("y") || p.has("z")) "pos" else "global_2d"
                         (p.get("sound") ?: p.get("soundId"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["sound"] = it }
                         p.get("falloff")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["falloff"] = it }
+                        p.get("curvePoints")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["curvePoints"] = it }
                         p.get("range")?.takeIf { it.isJsonPrimitive }?.asString?.split(' ')?.firstOrNull()?.toDoubleOrNull()?.let {
                             out["range"] = it.coerceIn(4.0, 128.0)
                         }
@@ -316,6 +337,7 @@ object EpiphyAudioClientBootstrap {
                         out["op"] = "play"
                         (pObj.get("sound") ?: pObj.get("soundId"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["sound"] = it }
                         pObj.get("falloff")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["falloff"] = it }
+                        pObj.get("curvePoints")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["curvePoints"] = it }
                         pObj.get("range")?.takeIf { it.isJsonPrimitive }?.let { pel ->
                             runCatching { pel.asDouble }.getOrNull()?.let { out["range"] = it.coerceIn(4.0, 128.0) }
                         }
@@ -360,6 +382,7 @@ object EpiphyAudioClientBootstrap {
                 if (soundToken.isNotEmpty()) out["sound"] = soundToken
                 val parsed = V7FlatSpecParser.parse(optsTail, AudioCommands.SPEC_SCHEMA)
                 if (parsed.has("falloff")) out["falloff"] = parsed.getString("falloff", "smooth")
+                if (parsed.has("curvePoints")) out["curvePoints"] = parsed.getString("curvePoints", "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0")
                 if (parsed.has("range")) out["range"] = parsed.getDouble("range", 32.0).coerceIn(4.0, 128.0)
                 if (parsed.has("volume")) out["volume"] = parsed.getDouble("volume", 1.0).coerceIn(0.1, 2.0)
                 if (parsed.has("pitch")) out["pitch"] = parsed.getDouble("pitch", 1.0).coerceIn(0.5, 2.0)
@@ -532,7 +555,8 @@ object EpiphyAudioClientBootstrap {
             pitch,
             range,
             AudioFalloff.parse(falloff),
-            spatial3D
+            spatial3D,
+            AudioFalloff.extractCustomCurveSpec(falloff)
         )
 
         override fun stopAudition() {
