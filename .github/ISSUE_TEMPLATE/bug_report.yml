@@ -6,8 +6,28 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！请尽量补充版本、安装形态与日志信息，这会大幅缩短定位时间。
-        如涉及纯 KubeJS 脚本旧版（`legacy-kubejs` 分支），请注意该旧版已正式 EOL 不再维护；**通过 KubeJS 调用原生 Mod 接口的问题则长期受支持**。
+        ### 提交前请先确认（必读） / Read Before Submitting
+
+        1. **高度整合包环境分流**：如果你是在魔改整合包中遇到问题，请**优先联系整合包作者**。本模组允许整合包通过外部配置文件与预设高度接管渲染与注入链，因包作者自定义编排导致的熔断、拦截或冲突，本仓库不予直接排查。
+        2. **拒绝纯截图反馈**：仅附带游戏画面截图、无任何有效定位信息的 Issue 将被直接关闭。
+        3. **必备排查附件**：
+           - **完整日志文件**：请提供完整的 `logs/latest.log` 或 `logs/debug.log`（禁止只截取报错的最后几行）；联机或专用服问题请**同时附上客户端与服务端日志**。
+           - **受管快照**：请在游戏内按默认热键 `Num Lock`（或通过游戏内 Mods 列表进入 Epiphy 配置）打开控制台，切至 **「注入拓扑」** 页，点击右上工具栏的 **「导出快照」** 或 **「复制 JSON」** 并附在下方。
+        4. **偶发 / 无法稳定复现的异常**：请**务必在触发异常的当次游戏会话结束前**保留完整的 `latest.log` 与当时的受管快照（重启游戏会覆盖 `latest.log`）。没有当次现场记录的偶发问题无法定位。
+        5. **跨端转译与混合服务端说明**：使用 **Fabric Kilt 跨端转译** 或 **混合服务端核心（如 Mohist / Arclight / CatServer 等）** 导致的类加载与 Mixin 异常 Issue 会被接收，但**不会被优先修复**（大部分此类问题源于转译层或混合核心而非 Epiphy 组件本身）；提交时请一并注明**在纯 Forge 环境下是否可复现**。
+        6. **旧版边界与隐私脱敏**：纯 KubeJS 脚本旧版（`legacy-kubejs` 分支）已正式 EOL 不予受理，**通过 KubeJS 调用原生 Mod 接口**则长期受支持；上传日志与截图前请自行检查并移除私服地址、本机敏感路径等隐私信息（控制台概览页内置「隐私遮罩」开关）。
+
+  - type: checkboxes
+    id: preflight_check
+    attributes:
+      label: 提交前强制确认 / Mandatory Pre-Flight Checklist
+      options:
+        - label: 我已确认该问题并非来自魔改整合包的私有配置/预设编排（或已先向整合包作者反馈无果）
+          required: true
+        - label: 我已准备完整的 `latest.log` / `debug.log` 与控制台受管快照，而非仅附带游戏截图
+          required: true
+        - label: 我已核对安装形态（未同时安装 `core-bus` 与 `core-lite`），并知悉 Alpha/Nightly 渠道及 Kilt/混合端的处理优先级说明
+          required: true
 
   - type: dropdown
     id: channel
@@ -26,9 +46,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Mod 版本与基础环境 / Mod Version & Environment
-      description: 请填写 Epiphy 版本、Minecraft / Forge / Kotlin for Forge / MixinBooster 版本
-      placeholder: "例如：Epiphy 7.x / MC 1.20.1 / Forge 47.2.20 / KFF 4.12.0 / MixinBooster 0.1.3"
+      label: Mod 文件名与基础环境 / Mod JAR Name & Environment
+      description: 请填写放入 `mods/` 的完整 JAR 文件名，以及 Minecraft / Forge / Kotlin for Forge / MixinBooster 版本（渲染问题请一并注明显卡与 `guiScale`）
+      placeholder: "例如：epiphy-0.1.0-alpha.1-bundle.jar / MC 1.20.1 / Forge 47.4.28 / KFF 4.13.0 / MixinBooster 0.1.3"
     validations:
       required: true
 
@@ -47,30 +67,46 @@ body:
   - type: checkboxes
     id: compat_mods
     attributes:
-      label: 同场运行的相关可选 Mod / Related Optional Mods Present
+      label: 同场运行的相关环境与可选 Mod / Runtime & Related Mods
       options:
+        - label: 多人专用服务端 (Dedicated Server — 请同时附双端日志)
         - label: KubeJS (调用原生 Mod 网关)
         - label: ModernUI
-        - label: Oculus / Iris (请注明是否实际开启了光影包)
+        - label: Oculus / Iris (请在下文注明光影包名，以及关闭光影后是否仍复现)
+        - label: Embeddium / Rubidium
         - label: Curios API
-        - label: 多人专用服务端 (Dedicated Server)
+        - label: Fabric Kilt 跨端转译 / 混合服务端核心 (Mohist / Arclight / CatServer 等 — 请注明纯 Forge 是否复现)
 
   - type: textarea
     id: description
     attributes:
       label: 现象描述与复现步骤 / Description & Steps to Reproduce
-      description: 简明说明你做了什么、预期看到什么、实际发生了什么
+      description: 简明说明触发步骤、预期行为、实际结果；如为偶发问题，请写明触发前的最后操作。若涉及 Kilt / 混合端或光影，请说明在纯 Forge / 关闭光影下的对比结果。
       placeholder: |
         1. ...
         2. ...
         预期结果：...
         实际结果：...
+        纯 Forge / 关闭光影对比：...
     validations:
       required: true
 
   - type: textarea
+    id: repro_payload
+    attributes:
+      label: 最小复现载荷（可选） / Minimal Repro Payload (Optional)
+      description: 若问题由自定义 V7 JSON、KubeJS 调用脚本或外部音频（`file:` / `server:`）触发，请贴出最小可复现片段或说明音频封装格式（WAV/OGG/MP3/FLAC）与体积。
+      render: json
+
+  - type: textarea
     id: logs
     attributes:
-      label: 日志与诊断导出 / Logs & Diagnostics
-      description: 建议附带 `logs/latest.log`、崩溃日志，或游戏内 `/epiphy debug` / `epiphy-data/` 导出的 `render-perf-report.md`、`eom-inspection-snapshot.json`
+      label: 完整日志与控制台受管快照 / Full Logs & Managed Snapshot
+      description: 必填。请直接拖入完整的 `logs/latest.log` / `logs/debug.log`（或使用 mclo.gs / Pastebin 链接），并附上控制台（`Num Lock` -> 注入拓扑 -> 导出快照 / 复制 JSON）导出的 JSON 快照。
+      placeholder: |
+        - latest.log / debug.log 链接或附件：
+        - 服务端日志（联机必填）：
+        - 控制台「注入拓扑」导出快照 / JSON：
       render: text
+    validations:
+      required: true

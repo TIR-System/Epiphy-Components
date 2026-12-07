@@ -112,12 +112,21 @@
 
 ---
 
-## 5. 如何提交高质量的 Bug 反馈
+## 5. Issue 提交原则与高质量 Bug 反馈规范
 
-使用 GitHub Issue 的 **Bug 反馈模板**，并尽量附带以下三项信息之一，能极大加快排查：
-1. 完整 `logs/latest.log`（或崩溃报告 `crash-reports/*.txt`）；
-2. 游戏内执行 `/epiphy debug` 或从控制台导出的 `epiphy-data/` 诊断文件（如 `render-perf-report.md`、`eom-inspection-snapshot.json`）；
-3. 明确注明当前使用的**发版渠道**（`Release` / `RC` / `Beta` / `Alpha` / `Nightly Build`）、**安装形态**（`bundle` / `core-bus` / `core-lite` / 分模块）及是否同时安装了 `KubeJS` / `ModernUI` / 光影（`Oculus` / `Iris`）。
+提交 Bug 反馈请统一使用 GitHub Issue 的 **Bug 反馈模板**（[`.github/ISSUE_TEMPLATE/bug_report.yml`](.github/ISSUE_TEMPLATE/bug_report.yml)），并遵守以下提交原则：
+
+1. **高度整合包环境分流**：如果你是在魔改整合包中遇到问题，请**优先联系整合包作者**。本模组允许整合包通过外部配置文件与预设高度接管渲染与注入链，因包作者自定义编排导致的熔断、拦截或冲突，本仓库不予直接排查。
+2. **拒绝纯截图反馈**：仅附带游戏画面截图、无任何有效定位信息的 Issue 将被直接关闭。
+3. **必备排查附件**：
+   - **完整日志文件**：提供完整的 `logs/latest.log` 或 `logs/debug.log`（禁止只截取报错的最后几行）；联机或专用服问题请**同时附上客户端与服务端日志**；
+   - **受管快照**：在游戏内按默认热键 `Num Lock`（或通过游戏内 Mods 列表进入 Epiphy 配置）打开控制台，切至 **「注入拓扑」** 页，点击右上工具栏的 **「导出快照」** 或 **「复制 JSON」** 并随 Issue 提交（亦可补充 `/epiphy debug` 或 `epiphy-data/` 下的 `render-perf-report.md`、`eom-inspection-snapshot.json`）。
+4. **偶发 / 无法稳定复现的异常**：请**务必在触发异常的当次游戏会话结束前**保留完整的 `latest.log` 与当时的受管快照（重启游戏会覆盖 `latest.log`）。没有当次现场记录的偶发问题无法定位。
+5. **跨端转译与混合服务端核心处理说明**：使用 **Fabric Kilt 跨端转译** 或 **混合服务端核心（如 Mohist / Arclight / CatServer 等）** 导致的类加载与 Mixin 异常 Issue 会被接收，但**不会被优先修复**（大部分此类问题源于转译层或混合核心而非 Epiphy 组件本身）；提交时请注明**在纯 Forge 环境下是否可复现**。
+6. **环境说明、旧版边界与隐私脱敏**：
+   - 写明放入 `mods/` 的完整 JAR 文件名、**发版渠道**（`Release` / `RC` / `Beta` / `Alpha` / `Nightly Build`）、**安装形态**（`bundle` / `core-bus` / `core-lite` / 分模块，且不可同时安装两个底座），以及是否同时安装了 `KubeJS` / `ModernUI` / `Embeddium` / 光影（`Oculus` / `Iris` 及关闭光影对比）；
+   - 历史纯 KubeJS 脚本旧版（`legacy-kubejs`）已正式 EOL 不予受理；通过 KubeJS 调用原生 Mod 接口、V7 清单或外部音频（`file:` / `server:`）触发的问题请附最小复现片段或音频格式/体积说明；
+   - 上传日志与截图前请自行脱敏私服地址与本机敏感路径（控制台概览页内置「隐私遮罩」开关）。
 
 ---
 
