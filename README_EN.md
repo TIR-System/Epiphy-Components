@@ -59,9 +59,11 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 
 | Channel | Version / Tag pattern | Audience & compatibility expectations |
 | :--- | :--- | :--- |
-| **`release-stable`** | `X.Y.Z` / `vX.Y.Z` | Players, public modpacks & production servers; passes all automated gates plus core in-game checks with backward compatibility on Stable surfaces |
-| **`RC-pre`** | `X.Y.Z-rc.N` / `X.Y.Z-pre.N` | Early-adopter modpack authors & testers; passes automated gates for milestone feedback, while Experimental surfaces may still evolve |
-| **`dev-Nightly Build`** | `X.Y.Z-dev.<date>.<sha>` | Developers & advanced testers; built from `main` with **no compatibility or save-readability guarantee** — back up saves and `epiphy-data/` first |
+| **Stable (`Release`)** | `X.Y.Z` / `vX.Y.Z` | Players, public modpacks & production servers; passes all automated gates plus core in-game checks with backward compatibility on Stable surfaces |
+| **Release Candidate (`RC` / `Pre-release`)** | `X.Y.Z-rc.N` | Modpack authors & final verifiers preparing to upgrade; feature-frozen, critical bugfixes only |
+| **Public Beta (`Beta`)** | `X.Y.Z-beta.N` | Early-adopter modpack authors & testers; milestone features complete and gate-verified, while Experimental surfaces may still evolve |
+| **Early Alpha (`Alpha`)** | `X.Y.Z-alpha.N` | Developers & early testers; curated checkpoint with basic smoke checks (**slightly safer than `Nightly Build`**), no compatibility guarantee — back up first |
+| **Nightly Build** | `X.Y.Z-nightly.<date>.<sha>` | Core developers & advanced testers; automated snapshots from `main` with **no stability, compatibility, or save-readability guarantee** — back up saves and `epiphy-data/` first |
 
 ---
 

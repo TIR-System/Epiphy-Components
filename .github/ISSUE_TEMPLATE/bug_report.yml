@@ -14,9 +14,11 @@ body:
     attributes:
       label: 发版渠道 / Release Channel
       options:
-        - release-stable (稳定版)
-        - RC-pre (开发预览 / 候选版)
-        - dev-Nightly Build (测试 / 每日构建)
+        - Release / Stable (稳定版)
+        - RC / Pre-release (发布候选版)
+        - Beta (公测版)
+        - Alpha (早期内测版)
+        - Nightly Build (每日构建)
         - 本地源码自编译 (Local build)
     validations:
       required: true

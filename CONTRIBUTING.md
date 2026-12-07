@@ -21,22 +21,24 @@
 
 ---
 
-## 2. 三轨发版渠道与稳定度分级
+## 2. 发版渠道与稳定度分级
 
-### 2.1 发版渠道划分
+### 2.1 五级发版渠道（按成熟度由高到低）
 
-| 渠道标识 | 版本号 / Tag 格式 | 目标受众 | 准出门禁与质量基线 | 兼容性与数据承诺 |
+| 渠道名称 | 版本号 / Tag 形态 | 目标受众 | 准出门禁与质量基线 | 兼容性与数据承诺 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`release-stable`**<br>*(稳定版)* | `X.Y.Z`<br>Tag `vX.Y.Z`<br>*(GitHub Release)* | 普通玩家、公开整合包、生产服务器 | 全仓 `./gradlew check build` 通过；核心路径实机核验通过；破坏性变更已记入 [`docs/migration-ledger.md`](docs/migration-ledger.md) | 对**稳定面 (`Stable`)** 公开契约与外置数据保持向后兼容；破坏性变更仅在主版本变更时出现并附迁移说明 |
-| **`RC-pre`**<br>*(开发预览 / 候选版)* | `X.Y.Z-rc.N` 或 `X.Y.Z-pre.N`<br>Tag `vX.Y.Z-rc.N`<br>*(GitHub Pre-release)* | 尝鲜整合包作者、协助验真的玩家、贡献者 | 全仓 `./gradlew check build` 通过；面向大阶段节点（如新 Studio、新 GUI 接管预览）收集社区反馈 | **稳定面**尽量保持兼容；**实验面 (`Experimental`)** 允许按反馈微调甚至改写，建议升级前备份 `epiphy-data/` |
-| **`dev-Nightly Build`**<br>*(测试 / 每日构建)* | `X.Y.Z-dev.<YYYYMMDD>.<shortsha>`<br>*(CI 产物 / 滚动测试包)* | 开发者、高阶测试者 | 随 `main` 主干推进自动产出，仅要求当前提交编译通过且基础门禁为绿 | **无兼容性与存档可读承诺**；可能包含未收敛的实验功能与中间结构改动，使用前请务必备份存档与 `epiphy-data/` |
+| **稳定版 (`Release` / `Stable`)** | `X.Y.Z`<br>Tag `vX.Y.Z`<br>*(GitHub Release)* | 普通玩家、公开整合包、生产服务器 | 全仓 `./gradlew check build` 通过；核心路径实机核验通过；破坏性变更已记入 [`docs/migration-ledger.md`](docs/migration-ledger.md) | 对**稳定面 (`Stable`)** 公开契约与外置数据保持向后兼容；破坏性变更仅在主版本变更时出现并附迁移说明 |
+| **发布候选版 (`RC` / `Pre-release`)** | `X.Y.Z-rc.N`<br>Tag `vX.Y.Z-rc.N`<br>*(GitHub Pre-release)* | 准备升级的整合包作者、最终核验者 | 全仓 `./gradlew check build` 通过；特性已冻结，仅修复阻断或严重缺陷，接近正式发布状态 | **稳定面**保持与目标正式版一致；仅做最终回归与细节修正，建议升级前备份 `epiphy-data/` |
+| **公测版 (`Beta`)** | `X.Y.Z-beta.N`<br>Tag `vX.Y.Z-beta.N`<br>*(GitHub Pre-release)* | 尝鲜整合包作者、协助测试的玩家与贡献者 | 全仓 `./gradlew check build` 通过；大阶段核心功能已成型，用于广泛收集体验与多 Mod 兼容反馈 | **稳定面**尽量保持兼容；**实验面 (`Experimental`)** 允许按反馈微调或改写，使用前请备份 `epiphy-data/` |
+| **早期内测版 (`Alpha`)** | `X.Y.Z-alpha.N`<br>Tag `vX.Y.Z-alpha.N`<br>*(GitHub Pre-release)* | 开发者、早期内测者 | 在节点上经筛选与基础冒烟验证，**比 `Nightly Build` 稍安全**，但功能尚未收齐、局部结构仍可能重做 | **无向后兼容与数据格式稳定承诺**；可能存在已知半成品与改动，使用前请备份存档与 `epiphy-data/` |
+| **每日构建 (`Nightly Build`)** | `X.Y.Z-nightly.<YYYYMMDD>.<shortsha>`<br>*(CI 滚动测试包)* | 核心开发者、高阶测试者 | 随 `main` 主干自动产出的最新快照，仅要求当次提交编译通过且基础门禁为绿 | **无稳定性、兼容性与存档可读承诺**；仅用于追踪最新提交与排查问题，使用前务必完整备份存档与 `epiphy-data/` |
 
 ### 2.2 能力稳定度分级
 
 为了让下游使用者明确哪些接口可以放心长期依赖、哪些模块仍在快速打磨，仓库能力分为三档：
 
 - **稳定面 (`Stable`)**：`V7` 基础声明式协议、`epiphy-api` 公开契约、`epiphy-core` 外置存储布局、以及**通过 KubeJS 调用原生 Mod 的受控网关（`EpiphyNative` / `EpiphyControlBus` / V7）**——其中通过 KubeJS 调用原生 Mod 功能为**长期受支持、欢迎贡献与反馈**的用法（除非未来 KubeJS 本身不再作为新版 MC 的主流脚本工具）。
-- **实验面 (`Experimental`)**：尚在迭代验证中的新特性（例如规划中的全域 2D GUI 安全接管、EOM 行为类编译器新前端等），文档与配置项中会显式标注；在升格为稳定面前，允许在 `dev-Nightly Build` 与 `RC-pre` 阶段调整。
+- **实验面 (`Experimental`)**：尚在迭代验证中的新特性（例如规划中的全域 2D GUI 安全接管、EOM 行为类编译器新前端等），文档与配置项中会显式标注；在升格为稳定面前，允许在 `Nightly Build`、`Alpha` 与 `Beta` 阶段自由调整。
 - **已终止 (`EOL`)**：以纯 KubeJS 脚本格式实现并提供组件本体的历史版本（`legacy-kubejs` 分支），已停止官方维护。
 
 ---
@@ -110,11 +112,23 @@
 使用 GitHub Issue 的 **Bug 反馈模板**，并尽量附带以下三项信息之一，能极大加快排查：
 1. 完整 `logs/latest.log`（或崩溃报告 `crash-reports/*.txt`）；
 2. 游戏内执行 `/epiphy debug` 或从控制台导出的 `epiphy-data/` 诊断文件（如 `render-perf-report.md`、`eom-inspection-snapshot.json`）；
-3. 明确注明当前使用的**发版渠道**（`release-stable` / `RC-pre` / `dev-Nightly Build`）、**安装形态**（`bundle` / `core-bus` / `core-lite` / 分模块）及是否同时安装了 `KubeJS` / `ModernUI` / 光影（`Oculus` / `Iris`）。
+3. 明确注明当前使用的**发版渠道**（`Release` / `RC` / `Beta` / `Alpha` / `Nightly Build`）、**安装形态**（`bundle` / `core-bus` / `core-lite` / 分模块）及是否同时安装了 `KubeJS` / `ModernUI` / 光影（`Oculus` / `Iris`）。
 
 ---
 
-## 6. 许可证补充说明
+## 6. 贡献授权与许可证说明（源码与美术资源）
 
-- 向本仓库提交的代码与文档默认按 [`LICENSE.md`](LICENSE.md)（RAL-1.6）授权；
+### 6.1 源代码与文档贡献
+- 向本仓库提交的源代码与文档默认依据 [`LICENSE.md`](LICENSE.md)（RAL-1.6 第 10.2 条）授予永久且不可撤销的开源许可；
 - 在整合包中基于 KubeJS 调用本模组编写的下游 `.js` 胶水脚本，因其分发时天然明文可见，**无需额外声明许可证**。
+
+### 6.2 美术资源贡献（Art Assets）
+依据 [`LICENSE.md`](LICENSE.md) 第 2.3 条、第 3.2 条与第 10.2 条，美术资源（贴图、图标、界面视觉素材、三维模型、动画、音效、音乐、字体、立绘与宣传图等）不自动纳入源代码开源授权；向本项目提交美术资源时适用以下两档规则（请在 PR 中明示选择）：
+
+1. **默认授权模式（保留权利 + 不可撤销的项目生命周期受限授权）**：
+   - 贡献者保留该美术资源的著作权与署名权；
+   - 一经提交合并，即视为**在本项目生命周期内不可撤销地授权本项目及合规的修改版本 / 分叉（Fork）版本**在 RAL-1.6 第 3.2 条规定的**两类受限使用边界**（① 原样运行与整包分发；② 针对本作品的修改版本与分叉的竞争性开发）内使用该美术资源，并保留贡献者署名；
+   - **另行书面授权归属**：在该默认模式下，任何超出上述两类受限边界的使用情形（适用“另行书面授权”时），**均须直接联系原贡献者取得书面授权**，项目组不代为越权授予。
+2. **可选宽授权模式（仅保留署名权或更大程度放弃权利）**：
+   - 贡献者亦可在提交 PR 时**明示选择**「仅保留署名权」或更大程度地放弃 / 让渡财产性权利；
+   - **另行书面授权归属**：选择该模式时，该美术资源针对超出受限边界情形的**另行书面授权管理权将转交至项目组**，由项目组统一受理与决定（仍严格保留贡献者署名）。
