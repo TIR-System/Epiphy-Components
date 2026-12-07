@@ -22,6 +22,7 @@ import net.minecraft.world.phys.Vec3
 import net.minecraftforge.event.entity.player.PlayerEvent
 import net.minecraftforge.event.server.ServerStoppedEvent
 import net.minecraftforge.eventbus.api.IEventBus
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -42,6 +43,7 @@ import kotlin.math.max
 object Surface2DServerDispatcher {
     private const val MAX_TRACKED_WORLD_PLANES: Int = 256
     private const val MAX_LOCAL_CLICK_COORD: Float = 4096f
+    private const val INTERACT_COOLDOWN_MS: Long = 50L
 
     private data class TrackedWorldPlane(
         val env: Surface2DFrameEnvelope,
@@ -63,6 +65,7 @@ object Surface2DServerDispatcher {
     }
 
     private val activeWorldPlanes = ConcurrentHashMap<String, TrackedWorldPlane>()
+    private val lastInteractMsByPlayer = ConcurrentHashMap<UUID, Long>()
 
     val framesDispatched = AtomicLong(0L)
     val bytesDispatched = AtomicLong(0L)
@@ -74,6 +77,7 @@ object Surface2DServerDispatcher {
             handleClientInteract(sender, payload)
         }
         forgeBus.addListener(::onPlayerLoggedIn)
+        forgeBus.addListener(::onPlayerLoggedOut)
         forgeBus.addListener(::onPlayerChangedDimension)
         forgeBus.addListener(::onServerStopped)
     }
@@ -222,6 +226,7 @@ object Surface2DServerDispatcher {
 
     fun clearAll() {
         activeWorldPlanes.clear()
+        lastInteractMsByPlayer.clear()
     }
 
     fun collectStats(): Map<String, Any> = linkedMapOf(
@@ -317,6 +322,14 @@ object Surface2DServerDispatcher {
     }
 
     private fun handleClientInteract(sender: ServerPlayer, payload: ByteArray) {
+        val nowMs = System.currentTimeMillis()
+        val prevMs = lastInteractMsByPlayer[sender.uuid] ?: 0L
+        if (nowMs - prevMs < INTERACT_COOLDOWN_MS) {
+            rejectedPlaneClicks.incrementAndGet()
+            return
+        }
+        lastInteractMsByPlayer[sender.uuid] = nowMs
+
         val click = runCatching { Surface2DBinaryCodec.decodeClick(payload) }.getOrNull()
         if (click == null ||
             !click.localX.isFinite() ||
@@ -329,7 +342,6 @@ object Surface2DServerDispatcher {
         }
         val mapKey = "${click.namespace}::${click.slotId}"
         val entry = activeWorldPlanes[mapKey]
-        val nowMs = System.currentTimeMillis()
         if (entry == null || entry.isExpiredAt(nowMs)) {
             if (entry != null) activeWorldPlanes.remove(mapKey, entry)
             rejectedPlaneClicks.incrementAndGet()
@@ -394,6 +406,11 @@ object Surface2DServerDispatcher {
     private fun onPlayerLoggedIn(event: PlayerEvent.PlayerLoggedInEvent) {
         val sp = event.entity as? ServerPlayer ?: return
         syncVisibleWorldPlanesToPlayer(sp)
+    }
+
+    private fun onPlayerLoggedOut(event: PlayerEvent.PlayerLoggedOutEvent) {
+        val sp = event.entity as? ServerPlayer ?: return
+        lastInteractMsByPlayer.remove(sp.uuid)
     }
 
     private fun onPlayerChangedDimension(event: PlayerEvent.PlayerChangedDimensionEvent) {

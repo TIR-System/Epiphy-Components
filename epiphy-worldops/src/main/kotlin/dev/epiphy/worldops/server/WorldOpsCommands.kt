@@ -72,6 +72,7 @@ object WorldOpsCommands {
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops status", "epiphy_worldops.cmd.help.status", "/epiphy worldops status", runDirectly = true, scope = "worldops.status"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops list", "epiphy_worldops.cmd.help.list", "/epiphy worldops list", runDirectly = true, scope = "worldops.status"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops purge [r=32 padding=12 undo=true]", "epiphy_worldops.cmd.help.purge", "/epiphy worldops purge r=24 undo=true", runDirectly = false, scope = "worldops.purge"),
+                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops sweep [r=24 padding=8 undo=true]", "epiphy_worldops.cmd.help.sweep", "/epiphy worldops sweep r=24 undo=true", runDirectly = false, scope = "worldops.purge"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops replace [r=12 block=minecraft:stone undo=true]", "epiphy_worldops.cmd.help.replace", "/epiphy worldops replace r=10 block=minecraft:stone undo=true", runDirectly = false, scope = "worldops.place"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops contour [r=16 width=2 thickness=3 block=minecraft:obsidian undo=true]", "epiphy_worldops.cmd.help.contour", "/epiphy worldops contour r=16 width=2 thickness=3 block=minecraft:obsidian undo=true", runDirectly = false, scope = "worldops.place"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops carve [r=16 depth=10 undo=true]", "epiphy_worldops.cmd.help.carve", "/epiphy worldops carve r=16 depth=10 undo=true", runDirectly = false, scope = "worldops.place"),
@@ -166,6 +167,15 @@ object WorldOpsCommands {
                     )
             )
             .then(
+                Commands.literal("sweep")
+                    .executes { ctx -> executePurge(ctx.source, auth, "", rimOnly = true) }
+                    .then(
+                        Commands.argument("spec", StringArgumentType.greedyString())
+                            .suggests(optsSuggest)
+                            .executes { ctx -> executePurge(ctx.source, auth, StringArgumentType.getString(ctx, "spec"), rimOnly = true) }
+                    )
+            )
+            .then(
                 Commands.literal("replace")
                     .then(
                         Commands.argument("spec", StringArgumentType.greedyString())
@@ -218,7 +228,7 @@ object WorldOpsCommands {
         }
     }
 
-    private fun executePurge(src: CommandSourceStack, auth: (CommandSourceStack, String) -> Boolean, rawSpec: String): Int {
+    private fun executePurge(src: CommandSourceStack, auth: (CommandSourceStack, String) -> Boolean, rawSpec: String, rimOnly: Boolean = false): Int {
         if (!auth(src, "worldops.purge")) return 0
         val level = src.level ?: run { replyErr(src, "epiphy_worldops.cmd.err.no_level"); return 0 }
         val parsed = V7FlatSpecParser.parse(rawSpec, SPEC_SCHEMA)
@@ -227,6 +237,7 @@ object WorldOpsCommands {
         val padding = parsed.getDouble("padding", 8.0)
         val undo = parsed.getBoolean("undo", false)
         val pos = src.position
+        val label = if (rimOnly) "sweep" else "purge"
         val jobId = WorldOpsScheduler.startFluidPurge(
             level,
             FluidPurgeRequest(
@@ -237,6 +248,7 @@ object WorldOpsCommands {
                 centerZ = pos.z,
                 radius = radius,
                 padding = padding,
+                rimOnlySweep = rimOnly,
                 shape = WorldOpsGeometry.VolumeShape.parse(parsed.getString("shape", null), WorldOpsGeometry.VolumeShape.UPPER_CYLINDER_LOWER_HEMISPHERE),
                 excludedFluidBlocks = WorldOpsV7Executor.parseStringSet(parsed.getString("exclude", null)),
                 recordUndo = undo,
@@ -244,10 +256,10 @@ object WorldOpsCommands {
             )
         )
         if (jobId < 0L) {
-            replyErr(src, "epiphy_worldops.cmd.rejected", "purge")
+            replyErr(src, "epiphy_worldops.cmd.rejected", label)
             return 0
         }
-        replyInfo(src, "epiphy_worldops.cmd.started", "purge", jobId, radius, undo)
+        replyInfo(src, "epiphy_worldops.cmd.started", label, jobId, radius, undo)
         return 1
     }
 

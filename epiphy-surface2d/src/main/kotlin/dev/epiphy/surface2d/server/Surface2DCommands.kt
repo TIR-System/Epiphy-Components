@@ -55,8 +55,12 @@ object Surface2DCommands {
             "pos",
             V7FlatSpecParser.FieldType.ENUM,
             "epiphy_surface2d.cmd.param.pos",
-            "center", "top", "bottom", "left", "right", "below_minimap", "above_hotbar", "edge", "spread", "random"
+            "center", "top", "bottom", "left", "right",
+            "top_left", "top_right", "bottom_left", "bottom_right",
+            "below_minimap", "above_hotbar", "edge", "spread", "random"
         )
+        .field("rx", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_surface2d.cmd.param.pos")
+        .field("ry", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_surface2d.cmd.param.pos")
         .field("scale", V7FlatSpecParser.FieldType.RANGE_OR_DOUBLE, "epiphy_surface2d.cmd.param.scale")
         .field("angle", V7FlatSpecParser.FieldType.RANGE_OR_DOUBLE, "epiphy_surface2d.cmd.param.angle")
         .field("color", V7FlatSpecParser.FieldType.COLOR_RGB, "epiphy_surface2d.cmd.param.color")
@@ -140,6 +144,13 @@ object Surface2DCommands {
                     syntax = "/epiphy surface2d panel [guide|controls|eom|debug]",
                     descKey = "epiphy_surface2d.cmd.help.panel",
                     clickCommand = "/epiphy surface2d panel",
+                    runDirectly = true,
+                    scope = "surface2d.panel"
+                ),
+                EpiphySubcommandRegistry.CommandHelpItem(
+                    syntax = "/epiphy surface2d studio [targetId]",
+                    descKey = "epiphy_surface2d.cmd.help.studio",
+                    clickCommand = "/epiphy surface2d studio",
                     runDirectly = true,
                     scope = "surface2d.panel"
                 ),
@@ -409,8 +420,29 @@ object Surface2DCommands {
                     }
             )
 
+        val studioNode = Commands.literal("studio")
+            .executes { ctx ->
+                if (!authorize(ctx.source, "surface2d.panel")) return@executes 0
+                executeOpenPanel(ctx.source, "studio")
+            }
+            .then(
+                Commands.argument("targetId", StringArgumentType.word())
+                    .suggests { _, builder ->
+                        SharedSuggestionProvider.suggest(
+                            listOf("surface2d.hud", "surface2d.block", "fx3d.world", "fx3d.point_instance", "fx3d.item", "audio.field", "world.ops", "object_model"),
+                            builder
+                        )
+                    }
+                    .executes { ctx ->
+                        if (!authorize(ctx.source, "surface2d.panel")) return@executes 0
+                        val target = StringArgumentType.getString(ctx, "targetId").trim()
+                        executeOpenPanel(ctx.source, if (target.isEmpty()) "studio" else "studio:$target")
+                    }
+            )
+
         return Commands.literal("surface2d")
             .then(panelNode)
+            .then(studioNode)
             .then(sendSelfNode)
             .then(pushAliasNode)
             .then(playerNode)
@@ -498,6 +530,9 @@ object Surface2DCommands {
             baseEnv.outlineMode
         }
 
+        val hasExplicitRxRy = parsed.has("rx") || parsed.has("ry")
+        val resolvedRx = if (parsed.has("rx")) parsed.getDouble("rx", baseEnv.rx.toDouble()).toFloat().coerceIn(-0.5f, 1.5f) else baseEnv.rx
+        val resolvedRy = if (parsed.has("ry")) parsed.getDouble("ry", baseEnv.ry.toDouble()).toFloat().coerceIn(-0.5f, 1.5f) else baseEnv.ry
         val keyStr = parsed.getString("key", baseEnv.key)
         return baseEnv.copy(
             action = SurfaceAction.PUSH,
@@ -508,6 +543,9 @@ object Surface2DCommands {
             lifeMode = resolvedLife,
             priority = resolvedPrio.coerceIn(0, 10),
             posPreset = parsed.getString("pos", baseEnv.posPreset),
+            hasExplicitPos = hasExplicitRxRy || baseEnv.hasExplicitPos,
+            rx = resolvedRx,
+            ry = resolvedRy,
             scale = resolvedScale.coerceIn(0.2f, 4.0f),
             angleDeg = resolvedAngle.coerceIn(-180f, 180f),
             title = if (explicitTitle.isNotEmpty()) explicitTitle else baseEnv.title,

@@ -434,30 +434,118 @@ interface PanelDiagnosticsContributor {
 // =============================================================================
 
 /**
+ * 2D 画布几何变换纯数据模型（用于 `StudioParamSpec.Transform2D` 与 2D 拖拽画布双向同步）。
+ */
+data class StudioTransform2D(
+    val x: Double = 0.5,
+    val y: Double = 0.5,
+    val anchor: String = "center",
+    val scale: Double = 1.0,
+    val angle: Double = 0.0
+)
+
+/**
+ * Studio 预设选择器条目，附带通俗易懂的用途摘要键或原文，方便创作者直观挑选。
+ */
+data class StudioPresetOption(
+    val presetId: String,
+    val labelKey: String = "",
+    val summaryKey: String = "",
+    val rawLabel: String = "",
+    val rawSummary: String = ""
+)
+
+/**
+ * Studio 实时预览区支持的渲染与听觉预览特征枚举（纯数据描述符，零 MC/GL 依赖）。
+ */
+enum class StudioPreviewCapability {
+    CANVAS_2D_GIZMO,
+    WORLD_LIVE_PREVIEW,
+    MINI_3D_VIEWPORT,
+    AUDIO_AUDITION,
+    CURVE_PLOT
+}
+
+/**
+ * Studio 三源媒体浏览器单条只读共享资产条目（原版/Mod、本地 `file:`、服务端 `server:`）。
+ */
+data class StudioMediaAssetEntry(
+    val id: String,
+    val sourceKind: String,
+    val displayName: String,
+    val detail: String = "",
+    val sizeBytes: Long = -1L,
+    val cachedLocally: Boolean = false
+)
+
+/**
+ * 媒体模块向纯 GUI 宿主注册的无耦合只读资产列举与本地试听服务提供接口（SPI）。
+ *
+ * 职责边界与已知边界：
+ * - 由功能模块客户端在启动时向 [ControlPanelRegistry] 注册实现；`epiphy-surface2d` 仅消费本纯 JVM 接口，不反向引用同级功能模块任何类；
+ * - 若未安装对应扩展模块，浏览器仍可扫描原版资源并执行基础试听，仅隐藏 `file:` / `server:` 扩展操作。
+ */
+interface StudioMediaHostSpi {
+    fun listLocalAudioFiles(): List<StudioMediaAssetEntry>
+    fun listLocalAudioAliases(): Map<String, String>
+    fun upsertLocalAudioAlias(aliasId: String, fileRef: String): Boolean
+    fun deleteLocalAudioAlias(aliasId: String): Boolean
+    fun openLocalAudioDirectory(): Boolean
+    fun listServerSharedAudio(): List<StudioMediaAssetEntry>
+    fun requestRefreshServerSharedAudio()
+    fun serverSharedCatalogVersion(): Long = 0L
+    fun auditionSound(
+        soundId: String,
+        volume: Float = 1.0f,
+        pitch: Float = 1.0f,
+        range: Float = 24.0f,
+        falloff: String = "smooth",
+        spatial3D: Boolean = false
+    ): Boolean
+    fun stopAudition()
+    fun activeAuditionSoundId(): String?
+}
+
+/**
  * 声明式能力参数规范：各功能模块在自身内部声明参数 Schema、物理量纲与默认值，由 GUI 基座动态渲染调参控件。
  */
 sealed class StudioParamSpec {
     abstract val paramId: String
     abstract val labelKey: String
+    open val groupId: String get() = "basic"
+    open val tooltipKey: String? get() = null
+
+    data class GroupHeader(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultExpanded: Boolean = true,
+        override val groupId: String = paramId
+    ) : StudioParamSpec()
 
     data class Text(
         override val paramId: String,
         override val labelKey: String,
         val defaultValue: String,
-        val maxLength: Int = 256
+        val maxLength: Int = 256,
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
     ) : StudioParamSpec()
 
     data class Toggle(
         override val paramId: String,
         override val labelKey: String,
-        val defaultValue: Boolean
+        val defaultValue: Boolean,
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
     ) : StudioParamSpec()
 
     data class Choice(
         override val paramId: String,
         override val labelKey: String,
         val options: List<PanelChoiceOption>,
-        val defaultOptionId: String
+        val defaultOptionId: String,
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
     ) : StudioParamSpec()
 
     data class Range(
@@ -467,12 +555,65 @@ sealed class StudioParamSpec {
         val maxValue: Double,
         val step: Double,
         val unitSuffix: String = "",
-        val defaultValue: Double
+        val defaultValue: Double,
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
+    ) : StudioParamSpec()
+
+    data class Color(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultHex: String = "#D65A31",
+        val allowAlpha: Boolean = false,
+        override val groupId: String = "appearance",
+        override val tooltipKey: String? = null
+    ) : StudioParamSpec()
+
+    data class BlockRef(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultBlockId: String = "minecraft:stone",
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
+    ) : StudioParamSpec()
+
+    data class ItemRef(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultItemId: String = "minecraft:diamond_sword",
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
+    ) : StudioParamSpec()
+
+    data class SoundRef(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultSoundId: String = "minecraft:block.note_block.harp",
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
+    ) : StudioParamSpec()
+
+    data class Transform2D(
+        override val paramId: String,
+        override val labelKey: String,
+        val defaultTransform: StudioTransform2D = StudioTransform2D(),
+        override val groupId: String = "layout",
+        override val tooltipKey: String? = null
+    ) : StudioParamSpec()
+
+    data class PresetRef(
+        override val paramId: String,
+        override val labelKey: String,
+        val domainId: String,
+        val defaultPresetId: String = "",
+        val optionsSupplier: () -> List<StudioPresetOption> = { emptyList() },
+        override val groupId: String = "basic",
+        override val tooltipKey: String? = null
     ) : StudioParamSpec()
 }
 
 /**
- * 跨模块统一四格式导出包（标准 V7 JSON / 可复用 `define` 预设 / 扁平命令 / KubeJS 调用片段）。
+ * 跨模块统一四格式导出包（标准 V7 JSON / 扁平命令 / KubeJS 调用片段 / 可复用 `define` 预设）。
  */
 data class StudioExportBundle(
     val v7StepJson: String,
@@ -485,9 +626,9 @@ data class StudioExportBundle(
  * 跨模块声明式能力导出描述符（Stage S3.5-C / S5 标准扩展点）。
  *
  * 职责边界与已知边界：
- * - 各模块（`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-core` 等）在自身内部注册本描述符，声明其原生能力参数与四格式导出逻辑；
- * - GUI 基座仅消费本纯数据接口动态生成参数表单与导出按钮，严禁反向引用任何功能模块内部类；
- * - 已知边界：本契约仅描述参数编排与纯文本导出，不承载服务端广播权限审批（派发鉴权仍由服务端 `ControlBusSpi` 独立执行）。
+ * - 各模块（`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops`、`epiphy-core` 等）在自身内部注册本描述符，声明其原生能力参数与四格式导出逻辑；
+ * - GUI 基座仅消费本纯数据接口动态生成参数表单、实时沙盒预览与双向导入/导出按钮，严禁反向引用任何功能模块内部类；
+ * - 已知边界：本契约仅描述参数编排、本地沙盒预览与纯文本双向解析，不承载服务端广播权限审批（派发鉴权仍由服务端 `ControlBusSpi` 独立执行）。
  */
 interface StudioTargetDescriptor {
     val targetId: String
@@ -497,7 +638,17 @@ interface StudioTargetDescriptor {
     val subtitleKey: String
     val v7OnTarget: String
 
+    val previewCapabilities: Set<StudioPreviewCapability>
+        get() = emptySet()
+
     fun buildParams(): List<StudioParamSpec>
 
     fun exportAll(values: Map<String, Any>): StudioExportBundle
+
+    fun triggerPreview(values: Map<String, Any>): PanelActionFeedback =
+        PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
+
+    fun stopPreview() {}
+
+    fun importFromText(rawText: String): Map<String, Any>? = null
 }

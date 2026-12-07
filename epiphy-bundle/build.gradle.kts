@@ -428,7 +428,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         }
 
         val (apiPkgs, apiClasses) = collectPackagesAndClassBytes(apiJar)
-        val (_, eomClasses) = collectPackagesAndClassBytes(eomJar)
+        val (eomPkgs, eomClasses) = collectPackagesAndClassBytes(eomJar)
         val (corePkgs, coreClasses) = collectPackagesAndClassBytes(coreJar)
         val (busPkgs, busClasses) = collectPackagesAndClassBytes(busJar)
         val (s2dPkgs, s2dClasses) = collectPackagesAndClassBytes(s2dJar)
@@ -460,8 +460,10 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             )
         }
 
-        // 1. JPMS 零分裂包检查
+        // 1. JPMS 零分裂包检查（覆盖全 8 个代码模块；允许 epiphy-core 合法内嵌 epiphy-api 的契约包）
         val namedPkgs = listOf(
+            "api" to apiPkgs,
+            "object-model" to eomPkgs,
             "core" to corePkgs,
             "bus" to busPkgs,
             "surface2d" to s2dPkgs,
@@ -471,12 +473,31 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         )
         for (i in namedPkgs.indices) {
             for (j in i + 1 until namedPkgs.size) {
+                val n1 = namedPkgs[i].first
+                val n2 = namedPkgs[j].first
                 val overlap = namedPkgs[i].second.intersect(namedPkgs[j].second)
-                if (overlap.isNotEmpty()) {
-                    throw GradleException(
-                        "FATAL JPMS Split-Package detected between ${namedPkgs[i].first} and ${namedPkgs[j].first}: $overlap"
-                    )
+                if (overlap.isEmpty()) continue
+                val embeddedSourceClasses = when (setOf(n1, n2)) {
+                    setOf("api", "core") -> apiClasses
+                    setOf("object-model", "core") -> eomClasses
+                    else -> null
                 }
+                if (embeddedSourceClasses != null) {
+                    val rogueCoreClasses = coreClasses.keys.filter { clsPath ->
+                        val slash = clsPath.lastIndexOf('/')
+                        val pkg = if (slash > 0) clsPath.substring(0, slash) else ""
+                        pkg in overlap && clsPath !in embeddedSourceClasses
+                    }
+                    if (rogueCoreClasses.isNotEmpty()) {
+                        throw GradleException(
+                            "FATAL JPMS Split-Package: core added non-embedded classes into $n1/$n2 overlap $overlap: $rogueCoreClasses"
+                        )
+                    }
+                    continue
+                }
+                throw GradleException(
+                    "FATAL JPMS Split-Package detected between $n1 and $n2: $overlap"
+                )
             }
         }
 
@@ -510,7 +531,19 @@ val verifyModularArchitectureAndBundle by tasks.registering {
                 "dev/epiphy/worldops/"
             )
         )
-        assertNoForbiddenClassRef("epiphy-api", apiClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/core/", "dev/epiphy/bus/", "dev/epiphy/worldops/"))
+        assertNoForbiddenClassRef(
+            "epiphy-api",
+            apiClasses,
+            listOf(
+                "dev/epiphy/objectmodel/",
+                "dev/epiphy/core/",
+                "dev/epiphy/bus/",
+                "dev/epiphy/surface2d/",
+                "dev/epiphy/fx3d/",
+                "dev/epiphy/audio/",
+                "dev/epiphy/worldops/"
+            )
+        )
         assertNoForbiddenClassRef("epiphy-core", coreClasses, listOf("dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/", "dev/epiphy/audio/", "dev/epiphy/worldops/"))
         assertNoForbiddenClassRef("epiphy-bus", busClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/", "dev/epiphy/audio/", "dev/epiphy/worldops/"))
         assertNoForbiddenClassRef("epiphy-surface2d", s2dClasses, listOf("dev/epiphy/bus/", "dev/epiphy/fx3d/", "dev/epiphy/audio/", "dev/epiphy/worldops/"))
@@ -519,11 +552,16 @@ val verifyModularArchitectureAndBundle by tasks.registering {
         assertNoForbiddenClassRef("epiphy-worldops", worldOpsClasses, listOf("dev/epiphy/objectmodel/", "dev/epiphy/bus/", "dev/epiphy/surface2d/", "dev/epiphy/fx3d/", "dev/epiphy/audio/"))
 
         // 2.5 反碎片化与单职责归属门禁：core 严禁重新长出音频类或地形批处理类；功能模块严禁绕过 NativeBlockTrackerService 直接调用 NativeSectionScanner
-        val leakedAudioInCore = coreClasses.keys.filter {
-            it.contains("Audio", ignoreCase = true) || it.contains("SoundEngine") || it.contains("SoundManager")
+        val leakedAudioOrWorldOpsInCore = coreClasses.keys.filter {
+            it !in apiClasses && it !in eomClasses && (
+                it.contains("Audio", ignoreCase = true) ||
+                    it.contains("SoundEngine") ||
+                    it.contains("SoundManager") ||
+                    it.contains("WorldOps", ignoreCase = true)
+            )
         }
-        if (leakedAudioInCore.isNotEmpty()) {
-            throw GradleException("Anti-fragmentation violation: epiphy-core must not carry audio-domain classes (owned by :epiphy-audio), found: $leakedAudioInCore")
+        if (leakedAudioOrWorldOpsInCore.isNotEmpty()) {
+            throw GradleException("Anti-fragmentation violation: epiphy-core must not carry audio/worldops-domain classes, found: $leakedAudioOrWorldOpsInCore")
         }
         assertNoForbiddenClassRef("epiphy-surface2d (block-tracker)", s2dClasses, listOf("dev/epiphy/core/world/NativeSectionScanner"))
         assertNoForbiddenClassRef("epiphy-fx3d (block-tracker)", fx3dClasses, listOf("dev/epiphy/core/world/NativeSectionScanner"))
@@ -579,7 +617,7 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             }
         }
 
-        // 5. 打包产物全量内部 ABI 字节码链接守卫（杜绝 Kotlin 增量编译或签名变动导致运行期 NoSuchMethodError / NoSuchFieldError）
+        // 5. 打包产物全量内部 ABI 字节码链接守卫（同时校验 bundleJar 与 coreLiteJar）
         data class ParsedClassMeta(
             val internalName: String,
             val superName: String?,
@@ -587,7 +625,8 @@ val verifyModularArchitectureAndBundle by tasks.registering {
             val methods: Set<String>,
             val fields: Set<String>,
             val methodRefs: List<Triple<String, String, String>>,
-            val fieldRefs: List<Triple<String, String, String>>
+            val fieldRefs: List<Triple<String, String, String>>,
+            val externalMethodRefs: List<Triple<String, String, String>>
         )
 
         fun parseClassMeta(bytes: ByteArray): ParsedClassMeta {
@@ -672,96 +711,205 @@ val verifyModularArchitectureAndBundle by tasks.registering {
 
             val mRefs = ArrayList<Triple<String, String, String>>()
             val fRefs = ArrayList<Triple<String, String, String>>()
+            val extMRefs = ArrayList<Triple<String, String, String>>()
             for (i in 1 until cpCount) {
                 val t = cpTags[i]
                 if (t == 10 || t == 11 || t == 9) {
                     val owner = classNameAt(cpInt1[i])
-                    if (!owner.startsWith("dev/epiphy/")) continue
                     val nat = cpInt2[i]
                     val name = cpUtf8[cpInt1[nat]].orEmpty()
                     val desc = cpUtf8[cpInt2[nat]].orEmpty()
+                    if (!owner.startsWith("dev/epiphy/")) {
+                        if (t == 10 || t == 11) extMRefs.add(Triple(owner, name, desc))
+                        continue
+                    }
                     if (t == 9) fRefs.add(Triple(owner, name, desc)) else mRefs.add(Triple(owner, name, desc))
                 }
             }
-            return ParsedClassMeta(thisClass, superClass, ifaces, methods, fields, mRefs, fRefs)
+            return ParsedClassMeta(thisClass, superClass, ifaces, methods, fields, mRefs, fRefs, extMRefs)
         }
 
-        val bundleAllClasses = LinkedHashMap<String, ParsedClassMeta>()
-        fun collectAllEpiphyClassesFromJarStream(jarBytes: ByteArray) {
-            java.util.jar.JarInputStream(java.io.ByteArrayInputStream(jarBytes)).use { jis ->
-                while (true) {
-                    val entry = jis.nextJarEntry ?: break
-                    if (entry.isDirectory) continue
-                    val name = entry.name
-                    if (name.startsWith("dev/epiphy/") && name.endsWith(".class")) {
-                        val raw = jis.readBytes()
-                        val meta = parseClassMeta(raw)
-                        bundleAllClasses[meta.internalName] = meta
-                    } else if (name.startsWith("META-INF/jarjar/epiphy-") && name.endsWith(".jar")) {
-                        collectAllEpiphyClassesFromJarStream(jis.readBytes())
+        // 5.1 跨全模块字节码级反射白名单门禁
+        val allowedReflectionClasses = setOf(
+            "dev/epiphy/core/kernel/EomOptionalIntegration",
+            "dev/epiphy/mixin/EpiphyMixinPlugin",
+            "dev/epiphy/client/config/CoreEomPanelContributors",
+            "dev/epiphy/compat/kubejs/EpiphyKubeJSPlugin",
+            "dev/epiphy/compat/curios/CuriosCompatBridge",
+            "dev/epiphy/bus/compat/kubejs/EpiphyBusKubeJSPlugin",
+            "dev/epiphy/bus/audit/ForeignMixinAuditor",
+            "dev/epiphy/objectmodel/weave/EomMixinPluginBase"
+        )
+        val reflectionViolations = ArrayList<String>()
+        fun scanModuleReflection(modLabel: String, classMap: Map<String, ByteArray>) {
+            for ((clsPath, raw) in classMap) {
+                if (!clsPath.startsWith("dev/epiphy/")) continue
+                val meta = parseClassMeta(raw)
+                if (meta.internalName in allowedReflectionClasses ||
+                    meta.internalName.startsWith("dev/epiphy/compat/") ||
+                    meta.internalName.contains("/compat/")
+                ) continue
+                for ((owner, mName, mDesc) in meta.externalMethodRefs) {
+                    val isReflect = owner.startsWith("java/lang/reflect/") ||
+                        owner.startsWith("java/lang/invoke/MethodHandles") ||
+                        mName == "setAccessible" ||
+                        (owner == "java/lang/Class" && mName in setOf(
+                            "forName", "getMethod", "getDeclaredMethod",
+                            "getField", "getDeclaredField", "getDeclaredMethods", "getDeclaredFields"
+                        ))
+                    if (isReflect) {
+                        reflectionViolations.add("$modLabel ($clsPath) -> $owner.$mName$mDesc")
                     }
                 }
             }
         }
-        collectAllEpiphyClassesFromJarStream(bundleJar.readBytes())
-        if (bundleAllClasses.size < 100) {
-            throw GradleException("ABI linkage guard scanned too few dev/epiphy classes in bundle: ${bundleAllClasses.size}")
-        }
+        scanModuleReflection("epiphy-api", apiClasses)
+        scanModuleReflection("epiphy-object-model", eomClasses)
+        scanModuleReflection("epiphy-core", coreClasses)
+        scanModuleReflection("epiphy-bus", busClasses)
+        scanModuleReflection("epiphy-surface2d", s2dClasses)
+        scanModuleReflection("epiphy-fx3d", fx3dClasses)
+        scanModuleReflection("epiphy-audio", audioClasses)
+        scanModuleReflection("epiphy-worldops", worldOpsClasses)
 
         val objectMethods = setOf(
             "<init>()V", "toString()Ljava/lang/String;", "equals(Ljava/lang/Object;)Z",
             "hashCode()I", "getClass()Ljava/lang/Class;", "notify()V", "notifyAll()V",
             "wait()V", "wait(J)V", "wait(JI)V", "clone()Ljava/lang/Object;", "finalize()V"
         )
-        fun hasMemberInHierarchy(owner: String, sig: String, isField: Boolean): Boolean {
-            val visited = HashSet<String>()
-            val queue = ArrayDeque<String>()
-            queue.add(owner)
-            while (queue.isNotEmpty()) {
-                val cur = queue.removeFirst()
-                if (!visited.add(cur)) continue
-                if (cur == "java/lang/Object") {
-                    if (!isField && sig in objectMethods) return true
-                    continue
+        fun hasJdkMember(extInternal: String, name: String, isField: Boolean): Boolean {
+            if (!extInternal.startsWith("java/") && !extInternal.startsWith("javax/")) return false
+            val cls = runCatching { Class.forName(extInternal.replace('/', '.'), false, ClassLoader.getSystemClassLoader()) }.getOrNull()
+                ?: return false
+            if (isField) {
+                var c: Class<*>? = cls
+                while (c != null) {
+                    if (c.declaredFields.any { it.name == name }) return true
+                    c = c.superclass
                 }
-                if (!cur.startsWith("dev/epiphy/")) {
-                    // 继承自外部库/JDK/MC 类时，成员可能由外部父类或接口提供
-                    return true
-                }
-                val meta = bundleAllClasses[cur] ?: return false
-                if (isField) {
-                    if (sig in meta.fields) return true
-                } else {
-                    if (sig in meta.methods) return true
-                }
-                meta.superName?.let { queue.add(it) }
-                meta.interfaces.forEach { queue.add(it) }
+                return false
+            }
+            if (name == "<init>" || name == "<clinit>") return name == "<clinit>" || cls.declaredConstructors.isNotEmpty()
+            val q = ArrayDeque<Class<*>>()
+            val seen = HashSet<Class<*>>()
+            q.add(cls)
+            while (q.isNotEmpty()) {
+                val c = q.removeFirst()
+                if (!seen.add(c)) continue
+                if (c.declaredMethods.any { it.name == name }) return true
+                c.superclass?.let { q.add(it) }
+                c.interfaces.forEach { q.add(it) }
             }
             return false
         }
 
-        val abiViolations = ArrayList<String>()
-        for ((caller, meta) in bundleAllClasses) {
-            for ((owner, name, desc) in meta.methodRefs) {
-                if (owner !in bundleAllClasses) {
-                    abiViolations.add("$caller -> missing class $owner (for method $name$desc)")
-                } else if (!hasMemberInHierarchy(owner, "$name$desc", isField = false)) {
-                    abiViolations.add("$caller -> NoSuchMethod: $owner.$name$desc")
+        fun verifyJarAbi(targetJar: File, minClassCount: Int): List<String> {
+            val allClasses = LinkedHashMap<String, ParsedClassMeta>()
+            fun collectFromStream(jarBytes: ByteArray) {
+                java.util.jar.JarInputStream(java.io.ByteArrayInputStream(jarBytes)).use { jis ->
+                    while (true) {
+                        val entry = jis.nextJarEntry ?: break
+                        if (entry.isDirectory) continue
+                        val name = entry.name
+                        if (name.startsWith("dev/epiphy/") && name.endsWith(".class")) {
+                            val meta = parseClassMeta(jis.readBytes())
+                            allClasses[meta.internalName] = meta
+                        } else if (name.startsWith("META-INF/jarjar/epiphy-") && name.endsWith(".jar")) {
+                            collectFromStream(jis.readBytes())
+                        }
+                    }
                 }
             }
-            for ((owner, name, desc) in meta.fieldRefs) {
-                if (owner !in bundleAllClasses) {
-                    abiViolations.add("$caller -> missing class $owner (for field $name:$desc)")
-                } else if (!hasMemberInHierarchy(owner, "$name:$desc", isField = true)) {
-                    abiViolations.add("$caller -> NoSuchField: $owner.$name:$desc")
+            collectFromStream(targetJar.readBytes())
+            if (allClasses.size < minClassCount) {
+                throw GradleException("ABI linkage guard scanned too few dev/epiphy classes in ${targetJar.name}: ${allClasses.size} (< $minClassCount)")
+            }
+
+            fun hasMemberInHierarchy(owner: String, name: String, desc: String, isField: Boolean): Boolean {
+                val sig = if (isField) "$name:$desc" else "$name$desc"
+                if (!isField && (name == "<init>" || name == "<clinit>")) {
+                    if (!owner.startsWith("dev/epiphy/")) {
+                        if (owner.startsWith("java/") || owner.startsWith("javax/")) {
+                            return hasJdkMember(owner, name, false)
+                        }
+                        return true
+                    }
+                    val ownerMeta = allClasses[owner] ?: return false
+                    return sig in ownerMeta.methods
+                }
+                val visited = HashSet<String>()
+                val queue = ArrayDeque<String>()
+                queue.add(owner)
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    if (!visited.add(cur)) continue
+                    if (cur == "java/lang/Object") {
+                        if (!isField && sig in objectMethods) return true
+                        continue
+                    }
+                    if (!cur.startsWith("dev/epiphy/")) {
+                        // Forge/MC/Mojang/Mixins/KubeJS/ThirdParty 运行时重映射或未入包外部类允许交由外链加载器解析；JDK 标准库必须真实查实
+                        if (cur.startsWith("java/") || cur.startsWith("javax/")) {
+                            if (hasJdkMember(cur, name, isField)) return true
+                            continue
+                        }
+                        return true
+                    }
+                    val meta = allClasses[cur] ?: return false
+                    if (isField) {
+                        if (sig in meta.fields) return true
+                    } else {
+                        if (sig in meta.methods) return true
+                    }
+                    meta.superName?.let { queue.add(it) }
+                    meta.interfaces.forEach { queue.add(it) }
+                }
+                return false
+            }
+
+            val abiViolations = ArrayList<String>()
+            for ((caller, meta) in allClasses) {
+                for ((owner, name, desc) in meta.methodRefs) {
+                    if (owner !in allClasses) {
+                        abiViolations.add("$caller -> missing class $owner (for method $name$desc)")
+                    } else if (!hasMemberInHierarchy(owner, name, desc, isField = false)) {
+                        abiViolations.add("$caller -> NoSuchMethod: $owner.$name$desc")
+                    }
+                }
+                for ((owner, name, desc) in meta.fieldRefs) {
+                    if (owner !in allClasses) {
+                        abiViolations.add("$caller -> missing class $owner (for field $name:$desc)")
+                    } else if (!hasMemberInHierarchy(owner, name, desc, isField = true)) {
+                        abiViolations.add("$caller -> NoSuchField: $owner.$name:$desc")
+                    }
                 }
             }
+            return abiViolations
         }
-        if (abiViolations.isNotEmpty()) {
-            throw GradleException(
-                "Internal ABI linkage violation(s) detected in ${bundleJar.name} (${abiViolations.size}):\n  - " +
-                    abiViolations.take(25).joinToString("\n  - ")
+
+        val allGateErrors = ArrayList<String>()
+        if (reflectionViolations.isNotEmpty()) {
+            allGateErrors.add(
+                "Charter §1.3 bytecode reflection boundary violation(s):\n  - " +
+                    reflectionViolations.joinToString("\n  - ")
             )
+        }
+        val bundleAbiViolations = verifyJarAbi(bundleJar, 100)
+        if (bundleAbiViolations.isNotEmpty()) {
+            allGateErrors.add(
+                "Internal ABI linkage violation(s) in ${bundleJar.name} (${bundleAbiViolations.size}):\n  - " +
+                    bundleAbiViolations.take(25).joinToString("\n  - ")
+            )
+        }
+        val coreLiteAbiViolations = verifyJarAbi(coreLiteJar, 60)
+        if (coreLiteAbiViolations.isNotEmpty()) {
+            allGateErrors.add(
+                "Internal ABI linkage violation(s) in ${coreLiteJar.name} (${coreLiteAbiViolations.size}):\n  - " +
+                    coreLiteAbiViolations.take(25).joinToString("\n  - ")
+            )
+        }
+        if (allGateErrors.isNotEmpty()) {
+            throw GradleException(allGateErrors.joinToString("\n\n"))
         }
     }
 }

@@ -63,18 +63,58 @@ class EngineeringCharterGuardTest {
         assertTrue(checks.all { it.second == "x" }, "Every Studio acceptance scenario must pass before closing S3.5-C")
         val descriptor = Regex("""object\s+(\w+)\s*:\s*StudioTargetDescriptor\s*\{\s*override\s+val\s+targetId\s*(?::\s*String)?\s*=\s*"([^"]+)"""")
         val registration = Regex("""ControlPanelRegistry\.registerStudioTarget\(\s*(\w+)\s*\)""")
-        val sources = discoverProdSourceRoots(root).flatMap { directory ->
-            Files.walk(directory).use { files ->
-                files.filter { Files.isRegularFile(it) && it.toString().endsWith(".kt") }
-                    .map { Files.readString(it) }.toList()
+        val sourcesByModule = discoverIncludedModules(root)
+            .filter { it != "epiphy-bundle" }
+            .associateWith { mod ->
+                val dirs = listOf(root.resolve("$mod/src/main"), root.resolve("$mod/src/compat")).filter { Files.isDirectory(it) }
+                dirs.flatMap { directory ->
+                    Files.walk(directory).use { files ->
+                        files.filter { Files.isRegularFile(it) && it.toString().endsWith(".kt") }
+                            .map { Files.readString(it) }.toList()
+                    }
+                }
             }
-        }
+        val sources = sourcesByModule.values.flatten()
         val registeredNames = sources.flatMap { registration.findAll(it).map { match -> match.groupValues[1] }.toList() }.toSet()
         val registered = sources.flatMap { descriptor.findAll(it).toList() }
             .filter { it.groupValues[1] in registeredNames }.map { it.groupValues[2] }.toSet()
         val expected = V7Capability.entries.filter { it != V7Capability.BUS_SIGNAL && it != V7Capability.BUS_COORD }
             .map { it.id }.toSet()
         assertEquals(emptySet<String>(), expected - registered, "Missing Studio capability descriptors")
+
+        val panelVmText = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/ControlPanelViewModel.kt"),
+            StandardCharsets.UTF_8
+        )
+        assertFalse(
+            panelVmText.contains("studioValuesByTarget") || panelVmText.contains("exportActiveStudioBundle"),
+            "Dead legacy embedded Studio state machine remains in ControlPanelViewModel.kt after Stage C3"
+        )
+
+        val allProdKotlin = sources.joinToString("\n")
+        assertTrue(
+            allProdKotlin.contains("StudioParamSpec.PresetRef("),
+            "StudioParamSpec.PresetRef contract is unused by all StudioTargetDescriptors"
+        )
+
+        val descriptorOwnerModules = sourcesByModule.filterValues { list ->
+            list.any { registration.containsMatchIn(it) }
+        }.keys
+        for (mod in descriptorOwnerModules) {
+            val testDir = root.resolve("$mod/src/test")
+            val testText = if (Files.isDirectory(testDir)) {
+                Files.walk(testDir).use { stream ->
+                    stream.filter { Files.isRegularFile(it) && (it.toString().endsWith(".kt") || it.toString().endsWith(".java")) }
+                        .map { Files.readString(it, StandardCharsets.UTF_8) }
+                        .toList()
+                        .joinToString("\n")
+                }
+            } else ""
+            assertTrue(
+                testText.contains("V7ProgramParser") || testText.contains("V7ProgramRuntime"),
+                "Module '$mod' registers StudioTargetDescriptor(s) but lacks real V7ProgramParser/V7ProgramRuntime consumer verification tests"
+            )
+        }
     }
 
     private fun locateRepoRoot(): Path {
@@ -177,6 +217,17 @@ class EngineeringCharterGuardTest {
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/TopologyGraphRenderer.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/ControlPanelViewModel.kt",
             "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/EpiphyControlPanelScreen.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/OverviewRuntimeSampler.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/EpiphySurface2DClientBootstrap.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/EpiphyStudioScreen.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioViewModel.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioPreviewCanvas.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioDraftStorage.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioCanvasProjection.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/ColorPickerWidget.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/BlockItemPickerModal.kt",
+            "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/AudioBrowserModal.kt",
+            "epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/LocalAudioAliasStore.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/EpiphyMod.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/EpiphyRuntime.kt",
             "epiphy-core/src/main/kotlin/dev/epiphy/core/bridge/EpiphyBridgeRegistry.kt",
@@ -1196,44 +1247,51 @@ class EngineeringCharterGuardTest {
             "Module ownership violation: EpiphyConfig in epiphy-core must not retain audio-specific config fields (owned by EpiphyAudioConfig)"
         )
 
-        // 7. 校验 epiphy-audio 双语语言包无悬空死键（每个非 .tooltip 键均须在源码中被实际引用）
-        val audioEnMap = BusTextCatalog.parseFlatLangJson(
-            Files.readString(root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/en_us.json"), StandardCharsets.UTF_8)
+        // 7. 校验全 6 个带语言包模块的双语语言包无悬空死键（每个非白名单键与 .tooltip 均须有对应代码引用）
+        val langBundleSpecs = listOf(
+            "epiphy-core" to "epiphy",
+            "epiphy-bus" to "epiphy_bus",
+            "epiphy-surface2d" to "epiphy_surface2d",
+            "epiphy-fx3d" to "epiphy_fx3d",
+            "epiphy-audio" to "epiphy_audio",
+            "epiphy-worldops" to "epiphy_worldops"
         )
-        val audioMainSources = StringBuilder()
-        Files.walk(root.resolve("epiphy-audio/src/main")).use { stream ->
-            for (f in stream) {
-                val fn = f.fileName.toString()
-                if (Files.isRegularFile(f) && (fn.endsWith(".kt") || fn.endsWith(".java"))) {
-                    audioMainSources.append(Files.readString(f, StandardCharsets.UTF_8)).append('\n')
+        val allowedDynamicLangKeyPrefixes = listOf(
+            "epiphy.panel.guide.step",
+            "epiphy.panel.health.label.",
+            "epiphy.config.button."
+        )
+        val deadKeysAll = ArrayList<String>()
+        for ((modDir, modNamespace) in langBundleSpecs) {
+            val enPath = root.resolve("$modDir/src/main/resources/assets/$modNamespace/lang/en_us.json")
+            val enMap = BusTextCatalog.parseFlatLangJson(Files.readString(enPath, StandardCharsets.UTF_8))
+            val mainSources = StringBuilder()
+            Files.walk(root.resolve("$modDir/src/main")).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (Files.isRegularFile(f) && (fn.endsWith(".kt") || fn.endsWith(".java"))) {
+                        mainSources.append(Files.readString(f, StandardCharsets.UTF_8)).append('\n')
+                    }
+                }
+            }
+            val srcAll = mainSources.toString()
+            for (k in enMap.keys) {
+                if (allowedDynamicLangKeyPrefixes.any { k.startsWith(it) }) continue
+                val used = if (k.endsWith(".tooltip")) {
+                    val base = k.removeSuffix(".tooltip")
+                    srcAll.contains("\"$k\"") || srcAll.contains("\"$base\"")
+                } else {
+                    srcAll.contains("\"$k\"")
+                }
+                if (!used) {
+                    deadKeysAll.add("$modDir:$k")
                 }
             }
         }
-        val audioSrcAll = audioMainSources.toString()
-        val deadAudioKeys = audioEnMap.keys.filter { k -> !k.endsWith(".tooltip") && !audioSrcAll.contains("\"$k\"") }
         assertEquals(
             emptyList<String>(),
-            deadAudioKeys,
-            "Dead localization keys found in epiphy-audio en_us.json (declared without code reference): $deadAudioKeys"
-        )
-        val worldOpsEnMap = BusTextCatalog.parseFlatLangJson(
-            Files.readString(root.resolve("epiphy-worldops/src/main/resources/assets/epiphy_worldops/lang/en_us.json"), StandardCharsets.UTF_8)
-        )
-        val worldOpsMainSources = StringBuilder()
-        Files.walk(root.resolve("epiphy-worldops/src/main")).use { stream ->
-            for (f in stream) {
-                val fn = f.fileName.toString()
-                if (Files.isRegularFile(f) && (fn.endsWith(".kt") || fn.endsWith(".java"))) {
-                    worldOpsMainSources.append(Files.readString(f, StandardCharsets.UTF_8)).append('\n')
-                }
-            }
-        }
-        val worldOpsSrcAll = worldOpsMainSources.toString()
-        val deadWorldOpsKeys = worldOpsEnMap.keys.filter { k -> !k.endsWith(".tooltip") && !worldOpsSrcAll.contains("\"$k\"") }
-        assertEquals(
-            emptyList<String>(),
-            deadWorldOpsKeys,
-            "Dead localization keys found in epiphy-worldops en_us.json (declared without code reference): $deadWorldOpsKeys"
+            deadKeysAll,
+            "Dead localization keys found (declared in en_us.json without production code reference): $deadKeysAll"
         )
 
         // 8. 全仓 *.mixins.json 必须登记在 ForeignMixinAuditor.OWN_MIXIN_CONFIGS 中，防新增模块被反向审计误报
@@ -1271,7 +1329,7 @@ class EngineeringCharterGuardTest {
                     val fn = f.fileName.toString()
                     if (!fn.endsWith(".kt") && !fn.endsWith(".java")) continue
                     val text = Files.readString(f, StandardCharsets.UTF_8)
-                    if (text.contains("Commands.literal(\"epiphy\")") && text.contains(".hasPermission(")) {
+                    if (text.contains(".hasPermission(")) {
                         rawPermCmdViolations.add(root.relativize(f).toString().replace('\\', '/'))
                     }
                 }
@@ -1549,15 +1607,22 @@ class EngineeringCharterGuardTest {
 
         val bannedEndfieldYellowHex = listOf("FFFA00", "FFD800", "FFE600", "FFF200")
         val rawArgbHexRegex = Regex("""\b0x[0-9A-Fa-f]{8}\b""")
-        val renderHeaderRegex = Regex("""\b(?:fun|void)\s+render\s*\(""")
+        val renderHeaderRegex = Regex("""\b(?:fun|void)\s+render[A-Za-z0-9_]*\s*\(""")
         val forbiddenRenderSideEffects = listOf(
             "EpiphyNetwork.send",
             "AtomicJsonStore.",
             "Files.write",
+            "Files.createDirectories",
+            "Files.list",
+            "StudioDraftStorage.list",
+            "StudioDraftStorage.save",
+            "StudioDraftStorage.delete",
+            "GsonBuilder(",
+            "ManagementFactory.getRuntimeMXBean",
             "saveAndSync(",
             "commitAndSave("
         )
-        val i18nLiteralRegex = Regex(""""((?:epiphy|epiphy_surface2d|epiphy_bus|epiphy_fx3d|epiphy_audio)\.[a-zA-Z0-9_.-]+)"""")
+        val i18nLiteralRegex = Regex(""""((?:epiphy|epiphy_surface2d|epiphy_bus|epiphy_fx3d|epiphy_audio|epiphy_worldops)\.[a-zA-Z0-9_.-]+)"""")
         val ignoredNonI18nPanelTokens = setOf(
             "epiphy.devMode",
             "epiphy.allowForeignMixin",
@@ -1594,6 +1659,22 @@ class EngineeringCharterGuardTest {
         val audioZh = BusTextCatalog.parseFlatLangJson(
             Files.readString(root.resolve("epiphy-audio/src/main/resources/assets/epiphy_audio/lang/zh_cn.json"), StandardCharsets.UTF_8)
         )
+        val worldOpsEn = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-worldops/src/main/resources/assets/epiphy_worldops/lang/en_us.json"), StandardCharsets.UTF_8)
+        )
+        val worldOpsZh = BusTextCatalog.parseFlatLangJson(
+            Files.readString(root.resolve("epiphy-worldops/src/main/resources/assets/epiphy_worldops/lang/zh_cn.json"), StandardCharsets.UTF_8)
+        )
+
+        fun isValidBilingualKey(key: String): Boolean = when {
+            key.startsWith("epiphy.") -> coreEn.containsKey(key) && coreZh.containsKey(key)
+            key.startsWith("epiphy_surface2d.") -> s2dEn.containsKey(key) && s2dZh.containsKey(key)
+            key.startsWith("epiphy_bus.") -> busEn.containsKey(key) && busZh.containsKey(key)
+            key.startsWith("epiphy_fx3d.") -> fx3dEn.containsKey(key) && fx3dZh.containsKey(key)
+            key.startsWith("epiphy_audio.") -> audioEn.containsKey(key) && audioZh.containsKey(key)
+            key.startsWith("epiphy_worldops.") -> worldOpsEn.containsKey(key) && worldOpsZh.containsKey(key)
+            else -> true
+        }
 
         val panelViolations = ArrayList<String>()
         val combinedPanelCode = StringBuilder()
@@ -1634,16 +1715,8 @@ class EngineeringCharterGuardTest {
                         }
                         for (m in i18nLiteralRegex.findAll(codeOnly)) {
                             val key = m.groupValues[1]
-                            if (key.endsWith(".") || key in ignoredNonI18nPanelTokens) continue
-                            val exists = when {
-                                key.startsWith("epiphy.") -> coreEn.containsKey(key) && coreZh.containsKey(key)
-                                key.startsWith("epiphy_surface2d.") -> s2dEn.containsKey(key) && s2dZh.containsKey(key)
-                                key.startsWith("epiphy_bus.") -> busEn.containsKey(key) && busZh.containsKey(key)
-                                key.startsWith("epiphy_fx3d.") -> fx3dEn.containsKey(key) && fx3dZh.containsKey(key)
-                                key.startsWith("epiphy_audio.") -> audioEn.containsKey(key) && audioZh.containsKey(key)
-                                else -> true
-                            }
-                            if (!exists) {
+                            if (key.endsWith(".") || key.endsWith(".mixins.json") || key in ignoredNonI18nPanelTokens) continue
+                            if (!isValidBilingualKey(key)) {
                                 panelViolations.add("$rel:${idx + 1} references missing bilingual localization key '$key'")
                             }
                         }
@@ -1746,6 +1819,137 @@ class EngineeringCharterGuardTest {
             emptyList<String>(),
             panelViolations,
             "Charter §7 GUI platform guard failed:\n  - " + panelViolations.joinToString("\n  - ")
+        )
+
+        // 3. 全 6 模块缺键同步扫查：所有生产源码中出现的 i18n 键均须双向存在
+        val globalMissingI18n = ArrayList<String>()
+        for (mod in discoverIncludedModules(root).filter { it != "epiphy-bundle" }) {
+            val mainDir = root.resolve("$mod/src/main")
+            if (!Files.isDirectory(mainDir)) continue
+            Files.walk(mainDir).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (!Files.isRegularFile(f) || (!fn.endsWith(".kt") && !fn.endsWith(".java"))) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    for ((idx, line) in Files.readAllLines(f, StandardCharsets.UTF_8).withIndex()) {
+                        val trimmed = line.trim()
+                        if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue
+                        for (m in i18nLiteralRegex.findAll(line.substringBefore("//"))) {
+                            val key = m.groupValues[1]
+                            if (key.endsWith(".") || key.endsWith(".mixins.json") || key in ignoredNonI18nPanelTokens) continue
+                            if (!isValidBilingualKey(key)) {
+                                globalMissingI18n.add("$rel:${idx + 1} references missing i18n key '$key'")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(
+            emptyList<String>(),
+            globalMissingI18n,
+            "Global missing bilingual i18n keys:\n  - " + globalMissingI18n.joinToString("\n  - ")
+        )
+    }
+
+    @Test
+    fun `C2S handlers, symlink sandboxes, reflection bounds and documentation stay aligned`() {
+        val root = locateRepoRoot()
+        val violations = ArrayList<String>()
+
+        // 1. C2S 子通道权限治理与非阻塞扫描守卫
+        val c2sRegex = Regex("""EpiphyNetwork\.registerC2SHandler\s*\(\s*([^,\s)]+)""")
+        val approvedC2SSubchannels = setOf(
+            "core/renderperf_req",
+            "SUBCHANNEL_REQUEST",
+            "SUBCHANNEL_CATALOG_REQ",
+            "SUBCHANNEL_AUDITION_REQ",
+            "Surface2DConstants.SUBCHANNEL_C2S_INTERACT"
+        )
+        for (srcRoot in discoverProdSourceRoots(root)) {
+            Files.walk(srcRoot).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (!Files.isRegularFile(f) || (!fn.endsWith(".kt") && !fn.endsWith(".java"))) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    for (m in c2sRegex.findAll(text)) {
+                        val chToken = m.groupValues[1].trim('"')
+                        if (chToken !in approvedC2SSubchannels) {
+                            violations.add("$rel registers unapproved/unclassified C2S subchannel '$chToken'")
+                        }
+                    }
+                }
+            }
+        }
+        val distSvcText = Files.readString(
+            root.resolve("epiphy-core/src/main/kotlin/dev/epiphy/core/network/EpiphyAssetDistributionService.kt"),
+            StandardCharsets.UTF_8
+        )
+        if (!distSvcText.contains("canPlayerRequestSharedCatalog(") || !distSvcText.contains("hasPermissions(")) {
+            violations.add("EpiphyAssetDistributionService C2S catalog/audition handlers must enforce explicit server permission gating")
+        }
+        if (distSvcText.contains("private fun handleServerCatalogRequest(sender: ServerPlayer)") &&
+            distSvcText.substringAfter("private fun handleServerCatalogRequest").substringBefore("private fun ").contains("listSharedAssets(")
+        ) {
+            violations.add("handleServerCatalogRequest must offload directory scanning off the server tick thread")
+        }
+        if (distSvcText.contains("private fun handleServerAuditionRequest(") &&
+            distSvcText.substringAfter("private fun handleServerAuditionRequest").substringBefore("private fun ").contains("offerAssetToPlayer(")
+        ) {
+            violations.add("handleServerAuditionRequest must offload disk SHA-256 verification/offer prep off the server tick thread")
+        }
+
+        // 2. 运行期目录 Files.walk / validateDraftPath 符号链接真实路径校验守卫
+        for (srcRoot in discoverProdSourceRoots(root)) {
+            Files.walk(srcRoot).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (!Files.isRegularFile(f) || (!fn.endsWith(".kt") && !fn.endsWith(".java"))) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    if (text.contains("Files.walk(") && (!text.contains("toRealPath(") || !text.contains("startsWith("))) {
+                        violations.add("$rel uses Files.walk(...) without enforcing toRealPath() + startsWith(...) symlink sandbox validation")
+                    }
+                }
+            }
+        }
+        val draftStorageText = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioDraftStorage.kt"),
+            StandardCharsets.UTF_8
+        )
+        if (!draftStorageText.contains("isSymbolicLink(") || !draftStorageText.contains("toRealPath(")) {
+            violations.add("StudioDraftStorage must enforce symlink / toRealPath() validation inside validateDraftPath")
+        }
+
+        // 3. 文档模块列表与过时符号同步检查
+        val agentsText = Files.readString(root.resolve("AGENTS.md"), StandardCharsets.UTF_8)
+        val charterText = Files.readString(root.resolve(".agent/rules/epiphy-engineering-charter.md"), StandardCharsets.UTF_8)
+        val busPropText = Files.readString(root.resolve("docs/control-bus-architecture-proposal.md"), StandardCharsets.UTF_8)
+        val readmeText = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8)
+        val readmeEnText = Files.readString(root.resolve("README_EN.md"), StandardCharsets.UTF_8)
+        val roadmapText = Files.readString(root.resolve("docs/next-stage-evolution-roadmap.md"), StandardCharsets.UTF_8)
+
+        if (!agentsText.contains("epiphy-worldops:test") || !agentsText.contains("verifyWorldOpsJar")) {
+            violations.add("AGENTS.md omits epiphy-worldops:test or verifyWorldOpsJar")
+        }
+        if (!charterText.contains("epiphy-worldops")) {
+            violations.add(".agent/rules/epiphy-engineering-charter.md omits epiphy-worldops")
+        }
+        if (!busPropText.contains("worldops")) {
+            violations.add("docs/control-bus-architecture-proposal.md omits worldops from core zero-dependency invariant")
+        }
+        if (!readmeText.contains("EpiphyStudioScreen") || !readmeEnText.contains("EpiphyStudioScreen")) {
+            violations.add("README.md / README_EN.md must document EpiphyStudioScreen (not stale 4-target list)")
+        }
+        if (roadmapText.contains("StudioParamSpec` 扩充 `Group`") || roadmapText.contains("与 `preview()`")) {
+            violations.add("docs/next-stage-evolution-roadmap.md contains stale symbols (StudioParamSpec Group / preview())")
+        }
+
+        assertEquals(
+            emptyList<String>(),
+            violations,
+            "Tightened C2S, sandbox, and doc-drift guard failed:\n  - " + violations.joinToString("\n  - ")
         )
     }
 }

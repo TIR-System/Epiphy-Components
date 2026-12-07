@@ -20,6 +20,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -107,11 +108,16 @@ public final class AudioClientPlayerEngine {
         }
     }
 
+    public static final int STUDIO_AUDITION_HANDLE_ID = -9001;
+
     private final Map<Integer, ActiveEntry> entries = new LinkedHashMap<>();
     private final RandomSource random = RandomSource.create();
     private volatile long activeSessionId = 0L;
     private long clientTicks = 0L;
     private boolean vanillaMusicCurrentlyDucked = false;
+    private ActiveEntry auditionEntry = null;
+    private volatile String activeAuditionSoundId = null;
+    private SoundInstance auditionUiInstance = null;
 
     private AudioClientPlayerEngine() {}
 
@@ -233,12 +239,20 @@ public final class AudioClientPlayerEngine {
             if (!entries.isEmpty() || vanillaMusicCurrentlyDucked) {
                 clearAllInternal();
             }
+            if (auditionEntry != null) {
+                stopInstanceQuietly(auditionEntry);
+                auditionEntry = null;
+                activeAuditionSoundId = null;
+            }
             return;
         }
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && auditionEntry == null) {
             if (vanillaMusicCurrentlyDucked) {
                 NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(false, null);
                 vanillaMusicCurrentlyDucked = false;
+            }
+            if (activeAuditionSoundId != null && auditionUiInstance == null) {
+                activeAuditionSoundId = null;
             }
             return;
         }
@@ -252,120 +266,79 @@ public final class AudioClientPlayerEngine {
         String currentDim = level.dimension().location().toString();
         long nowMs = System.currentTimeMillis();
 
-        boolean anyDuckRequested = false;
-        List<SoundInstance> ownInstances = new ArrayList<>(entries.size());
+        boolean[] anyDuckOut = new boolean[] { false };
+        List<SoundInstance> ownInstances = new ArrayList<>(entries.size() + 1);
 
         Iterator<Map.Entry<Integer, ActiveEntry>> it = entries.entrySet().iterator();
         while (it.hasNext()) {
             ActiveEntry e = it.next().getValue();
-
-            // 淡出结束检查
-            if (e.fadeOutStartMs >= 0L && (nowMs - e.fadeOutStartMs) >= e.fadeOutDurationMs) {
+            if (!stepActiveEntry(e, level, player, currentDim, nowMs, anyDuckOut, ownInstances)) {
                 stopInstanceQuietly(e);
                 it.remove();
-                continue;
             }
+        }
 
-            // 跨维度暂停或等待（若跨维度期间已触发淡出且声道未激活，直接清理避免滞留）
-            if (!e.dimension.isEmpty() && !e.dimension.equals(currentDim)) {
-                if (e.fadeOutStartMs >= 0L && e.instance == null && (e.externalHandle == null || !e.externalHandle.isActive())) {
-                    stopInstanceQuietly(e);
-                    it.remove();
-                    continue;
-                }
-                if (e.externalHandle != null && e.externalHandle.isActive()) {
-                    ExternalOpenAlPlayer.updateOnMainThread(e.externalHandle, e.is2D, e.x, e.y, e.z, 0.0f, e.pitch, true);
-                    e.pausedByMute = true;
-                } else if (e.instance != null) {
-                    NativeAudioClientAccess.INSTANCE.setChannelPaused(e.instance, true);
-                    e.pausedByMute = true;
-                }
-                continue;
+        if (auditionEntry != null) {
+            if (!stepActiveEntry(auditionEntry, level, player, currentDim, nowMs, anyDuckOut, ownInstances)) {
+                stopInstanceQuietly(auditionEntry);
+                auditionEntry = null;
+                activeAuditionSoundId = null;
             }
+        }
 
-            // 实体锚点坐标同步
-            if (e.anchorKind == AudioAnchorKind.ENTITY && e.followEntityId >= 0) {
-                Entity ent = level.getEntity(e.followEntityId);
-                if (ent != null) {
-                    e.x = ent.getX();
-                    e.y = ent.getY() + ent.getBbHeight() * 0.5;
-                    e.z = ent.getZ();
-                }
+        if (clientTicks % MUSIC_DUCK_INTERVAL_TICKS == 0L) {
+            boolean wantDuck = anyDuckOut[0] && EpiphyAudioConfig.vanillaMusicDuckingEnabled;
+            if (wantDuck || vanillaMusicCurrentlyDucked) {
+                NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(wantDuck, ownInstances);
+                vanillaMusicCurrentlyDucked = wantDuck;
             }
+        }
+        if (activeAuditionSoundId != null && auditionEntry == null && auditionUiInstance == null) {
+            activeAuditionSoundId = null;
+        }
+    }
 
-            if (e.isExternal) {
-                ExternalOpenAlPlayer.ExternalSourceHandle eh = e.externalHandle;
-                if (eh == null || eh.decodeFailed) {
-                    stopInstanceQuietly(e);
-                    it.remove();
-                    continue;
-                }
-                double dist = e.is2D ? 0.0 : Math.sqrt(
-                    (player.getX() - e.x) * (player.getX() - e.x)
-                        + (player.getEyeY() - e.y) * (player.getEyeY() - e.y)
-                        + (player.getZ() - e.z) * (player.getZ() - e.z)
-                );
-                long fadeOutRem = e.fadeOutStartMs >= 0L
-                    ? Math.max(0L, e.fadeOutDurationMs - (nowMs - e.fadeOutStartMs))
-                    : -1L;
-                if (e.fadeOutStartMs >= 0L && fadeOutRem == 0L) {
-                    stopInstanceQuietly(e);
-                    it.remove();
-                    continue;
-                }
-                float fadeFactor = AudioAttenuationMath.computeFadeFactor(
-                    nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
-                );
-                float targetGain = AudioAttenuationMath.computeEffectiveGain(
-                    e.volume, dist, e.range, e.falloff.getCode(), fadeFactor
-                );
-                e.smoothGain = AudioAttenuationMath.smoothApproach(e.smoothGain, targetGain, 0.35f);
-                float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(e.source.name());
-                float finalAlGain = e.smoothGain * catMul;
-                boolean shouldPauseMute = finalAlGain <= 0.002f;
+    private boolean stepActiveEntry(
+        ActiveEntry e,
+        ClientLevel level,
+        LocalPlayer player,
+        String currentDim,
+        long nowMs,
+        boolean[] anyDuckOut,
+        List<SoundInstance> ownInstances
+    ) {
+        if (e.fadeOutStartMs >= 0L && (nowMs - e.fadeOutStartMs) >= e.fadeOutDurationMs) {
+            return false;
+        }
 
-                if (!eh.started) {
-                    if (eh.pendingPcm != null) {
-                        boolean uploaded = ExternalOpenAlPlayer.uploadAndPlayOnMainThread(
-                            eh, e.is2D, e.loop, e.x, e.y, e.z, finalAlGain, e.pitch
-                        );
-                        if (!uploaded) {
-                            stopInstanceQuietly(e);
-                            it.remove();
-                        }
-                    }
-                    continue;
-                }
-                int extState = ExternalOpenAlPlayer.updateOnMainThread(
-                    eh, e.is2D, e.x, e.y, e.z, finalAlGain, e.pitch, shouldPauseMute
-                );
-                if (extState == -1) {
-                    stopInstanceQuietly(e);
-                    it.remove();
-                    continue;
-                }
-                e.pausedByMute = (extState == 2);
-                if (e.duckVanillaMusic && !shouldPauseMute && e.smoothGain > 0.02f) {
-                    anyDuckRequested = true;
-                }
-                continue;
+        if (!e.dimension.isEmpty() && !e.dimension.equals(currentDim)) {
+            if (e.fadeOutStartMs >= 0L && e.instance == null && (e.externalHandle == null || !e.externalHandle.isActive())) {
+                return false;
             }
-
-            if (e.instance == null) {
-                if (clientTicks >= e.nextResumeTick) {
-                    boolean missingAsset = !tryStartEntry(e);
-                    if (missingAsset) {
-                        if (!e.loop) {
-                            it.remove();
-                        } else {
-                            e.nextResumeTick = clientTicks + e.resumeDelayTicks;
-                            e.resumeDelayTicks = Math.min(RESUME_MAX_DELAY_TICKS, e.resumeDelayTicks * 2);
-                        }
-                    }
-                }
-                continue;
+            if (e.externalHandle != null && e.externalHandle.isActive()) {
+                ExternalOpenAlPlayer.updateOnMainThread(e.externalHandle, e.is2D, e.x, e.y, e.z, 0.0f, e.pitch, true);
+                e.pausedByMute = true;
+            } else if (e.instance != null) {
+                NativeAudioClientAccess.INSTANCE.setChannelPaused(e.instance, true);
+                e.pausedByMute = true;
             }
+            return true;
+        }
 
+        if (e.anchorKind == AudioAnchorKind.ENTITY && e.followEntityId >= 0) {
+            Entity ent = level.getEntity(e.followEntityId);
+            if (ent != null) {
+                e.x = ent.getX();
+                e.y = ent.getY() + ent.getBbHeight() * 0.5;
+                e.z = ent.getZ();
+            }
+        }
+
+        if (e.isExternal) {
+            ExternalOpenAlPlayer.ExternalSourceHandle eh = e.externalHandle;
+            if (eh == null || eh.decodeFailed) {
+                return false;
+            }
             double dist = e.is2D ? 0.0 : Math.sqrt(
                 (player.getX() - e.x) * (player.getX() - e.x)
                     + (player.getEyeY() - e.y) * (player.getEyeY() - e.y)
@@ -374,6 +347,9 @@ public final class AudioClientPlayerEngine {
             long fadeOutRem = e.fadeOutStartMs >= 0L
                 ? Math.max(0L, e.fadeOutDurationMs - (nowMs - e.fadeOutStartMs))
                 : -1L;
+            if (e.fadeOutStartMs >= 0L && fadeOutRem == 0L) {
+                return false;
+            }
             float fadeFactor = AudioAttenuationMath.computeFadeFactor(
                 nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
             );
@@ -384,50 +360,97 @@ public final class AudioClientPlayerEngine {
             float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(e.source.name());
             float finalAlGain = e.smoothGain * catMul;
             boolean shouldPauseMute = finalAlGain <= 0.002f;
-            boolean forceUnpause = !shouldPauseMute && e.pausedByMute;
 
-            if (!e.is2D) {
-                NativeAudioClientAccess.INSTANCE.updateChannelPosition(e.instance, e.x, e.y, e.z);
+            if (!eh.started) {
+                if (eh.pendingPcm != null) {
+                    boolean uploaded = ExternalOpenAlPlayer.uploadAndPlayOnMainThread(
+                        eh, e.is2D, e.loop, e.x, e.y, e.z, finalAlGain, e.pitch
+                    );
+                    if (!uploaded) {
+                        return false;
+                    }
+                }
+                return true;
             }
-            int state = NativeAudioClientAccess.INSTANCE.applyChannelGainAndPauseState(
-                e.instance,
-                Math.max(0.001f, e.smoothGain),
-                finalAlGain,
-                shouldPauseMute,
-                forceUnpause
+            int extState = ExternalOpenAlPlayer.updateOnMainThread(
+                eh, e.is2D, e.x, e.y, e.z, finalAlGain, e.pitch, shouldPauseMute
             );
+            if (extState == -1) {
+                return false;
+            }
+            e.pausedByMute = (extState == 2);
+            if (e.duckVanillaMusic && !shouldPauseMute && e.smoothGain > 0.02f) {
+                anyDuckOut[0] = true;
+            }
+            return true;
+        }
 
-            if (state == -1) {
-                // 声道已停止
-                e.instance = null;
-                e.pausedByMute = false;
-                if (e.loop && e.fadeOutStartMs < 0L) {
+        if (e.instance == null) {
+            if (clientTicks >= e.nextResumeTick) {
+                boolean missingAsset = !tryStartEntry(e);
+                if (missingAsset) {
+                    if (!e.loop) {
+                        return false;
+                    }
                     e.nextResumeTick = clientTicks + e.resumeDelayTicks;
                     e.resumeDelayTicks = Math.min(RESUME_MAX_DELAY_TICKS, e.resumeDelayTicks * 2);
-                } else {
-                    it.remove();
                 }
-                continue;
             }
-            e.pausedByMute = (state == 2);
-            ownInstances.add(e.instance);
-
-            if (e.duckVanillaMusic && !shouldPauseMute && e.smoothGain > 0.02f) {
-                anyDuckRequested = true;
-            }
-            if (e.loop && !shouldPauseMute && (clientTicks - e.lastSubtitleTick) >= SUBTITLE_REFRESH_TICKS) {
-                e.lastSubtitleTick = clientTicks;
-                NativeAudioClientAccess.INSTANCE.refreshSubtitle(e.instance, e.soundId);
-            }
+            return true;
         }
 
-        if (clientTicks % MUSIC_DUCK_INTERVAL_TICKS == 0L) {
-            boolean wantDuck = anyDuckRequested && EpiphyAudioConfig.vanillaMusicDuckingEnabled;
-            if (wantDuck || vanillaMusicCurrentlyDucked) {
-                NativeAudioClientAccess.INSTANCE.setVanillaMusicDucked(wantDuck, ownInstances);
-                vanillaMusicCurrentlyDucked = wantDuck;
-            }
+        double dist = e.is2D ? 0.0 : Math.sqrt(
+            (player.getX() - e.x) * (player.getX() - e.x)
+                + (player.getEyeY() - e.y) * (player.getEyeY() - e.y)
+                + (player.getZ() - e.z) * (player.getZ() - e.z)
+        );
+        long fadeOutRem = e.fadeOutStartMs >= 0L
+            ? Math.max(0L, e.fadeOutDurationMs - (nowMs - e.fadeOutStartMs))
+            : -1L;
+        float fadeFactor = AudioAttenuationMath.computeFadeFactor(
+            nowMs - e.createdMs, e.fadeInMs, fadeOutRem, e.fadeOutDurationMs
+        );
+        float targetGain = AudioAttenuationMath.computeEffectiveGain(
+            e.volume, dist, e.range, e.falloff.getCode(), fadeFactor
+        );
+        e.smoothGain = AudioAttenuationMath.smoothApproach(e.smoothGain, targetGain, 0.35f);
+        float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(e.source.name());
+        float finalAlGain = e.smoothGain * catMul;
+        boolean shouldPauseMute = finalAlGain <= 0.002f;
+        boolean forceUnpause = !shouldPauseMute && e.pausedByMute;
+
+        if (!e.is2D) {
+            NativeAudioClientAccess.INSTANCE.updateChannelPosition(e.instance, e.x, e.y, e.z);
         }
+        int state = NativeAudioClientAccess.INSTANCE.applyChannelGainAndPauseState(
+            e.instance,
+            Math.max(0.001f, e.smoothGain),
+            finalAlGain,
+            shouldPauseMute,
+            forceUnpause
+        );
+
+        if (state == -1) {
+            e.instance = null;
+            e.pausedByMute = false;
+            if (e.loop && e.fadeOutStartMs < 0L) {
+                e.nextResumeTick = clientTicks + e.resumeDelayTicks;
+                e.resumeDelayTicks = Math.min(RESUME_MAX_DELAY_TICKS, e.resumeDelayTicks * 2);
+                return true;
+            }
+            return false;
+        }
+        e.pausedByMute = (state == 2);
+        ownInstances.add(e.instance);
+
+        if (e.duckVanillaMusic && !shouldPauseMute && e.smoothGain > 0.02f) {
+            anyDuckOut[0] = true;
+        }
+        if (e.loop && !shouldPauseMute && (clientTicks - e.lastSubtitleTick) >= SUBTITLE_REFRESH_TICKS) {
+            e.lastSubtitleTick = clientTicks;
+            NativeAudioClientAccess.INSTANCE.refreshSubtitle(e.instance, e.soundId);
+        }
+        return true;
     }
 
     private boolean tryStartEntry(ActiveEntry entry) {
@@ -490,13 +513,15 @@ public final class AudioClientPlayerEngine {
                 }
                 long capturedSessionId = activeSessionId;
                 Path cached = EpiphyAssetDistributionService.INSTANCE.resolveOrAwaitClientAsset(rel, readyPath -> {
-                    if (!handle.disposed && activeSessionId == capturedSessionId) {
+                    if (!handle.disposed.get() && activeSessionId == capturedSessionId) {
                         ExternalOpenAlPlayer.startDecodeAsync(readyPath, downmixMono, handle);
                     }
                     return kotlin.Unit.INSTANCE;
                 });
                 if (cached != null) {
                     ExternalOpenAlPlayer.startDecodeAsync(cached, downmixMono, handle);
+                } else if (entry.handleId == STUDIO_AUDITION_HANDLE_ID) {
+                    EpiphyAssetDistributionService.INSTANCE.requestClientAssetForPreview(rel);
                 }
                 return true;
             }
@@ -551,6 +576,15 @@ public final class AudioClientPlayerEngine {
     }
 
     public synchronized void onSoundEngineReloaded() {
+        stopAuditionUiQuietly();
+        if (auditionEntry != null) {
+            if (auditionEntry.externalHandle != null) {
+                ExternalOpenAlPlayer.invalidateWithoutDeleteOnContextReset(auditionEntry.externalHandle);
+                auditionEntry.externalHandle = null;
+            }
+            auditionEntry = null;
+        }
+        activeAuditionSoundId = null;
         Iterator<Map.Entry<Integer, ActiveEntry>> it = entries.entrySet().iterator();
         while (it.hasNext()) {
             ActiveEntry e = it.next().getValue();
@@ -574,6 +608,7 @@ public final class AudioClientPlayerEngine {
 
     public synchronized void resetSession() {
         clearAllInternal();
+        stopLocalAudition();
         activeSessionId = 0L;
     }
 
@@ -584,6 +619,127 @@ public final class AudioClientPlayerEngine {
         entries.clear();
         NativeAudioClientAccess.INSTANCE.resetSessionState();
         vanillaMusicCurrentlyDucked = false;
+    }
+
+    private void stopAuditionUiQuietly() {
+        SoundInstance ui = auditionUiInstance;
+        auditionUiInstance = null;
+        if (ui != null) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getSoundManager() != null) {
+                mc.getSoundManager().stop(ui);
+            }
+        }
+    }
+
+    public synchronized boolean playLocalAudition(
+        String rawSoundId,
+        float volume,
+        float pitch,
+        float range,
+        AudioFalloff falloff,
+        boolean spatial3D
+    ) {
+        stopLocalAudition();
+        String trimmed = rawSoundId == null ? "" : rawSoundId.trim();
+        if (trimmed.isEmpty()) return false;
+        String resolved = LocalAudioAliasStore.INSTANCE.resolveAudioRef(trimmed);
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getSoundManager() == null) return false;
+
+        float safeVol = Math.max(0.05f, Math.min(2.0f, Float.isFinite(volume) ? volume : 1.0f));
+        float safePitch = Math.max(0.5f, Math.min(2.0f, Float.isFinite(pitch) ? pitch : 1.0f));
+        float safeRange = Math.max(1.0f, Math.min(512.0f, Float.isFinite(range) ? range : 24.0f));
+        AudioFalloff effFalloff = (falloff == null) ? AudioFalloff.SMOOTH : falloff;
+
+        if (mc.level != null && mc.player != null) {
+            if (!EpiphyAudioConfig.spatialAudioEnabled) {
+                return false;
+            }
+            Vec3 look = mc.player.getLookAngle();
+            double distAhead = spatial3D ? Math.min(6.0, Math.max(2.5, safeRange * 0.15)) : 0.0;
+            Vec3 origin = mc.player.getEyePosition().add(look.scale(distAhead));
+            AudioWireFrame frame = new AudioWireFrame(
+                dev.epiphy.audio.common.AudioAction.START,
+                activeSessionId,
+                STUDIO_AUDITION_HANDLE_ID,
+                resolved,
+                dev.epiphy.audio.common.AudioCategory.RECORDS,
+                (spatial3D && effFalloff != AudioFalloff.FLAT) ? effFalloff : AudioFalloff.FLAT,
+                (spatial3D && effFalloff != AudioFalloff.FLAT) ? AudioAnchorKind.POS : AudioAnchorKind.NONE,
+                mc.level.dimension().location().toString(),
+                origin.x,
+                origin.y,
+                origin.z,
+                -1,
+                safeVol,
+                safePitch,
+                safeRange,
+                false,
+                40,
+                250,
+                false,
+                5,
+                true
+            );
+            ActiveEntry entry = new ActiveEntry(frame, System.currentTimeMillis(), clientTicks);
+            auditionEntry = entry;
+            boolean ok = tryStartEntry(entry);
+            if (!ok) {
+                auditionEntry = null;
+                stopInstanceQuietly(entry);
+                return false;
+            }
+            activeAuditionSoundId = trimmed;
+            return true;
+        }
+
+        // 主菜单（无世界实例）时仅试听原版/Mod SoundEvent
+        ResourceLocation rl = ResourceLocation.tryParse(resolved);
+        if (rl == null) return false;
+        net.minecraft.sounds.SoundEvent evt = net.minecraftforge.registries.ForgeRegistries.SOUND_EVENTS.getValue(rl);
+        if (evt == null && mc.getSoundManager().getSoundEvent(rl) == null) {
+            return false;
+        }
+        SoundInstance ui = new SimpleSoundInstance(
+            rl,
+            SoundSource.RECORDS,
+            safeVol,
+            safePitch,
+            random,
+            false,
+            0,
+            SoundInstance.Attenuation.NONE,
+            0.0,
+            0.0,
+            0.0,
+            true
+        );
+        auditionUiInstance = ui;
+        activeAuditionSoundId = trimmed;
+        mc.getSoundManager().play(ui);
+        return true;
+    }
+
+    public synchronized void stopLocalAudition() {
+        stopAuditionUiQuietly();
+        ActiveEntry prev = auditionEntry;
+        auditionEntry = null;
+        if (prev != null) {
+            stopInstanceQuietly(prev);
+        }
+        activeAuditionSoundId = null;
+    }
+
+    public synchronized String getActiveAuditionSoundId() {
+        if (auditionUiInstance != null) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.getSoundManager() == null || !mc.getSoundManager().isActive(auditionUiInstance)) {
+                auditionUiInstance = null;
+                activeAuditionSoundId = null;
+            }
+        }
+        return activeAuditionSoundId;
     }
 
     public synchronized int activeEntryCount() {

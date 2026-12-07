@@ -25,6 +25,9 @@ object EpiphyPanelHostBridge {
     @Volatile
     var preferredPanelScreenFactory: ((parent: Screen?, focusSectionId: String?) -> Screen)? = null
 
+    @Volatile
+    var preferredStudioScreenFactory: ((parent: Screen?, initialTargetId: String?) -> Screen)? = null
+
     fun createBestConfigScreen(parent: Screen?, focusSectionId: String? = null): Screen {
         val factory = preferredPanelScreenFactory
         if (factory != null) {
@@ -32,6 +35,11 @@ object EpiphyPanelHostBridge {
             if (created != null) return created
         }
         return EpiphyConfigScreen(parent, focusSectionId)
+    }
+
+    fun createStudioScreenOrNull(parent: Screen?, initialTargetId: String? = null): Screen? {
+        val factory = preferredStudioScreenFactory ?: return null
+        return runCatching { factory(parent, initialTargetId) }.getOrNull()
     }
 
     fun adaptToLegacySection(contributor: PanelSectionContributor): EpiphyConfigSectionContributor =

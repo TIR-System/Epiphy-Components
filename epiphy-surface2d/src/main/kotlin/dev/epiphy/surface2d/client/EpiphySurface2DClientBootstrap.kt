@@ -17,9 +17,14 @@ import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.PanelWorkspaceTab
 import dev.epiphy.api.panel.StudioExportBundle
 import dev.epiphy.api.panel.StudioParamSpec
+import dev.epiphy.api.panel.StudioPresetOption
+import dev.epiphy.api.panel.StudioPreviewCapability
 import dev.epiphy.api.panel.StudioTargetDescriptor
+import dev.epiphy.api.panel.StudioTransform2D
 import dev.epiphy.api.v7.V7CanonicalExporter
+import dev.epiphy.api.v7.V7FlatSpecParser
 import dev.epiphy.api.v7.V7TypedValue
+import dev.epiphy.api.v7.V7Values
 import dev.epiphy.api.perf.PerfSubsystemProvider
 import dev.epiphy.api.perf.SubsystemLatencySnapshot
 import dev.epiphy.client.config.EpiphyConfigSectionRegistry
@@ -39,8 +44,10 @@ import dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen
 import dev.epiphy.surface2d.client.scene.Surface2DClientEngine
 import dev.epiphy.surface2d.client.text.NativeTextBatchEngine
 import dev.epiphy.surface2d.client.world.WorldPlaneInteraction
+import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
 import dev.epiphy.surface2d.config.Surface2DConfig
 import dev.epiphy.surface2d.config.Surface2DConfig.TextOutlineQuality
+import dev.epiphy.surface2d.server.Surface2DCommands
 import dev.epiphy.surface2d.v7.Surface2DClientBridgeHooks
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
@@ -314,11 +321,15 @@ object EpiphySurface2DClientBootstrap {
 
         // 模块自身向通用 GUI 基座注册配置分区、概览指标、域状态、自有注入点标题键、声明式导出目标与熔断复位器
         registerSurface2DPanelContributions()
+        ControlPanelRegistry.registerStudioTarget(Surface2DHudStudioTarget)
         ControlPanelRegistry.registerStudioTarget(Surface2DBlockStudioTarget)
         ControlPanelRegistry.registerSection(Surface2DPanelContributor)
         EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(Surface2DPanelContributor))
         EpiphyPanelHostBridge.preferredPanelScreenFactory = { parent, focusSectionId ->
             EpiphyControlPanelScreen(parent, initialFocusSectionId = focusSectionId)
+        }
+        EpiphyPanelHostBridge.preferredStudioScreenFactory = { parent, initialTargetId ->
+            dev.epiphy.surface2d.client.panel.studio.EpiphyStudioScreen(parent, initialTargetId = initialTargetId)
         }
         EpiphyRenderPerfReporter.registerSubsystem(Surface2DPerfProvider)
 
@@ -333,6 +344,18 @@ object EpiphySurface2DClientBootstrap {
             if (now - lastRemotePanelOpenMs < REMOTE_PANEL_OPEN_COOLDOWN_MS) return@registerS2CHandler
             lastRemotePanelOpenMs = now
             val rawTab = String(payload, Charsets.UTF_8).trim().lowercase(Locale.ROOT)
+            if (rawTab == "studio" || rawTab.startsWith("studio:")) {
+                val targetArg = rawTab.substringAfter(':', "").ifBlank { null }
+                val mc = Minecraft.getInstance()
+                mc.execute {
+                    val cur = mc.screen
+                    if (cur is net.minecraft.client.gui.screens.PauseScreen || cur is dev.epiphy.surface2d.client.panel.studio.EpiphyStudioScreen) {
+                        return@execute
+                    }
+                    mc.setScreen(dev.epiphy.surface2d.client.panel.studio.EpiphyStudioScreen(cur, initialTargetId = targetArg))
+                }
+                return@registerS2CHandler
+            }
             val resolvedTab = when (rawTab) {
                 "controls", "config" -> PanelWorkspaceTab.MODULE_CONTROLS
                 "eom", "topology" -> PanelWorkspaceTab.EOM_TOPOLOGY
@@ -520,17 +543,508 @@ object EpiphySurface2DClientBootstrap {
         }
     }
 
-    private object Surface2DBlockStudioTarget : StudioTargetDescriptor {
+    private const val STUDIO_PREVIEW_NAMESPACE = "studio_preview"
+    private val STUDIO_GSON = com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+
+    internal object Surface2DHudStudioTarget : StudioTargetDescriptor {
+        override val targetId: String = "surface2d.hud"
+        override val moduleId: String = "epiphy_surface2d"
+        override val sortOrder: Int = 110
+        override val titleKey: String = "epiphy_surface2d.studio.hud.title"
+        override val subtitleKey: String = "epiphy_surface2d.studio.hud.sub"
+        override val v7OnTarget: String = "surface2d.hud"
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(
+            StudioPreviewCapability.CANVAS_2D_GIZMO,
+            StudioPreviewCapability.WORLD_LIVE_PREVIEW
+        )
+
+        private val params = listOf(
+            StudioParamSpec.Choice(
+                paramId = "op",
+                labelKey = "epiphy_surface2d.studio.hud.param.op",
+                options = listOf(
+                    PanelChoiceOption("push", "epiphy_surface2d.studio.hud.op.push"),
+                    PanelChoiceOption("open", "epiphy_surface2d.studio.hud.op.open"),
+                    PanelChoiceOption("patch", "epiphy_surface2d.studio.hud.op.patch"),
+                    PanelChoiceOption("close", "epiphy_surface2d.studio.hud.op.close")
+                ),
+                defaultOptionId = "push"
+            ),
+            StudioParamSpec.Text("slotId", "epiphy_surface2d.studio.hud.param.slotId", "studio_hud", 64),
+            StudioParamSpec.PresetRef(
+                paramId = "preset",
+                labelKey = "epiphy_surface2d.studio.hud.param.preset",
+                domainId = "surface",
+                defaultPresetId = "",
+                optionsSupplier = {
+                    listOf(StudioPresetOption("", labelKey = "epiphy_surface2d.studio.preset.none")) +
+                        dev.epiphy.api.preset.PresetRegistry.domain<Map<String, Any?>>("surface").listIds().map { id ->
+                            StudioPresetOption(id, rawLabel = id)
+                        }
+                }
+            ),
+            StudioParamSpec.GroupHeader("layout", "epiphy_surface2d.studio.group.layout"),
+            StudioParamSpec.Transform2D(
+                paramId = "transform",
+                labelKey = "epiphy_surface2d.studio.hud.param.transform",
+                defaultTransform = StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0),
+                groupId = "layout"
+            ),
+            StudioParamSpec.GroupHeader("content", "epiphy_surface2d.studio.group.content"),
+            StudioParamSpec.Text("title", "epiphy_surface2d.studio.block.param.title", "EPIPHY HUD", 128, groupId = "content"),
+            StudioParamSpec.Text("sub", "epiphy_surface2d.studio.hud.param.sub", "", 128, groupId = "content"),
+            StudioParamSpec.Color("color", "epiphy_surface2d.studio.param.color", "#FFFFFF", groupId = "content"),
+            StudioParamSpec.Color("subColor", "epiphy_surface2d.studio.hud.param.subColor", "#B8C2CC", groupId = "content"),
+            StudioParamSpec.Choice(
+                paramId = "nodeTemplate",
+                labelKey = "epiphy_surface2d.studio.hud.param.nodeTemplate",
+                options = listOf(
+                    PanelChoiceOption("none", "epiphy_surface2d.studio.hud.nodes.none"),
+                    PanelChoiceOption("status_badge", "epiphy_surface2d.studio.hud.nodes.badge"),
+                    PanelChoiceOption("progress_bar", "epiphy_surface2d.studio.hud.nodes.progressBar")
+                ),
+                defaultOptionId = "none",
+                groupId = "content"
+            ),
+            StudioParamSpec.Choice(
+                paramId = "trackPreset",
+                labelKey = "epiphy_surface2d.studio.hud.param.trackPreset",
+                options = listOf(
+                    PanelChoiceOption("none", "epiphy_surface2d.studio.hud.track.none"),
+                    PanelChoiceOption("smooth_lerp", "epiphy_surface2d.studio.hud.track.lerp"),
+                    PanelChoiceOption("trail_gauge", "epiphy_surface2d.studio.hud.track.trail"),
+                    PanelChoiceOption("flash_impulse", "epiphy_surface2d.studio.hud.track.impulse")
+                ),
+                defaultOptionId = "none",
+                groupId = "content"
+            ),
+            StudioParamSpec.GroupHeader("motion", "epiphy_surface2d.studio.group.motion"),
+            StudioParamSpec.Range("stay", "epiphy_surface2d.studio.hud.param.stay", 1.0, 30.0, 1.0, " s", 4.0, groupId = "motion"),
+            StudioParamSpec.Choice(
+                paramId = "fadeStyle",
+                labelKey = "epiphy_surface2d.studio.hud.param.fadeStyle",
+                options = listOf(
+                    PanelChoiceOption("shrink", "epiphy_surface2d.studio.fade.shrink"),
+                    PanelChoiceOption("char_first", "epiphy_surface2d.studio.fade.char_first"),
+                    PanelChoiceOption("char_last", "epiphy_surface2d.studio.fade.char_last"),
+                    PanelChoiceOption("blink", "epiphy_surface2d.studio.fade.blink"),
+                    PanelChoiceOption("shatter", "epiphy_surface2d.studio.fade.shatter"),
+                    PanelChoiceOption("blur", "epiphy_surface2d.studio.fade.blur"),
+                    PanelChoiceOption("split", "epiphy_surface2d.studio.fade.split")
+                ),
+                defaultOptionId = "shrink",
+                groupId = "motion"
+            ),
+            StudioParamSpec.Choice(
+                paramId = "shakeMode",
+                labelKey = "epiphy_surface2d.studio.hud.param.shakeMode",
+                options = listOf(
+                    PanelChoiceOption("none", "epiphy_surface2d.studio.shake.none"),
+                    PanelChoiceOption("constant", "epiphy_surface2d.studio.shake.constant"),
+                    PanelChoiceOption("decay", "epiphy_surface2d.studio.shake.decay"),
+                    PanelChoiceOption("fade_in", "epiphy_surface2d.studio.shake.fade_in"),
+                    PanelChoiceOption("pulse", "epiphy_surface2d.studio.shake.pulse"),
+                    PanelChoiceOption("per_char", "epiphy_surface2d.studio.shake.per_char")
+                ),
+                defaultOptionId = "none",
+                groupId = "motion"
+            ),
+            StudioParamSpec.Choice(
+                paramId = "outlineMode",
+                labelKey = "epiphy_surface2d.studio.hud.param.outlineMode",
+                options = listOf(
+                    PanelChoiceOption("none", "epiphy_surface2d.studio.outline.none"),
+                    PanelChoiceOption("stroke", "epiphy_surface2d.studio.outline.stroke"),
+                    PanelChoiceOption("glow", "epiphy_surface2d.studio.outline.glow"),
+                    PanelChoiceOption("mui_stroke", "epiphy_surface2d.studio.outline.mui_stroke")
+                ),
+                defaultOptionId = "none",
+                groupId = "motion"
+            ),
+            StudioParamSpec.Toggle("typewriter", "epiphy_surface2d.studio.hud.param.typewriter", false, groupId = "motion"),
+            StudioParamSpec.Choice(
+                paramId = "lifeMode",
+                labelKey = "epiphy_surface2d.studio.hud.param.lifeMode",
+                options = listOf(
+                    PanelChoiceOption("timed", "epiphy_surface2d.studio.life.timed"),
+                    PanelChoiceOption("active", "epiphy_surface2d.studio.life.active"),
+                    PanelChoiceOption("persistent", "epiphy_surface2d.studio.life.persistent")
+                ),
+                defaultOptionId = "timed",
+                groupId = "motion"
+            )
+        )
+
+        override fun buildParams(): List<StudioParamSpec> = params
+
+        private fun sanitizeSlotId(raw: String?): String =
+            raw.orEmpty().trim().replace(Regex("[^A-Za-z0-9_.:-]"), "").ifEmpty { "studio_hud" }.take(64)
+
+        private fun buildNodesForTemplate(nodeTemplate: String, title: String, accentHex: String): List<Map<String, Any?>> =
+            when (nodeTemplate) {
+                "status_badge" -> listOf(
+                    linkedMapOf<String, Any?>(
+                        "id" to "badge_bg",
+                        "type" to "rect",
+                        "x" to -68.0,
+                        "y" to -12.0,
+                        "w" to 136.0,
+                        "h" to 24.0,
+                        "fill" to mapOf("mode" to "outline", "color" to accentHex, "thickness" to 1.25)
+                    ),
+                    linkedMapOf<String, Any?>(
+                        "id" to "badge_label",
+                        "type" to "text",
+                        "x" to 0.0,
+                        "y" to -4.0,
+                        "anchor" to "top_center",
+                        "text" to title,
+                        "color" to accentHex
+                    )
+                )
+                "progress_bar" -> listOf(
+                    linkedMapOf<String, Any?>(
+                        "id" to "bar_frame",
+                        "type" to "rect",
+                        "x" to -70.0,
+                        "y" to 12.0,
+                        "w" to 140.0,
+                        "h" to 8.0,
+                        "fill" to mapOf("mode" to "solid", "color" to "#33161B26")
+                    ),
+                    linkedMapOf<String, Any?>(
+                        "id" to "bar_fill",
+                        "type" to "rect",
+                        "x" to -68.0,
+                        "y" to 14.0,
+                        "w" to 136.0,
+                        "h" to 4.0,
+                        "fill" to mapOf("mode" to "solid", "color" to accentHex),
+                        "bind" to mapOf("w" to "\$vars.progress")
+                    )
+                )
+                else -> emptyList()
+            }
+
+        private fun buildTracksForPreset(trackPreset: String): Map<String, Map<String, Any?>> =
+            when (trackPreset) {
+                "smooth_lerp" -> mapOf(
+                    "hud_track" to mapOf("from" to "progress", "mode" to "lerp", "durationMs" to 240.0, "easing" to "out_cubic")
+                )
+                "trail_gauge" -> mapOf(
+                    "hud_track" to mapOf("from" to "progress", "mode" to "trail", "durationMs" to 320.0, "delayMs" to 220.0, "easing" to "out_quad")
+                )
+                "flash_impulse" -> mapOf(
+                    "hud_track" to mapOf("from" to "progress", "mode" to "impulse", "decayMs" to 420.0, "easing" to "linear")
+                )
+                else -> emptyMap()
+            }
+
+        private fun toJsonValue(value: Any?): com.google.gson.JsonElement = when (value) {
+            null -> com.google.gson.JsonNull.INSTANCE
+            is Boolean -> com.google.gson.JsonPrimitive(value)
+            is Number -> com.google.gson.JsonPrimitive(value)
+            is String -> com.google.gson.JsonPrimitive(value)
+            is Map<*, *> -> com.google.gson.JsonObject().apply {
+                for ((k, v) in value) {
+                    if (k != null) add(k.toString(), toJsonValue(v))
+                }
+            }
+            is Iterable<*> -> com.google.gson.JsonArray().apply {
+                for (item in value) add(toJsonValue(item))
+            }
+            else -> com.google.gson.JsonPrimitive(value.toString())
+        }
+
+        override fun exportAll(values: Map<String, Any>): StudioExportBundle {
+            val rawOp = ((values["op"] as? String) ?: "push").trim().lowercase(Locale.ROOT)
+            val op = if (rawOp in setOf("open", "push", "patch", "close")) rawOp else "push"
+            val slotId = sanitizeSlotId(values["slotId"] as? String)
+            val tf = (values["transform"] as? StudioTransform2D) ?: StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
+            val title = ((values["title"] as? String) ?: "EPIPHY HUD").ifBlank { "EPIPHY HUD" }
+            val sub = (values["sub"] as? String).orEmpty()
+            val color = V7Values.color((values["color"] as? String) ?: "#FFFFFF")
+            val subColor = V7Values.color((values["subColor"] as? String) ?: "#B8C2CC")
+            val stay = ((values["stay"] as? Number)?.toDouble() ?: 4.0).coerceIn(1.0, 30.0)
+            val fadeStyle = (values["fadeStyle"] as? String) ?: "shrink"
+            val shakeMode = (values["shakeMode"] as? String) ?: "none"
+            val outlineMode = (values["outlineMode"] as? String) ?: "none"
+            val typewriter = (values["typewriter"] as? Boolean) ?: false
+            val lifeMode = (values["lifeMode"] as? String) ?: "timed"
+            val presetRef = (values["preset"] as? String).orEmpty().trim()
+            val nodeTemplate = ((values["nodeTemplate"] as? String) ?: "none").trim().lowercase(Locale.ROOT)
+            val trackPreset = ((values["trackPreset"] as? String) ?: "none").trim().lowercase(Locale.ROOT)
+
+            if (op == "close") {
+                val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "close", slotId, emptyMap())
+                val flat = "/epiphy surface2d stop $slotId"
+                val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: "studio:surface2d/hud_close", run: [$v7] });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
+            if (op == "patch") {
+                val patchParams = linkedMapOf<String, V7TypedValue>(
+                    "text" to V7TypedValue.Text(title),
+                    "angle" to V7TypedValue.Angle(Math.toRadians(tf.angle)),
+                    "color" to color
+                )
+                val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "patch", slotId, patchParams)
+                val qTitle = com.google.gson.JsonPrimitive(title).toString()
+                val flat = "/epiphy surface2d patch epiphy_cmd $slotId title=$qTitle color=${color.toHexString()} angle=${String.format(Locale.ROOT, "%.1f", tf.angle)}"
+                val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: "studio:surface2d/hud_patch", run: [$v7] });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
+            val v7Params = linkedMapOf<String, V7TypedValue>(
+                "text" to V7TypedValue.Text(title),
+                "pos" to V7TypedValue.Text(tf.anchor),
+                "rx" to V7TypedValue.Scalar(tf.x),
+                "ry" to V7TypedValue.Scalar(tf.y),
+                "scale" to V7TypedValue.Scalar(tf.scale),
+                "angle" to V7TypedValue.Angle(Math.toRadians(tf.angle)),
+                "color" to color,
+                "duration" to V7Values.seconds(stay),
+                "fadeStyle" to V7TypedValue.Text(fadeStyle),
+                "shakeMode" to V7TypedValue.Text(shakeMode),
+                "outlineMode" to V7TypedValue.Text(outlineMode),
+                "typewriter" to V7TypedValue.Flag(typewriter),
+                "lifeMode" to V7TypedValue.Text(lifeMode)
+            )
+            if (presetRef.isNotEmpty()) {
+                v7Params["preset"] = V7TypedValue.Text(presetRef)
+            }
+            if (sub.isNotEmpty()) {
+                v7Params["sub"] = V7TypedValue.Text(sub)
+                v7Params["subColor"] = subColor
+            }
+            val rawBaseV7 = if (op == "open") {
+                V7CanonicalExporter.exportStepJson(v7OnTarget, "open", slotId, v7Params)
+            } else {
+                V7CanonicalExporter.exportStepJson(v7OnTarget, "push", v7Params)
+            }
+
+            val nodesList = buildNodesForTemplate(nodeTemplate, title, color.toHexString())
+            val tracksMap = buildTracksForPreset(trackPreset)
+            val v7 = if (nodesList.isEmpty() && tracksMap.isEmpty()) {
+                rawBaseV7
+            } else {
+                val rootObj = com.google.gson.JsonParser.parseString(rawBaseV7).asJsonObject
+                val paramsObj = rootObj.getAsJsonObject("params") ?: com.google.gson.JsonObject().also { rootObj.add("params", it) }
+                if (nodesList.isNotEmpty()) {
+                    paramsObj.add("nodes", toJsonValue(nodesList))
+                }
+                if (tracksMap.isNotEmpty()) {
+                    paramsObj.add("vars", toJsonValue(mapOf("progress" to 0.72)))
+                    paramsObj.add("tracks", toJsonValue(tracksMap))
+                }
+                STUDIO_GSON.toJson(rootObj)
+            }
+
+            val scaleStr = String.format(Locale.ROOT, "%.2f", tf.scale)
+            val angleStr = String.format(Locale.ROOT, "%.1f", tf.angle)
+            val rxStr = String.format(Locale.ROOT, "%.3f", tf.x)
+            val ryStr = String.format(Locale.ROOT, "%.3f", tf.y)
+            val stayStr = String.format(Locale.ROOT, "%.0f", stay)
+            val qTitle = com.google.gson.JsonPrimitive(title).toString()
+            val subPart = if (sub.isNotEmpty()) {
+                " sub=${com.google.gson.JsonPrimitive(sub)} subColor=${subColor.toHexString()}"
+            } else {
+                ""
+            }
+            val presetPart = if (presetRef.isNotEmpty()) " preset=${com.google.gson.JsonPrimitive(presetRef)}" else ""
+            val flat = "/epiphy surface2d self title=$qTitle$subPart$presetPart pos=${tf.anchor} rx=$rxStr ry=$ryStr scale=$scaleStr angle=$angleStr color=${color.toHexString()} stay=${stayStr}s key=$slotId fadeStyle=$fadeStyle shakeMode=$shakeMode outlineMode=$outlineMode typewriter=$typewriter lifeMode=$lifeMode"
+            val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: "studio:surface2d/hud", run: [$v7] });"""
+
+            val presetObj = com.google.gson.JsonObject().apply {
+                addProperty("capability", v7OnTarget)
+                if (presetRef.isNotEmpty()) addProperty("preset", presetRef)
+                addProperty("title", title)
+                if (sub.isNotEmpty()) addProperty("sub", sub)
+                addProperty("pos", tf.anchor)
+                addProperty("rx", tf.x)
+                addProperty("ry", tf.y)
+                addProperty("scale", tf.scale)
+                addProperty("angle", "$angleStr deg")
+                addProperty("color", color.toHexString())
+                addProperty("subColor", subColor.toHexString())
+                addProperty("stay", "$stayStr s")
+                addProperty("fadeStyle", fadeStyle)
+                addProperty("shakeMode", shakeMode)
+                addProperty("outlineMode", outlineMode)
+                addProperty("typewriter", typewriter)
+                addProperty("lifeMode", lifeMode)
+                if (nodesList.isNotEmpty()) add("nodes", toJsonValue(nodesList))
+                if (tracksMap.isNotEmpty()) {
+                    add("vars", toJsonValue(mapOf("progress" to 0.72)))
+                    add("tracks", toJsonValue(tracksMap))
+                }
+            }
+            val defineManifest = com.google.gson.JsonObject().apply {
+                addProperty("owner", "studio")
+                addProperty("programId", "studio:surface2d/hud_preset")
+                add("define", com.google.gson.JsonObject().apply {
+                    add("presets", com.google.gson.JsonObject().apply {
+                        add("studio:hud_preset", presetObj)
+                    })
+                })
+            }.toString()
+
+            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = defineManifest)
+        }
+
+        override fun triggerPreview(values: Map<String, Any>): PanelActionFeedback {
+            val op = ((values["op"] as? String) ?: "push").trim().lowercase(Locale.ROOT)
+            if (op == "close") {
+                stopPreview()
+                return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+            }
+            val tf = (values["transform"] as? StudioTransform2D) ?: StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
+            val staySec = ((values["stay"] as? Number)?.toDouble() ?: 4.0).coerceIn(1.0, 30.0)
+            val title = ((values["title"] as? String) ?: "EPIPHY HUD").ifBlank { "EPIPHY HUD" }
+            val colorHex = (values["color"] as? String) ?: "#FFFFFF"
+            val nodeTemplate = ((values["nodeTemplate"] as? String) ?: "none").trim().lowercase(Locale.ROOT)
+            val trackPreset = ((values["trackPreset"] as? String) ?: "none").trim().lowercase(Locale.ROOT)
+            val nodesList = buildNodesForTemplate(nodeTemplate, title, colorHex)
+            val tracksMap = buildTracksForPreset(trackPreset)
+
+            val envMap = linkedMapOf<String, Any?>(
+                "action" to "push",
+                "surface" to "screen",
+                "namespace" to STUDIO_PREVIEW_NAMESPACE,
+                "group" to "studio_hud",
+                "slotId" to "studio_hud_preview",
+                "key" to "studio_hud_preview",
+                "title" to title,
+                "sub" to (values["sub"] as? String).orEmpty(),
+                "rx" to tf.x,
+                "ry" to tf.y,
+                "scale" to tf.scale,
+                "angle" to tf.angle,
+                "color" to colorHex,
+                "subColor" to ((values["subColor"] as? String) ?: "#B8C2CC"),
+                "stay" to "$staySec s",
+                "fadeStyle" to ((values["fadeStyle"] as? String) ?: "shrink"),
+                "shakeMode" to ((values["shakeMode"] as? String) ?: "none"),
+                "outlineMode" to ((values["outlineMode"] as? String) ?: "none"),
+                "typewriter" to ((values["typewriter"] as? Boolean) ?: false),
+                "lifeMode" to ((values["lifeMode"] as? String) ?: "timed")
+            )
+            if (nodesList.isNotEmpty()) envMap["nodes"] = nodesList
+            if (tracksMap.isNotEmpty()) {
+                envMap["vars"] = mapOf("progress" to 0.72)
+                envMap["tracks"] = tracksMap
+            }
+            Surface2DClientEngine.enqueueEnvelope(Surface2DEnvelopeParser.parsePureEnvelope(envMap))
+            return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+        }
+
+        override fun stopPreview() {
+            Surface2DClientEngine.clearByOwnerNamespace(STUDIO_PREVIEW_NAMESPACE)
+        }
+
+        override fun importFromText(rawText: String): Map<String, Any>? {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return null
+            val out = LinkedHashMap<String, Any>()
+            val obj = parseStudioJsonOrNull(trimmed)
+            if (obj != null) {
+                val stepOrPreset = extractStepParamsOrPreset(obj, "surface2d.hud") ?: return null
+                obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let {
+                    if (it in setOf("open", "push", "patch", "close")) out["op"] = it
+                }
+                obj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
+                stepOrPreset["preset"]?.toString()?.let { out["preset"] = it }
+                var tf = StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
+                stepOrPreset["pos"]?.toString()?.let { tf = tf.copy(anchor = it) }
+                (stepOrPreset["rx"] as? Number)?.toDouble()?.let { tf = tf.copy(x = it.coerceIn(0.0, 1.0)) }
+                (stepOrPreset["ry"] as? Number)?.toDouble()?.let { tf = tf.copy(y = it.coerceIn(0.0, 1.0)) }
+                (stepOrPreset["scale"] as? Number)?.toDouble()?.let { tf = tf.copy(scale = it.coerceIn(0.4, 2.5)) }
+                parseNumericScalarOrAngle(stepOrPreset["angle"])?.let { tf = tf.copy(angle = it.coerceIn(-45.0, 45.0)) }
+                out["transform"] = tf
+                (stepOrPreset["text"] ?: stepOrPreset["title"])?.toString()?.let { out["title"] = it }
+                stepOrPreset["sub"]?.toString()?.let { out["sub"] = it }
+                stepOrPreset["color"]?.toString()?.let { out["color"] = it }
+                stepOrPreset["subColor"]?.toString()?.let { out["subColor"] = it }
+                parseDurationSec(stepOrPreset["duration"] ?: stepOrPreset["stay"])?.let { out["stay"] = it }
+                stepOrPreset["fadeStyle"]?.toString()?.let { out["fadeStyle"] = it }
+                stepOrPreset["shakeMode"]?.toString()?.let { out["shakeMode"] = it }
+                stepOrPreset["outlineMode"]?.toString()?.let { out["outlineMode"] = it }
+                (stepOrPreset["typewriter"] as? Boolean)?.let { out["typewriter"] = it }
+                stepOrPreset["lifeMode"]?.toString()?.let { out["lifeMode"] = it }
+                val rawParamsObj = obj.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+                val nodesArr = rawParamsObj?.get("nodes")?.takeIf { it.isJsonArray }?.asJsonArray
+                if (nodesArr != null && nodesArr.size() > 0) {
+                    val hasBar = nodesArr.any { el ->
+                        el.isJsonObject && el.asJsonObject.get("id")?.takeIf { it.isJsonPrimitive }?.asString == "bar_fill"
+                    }
+                    out["nodeTemplate"] = if (hasBar) "progress_bar" else "status_badge"
+                }
+                val tracksObj = rawParamsObj?.get("tracks")?.takeIf { it.isJsonObject }?.asJsonObject
+                val hudTrack = tracksObj?.get("hud_track")?.takeIf { it.isJsonObject }?.asJsonObject
+                val tMode = hudTrack?.get("mode")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase(Locale.ROOT)
+                if (tMode != null) {
+                    out["trackPreset"] = when (tMode) {
+                        "trail" -> "trail_gauge"
+                        "impulse" -> "flash_impulse"
+                        else -> "smooth_lerp"
+                    }
+                }
+                return out
+            }
+
+            if (trimmed.startsWith("/epiphy", ignoreCase = true) &&
+                (trimmed.contains("surface2d", ignoreCase = true) || trimmed.contains("danmaku", ignoreCase = true))
+            ) {
+                val tail = stripCommandRoutingTokens(trimmed, setOf("surface2d", "danmaku"), setOf("self", "here", "all", "players", "pos"))
+                val parsed = V7FlatSpecParser.parse(tail, Surface2DCommands.SPEC_SCHEMA)
+                var tf = StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
+                if (parsed.has("pos")) tf = tf.copy(anchor = parsed.getString("pos", tf.anchor))
+                if (parsed.has("rx")) tf = tf.copy(x = parsed.getDouble("rx", tf.x).coerceIn(0.0, 1.0))
+                if (parsed.has("ry")) tf = tf.copy(y = parsed.getDouble("ry", tf.y).coerceIn(0.0, 1.0))
+                if (parsed.has("scale")) tf = tf.copy(scale = parsed.getRangeOrDouble("scale", tf.scale).coerceIn(0.4, 2.5))
+                if (parsed.has("angle")) tf = tf.copy(angle = parsed.getRangeOrDouble("angle", tf.angle).coerceIn(-45.0, 45.0))
+                out["transform"] = tf
+                val free = parsed.freeText().trim()
+                val rawTitle = if (parsed.has("title")) parsed.getString("title", "") else free
+                if (rawTitle.isNotEmpty()) out["title"] = rawTitle
+                if (parsed.has("sub")) out["sub"] = parsed.getString("sub", "")
+                if (parsed.has("preset")) out["preset"] = parsed.getString("preset", "")
+                if (parsed.has("key")) out["slotId"] = sanitizeSlotId(parsed.getString("key", "studio_hud"))
+                if (parsed.has("color")) out["color"] = String.format(Locale.ROOT, "#%06X", parsed.getColorRgb("color", 0xFFFFFF) and 0xFFFFFF)
+                if (parsed.has("subColor")) out["subColor"] = String.format(Locale.ROOT, "#%06X", parsed.getColorRgb("subColor", 0xB8C2CC) and 0xFFFFFF)
+                if (parsed.has("stay")) out["stay"] = (parsed.getDurationMs("stay", 4000) / 1000.0).coerceIn(1.0, 30.0)
+                if (parsed.has("fadeStyle")) out["fadeStyle"] = parsed.getString("fadeStyle", "shrink")
+                if (parsed.has("shakeMode")) out["shakeMode"] = parsed.getString("shakeMode", "none")
+                if (parsed.has("outlineMode")) out["outlineMode"] = parsed.getString("outlineMode", "none")
+                if (parsed.has("typewriter")) out["typewriter"] = parsed.getBoolean("typewriter", false)
+                if (parsed.has("lifeMode")) out["lifeMode"] = parsed.getString("lifeMode", "timed")
+                return out.ifEmpty { null }
+            }
+            return null
+        }
+    }
+
+    internal object Surface2DBlockStudioTarget : StudioTargetDescriptor {
         override val targetId: String = "surface2d.block"
         override val moduleId: String = "epiphy_surface2d"
         override val sortOrder: Int = 120
         override val titleKey: String = "epiphy_surface2d.studio.block.title"
         override val subtitleKey: String = "epiphy_surface2d.studio.block.sub"
         override val v7OnTarget: String = "surface2d.block"
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(StudioPreviewCapability.WORLD_LIVE_PREVIEW)
 
         private val params = listOf(
-            StudioParamSpec.Text("target", "epiphy_surface2d.studio.block.param.target", "minecraft:stone"),
-            StudioParamSpec.Text("title", "epiphy_surface2d.studio.block.param.title", "BLOCK STATUS"),
+            StudioParamSpec.Choice(
+                paramId = "op",
+                labelKey = "epiphy_surface2d.studio.block.param.op",
+                options = listOf(
+                    PanelChoiceOption("bind", "epiphy_surface2d.studio.block.op.bind"),
+                    PanelChoiceOption("unbind", "epiphy_surface2d.studio.block.op.unbind")
+                ),
+                defaultOptionId = "bind"
+            ),
+            StudioParamSpec.BlockRef("target", "epiphy_surface2d.studio.block.param.target", "minecraft:stone"),
+            StudioParamSpec.Text("title", "epiphy_surface2d.studio.block.param.title", "BLOCK STATUS", 128),
             StudioParamSpec.Choice(
                 paramId = "face",
                 labelKey = "epiphy_surface2d.studio.block.param.face",
@@ -541,30 +1055,214 @@ object EpiphySurface2DClientBootstrap {
                 ),
                 defaultOptionId = "center"
             ),
+            StudioParamSpec.Choice(
+                paramId = "conflictMode",
+                labelKey = "epiphy_surface2d.studio.block.param.conflictMode",
+                options = listOf(
+                    PanelChoiceOption("merge", "epiphy_surface2d.studio.block.conflict.merge"),
+                    PanelChoiceOption("overlap", "epiphy_surface2d.studio.block.conflict.overlap"),
+                    PanelChoiceOption("nearest", "epiphy_surface2d.studio.block.conflict.nearest"),
+                    PanelChoiceOption("latest", "epiphy_surface2d.studio.block.conflict.latest"),
+                    PanelChoiceOption("stagger", "epiphy_surface2d.studio.block.conflict.stagger")
+                ),
+                defaultOptionId = "merge"
+            ),
             StudioParamSpec.Range("range", "epiphy_surface2d.studio.block.param.range", 4.0, 64.0, 2.0, " block", 24.0),
+            StudioParamSpec.Range("interval", "epiphy_surface2d.studio.block.param.interval", 1.0, 60.0, 1.0, " s", 5.0),
             StudioParamSpec.Range("scale", "epiphy_surface2d.studio.block.param.scale", 0.5, 2.5, 0.1, "x", 1.0),
-            StudioParamSpec.Toggle("seeThrough", "epiphy_surface2d.studio.block.param.seeThrough", false)
+            StudioParamSpec.Color("color", "epiphy_surface2d.studio.param.color", "#D65A31"),
+            StudioParamSpec.Toggle("seeThrough", "epiphy_surface2d.studio.block.param.seeThrough", false),
+            StudioParamSpec.Toggle("clearOnBreak", "epiphy_surface2d.studio.block.param.clearOnBreak", true)
         )
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        private fun sanitizeBlockId(raw: String?): String {
+            val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
+            return net.minecraft.resources.ResourceLocation.tryParse(clean)?.toString() ?: "minecraft:stone"
+        }
+
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
-            val target = requireNotNull(net.minecraft.resources.ResourceLocation.tryParse((values["target"] as? String).orEmpty().trim())).toString()
+            val op = if ((values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) == "unbind") "unbind" else "bind"
+            val target = sanitizeBlockId(values["target"] as? String)
+            val programId = "studio:surface2d/${target.replace(':', '/')}"
+            val qProg = com.google.gson.JsonPrimitive(programId).toString()
+
+            if (op == "unbind") {
+                val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "unbind", target, emptyMap())
+                val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: $qProg, run: [$v7] });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
             val title = (values["title"] as? String).orEmpty()
+            val face = (values["face"] as? String) ?: "center"
+            val conflictMode = (values["conflictMode"] as? String) ?: "merge"
+            val range = ((values["range"] as? Number)?.toDouble() ?: 24.0).coerceIn(4.0, 64.0)
+            val interval = ((values["interval"] as? Number)?.toDouble() ?: 5.0).coerceIn(1.0, 60.0)
+            val scale = ((values["scale"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.5, 2.5)
+            val color = V7Values.color((values["color"] as? String) ?: "#D65A31")
+            val seeThrough = (values["seeThrough"] as? Boolean) ?: false
+            val clearOnBreak = (values["clearOnBreak"] as? Boolean) ?: true
             val v7 = V7CanonicalExporter.exportStepJson(
                 v7OnTarget, "bind", target,
                 mapOf(
                     "surface" to V7TypedValue.Text("world_plane"),
-                    "billboard" to V7TypedValue.Text((values["face"] as? String) ?: "center"),
-                    "radius" to V7TypedValue.WorldLength((values["range"] as? Number)?.toDouble() ?: 24.0),
-                    "scale" to V7TypedValue.Scalar((values["scale"] as? Number)?.toDouble() ?: 1.0),
-                    "seeThrough" to V7TypedValue.Flag((values["seeThrough"] as? Boolean) ?: false),
+                    "billboard" to V7TypedValue.Text(face),
+                    "conflictMode" to V7TypedValue.Text(conflictMode),
+                    "radius" to V7TypedValue.WorldLength(range),
+                    "interval" to V7Values.seconds(interval),
+                    "scale" to V7TypedValue.Scalar(scale),
+                    "color" to color,
+                    "seeThrough" to V7TypedValue.Flag(seeThrough),
+                    "clearOnBreak" to V7TypedValue.Flag(clearOnBreak),
                     "title" to V7TypedValue.Text(title)
                 )
             )
-            val programId = "studio:surface2d/${target.replace(':', '/')}"
-            val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: "$programId", run: [$v7] });"""
-            return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs)
+            val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: $qProg, run: [$v7] });"""
+            return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
         }
+
+        override fun triggerPreview(values: Map<String, Any>): PanelActionFeedback {
+            val op = ((values["op"] as? String) ?: "bind").trim().lowercase(Locale.ROOT)
+            if (op == "unbind") {
+                stopPreview()
+                return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+            }
+            val mc = Minecraft.getInstance()
+            val player = mc.player ?: return PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
+            val level = mc.level ?: return PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
+            val hit = mc.hitResult
+            val (wx, wy, wz) = if (hit is net.minecraft.world.phys.BlockHitResult && hit.type == net.minecraft.world.phys.HitResult.Type.BLOCK) {
+                val bp = hit.blockPos
+                Triple(bp.x + 0.5, bp.y + 1.25, bp.z + 0.5)
+            } else {
+                val look = player.lookAngle
+                Triple(player.x + look.x * 2.5, player.y + 1.4, player.z + look.z * 2.5)
+            }
+            val envMap = linkedMapOf<String, Any?>(
+                "action" to "push",
+                "surface" to "world_plane",
+                "namespace" to STUDIO_PREVIEW_NAMESPACE,
+                "group" to "studio_block",
+                "slotId" to "studio_block_preview",
+                "key" to "studio_block_preview",
+                "dimension" to level.dimension().location().toString(),
+                "worldX" to wx,
+                "worldY" to wy,
+                "worldZ" to wz,
+                "billboard" to ((values["face"] as? String) ?: "center"),
+                "scale" to ((values["scale"] as? Number)?.toDouble() ?: 1.0),
+                "color" to ((values["color"] as? String) ?: "#D65A31"),
+                "seeThrough" to ((values["seeThrough"] as? Boolean) ?: false),
+                "stay" to "5 s",
+                "title" to ((values["title"] as? String) ?: "BLOCK STATUS").ifBlank { "BLOCK STATUS" }
+            )
+            Surface2DClientEngine.enqueueEnvelope(Surface2DEnvelopeParser.parsePureEnvelope(envMap))
+            return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+        }
+
+        override fun stopPreview() {
+            Surface2DClientEngine.clearByOwnerNamespace(STUDIO_PREVIEW_NAMESPACE)
+        }
+
+        override fun importFromText(rawText: String): Map<String, Any>? {
+            val obj = parseStudioJsonOrNull(rawText.trim()) ?: return null
+            val stepOrPreset = extractStepParamsOrPreset(obj, "surface2d.block") ?: return null
+            val out = LinkedHashMap<String, Any>()
+            obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let {
+                out["op"] = if (it == "unbind") "unbind" else "bind"
+            }
+            (stepOrPreset["_target"] ?: stepOrPreset["target"])?.toString()?.let { out["target"] = sanitizeBlockId(it) }
+            stepOrPreset["title"]?.toString()?.let { out["title"] = it }
+            stepOrPreset["billboard"]?.toString()?.let { out["face"] = it }
+            stepOrPreset["conflictMode"]?.toString()?.let { out["conflictMode"] = it }
+            parseNumericScalarOrAngle(stepOrPreset["radius"])?.let { out["range"] = it.coerceIn(4.0, 64.0) }
+            parseDurationSec(stepOrPreset["interval"])?.let { out["interval"] = it.coerceIn(1.0, 60.0) }
+            parseNumericScalarOrAngle(stepOrPreset["scale"])?.let { out["scale"] = it.coerceIn(0.5, 2.5) }
+            stepOrPreset["color"]?.toString()?.let { out["color"] = it }
+            (stepOrPreset["seeThrough"] as? Boolean)?.let { out["seeThrough"] = it }
+            (stepOrPreset["clearOnBreak"] as? Boolean)?.let { out["clearOnBreak"] = it }
+            return out.ifEmpty { null }
+        }
+    }
+
+    private fun parseStudioJsonOrNull(text: String): com.google.gson.JsonObject? = runCatching {
+        if (!text.startsWith("{")) return null
+        com.google.gson.JsonParser.parseString(text).asJsonObject
+    }.getOrNull()
+
+    private fun extractStepParamsOrPreset(root: com.google.gson.JsonObject, capability: String): Map<String, Any>? {
+        val out = LinkedHashMap<String, Any>()
+        fun absorbJsonObj(obj: com.google.gson.JsonObject) {
+            for ((k, el) in obj.entrySet()) {
+                if (el.isJsonPrimitive) {
+                    val p = el.asJsonPrimitive
+                    when {
+                        p.isBoolean -> out[k] = p.asBoolean
+                        p.isNumber -> out[k] = p.asDouble
+                        p.isString -> out[k] = p.asString
+                    }
+                }
+            }
+        }
+        val on = root.get("on")?.asString?.trim()
+        if (on == capability) {
+            root.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["_target"] = it }
+            root.getAsJsonObject("params")?.let(::absorbJsonObj)
+            return out
+        }
+        val runArr = root.getAsJsonArray("run")
+        if (runArr != null && runArr.size() > 0) {
+            val first = runArr[0]?.asJsonObject
+            if (first != null && first.get("on")?.asString?.trim() == capability) {
+                first.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["_target"] = it }
+                first.getAsJsonObject("params")?.let(::absorbJsonObj)
+                return out
+            }
+        }
+        val presets = root.getAsJsonObject("define")?.getAsJsonObject("presets")
+        if (presets != null) {
+            for ((_, el) in presets.entrySet()) {
+                val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                if (pObj.get("capability")?.asString?.trim() == capability) {
+                    absorbJsonObj(pObj)
+                    return out
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseNumericScalarOrAngle(raw: Any?): Double? = when (raw) {
+        is Number -> raw.toDouble().takeIf { it.isFinite() }
+        is String -> raw.trim().split(' ').firstOrNull()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+
+    private fun parseDurationSec(raw: Any?): Double? {
+        if (raw is Number) return raw.toDouble().takeIf { it.isFinite() }
+        val s = raw?.toString()?.trim()?.lowercase(java.util.Locale.ROOT) ?: return null
+        return when {
+            s.endsWith("ms") -> s.removeSuffix("ms").trim().toDoubleOrNull()?.div(1000.0)
+            s.endsWith("tick") -> s.removeSuffix("tick").trim().toDoubleOrNull()?.div(20.0)
+            s.endsWith("t") -> s.removeSuffix("t").trim().toDoubleOrNull()?.div(20.0)
+            s.endsWith("s") -> s.removeSuffix("s").trim().toDoubleOrNull()
+            else -> s.toDoubleOrNull()
+        }?.takeIf { it.isFinite() }
+    }
+
+    private fun stripCommandRoutingTokens(cmd: String, moduleAliases: Set<String>, subVerbs: Set<String>): String {
+        val tokens = cmd.trim().removePrefix("/").split(Regex("""\s+""")).toMutableList()
+        if (tokens.firstOrNull()?.equals("epiphy", ignoreCase = true) == true) tokens.removeAt(0)
+        if (tokens.firstOrNull()?.lowercase(java.util.Locale.ROOT) in moduleAliases) tokens.removeAt(0)
+        if (tokens.firstOrNull()?.lowercase(java.util.Locale.ROOT) in subVerbs) {
+            val verb = tokens.removeAt(0).lowercase(java.util.Locale.ROOT)
+            if (verb == "here" && tokens.isNotEmpty() && tokens.first().toDoubleOrNull() != null) {
+                tokens.removeAt(0)
+            } else if (verb == "pos") {
+                repeat(5) { if (tokens.isNotEmpty()) tokens.removeAt(0) }
+            }
+        }
+        return tokens.joinToString(" ")
     }
 }

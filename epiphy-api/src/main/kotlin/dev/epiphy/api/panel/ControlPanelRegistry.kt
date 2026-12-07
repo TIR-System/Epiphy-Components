@@ -53,6 +53,9 @@ object ControlPanelRegistry {
     @Volatile
     private var managedHookLookup: ((String) -> List<PanelManagedHookEntry>)? = null
 
+    @Volatile
+    private var studioMediaHostSpi: StudioMediaHostSpi? = null
+
     fun registerSection(contributor: PanelSectionContributor) {
         require(contributor.sectionId.isNotBlank()) { "Panel sectionId must not be blank" }
         sections.removeIf { it.sectionId.equals(contributor.sectionId, ignoreCase = true) }
@@ -215,6 +218,12 @@ object ControlPanelRegistry {
         return runCatching { fn(mixinClassName) }.getOrDefault(emptyList())
     }
 
+    fun registerStudioMediaHost(spi: StudioMediaHostSpi?) {
+        studioMediaHostSpi = spi
+    }
+
+    fun studioMediaHost(): StudioMediaHostSpi? = studioMediaHostSpi
+
     fun isWriteLocked(mode: BusOperatingMode): Boolean =
         mode == BusOperatingMode.FAULT_QUARANTINED
 
@@ -238,5 +247,6 @@ object ControlPanelRegistry {
         healthGroupLabelKeys.clear()
         healthCheckLabelKeys.clear()
         managedHookLookup = null
+        studioMediaHostSpi = null
     }
 }

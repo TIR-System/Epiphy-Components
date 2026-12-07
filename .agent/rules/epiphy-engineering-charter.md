@@ -9,7 +9,7 @@
 
 ## 1. 强制前置拆解流程：「底层机制 ➔ 通用能力 ➔ 下游案例」
 
-在修复任何缺陷、优化性能或新增功能前，**严禁直接针对具体报错表象、某张截图或某件测试道具去修补通用层**。本条所称「通用层」包括：`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`，以及 `kubejs/*/通用组件/`。
+在修复任何缺陷、优化性能或新增功能前，**严禁直接针对具体报错表象、某张截图或某件测试道具去修补通用层**。本条所称「通用层」包括：`epiphy-api`、`epiphy-object-model`、`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops`，以及 `kubejs/*/通用组件/`。
 
 动笔修改代码前，必须按以下四步完成问题降维：
 
@@ -33,7 +33,7 @@ flowchart LR
 - 在追求更高语义密度与通用性的同时，严控抽象层级，避免过度抽象导致概念晦涩或调用成本升高；设计应保持直白可读、职责清晰。
 
 ### 1.2 单职责归属与防碎片化铁律（自动化门禁强制审查，不允许跳过）
-- **一个模块绝不承担不属于它的职责**：`epiphy-core` 仅承载跨模块公共底座（存储、日志、多路网络、着色器注册、全服唯一 `NativeBlockTrackerService`、子指令与交互式 Help/补全骨架、通用显式资产分片下放底座）；`epiphy-api` 承载纯 Java 17 通用契约、V7 量纲与扁平词条词法底座；音频域（`epiphy-audio`）、2D 平面（`epiphy-surface2d`）、3D 特效（`epiphy-fx3d`）、控制总线（`epiphy-bus`）各自独立归属且保持零横向引用。
+- **一个模块绝不承担不属于它的职责**：`epiphy-core` 仅承载跨模块公共底座（存储、日志、多路网络、着色器注册、全服唯一 `NativeBlockTrackerService`、子指令与交互式 Help/补全骨架、通用显式资产分片下放底座）；`epiphy-api` 承载纯 Java 17 通用契约、V7 量纲与扁平词条词法底座；音频域（`epiphy-audio`）、2D 平面（`epiphy-surface2d`）、3D 特效（`epiphy-fx3d`）、纯服务端空间批处理（`epiphy-worldops`）、控制总线（`epiphy-bus`）各自独立归属且保持零横向引用。
 - **理应由基座承载的能力严禁在功能模块独立造轮子**：
   - 物理方块追踪与区块段扫描 ➔ 统一由 `epiphy-core` 的 `NativeBlockTrackerService` 承担，功能模块严禁直接调用 `NativeSectionScanner`；
   - 网络通信信道 ➔ 统一复用 `epiphy-core` 的 `EpiphyNetwork` 多路子通道，功能模块严禁私建 `SimpleChannel`；
@@ -106,7 +106,7 @@ flowchart LR
    - 权限授权、撤销墓碑、认证模式与模组全局配置必须存放在 `<gameDir>/epiphy-data/` 或 `<gameDir>/config/` 下，严禁存放在 `saves/<world>/` 世界存档内部，亦不得从存档内部导入权限配置。
 3. **分组件独立持有文本与控制总线统一拼合红线（严禁硬编码提示与上游堆砌文案）**：
    - 错误报告、游戏内提示、指令反馈（如 `/epiphy` 权限阀与诊断输出）、配置中心与控制面板等涉及玩家可见显示或跨语种排障提示的内容，**严禁在源码中硬编码单语字符串**（须同时支持英文区 `en_us` 与中文区 `zh_cn` 用户）；
-   - **各组件独立持有、经控制总线拼合管理**：每个模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio` 等）必须在各自的 `assets/<modid>/lang/{en_us,zh_cn}.json` 中维护属于自身的文本，并在初始化时注册至控制总线的 `BusTextCatalog` 统一拼合管理；**严禁将下游子模块的本地化词条堆放在上游 `epiphy-core` 的语言文件中**（由 `EngineeringCharterGuardTest` 自动校验双语键对齐、无硬编码单语提示及无跨层词条越界）。
+   - **各组件独立持有、经控制总线拼合管理**：每个模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops` 等）必须在各自的 `assets/<modid>/lang/{en_us,zh_cn}.json` 中维护属于自身的文本，并在初始化时注册至控制总线的 `BusTextCatalog` 统一拼合管理；**严禁将下游子模块的本地化词条堆放在上游 `epiphy-core` 的语言文件中**（由 `EngineeringCharterGuardTest` 自动校验双语键对齐、无硬编码单语提示及无跨层词条越界）。
 4. **改动验证**：
    - 修改代码、注释或文档后，必须在仓库根目录运行 `./gradlew check build`，确认 V7 契约、字节码双端隔离、无 Kotlin 标准库捆绑、模块化装配、分模块本地化及工程宪章门禁全部通过；
    - Git 提交信息遵循双语格式：`<subject> [(<scope>)] <中文说明> | <English description>`。

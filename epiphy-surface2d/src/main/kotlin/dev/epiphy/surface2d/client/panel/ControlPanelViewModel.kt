@@ -608,55 +608,6 @@ class ControlPanelViewModel(
         )
     }
 
-    // --- 跨模块声明式能力导出台（Stage S3.5-C / StudioTargetDescriptor 纯基座驱动） ---
-    private val studioValuesByTarget = HashMap<String, MutableMap<String, Any>>()
-
-    var selectedStudioTargetId: String? = null
-        private set
-
-    fun studioTargets(): List<dev.epiphy.api.panel.StudioTargetDescriptor> =
-        ControlPanelRegistry.snapshotStudioTargetsSorted()
-
-    fun currentStudioTarget(): dev.epiphy.api.panel.StudioTargetDescriptor? {
-        val all = studioTargets()
-        if (all.isEmpty()) return null
-        val cur = selectedStudioTargetId
-        val found = if (cur != null) all.firstOrNull { it.targetId == cur } else null
-        val chosen = found ?: all.first()
-        selectedStudioTargetId = chosen.targetId
-        return chosen
-    }
-
-    fun selectStudioTargetByIndex(index: Int) {
-        val chosen = studioTargets().getOrNull(index) ?: return
-        selectedStudioTargetId = chosen.targetId
-    }
-
-    fun studioParamValue(targetId: String, spec: dev.epiphy.api.panel.StudioParamSpec): Any {
-        val bucket = studioValuesByTarget.computeIfAbsent(targetId) { HashMap() }
-        return bucket.computeIfAbsent(spec.paramId) {
-            when (spec) {
-                is dev.epiphy.api.panel.StudioParamSpec.Text -> spec.defaultValue
-                is dev.epiphy.api.panel.StudioParamSpec.Toggle -> spec.defaultValue
-                is dev.epiphy.api.panel.StudioParamSpec.Choice -> spec.defaultOptionId
-                is dev.epiphy.api.panel.StudioParamSpec.Range -> spec.defaultValue
-            }
-        }
-    }
-
-    fun updateStudioParam(targetId: String, paramId: String, value: Any) {
-        studioValuesByTarget.computeIfAbsent(targetId) { HashMap() }[paramId] = value
-    }
-
-    fun exportActiveStudioBundle(): dev.epiphy.api.panel.StudioExportBundle? {
-        val target = currentStudioTarget() ?: return null
-        val map = LinkedHashMap<String, Any>()
-        for (p in target.buildParams()) {
-            map[p.paramId] = studioParamValue(target.targetId, p)
-        }
-        return runCatching { target.exportAll(map) }.getOrNull()
-    }
-
     fun postFeedback(feedback: PanelActionFeedback) {
         postToast(feedback.ok, feedback.messageKey, feedback.args)
     }

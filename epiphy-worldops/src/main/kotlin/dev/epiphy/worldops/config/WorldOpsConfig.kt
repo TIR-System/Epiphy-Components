@@ -97,6 +97,15 @@ object WorldOpsConfig {
         maxUndoEntriesPerJob = runCatching { COMMON.maxUndoEntriesPerJob.get() }.getOrDefault(65_536)
     }
 
+    fun saveAndSync() {
+        runCatching {
+            if (COMMON_SPEC.isLoaded) {
+                COMMON_SPEC.save()
+            }
+        }
+        syncFromSpec()
+    }
+
     fun snapshotMap(): Map<String, Any> = linkedMapOf(
         "enabled" to enabled,
         "tickBudgetMs" to tickBudgetMs,

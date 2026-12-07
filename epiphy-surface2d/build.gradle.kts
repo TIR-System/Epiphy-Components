@@ -225,7 +225,10 @@ val verifySurface2DJar by tasks.registering {
                             it.startsWith("dev/epiphy/core/") ||
                             it.startsWith("dev/epiphy/api/") ||
                             it.startsWith("dev/epiphy/objectmodel/") ||
-                            it.startsWith("dev/epiphy/fx3d/")
+                            it.startsWith("dev/epiphy/bus/") ||
+                            it.startsWith("dev/epiphy/fx3d/") ||
+                            it.startsWith("dev/epiphy/audio/") ||
+                            it.startsWith("dev/epiphy/worldops/")
                         )
                 }
                 .take(10)

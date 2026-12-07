@@ -66,6 +66,7 @@ object CoreEomPanelContributors {
         )
 
         ControlPanelRegistry.registerDiagnosticsContributor(CoreDiagnosticsContributor)
+        ControlPanelRegistry.registerStudioTarget(ObjectModelStudioTarget)
 
         if (isEomRuntimePresent()) {
             EomPanelBridge.register()

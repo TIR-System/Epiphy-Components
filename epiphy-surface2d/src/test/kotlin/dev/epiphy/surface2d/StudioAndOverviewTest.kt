@@ -1,0 +1,349 @@
+// 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+package dev.epiphy.surface2d
+
+import com.google.gson.Gson
+import com.google.gson.JsonParser
+import dev.epiphy.api.bus.BusOperatingMode
+import dev.epiphy.api.panel.ControlPanelRegistry
+import dev.epiphy.api.panel.StudioExportBundle
+import dev.epiphy.api.panel.StudioParamSpec
+import dev.epiphy.api.panel.StudioTargetDescriptor
+import dev.epiphy.api.panel.StudioTransform2D
+import dev.epiphy.api.v7.V7FlatSpecParser
+import dev.epiphy.api.v7.V7OperationMatrix
+import dev.epiphy.api.v7.V7ProgramParser
+import dev.epiphy.core.storage.EpiphyDataManager
+import dev.epiphy.surface2d.client.EpiphySurface2DClientBootstrap
+import dev.epiphy.surface2d.client.panel.OverviewRuntimeSampler
+import dev.epiphy.surface2d.client.panel.PanelTheme
+import dev.epiphy.surface2d.client.panel.studio.StudioCanvasProjection
+import dev.epiphy.surface2d.client.panel.studio.StudioDraftStorage
+import dev.epiphy.surface2d.client.panel.studio.StudioViewModel
+import dev.epiphy.surface2d.common.Surface2DEnvelopeParser
+import dev.epiphy.surface2d.server.Surface2DCommands
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.util.UUID
+import kotlin.math.abs
+
+class StudioAndOverviewTest {
+
+    @Test
+    fun `draft storage round trips externally and rejects world saves paths`() {
+        val tempRoot = Files.createTempDirectory("epiphy_studio_drafts_")
+        val mgr = EpiphyDataManager(tempRoot)
+        StudioDraftStorage.setDataManagerForTest(mgr)
+        try {
+            assertNull(StudioDraftStorage.sanitizeDraftName("../escape"))
+            assertNull(StudioDraftStorage.sanitizeDraftName("nested/bad"))
+            assertNull(StudioDraftStorage.sanitizeDraftName("saves"))
+
+            val fakeWorldSavePath = mgr.gameDir.resolve("sav" + "es").resolve("world").resolve("bad.json")
+            assertNull(StudioDraftStorage.validateDraftPath(fakeWorldSavePath, mgr))
+            val outsidePath = tempRoot.resolve("other").resolve("draft.json")
+            assertNull(StudioDraftStorage.validateDraftPath(outsidePath, mgr))
+
+            val savedOk = StudioDraftStorage.saveDraft(
+                "boss_banner",
+                "surface2d.hud",
+                mapOf(
+                    "title" to "WARNING",
+                    "stay" to 8.0,
+                    "typewriter" to true,
+                    "transform" to StudioTransform2D(0.5, 0.25, "top", 1.5, -12.0)
+                )
+            )
+            assertTrue(savedOk)
+            assertEquals(listOf("boss_banner"), StudioDraftStorage.listDraftNames())
+
+            val loaded = StudioDraftStorage.loadDraft("boss_banner")
+            assertNotNull(loaded)
+            assertEquals("surface2d.hud", loaded!!.targetId)
+            assertEquals("WARNING", loaded.values["title"])
+            assertEquals(8.0, loaded.values["stay"])
+            assertEquals(true, loaded.values["typewriter"])
+            val tf = loaded.values["transform"] as StudioTransform2D
+            assertEquals(0.25, tf.y, 1e-6)
+            assertEquals("top", tf.anchor)
+            assertEquals(1.5, tf.scale, 1e-6)
+            assertEquals(-12.0, tf.angle, 1e-6)
+
+            assertTrue(StudioDraftStorage.deleteDraft("boss_banner"))
+            assertEquals(emptyList<String>(), StudioDraftStorage.listDraftNames())
+
+            // 若当前文件系统支持符号链接，验证沙箱拦截指向草稿目录之外的符号链接文件
+            val outsideSecret = tempRoot.resolve("outside_secret.json")
+            Files.writeString(outsideSecret, """{"targetId":"surface2d.hud","values":{"title":"LEAK"}}""")
+            val linkDraft = StudioDraftStorage.draftsDir().resolve("symlink_escape.json")
+            if (runCatching { Files.createSymbolicLink(linkDraft, outsideSecret) }.isSuccess) {
+                assertNull(StudioDraftStorage.validateDraftPath(linkDraft, mgr))
+                assertFalse(StudioDraftStorage.listDraftNames().contains("symlink_escape"))
+            }
+        } finally {
+            StudioDraftStorage.setDataManagerForTest(null)
+            tempRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `canvas projection snaps 9 anchors and preserves pixel normalized round trip`() {
+        val snapped = StudioCanvasProjection.snapToAnchor(0.51, 0.49)
+        assertEquals(0.50, snapped.first, 1e-6)
+        assertEquals(0.50, snapped.second, 1e-6)
+        assertEquals("center", snapped.third)
+
+        val pt = StudioCanvasProjection.toCanvasPixel(0.32, 0.78, 100.0, 40.0, 400.0, 200.0)
+        val back = StudioCanvasProjection.toNormalizedCoord(pt.px, pt.py, 100.0, 40.0, 400.0, 200.0)
+        assertTrue(abs(back.x - 0.32) < 1e-4)
+        assertTrue(abs(back.y - 0.78) < 1e-4)
+
+        val safe = StudioCanvasProjection.computeVanillaHudSafeZone(10, 20, 400, 240)
+        assertTrue(safe.x > 10 && safe.y > 20)
+        assertTrue(safe.w < 400 && safe.h < 240)
+    }
+
+    @Test
+    fun `panel theme hsva and hex conversion round trip cleanly`() {
+        val original = PanelTheme.packArgb(0xC8, 0xD6, 0x5A, 0x31)
+        val hsv = PanelTheme.argbToHsv(original)
+        val rebuilt = PanelTheme.hsvToArgb(hsv[0], hsv[1], hsv[2], hsv[3])
+        for (shift in listOf(24, 16, 8, 0)) {
+            val c1 = (original ushr shift) and 0xFF
+            val c2 = (rebuilt ushr shift) and 0xFF
+            assertTrue(kotlin.math.abs(c1 - c2) <= 2, "Channel mismatch at shift=$shift: $c1 vs $c2")
+        }
+
+        val rgbParsed = PanelTheme.parseHexColor("#D65A31", allowAlpha = false)
+        assertEquals("#D65A31", PanelTheme.formatHexColor(rgbParsed, includeAlpha = false))
+        val argbParsed = PanelTheme.parseHexColor("#804BA8D8", allowAlpha = true)
+        assertEquals("#804BA8D8", PanelTheme.formatHexColor(argbParsed, includeAlpha = true))
+    }
+
+    @Test
+    fun `overview sampler computes percentiles, auth classification and privacy mask`() {
+        val stats = OverviewRuntimeSampler.computeFrameStats(
+            floatArrayOf(10f, 30f, 20f, 50f, 40f),
+            5,
+            FloatArray(8)
+        )
+        assertEquals(30f, stats.first)
+        assertEquals(50f, stats.second)
+        assertEquals(50f, stats.third)
+
+        assertEquals(
+            OverviewRuntimeSampler.AccountAuthKind.MICROSOFT_MSA,
+            OverviewRuntimeSampler.classifyAccountAuth("MSA", 4, offlineUuidMatch = false)
+        )
+        assertEquals(
+            OverviewRuntimeSampler.AccountAuthKind.THIRD_PARTY_AUTHLIB,
+            OverviewRuntimeSampler.classifyAccountAuth(
+                "MSA",
+                4,
+                jvmArgs = listOf("-javaagent:/opt/authlib-injector.jar=https://example.invalid")
+            )
+        )
+        assertEquals(
+            OverviewRuntimeSampler.AccountAuthKind.OFFLINE,
+            OverviewRuntimeSampler.classifyAccountAuth("LEGACY", 3, offlineUuidMatch = true)
+        )
+
+        val raw = OverviewRuntimeSampler.OverviewRuntimeSnapshot(
+            playerName = "AliceDev",
+            playerUuid = UUID.randomUUID().toString(),
+            serverLabel = "play.example.invalid",
+            posX = 120,
+            posY = 70,
+            posZ = -45
+        )
+        val masked = OverviewRuntimeSampler.applyPrivacyMask(raw, true)
+        assertEquals("Al***", masked.playerName)
+        assertEquals("[HIDDEN]", masked.serverLabel)
+        assertEquals(0, masked.posX)
+        assertEquals(0, masked.posZ)
+    }
+
+    @Test
+    fun `studio view model honors quarantine lock, preserves non defaults and imports text`() {
+        var mode = BusOperatingMode.GOVERNED_CORE_BUS
+        val targets = listOf(
+            EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget,
+            EpiphySurface2DClientBootstrap.Surface2DBlockStudioTarget
+        )
+        val vm = StudioViewModel(modeProvider = { mode }, targetsSupplier = { targets })
+        vm.initialize("surface2d.hud")
+
+        val revBefore = vm.stateRevision
+        vm.setParamValue("surface2d.hud", "title", "BOSS PHASE 2")
+        vm.setParamValue("surface2d.hud", "stay", 12.0)
+        assertTrue(vm.stateRevision > revBefore)
+        vm.selectTarget("surface2d.block")
+        vm.selectTarget("surface2d.hud")
+        assertEquals("BOSS PHASE 2", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+        assertEquals(12.0, vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["stay"])
+
+        assertTrue(vm.importFromClipboardText("/epiphy surface2d self title=\"ALERT\" pos=top scale=1.5 angle=15 stay=9s fadeStyle=blur"))
+        val importedVals = vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)
+        assertEquals("ALERT", importedVals["title"])
+        assertEquals("blur", importedVals["fadeStyle"])
+        val importedTf = importedVals["transform"] as StudioTransform2D
+        assertEquals("top", importedTf.anchor)
+        assertEquals(1.5, importedTf.scale, 1e-6)
+        assertEquals(15.0, importedTf.angle, 1e-6)
+
+        // 三态底座校验：PASSTHROUGH_CORE_LITE 允许编辑与导出，FAULT_QUARANTINED 禁止写入/预览
+        mode = BusOperatingMode.PASSTHROUGH_CORE_LITE
+        assertFalse(vm.isReadOnlyLocked)
+        assertNotNull(vm.exportActiveBundle())
+
+        mode = BusOperatingMode.FAULT_QUARANTINED
+        assertTrue(vm.isReadOnlyLocked)
+        assertFalse(vm.triggerActivePreview())
+        assertFalse(vm.saveDraft("blocked_by_quarantine"))
+
+        // 验证导入路径通过 coerceParamValue 对超界数值、非线性/换行注入文本、非法枚举与非法 BlockRef 执行清洗
+        val fuzzTarget = object : StudioTargetDescriptor {
+            override val targetId = "fuzz.target"
+            override val moduleId = "test"
+            override val sortOrder = 999
+            override val titleKey = "t"
+            override val subtitleKey = "s"
+            override val v7OnTarget = "surface2d.hud"
+            override fun buildParams() = listOf(
+                StudioParamSpec.Range("num", "n", 1.0, 10.0, 0.5, "", 5.0),
+                StudioParamSpec.Text("txt", "t", "ok", 8),
+                StudioParamSpec.Choice("opt", "o", listOf(dev.epiphy.api.panel.PanelChoiceOption("a", "la")), "a"),
+                StudioParamSpec.BlockRef("blk", "b", "minecraft:stone")
+            )
+            override fun exportAll(values: Map<String, Any>) = StudioExportBundle("", "", "")
+            override fun importFromText(rawText: String) = mapOf<String, Any>(
+                "num" to 999.0,
+                "txt" to "hi\nworld12345",
+                "opt" to "injected_opt",
+                "blk" to "../escape"
+            )
+        }
+        val fuzzVm = StudioViewModel(modeProvider = { BusOperatingMode.GOVERNED_CORE_BUS }, targetsSupplier = { listOf(fuzzTarget) })
+        fuzzVm.initialize()
+        assertTrue(fuzzVm.importFromClipboardText("fuzz"))
+        val cleaned = fuzzVm.snapshotValues(fuzzTarget)
+        assertEquals(10.0, cleaned["num"] as Double, 1e-6)
+        assertEquals("hi world", cleaned["txt"])
+        assertEquals("a", cleaned["opt"])
+        assertEquals("minecraft:stone", cleaned["blk"])
+
+        // 未挂载可选媒体宿主 SPI 时也不影响无头初始化与导入导出
+        assertNull(ControlPanelRegistry.studioMediaHost())
+    }
+
+    @Test
+    fun `surface2d studio targets satisfy v7 contracts, flat parser and round-trip import`() {
+        val hud = EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget
+        val hudVals = mapOf<String, Any>(
+            "op" to "push",
+            "slotId" to "sector_banner",
+            "transform" to StudioTransform2D(0.5, 0.25, "top", 1.25, -10.0),
+            "title" to "SECTOR CLEAR",
+            "sub" to "Proceed Forward",
+            "color" to "#FF6B35",
+            "subColor" to "#99AABB",
+            "stay" to 7.0,
+            "nodeTemplate" to "progress_bar",
+            "trackPreset" to "smooth_lerp",
+            "fadeStyle" to "shatter",
+            "shakeMode" to "decay",
+            "outlineMode" to "stroke",
+            "typewriter" to true,
+            "lifeMode" to "active"
+        )
+        val hudExport = hud.exportAll(hudVals)
+        assertTrue(hudExport.v7StepJson.isNotBlank())
+        assertTrue(hudExport.flatCommand.startsWith("/epiphy surface2d"))
+        assertTrue(hudExport.definePresetJson.isNotBlank())
+        assertTrue(hudExport.kubeJsSnippet.contains("EpiphyNative.upsertV7Program"))
+
+        val hudJson = JsonParser.parseString(hudExport.v7StepJson).asJsonObject
+        val hudRule = V7OperationMatrix.resolve(hudJson.get("on").asString, hudJson.get("op").asString)
+        assertNotNull(hudRule)
+        assertFalse(hudRule!!.requiresTarget)
+        val hudParamsJson = hudJson.getAsJsonObject("params")
+        assertTrue(hudParamsJson.getAsJsonArray("nodes").size() >= 2)
+        assertTrue(hudParamsJson.getAsJsonObject("tracks").has("hud_track"))
+        assertTrue(hudParamsJson.getAsJsonObject("vars").has("progress"))
+        val hudProgram = V7ProgramParser.parseUntrusted(
+            mapOf(
+                "format" to 7,
+                "owner" to "studio",
+                "programId" to "studio:hud_test",
+                "run" to listOf(Gson().fromJson(hudExport.v7StepJson, Map::class.java) as Map<*, *>)
+            )
+        )
+        assertEquals("surface2d.hud", hudProgram.run.single().on.capabilityId)
+
+        val flatBody = hudExport.flatCommand.removePrefix("/epiphy surface2d self ").trim()
+        val parsedFlat = V7FlatSpecParser.parse(flatBody, Surface2DCommands.SPEC_SCHEMA)
+        assertEquals("SECTOR CLEAR", parsedFlat.getString("title", ""))
+        assertEquals("shatter", parsedFlat.getString("fadeStyle", ""))
+        val env = Surface2DEnvelopeParser.parsePureEnvelope(parsedFlat.rawValues())
+        assertEquals("SECTOR CLEAR", env.title)
+        assertEquals(-10f, env.angleDeg, 0.01f)
+        // 验证带单位字符串 "-10 deg" 也可经 PureEnvelope 解析为 -10°
+        val envDegUnit = Surface2DEnvelopeParser.parsePureEnvelope(mapOf("title" to "U", "angle" to "-10 deg"))
+        assertEquals(-10f, envDegUnit.angleDeg, 0.01f)
+
+        val backFromV7 = hud.importFromText(hudExport.v7StepJson)
+        assertNotNull(backFromV7)
+        assertEquals("SECTOR CLEAR", backFromV7!!["title"])
+        assertEquals("shatter", backFromV7["fadeStyle"])
+        assertTrue(hud.importFromText(hudExport.flatCommand)?.get("title") == "SECTOR CLEAR")
+
+        val blk = EpiphySurface2DClientBootstrap.Surface2DBlockStudioTarget
+        val blkExport = blk.exportAll(
+            mapOf(
+                "op" to "bind",
+                "target" to "minecraft:beacon",
+                "title" to "BEACON ONLINE",
+                "face" to "vertical",
+                "conflictMode" to "nearest",
+                "range" to 32.0,
+                "interval" to 8.0,
+                "scale" to 1.4,
+                "color" to "#4BA8D8",
+                "seeThrough" to true,
+                "clearOnBreak" to false
+            )
+        )
+        assertEquals("", blkExport.flatCommand)
+        assertEquals("", blkExport.definePresetJson)
+        val blkJson = JsonParser.parseString(blkExport.v7StepJson).asJsonObject
+        val blkRule = V7OperationMatrix.resolve(blkJson.get("on").asString, blkJson.get("op").asString)
+        assertNotNull(blkRule)
+        assertTrue(blkRule!!.requiresTarget)
+        assertEquals("minecraft:beacon", blkJson.get("target").asString)
+        assertEquals("nearest", blkJson.getAsJsonObject("params").get("conflictMode").asString)
+        val blkProgram = V7ProgramParser.parseUntrusted(
+            mapOf(
+                "format" to 7,
+                "owner" to "studio",
+                "programId" to "studio:blk_test",
+                "run" to listOf(Gson().fromJson(blkExport.v7StepJson, Map::class.java) as Map<*, *>)
+            )
+        )
+        assertEquals("bind", blkProgram.run.single().op)
+
+        val blkUnbind = blk.exportAll(mapOf("op" to "unbind", "target" to "minecraft:beacon"))
+        assertEquals("", blkUnbind.flatCommand)
+        assertEquals("", blkUnbind.definePresetJson)
+        assertEquals("unbind", JsonParser.parseString(blkUnbind.v7StepJson).asJsonObject.get("op").asString)
+
+        val blkBack = blk.importFromText(blkExport.v7StepJson)
+        assertNotNull(blkBack)
+        assertEquals("minecraft:beacon", blkBack!!["target"])
+        assertEquals("nearest", blkBack["conflictMode"])
+        assertEquals(false, blkBack["clearOnBreak"])
+    }
+}

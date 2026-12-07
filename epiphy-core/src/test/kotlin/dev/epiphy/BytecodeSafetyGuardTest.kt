@@ -34,8 +34,35 @@ class BytecodeSafetyGuardTest {
     private fun assertZeroClientReferences(classRelPath: String) {
         val classBytes = Files.readAllBytes(findMainClassFile(classRelPath))
         val referencedTypes = LinkedHashSet<String>()
+        var isPureMarkerInterface = false
+        var memberCount = 0
 
         ClassReader(classBytes).accept(object : ClassVisitor(Opcodes.ASM9) {
+            override fun visit(
+                version: Int,
+                access: Int,
+                name: String?,
+                signature: String?,
+                superName: String?,
+                interfaces: Array<out String>?
+            ) {
+                isPureMarkerInterface = (access and Opcodes.ACC_INTERFACE) != 0
+                superName?.let { referencedTypes.add(it) }
+                interfaces?.forEach { referencedTypes.add(it) }
+            }
+
+            override fun visitField(
+                access: Int,
+                name: String?,
+                descriptor: String?,
+                signature: String?,
+                value: Any?
+            ): org.objectweb.asm.FieldVisitor? {
+                memberCount++
+                descriptor?.let { referencedTypes.add(it) }
+                return null
+            }
+
             override fun visitMethod(
                 access: Int,
                 name: String?,
@@ -43,6 +70,7 @@ class BytecodeSafetyGuardTest {
                 signature: String?,
                 exceptions: Array<out String>?
             ): MethodVisitor {
+                memberCount++
                 descriptor?.let { referencedTypes.add(it) }
                 return object : MethodVisitor(Opcodes.ASM9) {
                     override fun visitMethodInsn(
@@ -69,8 +97,8 @@ class BytecodeSafetyGuardTest {
         }, 0)
 
         assertTrue(
-            referencedTypes.size >= 5,
-            "Non-empty bytecode guard failed for $classRelPath: extracted fewer than 5 constant-pool references (${referencedTypes.size})"
+            referencedTypes.size >= 1 || (isPureMarkerInterface && memberCount == 0),
+            "Non-empty bytecode guard failed for $classRelPath: extracted 0 class/member references"
         )
 
         val forbiddenClientPrefixes = listOf(
@@ -90,14 +118,23 @@ class BytecodeSafetyGuardTest {
     }
 
     @Test
-    fun `EpiphyMod and core shared classes contain zero direct references to client-only classes for Dedicated Server safety`() {
-        assertZeroClientReferences("dev/epiphy/EpiphyMod.class")
-        assertZeroClientReferences("dev/epiphy/core/config/EpiphyConfig.class")
-        assertZeroClientReferences("dev/epiphy/core/kernel/CoreKernelBridge.class")
-        assertZeroClientReferences("dev/epiphy/core/network/EpiphyNetwork.class")
-        assertZeroClientReferences("dev/epiphy/core/network/EpiphyAssetDistributionService.class")
-        assertZeroClientReferences("dev/epiphy/core/command/EpiphySubcommandRegistry.class")
-        assertZeroClientReferences("dev/epiphy/core/world/NativeBlockTrackerService.class")
+    fun `EpiphyMod and all non-client core classes contain zero references to client-only classes for Dedicated Server safety`() {
+        val rawDirs = System.getProperty("epiphy.mainClassesDirs").orEmpty()
+        val roots = rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }
+        var checkedCount = 0
+        for (root in roots) {
+            if (!Files.isDirectory(root)) continue
+            Files.walk(root).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".class") }.forEach { clsFile ->
+                    val rel = root.relativize(clsFile).toString().replace('\\', '/')
+                    if (!rel.startsWith("dev/epiphy/")) return@forEach
+                    if (rel.startsWith("dev/epiphy/client/") || rel.startsWith("dev/epiphy/mixin/client/")) return@forEach
+                    checkedCount++
+                    assertZeroClientReferences(rel)
+                }
+            }
+        }
+        assertTrue(checkedCount >= 30, "Dedicated-server safety guard expected >= 30 non-client core classes, got $checkedCount")
     }
 
     @Test
@@ -345,6 +382,17 @@ class BytecodeSafetyGuardTest {
                                 ((owner == "java/lang/Integer" || owner == "java/lang/Long" || owner == "java/lang/Boolean") && mName == "valueOf")
                             ) {
                                 badCalls.add("$owner.$mName$mDesc")
+                            }
+                        }
+
+                        override fun visitInvokeDynamicInsn(
+                            name: String?,
+                            descriptor: String?,
+                            bootstrapMethodHandle: org.objectweb.asm.Handle?,
+                            vararg bootstrapMethodArguments: Any?
+                        ) {
+                            if (bootstrapMethodHandle?.owner == "java/lang/invoke/StringConcatFactory") {
+                                badCalls.add("invokedynamic StringConcatFactory.$name$descriptor")
                             }
                         }
                     }

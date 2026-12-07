@@ -220,9 +220,9 @@ if (!checkRes.valid) {
 
 ### `/epiphy` 指令中心与交互式控制台
 
-- **统一指令入口**：基于 `V7FlatSpecParser` 提供无包裹扁平语法与实时 Tab 补全，覆盖 `/epiphy help`、`auth`（三态权限与细粒度 `AUTHORIZED` 授权）、`debug`（含 `log` 与 `renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio` 与 `worldops`（`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
+- **统一指令入口**：基于 `V7FlatSpecParser` 提供无包裹扁平语法与实时 Tab 补全，覆盖 `/epiphy help`、`auth`（三态权限与细粒度 `AUTHORIZED` 授权）、`debug`（含 `log` 与 `renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio` 与 `worldops`（`purge` / `sweep` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
 - **交互式控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（各模组配置按钮自动升级至此入口）。内置 EOM 受管注入链与 Mixin 宿主共存图，支持五级 Mod 归源、零类加载 ASM 方法检视、节点拖拽/隐藏恢复与检视器展开。
-- **跨模块 Studio 导出台**：通过 `StudioTargetDescriptor` 聚合 `surface2d.block`、`fx3d.world`、`fx3d.point_instance` 与 `audio.field` 的可视化调参与标准 V7 导出。
+- **独立 Studio 可视化创作台**：通过控制台主页面入口或 `/epiphy surface2d studio` 打开 `EpiphyStudioScreen`（隔离模式下自动锁定只读浏览/导出），完整覆盖 `surface2d.hud`、`surface2d.block`、`fx3d.world`、`fx3d.point_instance`、`fx3d.item`、`audio.field`、`world.ops` 与 `object_model` 共 8 类能力目标，内置 HSVA 拾色器、方块/物品选择器、三源音频浏览器、穿透世界 2D 拖拽画布、3D 微缩预览与外置草稿箱，并支持 V7 JSON / `define` 预设 / 扁平指令 / KubeJS 片段双向导入导出。
 
 ---
 

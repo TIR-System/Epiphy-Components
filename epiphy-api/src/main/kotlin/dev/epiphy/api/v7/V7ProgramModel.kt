@@ -168,21 +168,21 @@ object V7OperationMatrix {
             V7OperationRule(
                 V7Capability.SURFACE2D_HUD.id, "open", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = true, usesRuntimeMeta = true,
-                paramDimensions = mapOf("duration" to QuantityDimension.DURATION, "text" to QuantityDimension.STRING)
+                paramDimensions = mapOf("duration" to QuantityDimension.DURATION, "angle" to QuantityDimension.ANGLE, "text" to QuantityDimension.STRING)
             )
         )
         register(
             V7OperationRule(
                 V7Capability.SURFACE2D_HUD.id, "push", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = false, usesRuntimeMeta = true,
-                paramDimensions = mapOf("duration" to QuantityDimension.DURATION, "text" to QuantityDimension.STRING)
+                paramDimensions = mapOf("duration" to QuantityDimension.DURATION, "angle" to QuantityDimension.ANGLE, "text" to QuantityDimension.STRING)
             )
         )
         register(
             V7OperationRule(
                 V7Capability.SURFACE2D_HUD.id, "patch", V7LifecyclePhase.RUNTIME_DISPATCH,
                 requiresTarget = true, usesRuntimeMeta = true,
-                paramDimensions = mapOf("text" to QuantityDimension.STRING)
+                paramDimensions = mapOf("angle" to QuantityDimension.ANGLE, "text" to QuantityDimension.STRING)
             )
         )
         register(V7OperationRule(V7Capability.SURFACE2D_HUD.id, "close", V7LifecyclePhase.RUNTIME_DISPATCH, requiresTarget = true, usesRuntimeMeta = true))

@@ -565,6 +565,7 @@ object Surface2DEnvelopeParser {
     private val SHAKE_RANDOM_POOL = arrayOf("none", "constant", "decay", "fade_in", "pulse")
     private val FADE_RANDOM_POOL = arrayOf("shrink", "char_first", "char_last", "blink", "shatter", "blur", "split")
     private val TICK_DURATION_CONTEXT = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
+    private val DEG_ANGLE_CONTEXT = V7UnitContext(angleUnit = V7UnitContext.AngleUnit.DEG)
 
     @JvmStatic
     fun parsePureEnvelope(rawInput: Map<*, *>, forcedAction: SurfaceAction? = null): Surface2DFrameEnvelope {
@@ -662,7 +663,7 @@ object Surface2DEnvelopeParser {
 
         val scale = sampleRangeOrFloat(mergedRaw["scale"] ?: layoutMap?.get("scale") ?: layoutMap?.get("size"), 1.0f)
             .coerceIn(0.15f, 8.0f)
-        val angleDeg = sampleRangeOrFloat(mergedRaw["angle"] ?: layoutMap?.get("tilt") ?: layoutMap?.get("angle"), 0.0f)
+        val angleDeg = parseAngleDegRangeOrFloat(mergedRaw["angle"] ?: layoutMap?.get("tilt") ?: layoutMap?.get("angle"), 0.0f)
             .coerceIn(-360f, 360f)
 
         val title = BinaryWire.truncateAtCodePointBoundary(mergedRaw["title"]?.toString().orEmpty(), Surface2DConstants.MAX_TITLE_CHARS)
@@ -910,7 +911,7 @@ object Surface2DEnvelopeParser {
         val x = numFloat(m["x"], 0f).coerceIn(-8192f, 8192f)
         val y = numFloat(m["y"], 0f).coerceIn(-8192f, 8192f)
         val anchor = NodeAnchor.fromWire(m["anchor"]?.toString(), NodeAnchor.TOP_LEFT)
-        val angleDeg = numFloat(m["angle"], 0f).coerceIn(-360f, 360f)
+        val angleDeg = parseAngleDegRangeOrFloat(m["angle"], 0f).coerceIn(-360f, 360f)
         val scale = numFloat(m["scale"], 1f).coerceIn(0.05f, 16f)
         val alpha = numFloat(m["alpha"], 1f).coerceIn(0f, 1f)
         val bind = parseNodeBind(m["bind"] as? Map<*, *>)
@@ -1173,6 +1174,17 @@ object Surface2DEnvelopeParser {
 
     private fun parseDurationToMs(raw: Any?, defaultTicks: Int): Int =
         PureDataGuard.readDurationMillis(raw, TICK_DURATION_CONTEXT, defaultTicks * 50.0).roundToInt()
+
+    private fun parseAngleDegRangeOrFloat(raw: Any?, fallback: Float): Float {
+        if (raw is List<*> && raw.size >= 2) {
+            val a = PureDataGuard.readAngleDegrees(raw[0], DEG_ANGLE_CONTEXT, fallback)
+            val b = PureDataGuard.readAngleDegrees(raw[1], DEG_ANGLE_CONTEXT, fallback)
+            val lo = minOf(a, b)
+            val hi = maxOf(a, b)
+            return if (hi - lo <= 1e-5f) lo else lo + ThreadLocalRandom.current().nextFloat() * (hi - lo)
+        }
+        return PureDataGuard.readAngleDegrees(raw, DEG_ANGLE_CONTEXT, fallback)
+    }
 
     private fun sampleRangeOrFloat(raw: Any?, fallback: Float): Float {
         if (raw is Number) {

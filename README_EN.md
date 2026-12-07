@@ -220,9 +220,9 @@ if (!checkRes.valid) {
 
 ### `/epiphy` Command Hub & Interactive Console
 
-- **Unified commands**: parsed and suggested via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (tri-state permissions & fine-grained `AUTHORIZED` grants), `debug` (`log` & `renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio`, and `worldops` (`purge` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
+- **Unified commands**: parsed and suggested via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (tri-state permissions & fine-grained `AUTHORIZED` grants), `debug` (`log` & `renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio`, and `worldops` (`purge` / `sweep` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
 - **Interactive console & topology graphs**: press `Num Lock` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons upgrade automatically). Built-in views inspect EOM managed injection chains and the Mixin host coexistence graph with 5-tier Mod attribution, zero-classload ASM method details, node dragging, hide/restore, and an expandable inspector.
-- **Cross-module Studio exporter**: aggregates `StudioTargetDescriptor` forms for `surface2d.block`, `fx3d.world`, `fx3d.point_instance`, and `audio.field` with standard V7 export.
+- **Standalone Visual Studio Workbench**: open `EpiphyStudioScreen` from the Overview page or `/epiphy surface2d studio` (automatically read-only under quarantine mode). Covers all 8 capability targets (`surface2d.hud`, `surface2d.block`, `fx3d.world`, `fx3d.point_instance`, `fx3d.item`, `audio.field`, `world.ops`, `object_model`) with built-in HSVA color picker, block/item picker, 3-source audio browser, world-passthrough 2D drag canvas, 3D mini previews, external draft storage, and round-trip V7 JSON / `define` preset / flat command / KubeJS snippet import/export.
 
 ---
 

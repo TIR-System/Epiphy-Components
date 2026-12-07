@@ -17,6 +17,7 @@ import net.minecraftforge.eventbus.api.IEventBus
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -24,8 +25,8 @@ import kotlin.math.roundToInt
  *
  * 工作机制：
  * 1. 本模块不再自行维护私有的区块扫描队列或重复坐标池，而是统一订阅 `epiphy-core` 的全服唯一 [NativeBlockTrackerService]；
- * 2. 通过 [bindBlock] 注册目标方块 ID 与纯数据发射参数（半径、周期 tick、同组球簇合并策略 `merge | overlap`、固定文本或纯数据文本池 `textPool`）；
- * 3. 方块移除时由核心追踪服务回调触发 `clearOnBreak` 淡出；周期 tick 时直接查询共享坐标池并复用 `:epiphy-api` 的 [SphereClusterMerger] 合并发送。
+ * 2. 通过 [bindBlock] 注册目标方块 ID 与纯数据发射参数（半径、周期 tick、5 态冲突仲裁策略 `merge | overlap | nearest | latest | stagger`、固定文本或纯数据文本池 `textPool`）；
+ * 3. 方块移除时由核心追踪服务回调触发 `clearOnBreak` 淡出；周期 tick 时直接查询共享坐标池并复用 `:epiphy-api` 的 [SphereClusterMerger] 或冲突仲裁规则合并发送。
  *
  * 已知边界：
  * - 方块发现与实时变更检测边界完全继承自 `epiphy-core` 的 [NativeBlockTrackerService]；
@@ -36,6 +37,51 @@ object Surface2DBlockTracker {
     private val TICK_UNIT_CTX = V7UnitContext(durationUnit = V7UnitContext.DurationUnit.TICK)
     private val BINDING_META_KEYS = setOf("radius", "interval", "intervalTicks", "conflictMode", "clearOnBreak", "textPool")
 
+    enum class BlockConflictMode(val wireName: String) {
+        MERGE("merge"),
+        OVERLAP("overlap"),
+        NEAREST("nearest"),
+        LATEST("latest"),
+        STAGGER("stagger");
+
+        companion object {
+            fun fromWire(raw: String?): BlockConflictMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                "overlap" -> OVERLAP
+                "nearest" -> NEAREST
+                "latest" -> LATEST
+                "stagger" -> STAGGER
+                else -> MERGE
+            }
+        }
+    }
+
+    data class BlockPosKey(
+        val dimensionKey: String,
+        val posLong: Long
+    )
+
+    data class EmitterCandidate(
+        val x: Double,
+        val y: Double,
+        val z: Double,
+        val orderSeq: Long,
+        val key: BlockPosKey
+    )
+
+    data class PlayerSpatialPoint(
+        val id: String,
+        val x: Double,
+        val y: Double,
+        val z: Double
+    )
+
+    data class ResolvedBlockEmission(
+        val emitX: Double,
+        val emitY: Double,
+        val emitZ: Double,
+        val recipientIds: List<String>
+    )
+
     data class BlockSurfaceBinding(
         val programId: String,
         val owner: String,
@@ -44,15 +90,20 @@ object Surface2DBlockTracker {
         val group: String,
         val radius: Double,
         val intervalTicks: Int,
-        val mergeClusters: Boolean,
+        val conflictMode: BlockConflictMode,
         val clearOnBreak: Boolean,
         val textPool: List<String>,
         val baseEnvelopeParams: Map<String, Any?>,
         val prebuiltStaticEnvelope: Surface2DFrameEnvelope?
-    )
+    ) {
+        val mergeClusters: Boolean
+            get() = conflictMode == BlockConflictMode.MERGE
+    }
 
     private val bindingsByBlockId = ConcurrentHashMap<String, BlockSurfaceBinding>()
     private val boundBlocksByProgram = ConcurrentHashMap<String, MutableSet<String>>()
+    private val activationSeqByPos = ConcurrentHashMap<BlockPosKey, Long>()
+    private val activationSeqCounter = AtomicLong(0L)
     private var serverTickCounter: Long = 0L
 
     @Volatile
@@ -70,7 +121,13 @@ object Surface2DBlockTracker {
         NativeBlockTrackerService.subscribe(
             SUBSCRIBER_ID,
             object : NativeBlockTrackerService.SubscriberCallbacks {
+                override fun onBlockFound(level: ServerLevel?, pos: NativeBlockTrackerService.TrackedBlockPos) {
+                    activationSeqByPos[BlockPosKey(pos.dimensionKey, pos.posLong)] =
+                        activationSeqCounter.incrementAndGet()
+                }
+
                 override fun onBlockRemoved(level: ServerLevel?, pos: NativeBlockTrackerService.TrackedBlockPos) {
+                    activationSeqByPos.remove(BlockPosKey(pos.dimensionKey, pos.posLong))
                     val binding = bindingsByBlockId[pos.blockId] ?: return
                     if (level != null && binding.clearOnBreak) {
                         val dimKey = level.dimension().location().toString()
@@ -112,8 +169,7 @@ object Surface2DBlockTracker {
         val radius = PureDataGuard.readWorldBlocks(params["radius"], 24f).toDouble().coerceIn(1.0, 192.0)
         val intervalMs = PureDataGuard.readDurationMillis(params["interval"] ?: params["intervalTicks"], TICK_UNIT_CTX, 5000.0)
         val intervalTicks = (intervalMs / 50.0).roundToInt().coerceIn(5, 24_000)
-        val conflictMode = params["conflictMode"]?.toString()?.trim()?.lowercase(Locale.ROOT) ?: "merge"
-        val mergeClusters = conflictMode != "overlap"
+        val conflictMode = BlockConflictMode.fromWire(params["conflictMode"]?.toString())
         val clearOnBreak = (params["clearOnBreak"] as? Boolean) ?: true
         val group = params["group"]?.toString()?.trim()?.ifEmpty { defaultGroup } ?: defaultGroup
         val effNamespace = params["namespace"]?.toString()?.trim()?.ifEmpty { namespace } ?: namespace
@@ -146,7 +202,7 @@ object Surface2DBlockTracker {
             group = group,
             radius = radius,
             intervalTicks = intervalTicks,
-            mergeClusters = mergeClusters,
+            conflictMode = conflictMode,
             clearOnBreak = clearOnBreak,
             textPool = textPool,
             baseEnvelopeParams = cleanParams,
@@ -161,9 +217,18 @@ object Surface2DBlockTracker {
     fun unbindBlock(rawBlockId: String): Boolean {
         val norm = LevelLookup.parseResourceLocationCached(rawBlockId)?.toString() ?: rawBlockId.trim()
         val removed = bindingsByBlockId.remove(norm) != null
+        val programIter = boundBlocksByProgram.entries.iterator()
+        while (programIter.hasNext()) {
+            val entry = programIter.next()
+            entry.value.remove(norm)
+            if (entry.value.isEmpty()) {
+                programIter.remove()
+            }
+        }
         if (removed) {
             NativeBlockTrackerService.unbindBlock(SUBSCRIBER_ID, norm)
         }
+        pruneUnusedActivationSeqs()
         return removed
     }
 
@@ -177,7 +242,23 @@ object Surface2DBlockTracker {
                 count++
             }
         }
+        pruneUnusedActivationSeqs()
         return count
+    }
+
+    private fun pruneUnusedActivationSeqs() {
+        if (bindingsByBlockId.isEmpty()) {
+            activationSeqByPos.clear()
+            activationSeqCounter.set(0L)
+            return
+        }
+        val activeKeys = HashSet<BlockPosKey>()
+        for (bid in bindingsByBlockId.keys) {
+            for (tk in NativeBlockTrackerService.snapshotPositions(bid)) {
+                activeKeys.add(BlockPosKey(tk.dimensionKey, tk.posLong))
+            }
+        }
+        activationSeqByPos.keys.removeIf { it !in activeKeys }
     }
 
     fun boundBlockIds(): Set<String> = bindingsByBlockId.keys.toSortedSet()
@@ -187,6 +268,118 @@ object Surface2DBlockTracker {
 
     fun clearRuntimeWorldState() {
         serverTickCounter = 0L
+        activationSeqByPos.clear()
+        activationSeqCounter.set(0L)
+    }
+
+    /**
+     * 按 [BlockConflictMode] 对同一维度下的方块发射源与玩家做纯数学冲突仲裁；
+     * 独立抽取为纯函数，便于直接进行 5 种模式的分发与集群合并单元测试。
+     */
+    internal fun resolveEmissionsForDimension(
+        mode: BlockConflictMode,
+        emitters: List<EmitterCandidate>,
+        players: List<PlayerSpatialPoint>,
+        radius: Double,
+        cycleIndex: Long
+    ): List<ResolvedBlockEmission> {
+        if (emitters.isEmpty() || players.isEmpty()) return emptyList()
+        val radiusSq = radius * radius
+
+        return when (mode) {
+            BlockConflictMode.MERGE -> {
+                val spheres = emitters.mapIndexed { idx, em ->
+                    SphereClusterMerger.SphereNode(em, em.x, em.y, em.z, radius, idx.toLong())
+                }
+                val clusters = SphereClusterMerger.mergeClusters(spheres)
+                val out = ArrayList<ResolvedBlockEmission>(clusters.size)
+                for (cluster in clusters) {
+                    val members = cluster.members()
+                    var cx = 0.0
+                    var cy = 0.0
+                    var cz = 0.0
+                    for (m in members) {
+                        cx += m.x
+                        cy += m.y
+                        cz += m.z
+                    }
+                    cx /= members.size
+                    cy /= members.size
+                    cz /= members.size
+                    val recipients = players.mapNotNull { pl ->
+                        val hit = members.any { m -> distSq(pl, m) <= radiusSq }
+                        if (hit) pl.id else null
+                    }
+                    if (recipients.isNotEmpty()) {
+                        out.add(ResolvedBlockEmission(cx, cy, cz, recipients))
+                    }
+                }
+                out
+            }
+
+            BlockConflictMode.OVERLAP -> {
+                val out = ArrayList<ResolvedBlockEmission>(emitters.size)
+                for (em in emitters) {
+                    val recipients = players.mapNotNull { pl ->
+                        if (distSq(pl, em) <= radiusSq) pl.id else null
+                    }
+                    if (recipients.isNotEmpty()) {
+                        out.add(ResolvedBlockEmission(em.x, em.y, em.z, recipients))
+                    }
+                }
+                out
+            }
+
+            BlockConflictMode.NEAREST -> dispatchSingleChoicePerPlayer(emitters, players, radiusSq) { pl, inRange ->
+                inRange.minWith(compareBy<EmitterCandidate> { distSq(pl, it) }.thenBy { it.key.posLong })
+            }
+
+            BlockConflictMode.LATEST -> dispatchSingleChoicePerPlayer(emitters, players, radiusSq) { _, inRange ->
+                inRange.maxWith(compareBy<EmitterCandidate> { it.orderSeq }.thenBy { it.key.posLong })
+            }
+
+            BlockConflictMode.STAGGER -> {
+                val orderedAll = emitters.sortedWith(compareBy<EmitterCandidate> { it.orderSeq }.thenBy { it.key.posLong })
+                val startIdx = (((cycleIndex % orderedAll.size) + orderedAll.size) % orderedAll.size).toInt()
+                dispatchSingleChoicePerPlayer(emitters, players, radiusSq) { _, inRange ->
+                    val inRangeSet = inRange.toHashSet()
+                    var chosen = inRange.first()
+                    for (offset in orderedAll.indices) {
+                        val cand = orderedAll[(startIdx + offset) % orderedAll.size]
+                        if (cand in inRangeSet) {
+                            chosen = cand
+                            break
+                        }
+                    }
+                    chosen
+                }
+            }
+        }
+    }
+
+    private inline fun dispatchSingleChoicePerPlayer(
+        emitters: List<EmitterCandidate>,
+        players: List<PlayerSpatialPoint>,
+        radiusSq: Double,
+        choose: (PlayerSpatialPoint, List<EmitterCandidate>) -> EmitterCandidate
+    ): List<ResolvedBlockEmission> {
+        val grouped = LinkedHashMap<EmitterCandidate, MutableList<String>>()
+        for (pl in players) {
+            val inRange = emitters.filter { distSq(pl, it) <= radiusSq }
+            if (inRange.isEmpty()) continue
+            val chosen = choose(pl, inRange)
+            grouped.computeIfAbsent(chosen) { ArrayList() }.add(pl.id)
+        }
+        return grouped.entries.map { (em, ids) ->
+            ResolvedBlockEmission(em.x, em.y, em.z, ids)
+        }
+    }
+
+    private fun distSq(pl: PlayerSpatialPoint, em: EmitterCandidate): Double {
+        val dx = pl.x - em.x
+        val dy = pl.y - em.y
+        val dz = pl.z - em.z
+        return dx * dx + dy * dy + dz * dz
     }
 
     private fun onServerTick(event: TickEvent.ServerTickEvent) {
@@ -207,69 +400,43 @@ object Surface2DBlockTracker {
             val tracked = NativeBlockTrackerService.snapshotPositions(binding.blockId)
             if (tracked.isEmpty()) continue
 
-            val emitters = ArrayList<Pair<ServerLevel, BlockPos>>(tracked.size)
+            val emittersByLevel = LinkedHashMap<ServerLevel, MutableList<EmitterCandidate>>()
             for (tk in tracked) {
                 val level = LevelLookup.resolveServerLevel(server, tk.dimensionKey) ?: continue
                 if (!NativeBlockTrackerService.validateBlockAt(level, tk)) continue
-                emitters.add(level to BlockPos.of(tk.posLong))
+                val bp = BlockPos.of(tk.posLong)
+                val posKey = BlockPosKey(tk.dimensionKey, tk.posLong)
+                val orderSeq = activationSeqByPos.computeIfAbsent(posKey) { activationSeqCounter.incrementAndGet() }
+                emittersByLevel.computeIfAbsent(level) { ArrayList() }.add(
+                    EmitterCandidate(bp.x + 0.5, bp.y + 0.5, bp.z + 0.5, orderSeq, posKey)
+                )
             }
-            if (emitters.isEmpty()) continue
+            if (emittersByLevel.isEmpty()) continue
 
-            if (binding.mergeClusters) {
-                val byLevel = emitters.groupBy({ it.first }, { it.second })
-                for ((level, positions) in byLevel) {
-                    val spheres = positions.mapIndexed { idx, bp ->
-                        SphereClusterMerger.SphereNode(
-                            bp,
-                            bp.x + 0.5,
-                            bp.y + 0.5,
-                            bp.z + 0.5,
-                            binding.radius,
-                            idx.toLong()
-                        )
-                    }
-                    val clusters = SphereClusterMerger.mergeClusters(spheres)
-                    for (cluster in clusters) {
-                        val members = cluster.members()
-                        var cx = 0.0
-                        var cy = 0.0
-                        var cz = 0.0
-                        for (bp in members) {
-                            cx += bp.x + 0.5
-                            cy += bp.y + 0.5
-                            cz += bp.z + 0.5
-                        }
-                        cx /= members.size
-                        cy /= members.size
-                        cz /= members.size
-                        val recipients = level.players().filter { pl ->
-                            !pl.isRemoved && members.any { bp ->
-                                val dx = pl.x - (bp.x + 0.5)
-                                val dy = pl.y - (bp.y + 0.5)
-                                val dz = pl.z - (bp.z + 0.5)
-                                dx * dx + dy * dy + dz * dz <= binding.radius * binding.radius
-                            }
-                        }
-                        if (recipients.isNotEmpty()) {
-                            val env = buildEmissionEnvelope(binding, onlineNames, level, cx, cy, cz)
-                            Surface2DServerDispatcher.sendToPlayers(recipients, env)
-                        }
-                    }
+            val cycleIndex = maxOf(0L, (serverTickCounter / binding.intervalTicks.toLong()) - 1L)
+            for ((level, candidates) in emittersByLevel) {
+                val activePlayers = level.players().filter { !it.isRemoved }
+                if (activePlayers.isEmpty()) continue
+                val playerById = LinkedHashMap<String, net.minecraft.server.level.ServerPlayer>(activePlayers.size)
+                val playerPoints = ArrayList<PlayerSpatialPoint>(activePlayers.size)
+                for (pl in activePlayers) {
+                    val pid = pl.stringUUID
+                    playerById[pid] = pl
+                    playerPoints.add(PlayerSpatialPoint(pid, pl.x, pl.y, pl.z))
                 }
-            } else {
-                for ((level, bp) in emitters) {
-                    val bx = bp.x + 0.5
-                    val by = bp.y + 0.5
-                    val bz = bp.z + 0.5
-                    val env = buildEmissionEnvelope(binding, onlineNames, level, bx, by, bz)
-                    Surface2DServerDispatcher.sendNear(
-                        level = level,
-                        x = bx,
-                        y = by,
-                        z = bz,
-                        radius = binding.radius,
-                        envelope = env
-                    )
+                val emissions = resolveEmissionsForDimension(
+                    mode = binding.conflictMode,
+                    emitters = candidates,
+                    players = playerPoints,
+                    radius = binding.radius,
+                    cycleIndex = cycleIndex
+                )
+                for (em in emissions) {
+                    val recipients = em.recipientIds.mapNotNull { playerById[it] }
+                    if (recipients.isNotEmpty()) {
+                        val env = buildEmissionEnvelope(binding, onlineNames, level, em.emitX, em.emitY, em.emitZ)
+                        Surface2DServerDispatcher.sendToPlayers(recipients, env)
+                    }
                 }
             }
         }
@@ -301,8 +468,15 @@ object Surface2DBlockTracker {
             }
             Surface2DEnvelopeParser.parsePureEnvelope(map)
         }
+        val resolvedSlot = baseEnv.slotId.ifEmpty {
+            "blk:${binding.blockId}@${worldX.roundToInt()}_${worldY.roundToInt()}_${worldZ.roundToInt()}"
+        }
         if (baseEnv.surface != dev.epiphy.surface2d.common.SurfaceCarrier.WORLD_PLANE) {
-            return baseEnv
+            return if (binding.conflictMode == BlockConflictMode.OVERLAP && baseEnv.slotId.isEmpty()) {
+                baseEnv.copy(slotId = resolvedSlot, key = baseEnv.key.ifEmpty { resolvedSlot })
+            } else {
+                baseEnv
+            }
         }
         val hasExplicitWorldCoords = binding.baseEnvelopeParams.containsKey("worldX") ||
             binding.baseEnvelopeParams.containsKey("worldY") ||
@@ -310,9 +484,6 @@ object Surface2DBlockTracker {
             binding.baseEnvelopeParams.containsKey("pos")
         val offsetY = (binding.baseEnvelopeParams["offsetY"] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: 1.15
         val dimKey = baseEnv.worldDimension.ifEmpty { level.dimension().location().toString() }
-        val resolvedSlot = baseEnv.slotId.ifEmpty {
-            "blk:${binding.blockId}@${worldX.roundToInt()}_${worldY.roundToInt()}_${worldZ.roundToInt()}"
-        }
         return if (hasExplicitWorldCoords) {
             baseEnv.copy(worldDimension = dimKey, slotId = resolvedSlot, key = baseEnv.key.ifEmpty { resolvedSlot })
         } else {

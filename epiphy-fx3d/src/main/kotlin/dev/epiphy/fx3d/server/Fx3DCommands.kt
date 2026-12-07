@@ -11,6 +11,7 @@ import dev.epiphy.api.v7.V7FlatSpecParser
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.command.EpiphySubcommandRegistry
 import dev.epiphy.core.i18n.BusMessages
+import dev.epiphy.fx3d.common.Fx3DBlendMode
 import dev.epiphy.fx3d.common.Fx3DShapeKind
 import dev.epiphy.fx3d.common.Fx3DWorldAction
 import dev.epiphy.fx3d.common.Fx3DWorldEnvelope
@@ -66,6 +67,7 @@ object Fx3DCommands {
         .field("tiltX", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_fx3d.cmd.param.tilt")
         .field("tiltY", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_fx3d.cmd.param.tilt")
         .field("tiltZ", V7FlatSpecParser.FieldType.DOUBLE, "epiphy_fx3d.cmd.param.tilt")
+        .field("blend", V7FlatSpecParser.FieldType.ENUM, "epiphy_fx3d.cmd.param.blend", "additive", "translucent")
         .field("seeThrough", V7FlatSpecParser.FieldType.BOOLEAN, "epiphy_fx3d.cmd.param.seeThrough")
         .field("group", V7FlatSpecParser.FieldType.STRING, "epiphy_fx3d.cmd.param.group")
         .field("namespace", V7FlatSpecParser.FieldType.STRING, "epiphy_fx3d.cmd.param.namespace")
@@ -389,6 +391,7 @@ object Fx3DCommands {
                     tiltXDeg = parsed.getDouble("tiltX", 0.0).toFloat(),
                     tiltYDeg = parsed.getDouble("tiltY", 0.0).toFloat(),
                     tiltZDeg = parsed.getDouble("tiltZ", 0.0).toFloat(),
+                    blendMode = Fx3DBlendMode.parseOrWarn(parsed.getString("blend", "additive"), "cmd_fx", Fx3DBlendMode.ADDITIVE),
                     seeThrough = parsed.getBoolean("seeThrough", false)
                 )
             )
@@ -409,7 +412,7 @@ object Fx3DCommands {
                 // 将 fx3d.point_instance 独立预设自动包装为世界 3D point_instance 封包以便直接预览播放
                 val shapeMap = LinkedHashMap<String, Any?>(pt)
                 shapeMap.putIfAbsent("kind", "point_instance")
-                mapOf("shapes" to listOf(shapeMap), "stay" to "5s")
+                mapOf("shapes" to listOf(shapeMap), "stay" to "5 s")
             }
         if (rawMap == null) {
             source.sendFailure(BusMessages.ui("epiphy_fx3d.cmd.preset.missing", presetName))

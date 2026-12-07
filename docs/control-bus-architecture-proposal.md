@@ -31,7 +31,7 @@
 | :--- | :--- | :--- |
 | **① 核心对外静默与握手故障隔离** | `ControlBusGovernanceAndValveTest` & `BytecodeSafetyGuardTest` | 校验标准受控模式（`core-bus` 且未传 `-Depiphy.devMode=true`）下 `EpiphyNative.get* / require*` 拒绝裸获取；校验 `CoreKernelBridge.claimKernelBridge` 仅允许单次认领；校验当 `epiphy-bus` 在场但握手抛异常时锁定 `FAULT_QUARANTINED`（严禁静默降级为 `core-lite`） |
 | **② 总线唯一咽喉与管辖边界** | `ControlBusGovernanceAndValveTest` | 校验外部 V7 清单尝试提交 `on = "bus.signal"` 时被 `INTERNAL_MODULE_ONLY` 规则直接拦截；校验权限阀与总线仅处理 `epiphy` 自身能力域，不注册针对原版或其他 Mod 指令/方块事件的全局拦截器 |
-| **③ 编译依赖倒置与薄契约隔离** | `:epiphy-bundle:verifyModularArchitectureAndBundle` | **前置非空基数自检**（强制断言各模块扫描类数大于最小预期基数，严防空目录/空 Jar 导致 0 行静默通过）后扫描字节码常量池与 Gradle 配置：强制 `epiphy-api` 不含 `EOM` 编译器实现类、`epiphy-object-model` 纯 Java 17 零子工程依赖、`epiphy-core` 零引用 `bus/surface2d/fx3d/audio`、同级功能模块零横向引用且不经 `api(...)` 传递暴露依赖 |
+| **③ 编译依赖倒置与薄契约隔离** | `:epiphy-bundle:verifyModularArchitectureAndBundle` | **前置非空基数自检**（强制断言各模块扫描类数大于最小预期基数，严防空目录/空 Jar 导致 0 行静默通过）后扫描字节码常量池与 Gradle 配置：强制 `epiphy-api` 不含 `EOM` 编译器实现类、`epiphy-object-model` 纯 Java 17 零子工程依赖、`epiphy-core` 零引用 `bus/surface2d/fx3d/audio/worldops`、同级功能模块零横向引用且不经 `api(...)` 传递暴露依赖 |
 | **④ 受控多维连接与无装箱约束** | `ControlBusAndEomKernelTest` & `BytecodeSafetyGuardTest` | 校验 `requestDirectWindow` 在 `featureId` 或 `reason` 为空时直接抛异常拒绝、签发时强制写入审计记录；校验顶层 `inline` `withDirectCore` 在字节码层无 `Function1` 分配与 `Long.valueOf` 装箱退化；校验 `bus.coord` 递推跳数超过 `MAX_HOP_DEPTH = 4` 时自动截断环路 |
 | **⑤ 世代号即时可吊销与 EOM 熔断** | `ControlBusGovernanceAndValveTest` & `EomPlanCompilerTest` | 模拟调用方将 `DirectCoreWindow` 存入字段跨帧复用并跳过帧首检查，断言一旦控制总线递增 `epoch`，下一次方法调用或 `withDirectCore` 立即拒绝访问；同时校验 `EOM` 受管单元撤销或运行期连续抛异常后即时从激活快照摘除 |
 
@@ -61,6 +61,7 @@ flowchart TB
         F_S2D["Surface2D 编排层 (epiphy-surface2d)<br/>(面板队列 / 打字机与淡出状态机)"]
         F_FX3D["FX3D 编排层 (epiphy-fx3d)<br/>(物品绑定表 / 空间特效实例池)"]
         F_AUD["Audio 编排层 (epiphy-audio)<br/>(声场球簇合并 / 距离衰减状态机)"]
+        F_WOP["WorldOps 编排层 (epiphy-worldops)<br/>(纯服务端分帧空间批处理与撤销)"]
     end
 
     subgraph T5_IMPL["[5. 实现模块] (硬件管线与可选第三方兼容驱动层)"]
@@ -71,7 +72,7 @@ flowchart TB
 
     %% 标准正向控制流
     EXT == "提交请求 (V7 Manifest / 指令)" ==> BUS_GATE
-    BUS_GATE == "1. 审批通过后下放 (ApprovedContext)" ==> F_S2D & F_FX3D & F_AUD
+    BUS_GATE == "1. 审批通过后下放 (ApprovedContext)" ==> F_S2D & F_FX3D & F_AUD & F_WOP
     F_S2D ==> I_S2D
     F_FX3D ==> I_FX3D
     F_AUD ==> I_AUD

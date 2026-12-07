@@ -10,6 +10,7 @@ import dev.epiphy.core.bridge.EpiphyBridgeRegistry
 import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.i18n.BusMessages
 import dev.epiphy.worldops.config.WorldOpsConfig
+import dev.epiphy.worldops.panel.WorldOpsPanelContributions
 import dev.epiphy.worldops.server.WorldOpsCommands
 import dev.epiphy.worldops.server.WorldOpsJsFacade
 import dev.epiphy.worldops.server.WorldOpsScheduler
@@ -61,6 +62,7 @@ object EpiphyWorldOpsMod {
         EpiphyBridgeRegistry.registerGlobalComponent("EpiphyWorldOps", WorldOpsJsFacade)
         WorldOpsScheduler.registerEvents(FORGE_BUS)
         WorldOpsCommands.registerEvents(FORGE_BUS)
+        WorldOpsPanelContributions.registerAll()
 
         LOGGER.info("[EpiphyWorldOps] Native server-side spatial batching module v{} initialized.", VERSION)
     }

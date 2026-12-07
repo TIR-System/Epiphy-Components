@@ -203,7 +203,10 @@ val verifyFx3DJar by tasks.registering {
                             it.startsWith("dev/epiphy/core/") ||
                             it.startsWith("dev/epiphy/api/") ||
                             it.startsWith("dev/epiphy/objectmodel/") ||
-                            it.startsWith("dev/epiphy/surface2d/")
+                            it.startsWith("dev/epiphy/bus/") ||
+                            it.startsWith("dev/epiphy/surface2d/") ||
+                            it.startsWith("dev/epiphy/audio/") ||
+                            it.startsWith("dev/epiphy/worldops/")
                         )
                 }
                 .take(10)

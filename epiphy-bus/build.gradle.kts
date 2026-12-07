@@ -163,10 +163,13 @@ val verifyBusJar by tasks.registering {
                     it.endsWith(".class") && (
                         it.startsWith("kotlin/") ||
                             it.startsWith("kotlinx/") ||
+                            it.startsWith("dev/epiphy/objectmodel/") ||
                             it.startsWith("dev/epiphy/core/") ||
                             it.startsWith("dev/epiphy/api/") ||
                             it.startsWith("dev/epiphy/surface2d/") ||
-                            it.startsWith("dev/epiphy/fx3d/")
+                            it.startsWith("dev/epiphy/fx3d/") ||
+                            it.startsWith("dev/epiphy/audio/") ||
+                            it.startsWith("dev/epiphy/worldops/")
                         )
                 }
                 .take(10)

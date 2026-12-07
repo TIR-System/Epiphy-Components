@@ -1,6 +1,9 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.fx3d.client
 
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.logging.LogUtils
@@ -12,8 +15,12 @@ import dev.epiphy.api.panel.PanelDomainStatus
 import dev.epiphy.api.panel.PanelSectionContributor
 import dev.epiphy.api.panel.StudioExportBundle
 import dev.epiphy.api.panel.StudioParamSpec
+import dev.epiphy.api.panel.StudioPresetOption
+import dev.epiphy.api.panel.StudioPreviewCapability
 import dev.epiphy.api.panel.StudioTargetDescriptor
+import dev.epiphy.api.preset.PresetRegistry
 import dev.epiphy.api.v7.V7CanonicalExporter
+import dev.epiphy.api.v7.V7FlatSpecParser
 import dev.epiphy.api.v7.V7TypedValue
 import dev.epiphy.api.v7.V7Values
 import dev.epiphy.api.perf.PerfSubsystemProvider
@@ -26,11 +33,14 @@ import dev.epiphy.core.config.EpiphyConfig
 import dev.epiphy.core.debug.RollingNanoSampler
 import dev.epiphy.fx3d.EpiphyFx3DMod
 import dev.epiphy.fx3d.client.world.Fx3DWorldClientEngine
+import dev.epiphy.fx3d.common.Fx3DWorldAction
+import dev.epiphy.fx3d.common.Fx3DWorldEnvelopeParser
 import dev.epiphy.fx3d.config.Fx3DConfig
 import dev.epiphy.fx3d.item.Item3DRenderHooks
 import dev.epiphy.fx3d.item.NativeItem3DBridge
 import dev.epiphy.fx3d.item.NativeItem3DEngine
 import dev.epiphy.fx3d.item.ProceduralItemMeshBuilder
+import dev.epiphy.fx3d.server.Fx3DCommands
 import dev.epiphy.fx3d.v7.Fx3DClientBridgeHooks
 import dev.epiphy.fx3d.world.NativeWorld3DBatchRenderer
 import net.minecraft.client.renderer.MultiBufferSource
@@ -212,15 +222,54 @@ object EpiphyFx3DClientBootstrap {
         }
     }
 
-    private object Fx3DWorldStudioTarget : StudioTargetDescriptor {
+    private const val STUDIO_PREVIEW_NAMESPACE = "studio_preview"
+    private val STUDIO_GSON = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+
+    internal object Fx3DWorldStudioTarget : StudioTargetDescriptor {
         override val targetId: String = "fx3d.world"
         override val moduleId: String = "epiphy_fx3d"
         override val sortOrder: Int = 200
         override val titleKey: String = "epiphy_fx3d.studio.world.title"
         override val subtitleKey: String = "epiphy_fx3d.studio.world.sub"
         override val v7OnTarget: String = "fx3d.world"
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(
+            StudioPreviewCapability.MINI_3D_VIEWPORT,
+            StudioPreviewCapability.WORLD_LIVE_PREVIEW
+        )
 
         private val params = listOf(
+            StudioParamSpec.Choice(
+                paramId = "op",
+                labelKey = "epiphy_fx3d.studio.world.param.op",
+                options = listOf(
+                    PanelChoiceOption("emit", "epiphy_fx3d.studio.world.op.emit"),
+                    PanelChoiceOption("push", "epiphy_fx3d.studio.world.op.push"),
+                    PanelChoiceOption("patch", "epiphy_fx3d.studio.world.op.patch"),
+                    PanelChoiceOption("stop", "epiphy_fx3d.studio.world.op.stop")
+                ),
+                defaultOptionId = "emit"
+            ),
+            StudioParamSpec.Text("slotId", "epiphy_fx3d.studio.world.param.slotId", "studio_fx", 64),
+            StudioParamSpec.Choice(
+                paramId = "lifeMode",
+                labelKey = "epiphy_fx3d.studio.world.param.lifeMode",
+                options = listOf(
+                    PanelChoiceOption("timed", "epiphy_fx3d.studio.world.life.timed"),
+                    PanelChoiceOption("active", "epiphy_fx3d.studio.world.life.active"),
+                    PanelChoiceOption("persistent", "epiphy_fx3d.studio.world.life.persistent")
+                ),
+                defaultOptionId = "timed"
+            ),
+            StudioParamSpec.Choice(
+                paramId = "previewAnchor",
+                labelKey = "epiphy_fx3d.studio.world.param.previewAnchor",
+                options = listOf(
+                    PanelChoiceOption("crosshair", "epiphy_fx3d.studio.world.anchor.crosshair"),
+                    PanelChoiceOption("feet", "epiphy_fx3d.studio.world.anchor.feet"),
+                    PanelChoiceOption("ahead", "epiphy_fx3d.studio.world.anchor.ahead")
+                ),
+                defaultOptionId = "crosshair"
+            ),
             StudioParamSpec.Choice(
                 paramId = "shape",
                 labelKey = "epiphy_fx3d.studio.param.shape",
@@ -234,69 +283,279 @@ object EpiphyFx3DClientBootstrap {
                 ),
                 defaultOptionId = "ring"
             ),
-            StudioParamSpec.Text("color", "epiphy_fx3d.studio.param.color", "#4BA8D8", 7),
+            StudioParamSpec.Color("color", "epiphy_fx3d.studio.param.color", "#4BA8D8"),
             StudioParamSpec.Range("radius", "epiphy_fx3d.studio.param.radius", 0.5, 16.0, 0.5, " block", 2.5),
             StudioParamSpec.Range("height", "epiphy_fx3d.studio.param.height", 0.5, 24.0, 0.5, " block", 4.0),
             StudioParamSpec.Range("stay", "epiphy_fx3d.studio.param.stay", 1.0, 30.0, 1.0, " s", 5.0),
+            StudioParamSpec.Range("speed", "epiphy_fx3d.studio.param.speed", -8.0, 8.0, 0.5, "x", 1.0),
+            StudioParamSpec.Choice(
+                paramId = "blend",
+                labelKey = "epiphy_fx3d.studio.param.blend",
+                options = listOf(
+                    PanelChoiceOption("additive", "epiphy_fx3d.studio.blend.additive"),
+                    PanelChoiceOption("translucent", "epiphy_fx3d.studio.blend.translucent")
+                ),
+                defaultOptionId = "additive"
+            ),
             StudioParamSpec.Toggle("seeThrough", "epiphy_fx3d.studio.param.seeThrough", false)
         )
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        private fun sanitizeSlotId(raw: String?): String =
+            raw.orEmpty().trim().replace(Regex("[^A-Za-z0-9_.:-]"), "").ifEmpty { "studio_fx" }.take(64)
+
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
-            val shape = (values["shape"] as? String) ?: "ring"
-            val radius = (values["radius"] as? Number)?.toDouble() ?: 2.5
-            val height = (values["height"] as? Number)?.toDouble() ?: 4.0
-            val stay = (values["stay"] as? Number)?.toDouble() ?: 5.0
+            val rawOp = ((values["op"] as? String) ?: "emit").trim().lowercase(Locale.ROOT)
+            val op = if (rawOp in setOf("emit", "push", "patch", "stop")) rawOp else "emit"
+            val slotId = sanitizeSlotId(values["slotId"] as? String)
+            val qSlot = JsonPrimitive(slotId).toString()
+
+            if (op == "stop") {
+                val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "stop", slotId, emptyMap())
+                val flat = "/epiphy fx3d stop $slotId"
+                val kjs = """EpiphyFX3D.sendNear(level, pos.x, pos.y, pos.z, 96, { action: "deactivate", slotId: $qSlot });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
+            val shapeRaw = ((values["shape"] as? String) ?: "ring").trim().lowercase(Locale.ROOT)
+            val shape = if (shapeRaw in setOf("ring", "beam", "helix", "sphere", "shockwave", "poly_ring")) shapeRaw else "ring"
+            val radius = ((values["radius"] as? Number)?.toDouble() ?: 2.5).coerceIn(0.5, 16.0)
+            val height = ((values["height"] as? Number)?.toDouble() ?: 4.0).coerceIn(0.5, 24.0)
+            val stay = ((values["stay"] as? Number)?.toDouble() ?: 5.0).coerceIn(1.0, 30.0)
+            val speed = ((values["speed"] as? Number)?.toDouble() ?: 1.0).coerceIn(-8.0, 8.0)
+            val blend = if ((values["blend"] as? String)?.equals("translucent", ignoreCase = true) == true) "translucent" else "additive"
+            val lifeRaw = ((values["lifeMode"] as? String) ?: "timed").trim().lowercase(Locale.ROOT)
+            val lifeMode = if (lifeRaw in setOf("timed", "active", "persistent")) lifeRaw else "timed"
             val seeThrough = (values["seeThrough"] as? Boolean) ?: false
             val rStr = String.format(Locale.ROOT, "%.1f", radius)
             val hStr = String.format(Locale.ROOT, "%.1f", height)
             val sStr = String.format(Locale.ROOT, "%.0f", stay)
+            val spStr = String.format(Locale.ROOT, "%.1f", speed)
             val color = V7Values.color((values["color"] as? String) ?: "#4BA8D8")
-            val v7 = V7CanonicalExporter.exportStepJson(
-                v7OnTarget, "emit",
-                mapOf(
-                    "kind" to V7TypedValue.Text(shape),
-                    "radius" to V7TypedValue.WorldLength(radius),
-                    "height" to V7TypedValue.WorldLength(height),
-                    "duration" to V7Values.seconds(stay),
-                    "color" to color,
-                    "seeThrough" to V7TypedValue.Flag(seeThrough)
-                )
-            )
             val hex = color.toHexString()
-            val flat = "/epiphy fx3d here $shape radius=$rStr height=$hStr stay=${sStr}s color=$hex seeThrough=$seeThrough"
-            val kjs = """EpiphyFX3D.sendNear(level, pos.x, pos.y, pos.z, 96, { kind: "$shape", radius: $rStr, height: $hStr, duration: "${sStr}s", color: "$hex", seeThrough: $seeThrough });"""
-            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs)
+
+            if (op == "patch") {
+                val v7 = V7CanonicalExporter.exportStepJson(
+                    v7OnTarget, "patch", slotId,
+                    mapOf(
+                        "radius" to V7TypedValue.WorldLength(radius),
+                        "color" to color
+                    )
+                )
+                val kjs = """EpiphyFX3D.patchNear(level, pos.x, pos.y, pos.z, 96, "studio", $qSlot, { radius: $rStr, color: "$hex" });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
+            val v7Params = linkedMapOf<String, V7TypedValue>(
+                "kind" to V7TypedValue.Text(shape),
+                "radius" to V7TypedValue.WorldLength(radius),
+                "height" to V7TypedValue.WorldLength(height),
+                "duration" to V7Values.seconds(stay),
+                "speed" to V7TypedValue.Scalar(speed),
+                "blend" to V7TypedValue.Text(blend),
+                "lifeMode" to V7TypedValue.Text(lifeMode),
+                "color" to color,
+                "seeThrough" to V7TypedValue.Flag(seeThrough)
+            )
+            val v7 = if (op == "push") {
+                V7CanonicalExporter.exportStepJson(v7OnTarget, "push", slotId, v7Params)
+            } else {
+                V7CanonicalExporter.exportStepJson(v7OnTarget, "emit", v7Params)
+            }
+            val flat = "/epiphy fx3d here $shape radius=$rStr height=$hStr stay=${sStr}s speed=$spStr blend=$blend lifeMode=$lifeMode key=$slotId color=$hex seeThrough=$seeThrough"
+            val kjs = """EpiphyFX3D.sendNear(level, pos.x, pos.y, pos.z, 96, { kind: "$shape", slotId: $qSlot, lifeMode: "$lifeMode", radius: $rStr, height: $hStr, duration: "$sStr s", speed: $spStr, blend: "$blend", color: "$hex", seeThrough: $seeThrough });"""
+            val presetObj = com.google.gson.JsonObject().apply {
+                addProperty("capability", v7OnTarget)
+                addProperty("kind", shape)
+                addProperty("radius", radius)
+                addProperty("height", height)
+                addProperty("duration", "$sStr s")
+                addProperty("speed", speed)
+                addProperty("blend", blend)
+                addProperty("lifeMode", lifeMode)
+                addProperty("color", hex)
+                addProperty("seeThrough", seeThrough)
+            }
+            val defineManifest = com.google.gson.JsonObject().apply {
+                addProperty("owner", "studio")
+                addProperty("programId", "studio:fx3d/world_preset")
+                add("define", com.google.gson.JsonObject().apply {
+                    add("presets", com.google.gson.JsonObject().apply { add("studio:world_fx", presetObj) })
+                })
+            }.toString()
+            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = defineManifest)
+        }
+
+        override fun triggerPreview(values: Map<String, Any>): PanelActionFeedback {
+            val mc = net.minecraft.client.Minecraft.getInstance()
+            val player = mc.player ?: return PanelActionFeedback(false, "epiphy_fx3d.studio.world.title")
+            val level = mc.level ?: return PanelActionFeedback(false, "epiphy_fx3d.studio.world.title")
+            val op = ((values["op"] as? String) ?: "emit").trim().lowercase(Locale.ROOT)
+            if (op == "stop") {
+                stopPreview()
+                return PanelActionFeedback(true, "epiphy_fx3d.studio.world.title")
+            }
+            val anchorMode = ((values["previewAnchor"] as? String) ?: "crosshair").trim().lowercase(Locale.ROOT)
+            val look = player.lookAngle
+            val (px, py, pz) = when (anchorMode) {
+                "feet" -> Triple(player.x, player.y + 0.05, player.z)
+                "ahead" -> Triple(player.x + look.x * 3.0, player.y + 0.2, player.z + look.z * 3.0)
+                else -> {
+                    val hit = mc.hitResult
+                    if (hit != null && hit.type != net.minecraft.world.phys.HitResult.Type.MISS) {
+                        val loc = hit.location
+                        Triple(loc.x, loc.y + 0.05, loc.z)
+                    } else {
+                        val eye = player.eyePosition
+                        Triple(eye.x + look.x * 4.0, eye.y + look.y * 4.0, eye.z + look.z * 4.0)
+                    }
+                }
+            }
+            val stay = ((values["stay"] as? Number)?.toDouble() ?: 5.0).coerceIn(1.0, 30.0)
+            val envMap = linkedMapOf<String, Any?>(
+                "action" to "push",
+                "namespace" to STUDIO_PREVIEW_NAMESPACE,
+                "group" to "studio_world",
+                "slotId" to "studio_world_preview",
+                "key" to "studio_world_preview",
+                "dimension" to level.dimension().location().toString(),
+                "x" to px,
+                "y" to py,
+                "z" to pz,
+                "kind" to ((values["shape"] as? String) ?: "ring"),
+                "radius" to ((values["radius"] as? Number)?.toDouble() ?: 2.5),
+                "height" to ((values["height"] as? Number)?.toDouble() ?: 4.0),
+                "lifeMode" to "persistent",
+                "stay" to "${stay.toInt()} s",
+                "speed" to ((values["speed"] as? Number)?.toDouble() ?: 1.0),
+                "blend" to ((values["blend"] as? String) ?: "additive"),
+                "color" to ((values["color"] as? String) ?: "#4BA8D8"),
+                "seeThrough" to ((values["seeThrough"] as? Boolean) ?: false)
+            )
+            Fx3DClientBridgeHooks.enqueueLocalWorldEnvelope?.invoke(
+                Fx3DWorldEnvelopeParser.parsePureEnvelope(envMap, Fx3DWorldAction.PUSH)
+            )
+            return PanelActionFeedback(true, "epiphy_fx3d.studio.world.title")
+        }
+
+        override fun stopPreview() {
+            Fx3DClientBridgeHooks.clearLocalByNamespace?.invoke(STUDIO_PREVIEW_NAMESPACE)
+        }
+
+        override fun importFromText(rawText: String): Map<String, Any>? {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return null
+            val out = LinkedHashMap<String, Any>()
+            val obj = parseStudioJsonOrNull(trimmed)
+            if (obj != null) {
+                val p = extractStepParamsOrPreset(obj, "fx3d.world") ?: return null
+                obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let {
+                    if (it in setOf("emit", "push", "patch", "stop")) out["op"] = it
+                }
+                obj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
+                p["lifeMode"]?.toString()?.trim()?.lowercase(Locale.ROOT)?.let {
+                    if (it in setOf("timed", "active", "persistent")) out["lifeMode"] = it
+                }
+                (p["kind"] ?: p["shape"])?.toString()?.let { out["shape"] = it }
+                p["color"]?.toString()?.let { out["color"] = it }
+                parseNum(p["radius"])?.let { out["radius"] = it.coerceIn(0.5, 16.0) }
+                parseNum(p["height"])?.let { out["height"] = it.coerceIn(0.5, 24.0) }
+                parseDurSec(p["duration"] ?: p["stay"])?.let { out["stay"] = it.coerceIn(1.0, 30.0) }
+                parseNum(p["speed"])?.let { out["speed"] = it.coerceIn(-8.0, 8.0) }
+                p["blend"]?.toString()?.let { out["blend"] = it }
+                (p["seeThrough"] as? Boolean)?.let { out["seeThrough"] = it }
+                return out.ifEmpty { null }
+            }
+            if (trimmed.startsWith("/epiphy", ignoreCase = true) && trimmed.contains("fx3d", ignoreCase = true)) {
+                val tokens = trimmed.removePrefix("/").split(Regex("""\s+""")).toMutableList()
+                if (tokens.firstOrNull()?.equals("epiphy", ignoreCase = true) == true) tokens.removeAt(0)
+                if (tokens.firstOrNull()?.equals("fx3d", ignoreCase = true) == true) tokens.removeAt(0)
+                if (tokens.firstOrNull()?.lowercase(Locale.ROOT) == "stop") {
+                    out["op"] = "stop"
+                    if (tokens.size >= 2) out["slotId"] = sanitizeSlotId(tokens[1])
+                    return out
+                }
+                if (tokens.firstOrNull()?.lowercase(Locale.ROOT) in setOf("here", "emit", "pos")) {
+                    val verb = tokens.removeAt(0).lowercase(Locale.ROOT)
+                    if (verb == "pos") repeat(4) { if (tokens.isNotEmpty()) tokens.removeAt(0) }
+                }
+                val parsed = V7FlatSpecParser.parse(tokens.joinToString(" "), Fx3DCommands.SPEC_SCHEMA)
+                val freeShape = parsed.freeText().trim().split(Regex("""\s+""")).firstOrNull { it.isNotEmpty() }
+                if (freeShape != null && freeShape in setOf("ring", "beam", "helix", "sphere", "shockwave", "poly_ring")) {
+                    out["shape"] = freeShape
+                }
+                if (parsed.has("color")) out["color"] = String.format(Locale.ROOT, "#%06X", parsed.getColorRgb("color", 0x4BA8D8) and 0xFFFFFF)
+                if (parsed.has("radius")) out["radius"] = parsed.getRangeOrDouble("radius", 2.5).coerceIn(0.5, 16.0)
+                if (parsed.has("height")) out["height"] = parsed.getDouble("height", 4.0).coerceIn(0.5, 24.0)
+                if (parsed.has("stay")) out["stay"] = (parsed.getDurationMs("stay", 5000) / 1000.0).coerceIn(1.0, 30.0)
+                if (parsed.has("speed")) out["speed"] = parsed.getDouble("speed", 1.0).coerceIn(-8.0, 8.0)
+                if (parsed.has("blend")) out["blend"] = parsed.getString("blend", "additive")
+                if (parsed.has("lifeMode")) out["lifeMode"] = parsed.getString("lifeMode", "timed")
+                if (parsed.has("key")) out["slotId"] = sanitizeSlotId(parsed.getString("key", "studio_fx"))
+                if (parsed.has("seeThrough")) out["seeThrough"] = parsed.getBoolean("seeThrough", false)
+                return out.ifEmpty { null }
+            }
+            return null
         }
     }
 
-    private object Fx3DPointPresetStudioTarget : StudioTargetDescriptor {
+    internal object Fx3DPointPresetStudioTarget : StudioTargetDescriptor {
         override val targetId: String = "fx3d.point_instance"
         override val moduleId = "epiphy_fx3d"
         override val sortOrder = 210
         override val titleKey = "epiphy_fx3d.studio.point.title"
         override val subtitleKey = "epiphy_fx3d.studio.point.sub"
         override val v7OnTarget = targetId
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(StudioPreviewCapability.MINI_3D_VIEWPORT)
 
         private val params = listOf(
+            StudioParamSpec.PresetRef(
+                paramId = "pointPreset",
+                labelKey = "epiphy_fx3d.studio.point.presetRef",
+                domainId = "fx3d.point_instance",
+                defaultPresetId = "",
+                optionsSupplier = {
+                    listOf(StudioPresetOption("", labelKey = "epiphy_surface2d.studio.preset.none")) +
+                        PresetRegistry.domain<Map<String, Any?>>("fx3d.point_instance").listIds().map { id ->
+                            StudioPresetOption(id, rawLabel = id)
+                        }
+                }
+            ),
             StudioParamSpec.Text("name", "epiphy_fx3d.studio.point.name", "points", 64),
+            StudioParamSpec.Choice(
+                paramId = "shape",
+                labelKey = "epiphy_fx3d.studio.param.shape",
+                options = listOf(
+                    PanelChoiceOption("cross3", "epiphy_fx3d.studio.point.shape.cross3"),
+                    PanelChoiceOption("octa", "epiphy_fx3d.studio.point.shape.octa"),
+                    PanelChoiceOption("cross2", "epiphy_fx3d.studio.point.shape.cross2"),
+                    PanelChoiceOption("quad", "epiphy_fx3d.studio.point.shape.quad")
+                ),
+                defaultOptionId = "cross3"
+            ),
             StudioParamSpec.Range("count", "epiphy_fx3d.studio.point.count", 1.0, 64.0, 1.0, defaultValue = 8.0),
             StudioParamSpec.Range("radius", "epiphy_fx3d.studio.param.radius", 0.5, 16.0, 0.5, " block", 2.5),
-            StudioParamSpec.Text("color", "epiphy_fx3d.studio.param.color", "#4BA8D8", 7)
+            StudioParamSpec.Color("color", "epiphy_fx3d.studio.param.color", "#4BA8D8")
         )
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        private fun sanitizePresetName(raw: String?): String =
+            raw.orEmpty().trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_./-]"), "").ifEmpty { "points" }
+
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
-            val name = (values["name"] as? String).orEmpty().trim()
-            require(name.isNotEmpty() && !name.contains(":") && net.minecraft.resources.ResourceLocation.tryParse("studio:$name") != null)
+            val basePreset = (values["pointPreset"] as? String).orEmpty().trim()
+            val name = sanitizePresetName(values["name"] as? String)
+            val shapeRaw = ((values["shape"] as? String) ?: "cross3").trim().lowercase(Locale.ROOT)
+            val shape = if (shapeRaw in setOf("cross3", "octa", "cross2", "quad")) shapeRaw else "cross3"
             val color = V7Values.color((values["color"] as? String) ?: "#4BA8D8").toHexString()
             val preset = com.google.gson.JsonObject().apply {
                 addProperty("capability", v7OnTarget)
-                addProperty("shape", "cross3")
-                addProperty("count", (values["count"] as? Number)?.toInt()?.coerceIn(1, 64) ?: 8)
-                addProperty("radius", (values["radius"] as? Number)?.toDouble() ?: 2.5)
+                if (basePreset.isNotEmpty()) addProperty("extends", basePreset)
+                addProperty("shape", shape)
+                addProperty("count", ((values["count"] as? Number)?.toInt() ?: 8).coerceIn(1, 64))
+                addProperty("radius", ((values["radius"] as? Number)?.toDouble() ?: 2.5).coerceIn(0.5, 16.0))
                 addProperty("color", color)
             }
             val manifest = com.google.gson.JsonObject().apply {
@@ -308,6 +567,271 @@ object EpiphyFx3DClientBootstrap {
             }.toString()
             return StudioExportBundle("", "", "EpiphyNative.upsertV7Program($manifest);", manifest)
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? {
+            val root = parseStudioJsonOrNull(rawText.trim()) ?: return null
+            val presets = root.get("define")?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            for ((k, el) in presets.entrySet()) {
+                val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                val cap = pObj.get("capability")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                if (cap != "fx3d.point_instance") continue
+                val out = LinkedHashMap<String, Any>()
+                out["name"] = sanitizePresetName(k.substringAfter(':'))
+                pObj.get("extends")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["pointPreset"] = it }
+                pObj.get("shape")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["shape"] = it }
+                pObj.get("count")?.takeIf { it.isJsonPrimitive }?.let { ce ->
+                    runCatching { ce.asDouble }.getOrNull()?.let { out["count"] = it.coerceIn(1.0, 64.0) }
+                }
+                pObj.get("radius")?.takeIf { it.isJsonPrimitive }?.let { re ->
+                    runCatching { re.asDouble }.getOrNull()?.let { out["radius"] = it.coerceIn(0.5, 16.0) }
+                }
+                pObj.get("color")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["color"] = it }
+                return out
+            }
+            return null
+        }
+    }
+
+    internal object Fx3DItemStudioTarget : StudioTargetDescriptor {
+        override val targetId: String = "fx3d.item"
+        override val moduleId: String = "epiphy_fx3d"
+        override val sortOrder: Int = 220
+        override val titleKey: String = "epiphy_fx3d.studio.item.title"
+        override val subtitleKey: String = "epiphy_fx3d.studio.item.sub"
+        override val v7OnTarget: String = "fx3d.item"
+        override val previewCapabilities: Set<StudioPreviewCapability> = setOf(StudioPreviewCapability.MINI_3D_VIEWPORT)
+
+        private val params = listOf(
+            StudioParamSpec.ItemRef("target", "epiphy_fx3d.studio.item.param.target", "minecraft:diamond_sword"),
+            StudioParamSpec.Choice(
+                paramId = "op",
+                labelKey = "epiphy_fx3d.studio.item.param.op",
+                options = listOf(
+                    PanelChoiceOption("bind", "epiphy_fx3d.studio.item.op.bind"),
+                    PanelChoiceOption("unbind", "epiphy_fx3d.studio.item.op.unbind")
+                ),
+                defaultOptionId = "bind"
+            ),
+            StudioParamSpec.Choice(
+                paramId = "style",
+                labelKey = "epiphy_fx3d.studio.item.param.style",
+                options = listOf(
+                    PanelChoiceOption("ribbon_ring", "epiphy_fx3d.studio.item.style.ring"),
+                    PanelChoiceOption("ribbon_helix", "epiphy_fx3d.studio.item.style.helix"),
+                    PanelChoiceOption("sprite_cluster", "epiphy_fx3d.studio.item.style.sprites"),
+                    PanelChoiceOption("surface_overlay", "epiphy_fx3d.studio.item.style.overlay")
+                ),
+                defaultOptionId = "ribbon_ring"
+            ),
+            StudioParamSpec.Color("color", "epiphy_fx3d.studio.param.color", "#70E6FF"),
+            StudioParamSpec.Range("scale", "epiphy_fx3d.studio.item.param.scale", 0.5, 3.0, 0.1, "x", 1.0),
+            StudioParamSpec.Range("speed", "epiphy_fx3d.studio.param.speed", 0.0, 4.0, 0.25, "x", 1.0),
+            StudioParamSpec.Range("spreadRadius", "epiphy_fx3d.studio.item.param.spreadRadius", 1.0, 8.0, 0.25, " px@16", 3.0),
+            StudioParamSpec.Range("count", "epiphy_fx3d.studio.item.param.count", 2.0, 24.0, 1.0, "", 6.0),
+            StudioParamSpec.Range("thicknessOffset", "epiphy_fx3d.studio.item.param.thicknessOffset", 0.01, 0.20, 0.01, "", 0.04),
+            StudioParamSpec.Toggle("glow", "epiphy_fx3d.studio.item.param.glow", true)
+        )
+
+        override fun buildParams(): List<StudioParamSpec> = params
+
+        private fun sanitizeItemId(raw: String?): String {
+            val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
+            return net.minecraft.resources.ResourceLocation.tryParse(clean)?.toString() ?: "minecraft:diamond_sword"
+        }
+
+        override fun exportAll(values: Map<String, Any>): StudioExportBundle {
+            val target = sanitizeItemId(values["target"] as? String)
+            val op = if ((values["op"] as? String)?.lowercase(Locale.ROOT) == "unbind") "unbind" else "bind"
+            val programId = "studio:fx3d_item/${target.replace(':', '/')}"
+            val qProg = JsonPrimitive(programId).toString()
+            if (op == "unbind") {
+                val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "unbind", target, emptyMap())
+                val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: $qProg, run: [$v7] });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
+            val styleRaw = ((values["style"] as? String) ?: "ribbon_ring").trim().lowercase(Locale.ROOT)
+            val style = if (styleRaw in setOf("ribbon_ring", "ribbon_helix", "sprite_cluster", "surface_overlay")) styleRaw else "ribbon_ring"
+            val colorHex = V7Values.color((values["color"] as? String) ?: "#70E6FF").toHexString()
+            val scale = ((values["scale"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.5, 3.0)
+            val speed = ((values["speed"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.0, 4.0)
+            val spreadRadiusPx = ((values["spreadRadius"] as? Number)?.toDouble() ?: 3.0).coerceIn(1.0, 8.0)
+            val spriteCount = ((values["count"] as? Number)?.toInt() ?: 6).coerceIn(2, 24)
+            val thicknessOffset = ((values["thicknessOffset"] as? Number)?.toDouble() ?: 0.04).coerceIn(0.01, 0.20)
+            val glow = (values["glow"] as? Boolean) ?: true
+            val radiusPx = 3.0 * scale
+
+            val geomObj = com.google.gson.JsonObject().apply {
+                addProperty("color", colorHex)
+                when (style) {
+                    "sprite_cluster" -> {
+                        addProperty("spreadRadius", String.format(Locale.ROOT, "%.2f px@16", spreadRadiusPx * scale))
+                        addProperty("spriteSize", String.format(Locale.ROOT, "%.2f px@16", 0.75 * scale))
+                        addProperty("count", spriteCount)
+                    }
+                    "surface_overlay" -> {
+                        addProperty("minX", 0.0)
+                        addProperty("minY", 0.0)
+                        addProperty("maxX", 1.0)
+                        addProperty("maxY", 1.0)
+                        addProperty("thicknessOffset", thicknessOffset)
+                    }
+                    "ribbon_helix" -> {
+                        addProperty("radius", String.format(Locale.ROOT, "%.2f px@16", radiusPx))
+                        addProperty("length", String.format(Locale.ROOT, "%.2f px@16", 10.0 * scale))
+                        addProperty("turns", 2.0)
+                    }
+                    else -> {
+                        addProperty("radius", String.format(Locale.ROOT, "%.2f px@16", radiusPx))
+                        addProperty("width", String.format(Locale.ROOT, "%.2f px@16", 0.25 * scale))
+                    }
+                }
+            }
+
+            val layerObj = com.google.gson.JsonObject().apply {
+                addProperty("id", "studio_primary")
+                addProperty("proceduralType", style)
+                addProperty("color", colorHex)
+                addProperty("spinSpeed", speed)
+                addProperty("blend", if (glow) "additive" else "translucent")
+                addProperty("styleTag", style)
+                add("geometry", geomObj)
+            }
+            val layersArr = com.google.gson.JsonArray().apply { add(layerObj) }
+            val paramsObj = com.google.gson.JsonObject().apply {
+                add("model", com.google.gson.JsonObject().apply {
+                    addProperty("renderBase", true)
+                    addProperty("flushBase", true)
+                })
+                add("motion", com.google.gson.JsonObject().apply {
+                    addProperty("speed", speed)
+                })
+                add("lod", com.google.gson.JsonObject().apply {
+                    addProperty("guiScale", (0.86 * scale).coerceIn(0.4, 2.0))
+                })
+                add("layers", layersArr)
+            }
+            val stepObj = com.google.gson.JsonObject().apply {
+                addProperty("on", v7OnTarget)
+                addProperty("op", "bind")
+                addProperty("target", target)
+                add("params", paramsObj)
+            }
+            val v7 = STUDIO_GSON.toJson(stepObj)
+            val kjs = """EpiphyNative.upsertV7Program({ owner: "studio", programId: $qProg, run: [$v7] });"""
+            return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
+        }
+
+        override fun importFromText(rawText: String): Map<String, Any>? {
+            val root = parseStudioJsonOrNull(rawText.trim()) ?: return null
+            val out = LinkedHashMap<String, Any>()
+            val on = root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            if (on == v7OnTarget) {
+                root.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["target"] = sanitizeItemId(it) }
+                val op = root.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT) ?: "bind"
+                out["op"] = if (op == "unbind") "unbind" else "bind"
+                val paramsObj = root.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+                val layers = paramsObj?.get("layers")?.takeIf { it.isJsonArray }?.asJsonArray
+                val firstLayer = if (layers != null && layers.size() > 0 && layers[0].isJsonObject) layers[0].asJsonObject else null
+                val geom = firstLayer?.get("geometry")?.takeIf { it.isJsonObject }?.asJsonObject ?: firstLayer
+                firstLayer?.get("proceduralType")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["style"] = it }
+                (geom?.get("color") ?: firstLayer?.get("color"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["color"] = it }
+                firstLayer?.get("blend")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["glow"] = it.equals("additive", ignoreCase = true) }
+                paramsObj?.get("motion")?.takeIf { it.isJsonObject }?.asJsonObject?.get("speed")
+                    ?.takeIf { it.isJsonPrimitive }?.let { spEl ->
+                        runCatching { spEl.asDouble }.getOrNull()?.let { out["speed"] = it.coerceIn(0.0, 4.0) }
+                    }
+                geom?.get("radius")?.takeIf { it.isJsonPrimitive }?.asString?.let { rawRad ->
+                    parseNum(rawRad)?.let { rPx -> out["scale"] = (rPx / 3.0).coerceIn(0.5, 3.0) }
+                }
+                geom?.get("spreadRadius")?.takeIf { it.isJsonPrimitive }?.asString?.let { rawSp ->
+                    parseNum(rawSp)?.let { sp -> out["spreadRadius"] = sp.coerceIn(1.0, 8.0) }
+                }
+                geom?.get("count")?.takeIf { it.isJsonPrimitive }?.let { cntEl ->
+                    runCatching { cntEl.asDouble }.getOrNull()?.let { out["count"] = it.coerceIn(2.0, 24.0) }
+                }
+                geom?.get("thicknessOffset")?.takeIf { it.isJsonPrimitive }?.let { thEl ->
+                    runCatching { thEl.asDouble }.getOrNull()?.let { out["thicknessOffset"] = it.coerceIn(0.01, 0.20) }
+                }
+                return out
+            }
+            val presets = root.get("define")?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            for ((_, el) in presets.entrySet()) {
+                val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                if (pObj.get("capability")?.takeIf { it.isJsonPrimitive }?.asString?.trim() != v7OnTarget) continue
+                out["op"] = "bind"
+                pObj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["target"] = sanitizeItemId(it) }
+                pObj.get("style")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["style"] = it }
+                pObj.get("color")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["color"] = it }
+                pObj.get("scale")?.takeIf { it.isJsonPrimitive }?.let { se ->
+                    runCatching { se.asDouble }.getOrNull()?.let { out["scale"] = it.coerceIn(0.5, 3.0) }
+                }
+                pObj.get("speed")?.takeIf { it.isJsonPrimitive }?.let { spe ->
+                    runCatching { spe.asDouble }.getOrNull()?.let { out["speed"] = it.coerceIn(0.0, 4.0) }
+                }
+                pObj.get("glow")?.takeIf { it.isJsonPrimitive }?.let { ge ->
+                    runCatching { ge.asBoolean }.getOrNull()?.let { out["glow"] = it }
+                }
+                return out
+            }
+            return null
+        }
+    }
+
+    private fun parseStudioJsonOrNull(text: String): com.google.gson.JsonObject? = runCatching {
+        if (!text.startsWith("{")) return null
+        com.google.gson.JsonParser.parseString(text).asJsonObject
+    }.getOrNull()
+
+    private fun extractStepParamsOrPreset(root: com.google.gson.JsonObject, capability: String): Map<String, Any>? {
+        val out = LinkedHashMap<String, Any>()
+        fun absorb(obj: com.google.gson.JsonObject) {
+            for ((k, el) in obj.entrySet()) {
+                if (el.isJsonPrimitive) {
+                    val p = el.asJsonPrimitive
+                    when {
+                        p.isBoolean -> out[k] = p.asBoolean
+                        p.isNumber -> out[k] = p.asDouble
+                        p.isString -> out[k] = p.asString
+                    }
+                }
+            }
+        }
+        if (root.get("on")?.asString?.trim() == capability) {
+            root.getAsJsonObject("params")?.let(::absorb)
+            return out
+        }
+        val presets = root.getAsJsonObject("define")?.getAsJsonObject("presets")
+        if (presets != null) {
+            for ((_, el) in presets.entrySet()) {
+                val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                if (pObj.get("capability")?.asString?.trim() == capability) {
+                    absorb(pObj)
+                    return out
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseNum(raw: Any?): Double? = when (raw) {
+        is Number -> raw.toDouble().takeIf { it.isFinite() }
+        is String -> raw.trim().split(' ').firstOrNull()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+
+    private fun parseDurSec(raw: Any?): Double? {
+        if (raw is Number) return raw.toDouble().takeIf { it.isFinite() }
+        val s = raw?.toString()?.trim()?.lowercase(Locale.ROOT) ?: return null
+        return when {
+            s.endsWith("ms") -> s.removeSuffix("ms").trim().toDoubleOrNull()?.div(1000.0)
+            s.endsWith("tick") -> s.removeSuffix("tick").trim().toDoubleOrNull()?.div(20.0)
+            s.endsWith("t") -> s.removeSuffix("t").trim().toDoubleOrNull()?.div(20.0)
+            s.endsWith("s") -> s.removeSuffix("s").trim().toDoubleOrNull()
+            else -> s.toDoubleOrNull()
+        }?.takeIf { it.isFinite() }
     }
 
     private object Fx3DPerfProvider : PerfSubsystemProvider {
@@ -417,6 +941,7 @@ object EpiphyFx3DClientBootstrap {
         EpiphyConfigSectionRegistry.register(EpiphyPanelHostBridge.adaptToLegacySection(Fx3DPanelSectionContributor))
         ControlPanelRegistry.registerStudioTarget(Fx3DWorldStudioTarget)
         ControlPanelRegistry.registerStudioTarget(Fx3DPointPresetStudioTarget)
+        ControlPanelRegistry.registerStudioTarget(Fx3DItemStudioTarget)
         ControlPanelRegistry.registerDomainStatus(
             PanelDomainStatus(
                 domainId = "fx3d.runtime",

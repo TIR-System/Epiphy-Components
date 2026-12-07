@@ -85,6 +85,37 @@ object PanelTheme {
     const val STATE_OK: Int = 0xFF347857.toInt()
     const val STATE_DANGER: Int = 0xFFB83A3A.toInt()
 
+    // --- Studio 创作台、拾色器与概览控制中心扩展色板 ---
+    const val BG_STUDIO_PASSTHROUGH_SCRIM: Int = 0x480E1015
+    const val STUDIO_CANVAS_PASSTHROUGH_BG: Int = 0x3616181D
+    const val STUDIO_CANVAS_OPAQUE_BG: Int = 0xFF1E222A.toInt()
+    const val STUDIO_SAFE_ZONE_LINE: Int = 0x805D8AA8.toInt()
+    const val STUDIO_ANCHOR_GUIDE_LINE: Int = 0x55DCD8CC
+    const val STUDIO_GIZMO_FRAME: Int = 0xFFD65A31.toInt()
+    const val STUDIO_CHECKER_LIGHT: Int = 0xFFEAE7DF.toInt()
+    const val STUDIO_CHECKER_DARK: Int = 0xFFB5B0A4.toInt()
+    const val PICKER_WHITE: Int = 0xFFFFFFFF.toInt()
+    const val PICKER_BLACK: Int = 0xFF000000.toInt()
+    const val SPARKLINE_FILL_SOFT: Int = 0x34D65A31
+    const val SPARKLINE_SKY_LINE: Int = 0xFF5D8AA8.toInt()
+    const val AUTH_MSA_BADGE: Int = 0xFF347857.toInt()
+    const val AUTH_THIRD_PARTY_BADGE: Int = 0xFF2E5B88.toInt()
+    const val AUTH_OFFLINE_BADGE: Int = 0xFFC99A49.toInt()
+    const val DIAL_CENTER_RING_SUBTLE: Int = 0x266E7078
+
+    val STUDIO_COLOR_SWATCHES: IntArray = intArrayOf(
+        0xFFD65A31.toInt(),
+        0xFF5D8AA8.toInt(),
+        0xFF347857.toInt(),
+        0xFFC99A49.toInt(),
+        0xFFE8E5DC.toInt(),
+        0xFF16181D.toInt(),
+        0xFFB83A3A.toInt(),
+        0xFF4BA8D8.toInt(),
+        0xFF9C72C8.toInt(),
+        0xFFFFFFFF.toInt()
+    )
+
     // --- 栅格尺寸常量 ---
     const val TOP_BAR_HEIGHT: Int = 34
     const val RIBBON_HEIGHT: Int = 2
@@ -420,6 +451,171 @@ object PanelTheme {
                 TEXT_WATERMARK,
                 false
             )
+        }
+    }
+
+    /**
+     * 仅主页面（概览控制中心）使用的深化测绘圆盘与等高线背景衬底，其余子界面维持既有简洁视图。
+     */
+    fun drawOverviewControlCenterBackdrop(
+        g: GuiGraphics,
+        font: Font,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        ageSeconds: Double
+    ) {
+        drawOrbitalBackdrop(g, font, x, y, w, h, ageSeconds)
+        if (w < 200 || h < 120) return
+        // 在左侧补一段低对比度双环同心控制盘基准线与角落测量十字标记，强化主控中心仪表层感
+        val dialX = x + w * 0.24f
+        val dialY = y + h * 0.44f
+        val dialR = min(w, h) * 0.28f
+        SmoothVectorRenderer.drawSmoothDisc(g, dialX, dialY, 2.2f, LINE_ASTROLABE_ACCENT)
+        SmoothVectorRenderer.drawOverviewControlDial(
+            g,
+            dialX,
+            dialY,
+            dialR,
+            ageSeconds,
+            DIAL_CENTER_RING_SUBTLE,
+            LINE_ASTROLABE_ACCENT,
+            LINE_ASTROLABE_SKY
+        )
+    }
+
+    fun packArgb(a: Int, r: Int, g: Int, b: Int): Int {
+        val ca = a.coerceIn(0, 255)
+        val cr = r.coerceIn(0, 255)
+        val cg = g.coerceIn(0, 255)
+        val cb = b.coerceIn(0, 255)
+        return (ca shl 24) or (cr shl 16) or (cg shl 8) or cb
+    }
+
+    fun hsvToArgb(hueDeg: Float, sat: Float, value: Float, alpha: Float = 1f): Int {
+        val h = ((hueDeg % 360f) + 360f) % 360f
+        val s = sat.coerceIn(0f, 1f)
+        val v = value.coerceIn(0f, 1f)
+        val c = v * s
+        val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+        val m = v - c
+        val (rf, gf, bf) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return packArgb(
+            (alpha.coerceIn(0f, 1f) * 255f).roundToInt(),
+            ((rf + m) * 255f).roundToInt(),
+            ((gf + m) * 255f).roundToInt(),
+            ((bf + m) * 255f).roundToInt()
+        )
+    }
+
+    /**
+     * 将 ARGB 整数转换为 `(hueDeg, saturation, value, alpha)` 四元组，便于单元测试与拾色器双向同步。
+     */
+    fun argbToHsv(argb: Int): FloatArray {
+        val a = ((argb ushr 24) and 0xFF) / 255f
+        val r = ((argb ushr 16) and 0xFF) / 255f
+        val g = ((argb ushr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        val delta = maxC - minC
+        val hue = when {
+            delta <= 1e-5f -> 0f
+            maxC == r -> 60f * (((g - b) / delta) % 6f)
+            maxC == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+        val sat = if (maxC <= 1e-5f) 0f else delta / maxC
+        return floatArrayOf(hue, sat, maxC, a)
+    }
+
+    fun parseHexColor(raw: String?, allowAlpha: Boolean, fallbackArgb: Int = ACCENT_ORANGE): Int {
+        if (raw.isNullOrBlank()) return fallbackArgb
+        val clean = raw.trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
+        val parsed = clean.toLongOrNull(16) ?: return fallbackArgb
+        return when (clean.length) {
+            6 -> {
+                val r = ((parsed ushr 16) and 0xFF).toInt()
+                val g = ((parsed ushr 8) and 0xFF).toInt()
+                val b = (parsed and 0xFF).toInt()
+                packArgb(255, r, g, b)
+            }
+            8 -> {
+                val a = if (allowAlpha) ((parsed ushr 24) and 0xFF).toInt() else 255
+                val r = ((parsed ushr 16) and 0xFF).toInt()
+                val g = ((parsed ushr 8) and 0xFF).toInt()
+                val b = (parsed and 0xFF).toInt()
+                packArgb(a, r, g, b)
+            }
+            else -> fallbackArgb
+        }
+    }
+
+    fun formatHexColor(argb: Int, includeAlpha: Boolean): String {
+        val a = (argb ushr 24) and 0xFF
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return if (includeAlpha) {
+            String.format(java.util.Locale.ROOT, "#%02X%02X%02X%02X", a, r, g, b)
+        } else {
+            String.format(java.util.Locale.ROOT, "#%02X%02X%02X", r, g, b)
+        }
+    }
+
+    fun drawCheckerboardRect(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int, cellSize: Int = 4) {
+        if (w <= 0 || h <= 0) return
+        val step = cellSize.coerceAtLeast(2)
+        var ry = y
+        var rowIdx = 0
+        while (ry < y + h) {
+            val cy1 = min(y + h, ry + step)
+            var rx = x
+            var colIdx = 0
+            while (rx < x + w) {
+                val cx1 = min(x + w, rx + step)
+                val col = if (((rowIdx + colIdx) and 1) == 0) STUDIO_CHECKER_LIGHT else STUDIO_CHECKER_DARK
+                g.fill(rx, ry, cx1, cy1, col)
+                rx += step
+                colIdx++
+            }
+            ry += step
+            rowIdx++
+        }
+    }
+
+    fun drawSparklinePlot(
+        g: GuiGraphics,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        values: FloatArray,
+        count: Int,
+        maxScale: Float,
+        lineColor: Int = ACCENT_ORANGE
+    ) {
+        if (w < 12 || h < 8 || count <= 1 || values.isEmpty()) return
+        val n = min(count, values.size)
+        val peak = maxScale.coerceAtLeast(1f)
+        g.fill(x, y + h - 1, x + w, y + h, LINE_HAIRLINE)
+        var prevX = x.toFloat()
+        var prevY = y + h - 1f - ((values[0].coerceIn(0f, peak) / peak) * (h - 3f))
+        for (i in 1 until n) {
+            val t = i.toFloat() / (n - 1).toFloat()
+            val curX = x + t * (w - 1f)
+            val curY = y + h - 1f - ((values[i].coerceIn(0f, peak) / peak) * (h - 3f))
+            SmoothVectorRenderer.drawSmoothConnector(g, prevX, prevY, curX, curY, lineColor, 1.25f, false, false)
+            prevX = curX
+            prevY = curY
         }
     }
 }

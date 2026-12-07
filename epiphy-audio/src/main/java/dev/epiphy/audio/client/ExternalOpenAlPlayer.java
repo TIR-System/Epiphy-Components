@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 客户端外置音频（`file:` / `server:`）异步解码与 OpenAL 3D 声源播放管理。
@@ -57,34 +58,46 @@ public final class ExternalOpenAlPlayer {
         public int alBufferId = 0;
         public int alSourceId = 0;
         public boolean started = false;
-        public volatile boolean disposed = false;
+        public final AtomicBoolean disposed = new AtomicBoolean(false);
 
         public boolean isActive() {
-            return !disposed && alSourceId != 0;
+            return !disposed.get() && alSourceId != 0;
         }
     }
 
     public static void startDecodeAsync(Path file, boolean downmixToMono, ExternalSourceHandle handle) {
-        if (handle.decoding || handle.disposed) return;
-        handle.decoding = true;
+        synchronized (handle) {
+            if (handle.decoding || handle.disposed.get()) return;
+            handle.decoding = true;
+        }
         try {
             DECODE_POOL.submit(() -> {
                 try {
-                    if (handle.disposed) return;
+                    if (handle.disposed.get()) return;
                     ExternalAudioDecoder.DecodedPcm pcm = ExternalAudioDecoder.decodeFile(file, downmixToMono);
-                    if (!handle.disposed) {
-                        handle.pendingPcm = pcm;
+                    synchronized (handle) {
+                        if (!handle.disposed.get()) {
+                            handle.pendingPcm = pcm;
+                        }
                     }
                 } catch (Throwable t) {
-                    handle.decodeFailed = true;
+                    synchronized (handle) {
+                        if (!handle.disposed.get()) {
+                            handle.decodeFailed = true;
+                        }
+                    }
                     LOGGER.warn("[EpiphyAudio] Failed to decode external audio '{}': {}", file.getFileName(), t.getMessage());
                 } finally {
-                    handle.decoding = false;
+                    synchronized (handle) {
+                        handle.decoding = false;
+                    }
                 }
             });
         } catch (RejectedExecutionException rex) {
-            handle.decoding = false;
-            handle.decodeFailed = true;
+            synchronized (handle) {
+                handle.decoding = false;
+                handle.decodeFailed = true;
+            }
             LOGGER.warn("[EpiphyAudio] Decode queue saturated ({}), skipped '{}'", MAX_PENDING_DECODE_TASKS, file.getFileName());
         }
     }
@@ -99,10 +112,13 @@ public final class ExternalOpenAlPlayer {
         float gain,
         float pitch
     ) {
-        if (handle.disposed) return false;
-        ExternalAudioDecoder.DecodedPcm pcm = handle.pendingPcm;
-        if (pcm == null) return false;
-        handle.pendingPcm = null;
+        final ExternalAudioDecoder.DecodedPcm pcm;
+        synchronized (handle) {
+            if (handle.disposed.get()) return false;
+            pcm = handle.pendingPcm;
+            if (pcm == null) return false;
+            handle.pendingPcm = null;
+        }
 
         int format = pcm.channels == 1 ? AL10.AL_FORMAT_MONO16 : AL10.AL_FORMAT_STEREO16;
         // 清除旧的 OpenAL 错误标志以检测本次分配是否成功
@@ -145,9 +161,18 @@ public final class ExternalOpenAlPlayer {
             AL10.alSource3f(source, AL10.AL_POSITION, (float) x, (float) y, (float) z);
         }
         AL10.alSourcePlay(source);
-        handle.alBufferId = buffer;
-        handle.alSourceId = source;
-        handle.started = true;
+        synchronized (handle) {
+            if (handle.disposed.get()) {
+                AL10.alSourceStop(source);
+                AL10.alSourcei(source, AL10.AL_BUFFER, 0);
+                AL10.alDeleteSources(source);
+                AL10.alDeleteBuffers(buffer);
+                return false;
+            }
+            handle.alBufferId = buffer;
+            handle.alSourceId = source;
+            handle.started = true;
+        }
         return true;
     }
 
@@ -190,17 +215,24 @@ public final class ExternalOpenAlPlayer {
 
     public static void disposeOnMainThread(ExternalSourceHandle handle) {
         if (handle == null) return;
-        handle.disposed = true;
-        handle.pendingPcm = null;
-        if (handle.alSourceId != 0) {
-            AL10.alSourceStop(handle.alSourceId);
-            AL10.alSourcei(handle.alSourceId, AL10.AL_BUFFER, 0);
-            AL10.alDeleteSources(handle.alSourceId);
+        int sourceId;
+        int bufferId;
+        synchronized (handle) {
+            handle.disposed.set(true);
+            handle.pendingPcm = null;
+            sourceId = handle.alSourceId;
+            bufferId = handle.alBufferId;
             handle.alSourceId = 0;
-        }
-        if (handle.alBufferId != 0) {
-            AL10.alDeleteBuffers(handle.alBufferId);
             handle.alBufferId = 0;
+            handle.started = false;
+        }
+        if (sourceId != 0) {
+            AL10.alSourceStop(sourceId);
+            AL10.alSourcei(sourceId, AL10.AL_BUFFER, 0);
+            AL10.alDeleteSources(sourceId);
+        }
+        if (bufferId != 0) {
+            AL10.alDeleteBuffers(bufferId);
         }
     }
 
@@ -209,10 +241,12 @@ public final class ExternalOpenAlPlayer {
      */
     public static void invalidateWithoutDeleteOnContextReset(ExternalSourceHandle handle) {
         if (handle == null) return;
-        handle.disposed = true;
-        handle.pendingPcm = null;
-        handle.alSourceId = 0;
-        handle.alBufferId = 0;
-        handle.started = false;
+        synchronized (handle) {
+            handle.disposed.set(true);
+            handle.pendingPcm = null;
+            handle.alSourceId = 0;
+            handle.alBufferId = 0;
+            handle.started = false;
+        }
     }
 }

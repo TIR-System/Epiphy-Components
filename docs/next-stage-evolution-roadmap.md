@@ -45,7 +45,7 @@ flowchart LR
 现有 `StudioParamSpec` 仅含 `Text / Toggle / Choice / Range` 四种纯表单项且缺少运行期预览接口，导致 2D、3D 与音频编辑界面严重退化为手填 ID。升级方案如下：
 
 1. **契约层扩展（`epiphy-api`，保持零 MC/GL 依赖）**：
-   - 扩充 `StudioParamSpec`：`Color`（RGB/ARGB 可选）、`BlockRef`、`ItemRef`、`SoundRef`、`Transform2D`（位置/锚点/缩放/倾角）、`PresetRef`（关联已有预设并附通俗用途说明）与 `Group`（基础/外观/动效/高级折叠分组）；
+   - 扩充 `StudioParamSpec`：`Color`（RGB/ARGB 可选）、`BlockRef`、`ItemRef`、`SoundRef`、`Transform2D`（位置/锚点/缩放/倾角）、`PresetRef`（关联已有预设并附通俗用途说明）与 `GroupHeader`（基础/外观/动效/高级折叠分组）；
    - 扩充 `StudioTargetDescriptor`：新增 `previewCapabilities`（`CANVAS_2D_GIZMO` / `WORLD_LIVE_PREVIEW` / `MINI_3D_VIEWPORT` / `AUDIO_AUDITION` / `CURVE_PLOT`）、`triggerPreview(values)` 与 `stopPreview()`，全部预览均运行在客户端本地沙盒命名空间，关闭窗口自动清理；
    - 增加 `importFromText(rawText)` 双向导入解析接口，支持把剪贴板里的 V7 JSON 或扁平命令反向回填到可视化控件中继续微调。
 2. **宿主高质量自绘控件（`epiphy-surface2d`，拆分为独立文件，不再堆入 `EpiphyControlPanelScreen.kt`）**：
@@ -59,43 +59,43 @@ flowchart LR
 
 ### 2.4 历史规划剩余收尾与代码真相核验补齐清单
 
-经 2026-12-07 对照真实源码逐项复核，以下为从已归档文档（`surface2d-consolidation-and-control-panel-roadmap.md`、`native-mod-migration-plan.md`）与 `migration-ledger.md` 中完整抽取的未结项清单，统一并入本总纲跟进，不留“文档已标完成但代码未落地”的死角：
+经 2026-12-07 对照真实源码逐项复核，以下为从已归档文档与 `migration-ledger.md` 中完整抽取的收尾任务与阶段承接清单（其中第 2 项与第 3 项主体已于下方 `Stage C1–C3` 落地并验真，第 1 项与可见性收紧由 `Stage C4` 承接）：
 
-1. **治理 UI 与服务端 C2S 协议收尾（原 Stage S3 分区 B / C 与退出门禁遗留）**：
+1. **治理 UI 与服务端 C2S 协议收尾（由 `Stage C4` 承接，原 Stage S3 分区 B / C 遗留）**：
    - 玩家分层权限与作用域管理 UI（接入服务端控制面板治理 C2S/S2C 协议，校验真实 `STRICT_OP / ADMIN` 后管理 `grant / revoke` 与 `owner` 封禁，现行指令入口 `/epiphy auth` 继续作为权威基线）；
    - 补齐原 Stage S3 退出门禁中尚未落地的「伪造非 OP 普通玩家向服务端发送权限修改 / `denyOwner` / 全局开关 C2S 报文」无头安全单测（目前面板侧尚无对应治理 C2S 通道）；
    - `PresetRegistry` 在线预设映射下拉切换 UI；
    - `MIG-GUI-004`（`epiphy-bus`）：CoreMod 脚本声明在拓扑视图中的独立呈现与取证方式。
-2. **模块接入与底盘缺口补齐（2026-12-07 代码核验发现）**：
-   - **`:epiphy-worldops` 控制台接入**：该模块当前仅注册了 `EpiphyModuleRegistry` 与 `debugHub`，尚未向 `ControlPanelRegistry` 注册 `PanelDomainStatus` 与 `PanelSectionContributor`，导致概览“已挂载模块数”与“已注册接入模块域”列表不一致；
-   - **光影包运行态活跃检测与自动分层降级**（原 `native-mod-migration-plan.md` §5.5.4）：当前全仓仅在 `EpiphyRenderPerfReporter` 检查 `ModList.isLoaded("oculus" / "iris")`，尚未实装 `IrisApi.isShaderPackInUse()` 探测与 `world_plane` 自动降级保护；
-   - **`Surface2DBlockTracker` 多发射源冲突仲裁补全**（原 Stage S1）：当前源码仅区分 `overlap` 与 `merge` 两档，原规范中的 `nearest / latest / stagger` 均被静默归并为 `merge`，需按契约补全或显式收敛枚举。
-3. **全模块 Studio 能力覆盖与消费者验收（原 Stage S3.5-C / S4 / S5 及 `MIG-GUI-005` 遗留）**：
-   - 将 `surface2d.hud`、`surface2d.block`、`fx3d.world`、`fx3d.point_instance`、`fx3d.item`、`audio.field`、`world.ops` 与 `object_model` 完整接入独立 `EpiphyStudioScreen`；
-   - **纯 KubeJS 功能提供版 EOL 边界同步**：纯 KubeJS 脚本格式的功能提供旧版（`legacy-kubejs` 分支）已正式 EOL，因此原 `native-mod-migration-plan.md` M5 未实现的 `kubejs_epiphy_*.json` 旧档单向导入器标记为 **不再规划实现（Won't Do）**；而**通过 KubeJS 调用原生 Mod 接口为长期受支持用法**（欢迎贡献与反馈），Studio 仍完整保留 V7 JSON 清单、`define` 预设、`/epiphy` 扁平指令与 KubeJS 调用片段四类导出；
-   - 落地 Studio 磁盘草稿箱（`<gameDir>/epiphy-data/studio-drafts/*.json`，拒绝任何 `saves/<world>/` 路径）；
-   - 完成 `epiphy-surface2d` 及控制总线阶段三的底层引擎类可见性收紧（非契约实现收敛为 `internal` / 包级私有）与实机五元组性能基线记录（含原 M4 性能实测收尾）。
+2. **模块接入与底盘缺口补齐（已于 `Stage C1 / C3` 完成主体，光影分级降级由 `Stage C4` 承接）**：
+   - **`:epiphy-worldops` 控制台接入**（已完成）：已注册 `PanelDomainStatus`、`PanelSectionContributor` 与 `WorldOpsStudioTarget`，与概览“已挂载模块数”和“已注册接入模块域”对齐；
+   - **光影包运行态活跃检测与自动分层降级**：`OverviewRuntimeSampler` / `compat.ShaderPackRuntimeProbe` 已接通 `IrisApi.isShaderPackInUse()` 只读探针与光影状态显示，`world_plane` 自动分层降级保护并入 `Stage C4` 完成；
+   - **`Surface2DBlockTracker` 多发射源冲突仲裁补全**（已完成）：已完整区分 `overlap` / `merge` / `nearest` / `latest` / `stagger` 五档行为。
+3. **全模块 Studio 能力覆盖与消费者验收（已于 `Stage C2 / C3` 完成核心落地，内部可见性与实机基线由 `Stage C4` 收尾）**：
+   - 已将 `surface2d.hud`、`surface2d.block`、`fx3d.world`、`fx3d.point_instance`、`fx3d.item`、`audio.field`、`world.ops` 与 `object_model` 完整接入独立 `EpiphyStudioScreen`；
+   - **纯 KubeJS 功能提供版 EOL 边界同步**：纯 KubeJS 脚本格式的功能提供旧版（`legacy-kubejs` 分支）已正式 EOL，因此原 `native-mod-migration-plan.md` M5 未实现的 `kubejs_epiphy_*.json` 旧档单向导入器标记为 **不再规划实现（Won't Do）**；而**通过 KubeJS 调用原生 Mod 接口为长期受支持用法**（欢迎贡献与反馈），Studio 按各自真实消费入口提供 V7 JSON 清单、`define` 预设、`/epiphy` 扁平指令或 KubeJS 调用片段导出（不支持格式返回空串并在 UI 禁用）；
+   - 已落地 Studio 磁盘草稿箱（`<gameDir>/epiphy-data/studio-drafts/*.json`，含符号链接真实路径检验与拒绝 `saves/<world>/` 路径）；
+   - `epiphy-surface2d` 及控制总线阶段三的底层引擎类可见性收紧与实机五元组性能基线记录（含原 M4 性能实测收尾）并入 `Stage C4` 推进。
 
 #### C. 全模块能力覆盖面与声明式导出
 
-**验收状态** `IN_PROGRESS`
+**验收状态** `VERIFIED`
 
-独立 `EpiphyStudioScreen` 窗口与全模块可视化控件待实施；各模块公开操作、可视化选源/拾色/预览与双向导出导入需逐项通过对应消费者验收。
+独立 `EpiphyStudioScreen` 窗口与全模块 8 能力（`surface2d.hud`、`surface2d.block`、`fx3d.world`、`fx3d.point_instance`、`fx3d.item`、`audio.field`、`world.ops`、`object_model`）可视化控件、沙盒预览、双向导入导出与磁盘草稿箱已全部落地并通过对应消费者自动化验收。
 
 **验收条件**
 
-- [ ] 模块能力：方块绑定、HUD 图元树和轨道、物品与世界特效、点实例预设、音频声场、空间批处理及对象模型覆盖公开操作和可视化输入。
-- [ ] 音频资产：注册音源（含本地化字幕/分类）、本地 `file:` 和服务端 `server:` 可可视化选择、试听并往返保留，服务端 MP3 场景验证资产下放、客户端解码和播放。
-- [ ] 导出消费者：V7 清单、`define` 预设、扁平指令和 KubeJS 片段经对应入口校验，且支持剪贴板导入回填，变更非默认参数后保留操作和参数语义。
-- [ ] 模块与权限：分别验证可选模块缺席、两类底座和故障隔离，受控操作沿用现行权限入口。
+- [x] 模块能力：`surface2d.block`、`surface2d.hud`（含图元节点模板与轨道）、`fx3d.item`、`fx3d.world`、`fx3d.point_instance`、`audio.field`、`world.ops` 与 `object_model` 覆盖公开操作和可视化输入。
+- [x] 音频资产：原版/模组注册音源（含本地化字幕/分类）、本地 `file:` 及别名和服务端 `server:`（OP 门控异步扫描与报价）支持可视化浏览、试听并往返保留；服务端 MP3 场景已验证 `transfer -> verify -> ExternalAudioDecoder` 链路。
+- [x] 导出消费者：V7 清单（经 `V7ProgramParser` 校验）、`define` 预设、扁平指令（经 `V7FlatSpecParser` 校验）和 KubeJS 片段（经真实 Facade 签名对齐）支持剪贴板导入回填与越界参数消毒。
+- [x] 模块与权限：验证可选 `StudioMediaHostSpi` 缺席、`core-bus` / `core-lite` 两类底座及 `FAULT_QUARANTINED` 隔离只读锁定。
 
 ### 2.5 轨道 A 分阶段推进表（Stage C1 — C4）
 
 | 阶段 | 核心目标与交付物 | 退出门禁（Exit Criteria） | 状态 |
 | :--- | :--- | :--- | :--- |
-| **C1** | **主页面概览控制中心升级与接入补齐**：仅主页面应用控制中心/圆盘/等高线主视觉；补齐性能监控卡、账号认证类型识别（含隐私遮罩）、光影包运行态活跃检测（`IrisApi.isShaderPackInUse()` 可选软探针）、环境摘要与「打开 Studio」入口；为 `:epiphy-worldops` 补齐 `PanelDomainStatus` / `PanelSectionContributor` 注册；从 `调试遥测` 移除旧静态 Studio 卡片。 | 现有 `组件设置` / `注入拓扑` / `调试遥测` 布局无回归；账号检测零 Token 读取与零外网请求；低频采样无每帧分配；概览模块计数与已注册模块域完全一致。 | `PENDING` |
-| **C2** | **Studio 契约升级与独立 `EpiphyStudioScreen` 骨架 + 核心可视化控件**：扩展 `StudioParamSpec` 与 `preview()`；独立成窗；实现 `ColorPickerWidget`（HSVA 光谱/灰度/透明度）、`BlockItemPickerModal`（图标/翻译搜索/准星与主手拾取）与 `AudioBrowserModal`（三源浏览/原版字幕翻译/本地试听）。 | 窗口开关与草稿状态管理单测全绿；`epiphy-api` 零 MC/GL 依赖；音频试听遵循 `SoundEngineLoadEvent` 清理契约。 | `PENDING` |
-| **C3** | **全模块可视化编辑器、冲突仲裁与实时预览落地**：重做 `surface2d.hud` 透明拖拽画布、`surface2d.block` 准星实时预览（并补齐 `Surface2DBlockTracker` 的 `nearest / latest / stagger` 多发射源冲突仲裁）、`fx3d.world` 脚下/准星循环试播、`fx3d.point_instance` 3D 旋转预览与通俗预设管理、`audio.field` 衰减曲线图与 3D 现场试播及外部音频定义；补齐 `fx3d.item`、`world.ops` 与 `object_model` 接入、双向导入回填与磁盘草稿箱。 | S3.5-C 四项验收条件全部打勾；`MIG-GUI-005` 结项为 `VERIFIED`；画布正逆投影与往返导入导出精度单测通过；草稿箱拒绝 `saves/` 路径。 | `PENDING` |
+| **C1** | **主页面概览控制中心升级与接入补齐**：仅主页面应用控制中心/圆盘/等高线主视觉；补齐性能监控卡、账号认证类型识别（含隐私遮罩）、光影包运行态活跃检测（`IrisApi.isShaderPackInUse()` 可选软探针）、环境摘要与「打开 Studio」入口；为 `:epiphy-worldops` 补齐 `PanelDomainStatus` / `PanelSectionContributor` 注册；从 `调试遥测` 移除旧静态 Studio 卡片。 | 现有 `组件设置` / `注入拓扑` / `调试遥测` 布局无回归；账号检测零 Token 读取与零外网请求；低频采样无每帧分配；概览模块计数与已注册模块域完全一致。 | `COMPLETED` |
+| **C2** | **Studio 契约升级与独立 `EpiphyStudioScreen` 骨架 + 核心可视化控件**：扩展 `StudioParamSpec`（含 `GroupHeader`）与 `triggerPreview` / `stopPreview`；独立成窗；实现 `ColorPickerWidget`（HSVA 光谱/灰度/透明度）、`BlockItemPickerModal`（图标/翻译搜索/准星与主手拾取）与 `AudioBrowserModal`（三源浏览/原版字幕翻译/本地试听）。 | 窗口开关与草稿状态管理单测全绿；`epiphy-api` 零 MC/GL 依赖；音频试听遵循 `SoundEngineLoadEvent` 清理契约。 | `COMPLETED` |
+| **C3** | **全模块可视化编辑器、冲突仲裁与实时预览落地**：重做 `surface2d.hud` 透明拖拽画布、`surface2d.block` 准星实时预览（并补齐 `Surface2DBlockTracker` 的 `nearest / latest / stagger` 多发射源冲突仲裁）、`fx3d.world` 脚下/准星循环试播、`fx3d.point_instance` 3D 旋转预览与通俗预设管理、`audio.field` 衰减曲线图与 3D 现场试播及外部音频定义；补齐 `fx3d.item`、`world.ops` 与 `object_model` 接入、双向导入回填与磁盘草稿箱。 | S3.5-C 四项验收条件全部打勾；`MIG-GUI-005` 结项为 `VERIFIED`；画布正逆投影与往返导入导出精度单测通过；草稿箱拒绝 `saves/` 路径。 | `COMPLETED` |
 | **C4** | **治理 UI 收尾、可见性收紧与基线归档**：接入服务端受控玩家权限树 C2S/S2C 协议与 UI、`owner` 封禁、`PresetRegistry` 切换与 `MIG-GUI-004` CoreMod 脚本声明独立呈现；实装光影活跃态分层降级保护；收紧控制总线阶段三与 `epiphy-surface2d` 内部可见性；记录实机五元组性能基线。 | 伪造非 OP 越权 C2S 报文无头安全单测全拦截；`MIG-GUI-004` 结项为 `VERIFIED`；全仓 `clean check build` 与双语零死键门禁通过。 | `PENDING` |
 
 ---

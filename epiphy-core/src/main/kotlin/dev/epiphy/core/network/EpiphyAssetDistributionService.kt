@@ -28,16 +28,17 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 通用内容寻址分片资产显式下放底座（归属 `epiphy-core`，跨模块共享，禁止功能模块私建独立分片传输）。
  *
  * 工作机制：
- * 1. 服务端仅在目标文件真实路径位于显式共享目录 `<gameDir>/epiphy-data/shared-assets/` 且业务方显式调用 [offerAssetToPlayer] 时登记授权并下放；
- * 2. 服务端先经 `core/asset_offer` 发送元数据（`assetId`、`sha256`、`size`、`ext`），客户端按当前会话匹配期望哈希：
- *    命中同哈希本地缓存 `<gameDir>/epiphy-data/client-asset-cache/<sha256>.<ext>` 则立刻回调，否则失效旧映射并回发 `core/asset_request`；
- * 3. 服务端校验玩家授权记录与非空 64 位 SHA-256 后，在独立有界后台 IO 线程读盘并写入有界出站队列，由每 tick 每玩家配额（单片 64 KB、每 tick 最多 4 片）
- *    渐进推送；客户端仅接收匹配有效报价的分片，并在收片阶段实时校验总大小与并发上限。
+ * 1. 服务端仅在目标文件真实路径位于显式共享目录 `<gameDir>/epiphy-data/shared-assets/` 且业务方显式调用 [offerAssetToPlayer]，
+ *    或具备 OP（权限等级 >= 2）/ 单机房主权限的玩家请求音频目录与试听预载时登记授权并下放；
+ * 2. 目录扫描（`listSharedAssets`）与 16 MB 资产 SHA-256 哈希均在后台有界 `ioExecutor` 线程异步完成，回包再切回 `server.execute` 主线程发送；
+ * 3. 客户端共享目录采用 `@Volatile` 不可变快照与递增版本号 [clientCatalogVersion] 原子切换；服务端先经 `core/asset_offer` 发送元数据，
+ *    命中本地缓存 `<gameDir>/epiphy-data/client-asset-cache/<sha256>.<ext>` 则立刻回调，否则回发 `core/asset_request` 渐进分片传输。
  *
  * 已知边界：
  * - 单文件体积上限 [MAX_SHARED_ASSET_BYTES]（默认 16 MB），超出上限、扩展名不在白名单或真实路径越界（含符号链接）时拒绝下放；
@@ -48,6 +49,15 @@ object EpiphyAssetDistributionService {
     const val SUBCHANNEL_OFFER = "core/asset_offer"
     const val SUBCHANNEL_REQUEST = "core/asset_request"
     const val SUBCHANNEL_CHUNK = "core/asset_chunk"
+    const val SUBCHANNEL_CATALOG_REQ = "core/asset_catalog_req"
+    const val SUBCHANNEL_CATALOG_RESP = "core/asset_catalog_resp"
+    const val SUBCHANNEL_AUDITION_REQ = "core/asset_audition_req"
+
+    data class SharedAssetSummary(
+        val relPath: String,
+        val sizeBytes: Long,
+        val cachedLocally: Boolean
+    )
 
     const val CHUNK_SIZE_BYTES = 65_536
     const val MAX_CHUNKS_PER_TICK_PER_PLAYER = 4
@@ -141,6 +151,11 @@ object EpiphyAssetDistributionService {
     private val clientReadyListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(Path) -> Unit>>()
     private val clientAssetPathCache = ConcurrentHashMap<String, Path>()
     private val clientAssetShaCache = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var clientCatalogSnapshot: Map<String, Long> = emptyMap()
+    val clientCatalogVersion: AtomicLong = AtomicLong(0L)
+    private val lastCatalogReqMsByPlayer = ConcurrentHashMap<UUID, Long>()
+    private val lastAuditionReqMsByPlayer = ConcurrentHashMap<UUID, Long>()
 
     @Volatile
     private var ioExecutor: ExecutorService = createBoundedIoExecutor("Epiphy-AssetReadIO")
@@ -184,11 +199,20 @@ object EpiphyAssetDistributionService {
         EpiphyNetwork.registerC2SHandler(SUBCHANNEL_REQUEST) { sender, _, payload ->
             handleServerChunkRequest(sender, payload)
         }
+        EpiphyNetwork.registerC2SHandler(SUBCHANNEL_CATALOG_REQ) { sender, _, _ ->
+            handleServerCatalogRequest(sender)
+        }
+        EpiphyNetwork.registerC2SHandler(SUBCHANNEL_AUDITION_REQ) { sender, _, payload ->
+            handleServerAuditionRequest(sender, payload)
+        }
         EpiphyNetwork.registerS2CHandler(SUBCHANNEL_OFFER) { _, payload ->
             handleClientOffer(payload)
         }
         EpiphyNetwork.registerS2CHandler(SUBCHANNEL_CHUNK) { _, payload ->
             handleClientChunk(payload)
+        }
+        EpiphyNetwork.registerS2CHandler(SUBCHANNEL_CATALOG_RESP) { _, payload ->
+            handleClientCatalogResponse(payload)
         }
 
         forgeBus.addListener(::onServerStarted)
@@ -254,6 +278,10 @@ object EpiphyAssetDistributionService {
         if (!explicitDistributionEnabled) return false
         val rel = normalizeSafeRelPath(rawRelPath) ?: return false
         val meta = resolveServerAsset(rel) ?: return false
+        return recordAndSendOffer(player, meta)
+    }
+
+    private fun recordAndSendOffer(player: ServerPlayer, meta: CachedServerAsset): Boolean {
         recordAuthorizedOffer(player.uuid, meta.relPath, meta.sha256, meta.sizeBytes)
         val baos = ByteArrayOutputStream(160)
         DataOutputStream(baos).use { out ->
@@ -297,6 +325,137 @@ object EpiphyAssetDistributionService {
         clientReadyListeners.clear()
         clientAssetPathCache.clear()
         clientAssetShaCache.clear()
+        clientCatalogSnapshot = emptyMap()
+        clientCatalogVersion.incrementAndGet()
+    }
+
+    fun requestClientSharedCatalog() {
+        runCatching { EpiphyNetwork.sendToServer(SUBCHANNEL_CATALOG_REQ, ByteArray(0)) }
+    }
+
+    fun requestClientAssetForPreview(rawRelPath: String): Boolean {
+        val rel = normalizeSafeRelPath(rawRelPath) ?: return false
+        val ext = rel.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext !in ALLOWED_EXTENSIONS) return false
+        val baos = ByteArrayOutputStream(96)
+        DataOutputStream(baos).use { out -> out.writeUTF(rel) }
+        return runCatching { EpiphyNetwork.sendToServer(SUBCHANNEL_AUDITION_REQ, baos.toByteArray()) }.getOrDefault(false)
+    }
+
+    fun listClientKnownSharedAssets(extensions: Set<String> = ALLOWED_EXTENSIONS): List<SharedAssetSummary> {
+        val merged = LinkedHashMap<String, Long>()
+        for ((rel, sz) in clientCatalogSnapshot) {
+            val ext = rel.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (extensions.isEmpty() || ext in extensions) {
+                merged[rel] = sz
+            }
+        }
+        // 本地共享目录（单机/同机调试直接可读）
+        val root = sharedAssetsRoot()
+        for (rel in listSharedAssets(extensions)) {
+            if (!merged.containsKey(rel)) {
+                val real = resolveRealFileUnder(root, rel)
+                val sz = if (real != null) runCatching { Files.size(real) }.getOrDefault(0L) else 0L
+                merged[rel] = sz
+            }
+        }
+        return merged.entries.sortedBy { it.key }.map { (rel, sz) ->
+            val cached = clientAssetPathCache[rel]?.let { Files.isRegularFile(it) } == true
+            SharedAssetSummary(relPath = rel, sizeBytes = sz, cachedLocally = cached)
+        }
+    }
+
+    internal fun canPlayerRequestSharedCatalog(hasOpPermission: Boolean, isBusAuthorized: Boolean): Boolean =
+        hasOpPermission || isBusAuthorized
+
+    private fun isAuthorizedForCatalogAndAudition(sender: ServerPlayer): Boolean {
+        val isSingleplayerOwner = runCatching { sender.server.isSingleplayerOwner(sender.gameProfile) }.getOrDefault(false)
+        return canPlayerRequestSharedCatalog(sender.hasPermissions(2), isSingleplayerOwner)
+    }
+
+    private fun handleServerCatalogRequest(sender: ServerPlayer) {
+        if (!explicitDistributionEnabled || !isAuthorizedForCatalogAndAudition(sender)) return
+        val now = System.currentTimeMillis()
+        val prev = lastCatalogReqMsByPlayer[sender.uuid] ?: 0L
+        if (now - prev < 1_000L) return
+        lastCatalogReqMsByPlayer[sender.uuid] = now
+        dispatchAsyncCatalogScan(sender)
+    }
+
+    private fun dispatchAsyncCatalogScan(sender: ServerPlayer) {
+        val server = sender.server
+        val scanTask = Runnable {
+            val audioExts = setOf("wav", "ogg", "mp3", "flac")
+            val list = listSharedAssets(audioExts).take(256)
+            val root = sharedAssetsRoot()
+            val baos = ByteArrayOutputStream(512)
+            DataOutputStream(baos).use { out ->
+                out.writeInt(list.size)
+                for (rel in list) {
+                    val p = resolveRealFileUnder(root, rel)
+                    val sz = if (p != null) runCatching { Files.size(p) }.getOrDefault(0L) else 0L
+                    out.writeUTF(rel)
+                    out.writeLong(sz)
+                }
+            }
+            val payload = baos.toByteArray()
+            server.execute {
+                if (!sender.isRemoved) {
+                    EpiphyNetwork.sendToPlayer(sender, SUBCHANNEL_CATALOG_RESP, payload)
+                }
+            }
+        }
+        runCatching { ioExecutor.execute(scanTask) }
+    }
+
+    private fun handleClientCatalogResponse(payload: ByteArray) {
+        try {
+            DataInputStream(ByteArrayInputStream(payload)).use { inp ->
+                val count = inp.readInt().coerceIn(0, 256)
+                val fresh = LinkedHashMap<String, Long>(count)
+                for (i in 0 until count) {
+                    val rawRel = inp.readUTF()
+                    val size = inp.readLong().coerceAtLeast(0L)
+                    val clean = normalizeSafeRelPath(rawRel) ?: continue
+                    val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext in setOf("wav", "ogg", "mp3", "flac")) {
+                        fresh[clean] = size
+                    }
+                }
+                clientCatalogSnapshot = java.util.Collections.unmodifiableMap(fresh)
+                clientCatalogVersion.incrementAndGet()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun handleServerAuditionRequest(sender: ServerPlayer, payload: ByteArray) {
+        if (!explicitDistributionEnabled || !isAuthorizedForCatalogAndAudition(sender)) return
+        val now = System.currentTimeMillis()
+        val prev = lastAuditionReqMsByPlayer[sender.uuid] ?: 0L
+        if (now - prev < 400L) return
+        lastAuditionReqMsByPlayer[sender.uuid] = now
+        val rel = try {
+            DataInputStream(ByteArrayInputStream(payload)).use { normalizeSafeRelPath(it.readUTF()) }
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val ext = rel.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext !in setOf("wav", "ogg", "mp3", "flac")) return
+        dispatchAsyncAuditionOffer(sender, rel)
+    }
+
+    private fun dispatchAsyncAuditionOffer(sender: ServerPlayer, rel: String) {
+        val server = sender.server
+        val prepTask = Runnable {
+            val meta = resolveServerAsset(rel) ?: return@Runnable
+            server.execute {
+                if (!sender.isRemoved) {
+                    recordAndSendOffer(sender, meta)
+                }
+            }
+        }
+        runCatching { ioExecutor.execute(prepTask) }
     }
 
     private fun recordAuthorizedOffer(
@@ -711,19 +870,7 @@ object EpiphyAssetDistributionService {
                 t.nextChunkIndex < t.totalChunks
             ) {
                 val idx = t.nextChunkIndex
-                val start = idx * CHUNK_SIZE_BYTES
-                val len = minOf(CHUNK_SIZE_BYTES, t.bytes.size - start)
-                val baos = ByteArrayOutputStream(len + 128)
-                DataOutputStream(baos).use { out ->
-                    out.writeUTF(t.assetId)
-                    out.writeUTF(t.sha256)
-                    out.writeUTF(t.ext)
-                    out.writeInt(idx)
-                    out.writeInt(t.totalChunks)
-                    out.writeInt(len)
-                    out.write(t.bytes, start, len)
-                }
-                EpiphyNetwork.sendToPlayer(player, SUBCHANNEL_CHUNK, baos.toByteArray())
+                EpiphyNetwork.sendToPlayer(player, SUBCHANNEL_CHUNK, encodeChunkPayload(t, idx))
                 t.nextChunkIndex++
                 sent++
                 sentGlobal++
@@ -752,6 +899,8 @@ object EpiphyAssetDistributionService {
     private fun onPlayerLoggedOut(event: PlayerEvent.PlayerLoggedOutEvent) {
         val sp = event.entity as? ServerPlayer ?: return
         authorizedOffers.remove(sp.uuid)
+        lastCatalogReqMsByPlayer.remove(sp.uuid)
+        lastAuditionReqMsByPlayer.remove(sp.uuid)
         val it = pendingTransfers.iterator()
         while (it.hasNext()) {
             val t = it.next()
@@ -763,6 +912,8 @@ object EpiphyAssetDistributionService {
     }
 
     private fun clearServerState() {
+        lastCatalogReqMsByPlayer.clear()
+        lastAuditionReqMsByPlayer.clear()
         synchronized(transferLock) {
             pendingTransfers.clear()
             serverAssetIndex.clear()
@@ -811,6 +962,39 @@ object EpiphyAssetDistributionService {
     internal fun pendingTransferCountForTest(): Int = pendingTransfers.size
 
     internal fun clientAssemblyCountForTest(): Int = clientAssemblies.size
+
+    private fun encodeChunkPayload(t: PendingTransfer, idx: Int): ByteArray {
+        val start = idx * CHUNK_SIZE_BYTES
+        val len = minOf(CHUNK_SIZE_BYTES, t.bytes.size - start)
+        val baos = ByteArrayOutputStream(len + 128)
+        DataOutputStream(baos).use { out ->
+            out.writeUTF(t.assetId)
+            out.writeUTF(t.sha256)
+            out.writeUTF(t.ext)
+            out.writeInt(idx)
+            out.writeInt(t.totalChunks)
+            out.writeInt(len)
+            out.write(t.bytes, start, len)
+        }
+        return baos.toByteArray()
+    }
+
+    internal fun drainPendingChunkPayloadsForTest(): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        while (true) {
+            val t = pendingTransfers.poll() ?: break
+            while (t.nextChunkIndex < t.totalChunks) {
+                out.add(encodeChunkPayload(t, t.nextChunkIndex))
+                t.nextChunkIndex++
+            }
+            releaseInFlightSlot(t.playerUuid, t.dedupKey, t.reservation)
+        }
+        return out
+    }
+
+    internal fun handleClientCatalogResponseForTest(payload: ByteArray) {
+        handleClientCatalogResponse(payload)
+    }
 
     internal fun resetAllStateForTest() {
         clearServerState()

@@ -560,6 +560,10 @@ object WorldOpsScheduler {
 
     fun hasActiveJobs(): Boolean = synchronized(lock) { activeJobs.isNotEmpty() }
 
+    fun activeJobCount(): Int = synchronized(lock) { activeJobs.size }
+
+    fun undoJournalCount(): Int = synchronized(lock) { undoJournals.size }
+
     fun collectStats(): Map<String, Any> = synchronized(lock) {
         linkedMapOf(
             "enabled" to WorldOpsConfig.enabled,

@@ -233,4 +233,39 @@ class EpiphyAssetDistributionSecurityTest {
         assertFalse(Files.exists(midFile), "Second oldest cache entry should be evicted to meet quota")
         assertTrue(Files.exists(keepFile), "Newly written cache entry must be preserved")
     }
+
+    @Test
+    fun `server catalog access gates non-OP players and client catalog snapshot bumps version monotonically`() {
+        assertFalse(EpiphyAssetDistributionService.canPlayerRequestSharedCatalog(hasOpPermission = false, isBusAuthorized = false))
+        assertTrue(EpiphyAssetDistributionService.canPlayerRequestSharedCatalog(hasOpPermission = true, isBusAuthorized = false))
+        assertTrue(EpiphyAssetDistributionService.canPlayerRequestSharedCatalog(hasOpPermission = false, isBusAuthorized = true))
+        assertTrue(EpiphyAssetDistributionService.canPlayerRequestSharedCatalog(hasOpPermission = true, isBusAuthorized = true))
+
+        val initialVer = EpiphyAssetDistributionService.clientCatalogVersion.get()
+        val catalogPayload = ByteArrayOutputStream().apply {
+            DataOutputStream(this).use { out ->
+                out.writeInt(3)
+                out.writeUTF("ost/stage_theme.mp3")
+                out.writeLong(1024L)
+                out.writeUTF("../escape.ogg")
+                out.writeLong(64L)
+                out.writeUTF("bad/script.exe")
+                out.writeLong(512L)
+            }
+        }.toByteArray()
+        EpiphyAssetDistributionService.handleClientCatalogResponseForTest(catalogPayload)
+        val afterFirstVer = EpiphyAssetDistributionService.clientCatalogVersion.get()
+        assertTrue(afterFirstVer > initialVer)
+        val entries = EpiphyAssetDistributionService.listClientKnownSharedAssets(setOf("mp3", "ogg", "wav", "flac"))
+        val rels = entries.map { it.relPath }
+        assertTrue(rels.contains("ost/stage_theme.mp3"))
+        assertFalse(rels.any { it.contains("escape") || it.endsWith(".exe") })
+
+        val emptyPayload = ByteArrayOutputStream().apply {
+            DataOutputStream(this).use { out -> out.writeInt(0) }
+        }.toByteArray()
+        EpiphyAssetDistributionService.handleClientCatalogResponseForTest(emptyPayload)
+        assertTrue(EpiphyAssetDistributionService.clientCatalogVersion.get() > afterFirstVer)
+        assertFalse(EpiphyAssetDistributionService.listClientKnownSharedAssets(setOf("mp3")).any { it.relPath == "ost/stage_theme.mp3" })
+    }
 }

@@ -201,7 +201,8 @@ val verifyAudioJar by tasks.registering {
                             it.startsWith("dev/epiphy/objectmodel/") ||
                             it.startsWith("dev/epiphy/surface2d/") ||
                             it.startsWith("dev/epiphy/fx3d/") ||
-                            it.startsWith("dev/epiphy/bus/")
+                            it.startsWith("dev/epiphy/bus/") ||
+                            it.startsWith("dev/epiphy/worldops/")
                         )
                 }
                 .take(10)

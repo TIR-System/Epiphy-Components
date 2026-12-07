@@ -1020,6 +1020,80 @@ public final class SmoothVectorRenderer {
     }
 
     /**
+     * 在概览控制中心左侧绘制精密双环同心刻度盘、等高引导弧与测量准星。
+     */
+    public static void drawOverviewControlDial(
+            GuiGraphics g,
+            float cx,
+            float cy,
+            float radius,
+            double ageSeconds,
+            int ringArgb,
+            int accentArgb,
+            int skyArgb
+    ) {
+        if (radius < 20f) {
+            return;
+        }
+        float feather = resolvePhysicalFeatherUnits();
+        float ra = ((ringArgb >>> 24) & 0xFF) / 255f;
+        float rr = ((ringArgb >>> 16) & 0xFF) / 255f;
+        float rg = ((ringArgb >>> 8) & 0xFF) / 255f;
+        float rb = (ringArgb & 0xFF) / 255f;
+
+        float aa = ((accentArgb >>> 24) & 0xFF) / 255f;
+        float ar = ((accentArgb >>> 16) & 0xFF) / 255f;
+        float ag = ((accentArgb >>> 8) & 0xFF) / 255f;
+        float ab = (accentArgb & 0xFF) / 255f;
+
+        float sa = ((skyArgb >>> 24) & 0xFF) / 255f;
+        float sr = ((skyArgb >>> 16) & 0xFF) / 255f;
+        float sg = ((skyArgb >>> 8) & 0xFF) / 255f;
+        float sb = (skyArgb & 0xFF) / 255f;
+
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+
+        float innerR = radius * 0.58f;
+        float outerR = radius * 1.18f;
+        // 外内双同心环与虚线内轨
+        emitArcSegments(buf, pose, cx, cy, radius, 0f, (float) (Math.PI * 2.0), 40, false, 0.85f, feather, rr, rg, rb, ra);
+        emitArcSegments(buf, pose, cx, cy, innerR, 0f, (float) (Math.PI * 2.0), 32, true, 0.75f, feather, sr, sg, sb, sa * 0.75f);
+
+        // 36 枚机械分度刻度齿（每 3 枚主刻度高亮）
+        for (int i = 0; i < 36; i++) {
+            double ang = (Math.PI * 2.0 * i) / 36.0;
+            float cosA = (float) Math.cos(ang);
+            float sinA = (float) Math.sin(ang);
+            boolean major = (i % 3 == 0);
+            float len = major ? 5.0f : 2.2f;
+            emitFeatheredSegment(
+                    buf,
+                    pose,
+                    cx + cosA * (radius - len),
+                    cy + sinA * (radius - len),
+                    cx + cosA * (radius + 0.8f),
+                    cy + sinA * (radius + 0.8f),
+                    0.75f,
+                    feather,
+                    major ? ar : rr,
+                    major ? ag : rg,
+                    major ? ab : rb,
+                    major ? aa * 0.85f : ra * 0.72f
+            );
+        }
+
+        // 等高渐变外圈对称扫描弧
+        float slowDrift = (float) (ageSeconds * 0.06);
+        emitArcSegments(buf, pose, cx, cy, outerR, slowDrift, slowDrift + 0.95f, 16, false, 1.0f, feather, ar, ag, ab, aa * 0.72f);
+        emitArcSegments(buf, pose, cx, cy, outerR, slowDrift + (float) Math.PI, slowDrift + (float) Math.PI + 0.95f, 16, false, 1.0f, feather, sr, sg, sb, sa * 0.78f);
+
+        // 十字基准准星
+        emitFeatheredSegment(buf, pose, cx - radius * 1.05f, cy, cx + radius * 1.05f, cy, 0.7f, feather, rr, rg, rb, ra * 0.65f);
+        emitFeatheredSegment(buf, pose, cx, cy - radius * 1.05f, cx, cy + radius * 1.05f, 0.7f, feather, rr, rg, rb, ra * 0.65f);
+    }
+
+    /**
      * 单批快速绘制等距点阵背景（仅获取一次 `RenderType.gui()` 缓冲，避免逐点调用 `GuiGraphics.fill`）。
      */
     public static void drawSmoothDotGrid(
