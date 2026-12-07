@@ -1,18 +1,16 @@
-# Epiphy KubeJS Components & Scripts (`epiphy-kubejs-components`)
+# Epiphy KubeJS Components & Scripts (`epiphy-kubejs-components`) [EOL · Pure-Script Edition Unmaintained]
+
+> [!CAUTION]
+> **End-of-Life (EOL) Notice**
+> 1. **Pure KubeJS-script feature edition is formally EOL**: This branch (`legacy-kubejs`, final snapshot tag `v6.3.0-kubejs-eol`) is the legacy edition that implemented Epiphy components in KubeJS scripts. **It has formally entered EOL with no coexistence period, no Maintenance LTS, and no further official maintenance or updates.**
+> 2. **Calling the native mod from KubeJS remains long-term supported**: All core features now live in the **`main` branch native mod (Minecraft 1.20.1 · Forge · Kotlin + Java)**. With the native mod installed, **calling Epiphy's native mod interfaces from KubeJS (`EpiphyNative` / `EpiphyControlBus` / V7) remains an officially supported long-term workflow, and contributions and feedback are welcome** — unless KubeJS itself ceases to be a mainstream scripting tool for newer Minecraft versions.
+> 3. **One-way upgrade — back up your data**: Downgrading data from the native mod back to this legacy script branch is not guaranteed. Back up your saves and `epiphy-data/` before upgrading.
+> 4. **Forge only**: Both this archived branch and the native mod on `main` target **Forge**; no Fabric version is planned.
 
 [中文 (默认)](README.md) · [English](README_EN.md) · [Native Mod Migration Plan](docs/native-mod-migration-plan.md) · [Rendering Subsystem Roadmap](docs/rendering-subsystem-roadmap.md) · [LLM Engineering Guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md)
 
-A declarative audiovisual presentation engine and hardened server infrastructure library for **Minecraft 1.20.1 (Forge 47.x + KubeJS 2001.6.x)**.  
-It enables modpack authors and developers to script **screen danmaku, animated 2D HUD telemetry panels, 3D world holographic signs, multi-layer 3D item VFX, and 3D spatial soundscapes**, backed by **anti-rollback permission controls, low-overhead chunk block tracking, cost-gated terrain/fluid batch operations**, and **vanilla logout HP truncation fixes**.
-
-> [!IMPORTANT]
-> **Lifecycle, Compatibility & Platform Policy (Final Baseline Before Phase 4 Native Mod)**
-> 1. **No Coexistence Period — Pure KubeJS Version Enters Direct EOL**: This project is transitioning into a standalone **Kotlin + Java** native mod (see [`docs/native-mod-migration-plan.md`](docs/native-mod-migration-plan.md)). **Once the native mod is officially released, there will be NO coexistence period and NO Maintenance LTS for these pure KubeJS scripts — the KubeJS-only version will immediately enter EOL (End of Life) with no further official maintenance.**
-> 2. **One-Way Upgrade — Back Up Your Data**: We **do NOT guarantee that save or external data will remain readable if you downgrade from the native mod back to the KubeJS version**. Please back up your world and `epiphy-data/` before upgrading.
-> 3. **Calling Native Mod APIs via KubeJS & Legacy Compatibility**:
->    - **Recommended Script Workflow**: After native mod migration, **calling the interfaces directly exposed by the native Epiphy mod from KubeJS scripts is fully supported — if you prefer scripting, this remains the recommended approach and will receive broad long-term support**;
->    - **Legacy Script Expectations**: Existing KubeJS scripts will still get **similar behavior** via the same call patterns (minor bugs or behavioral differences in unadapted scripts are expected as the underlying APIs have been upgraded and will continue to evolve). While we strive for forward compatibility, native mod migration is a major update — **incompatible legacy features will NOT be specially patched**.
-> 4. **Forge Only**: Both the current scripts and the upcoming native mod target **Forge** (`Kotlin for Forge`). **There are currently NO plans for a Fabric version.**
+Historical prototype audiovisual presentation engine and server infrastructure library for **Minecraft 1.20.1 (Forge 47.x + KubeJS 2001.6.x)** (archived; active development lives on the `main` branch).  
+It enabled modpack authors and developers to script **screen danmaku, animated 2D HUD telemetry panels, 3D world holographic signs, multi-layer 3D item VFX, and 3D spatial soundscapes**, backed by **anti-rollback permission controls, low-overhead chunk block tracking, cost-gated terrain/fluid batch operations**, and **vanilla logout HP truncation fixes**.
 
 ### Runtime Requirements & Optional Mod Integrations
 

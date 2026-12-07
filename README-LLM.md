@@ -1,7 +1,7 @@
-# README-LLM — AI 协作者工程准则与跨上下文交接备忘
+# README-LLM — AI 协作者工程准则与跨上下文交接备忘 [EOL 历史分支]
 
-> **前置必读**：修改任何 `.js` 脚本前，须先完整阅读 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)。
-> 本文档用于向新对话窗口同步本仓库的技术约束、架构原则、历史已修复问题与后续演进契约，避免因上下文切换产生重复踩坑或语义偏离。
+> **分支状态 (`ARCHIVED · KUBEJS_SCRIPT_EOL`)**：本 `legacy-kubejs` 分支（封版 Tag `v6.3.0-kubejs-eol`）所承载的**纯 KubeJS 脚本格式功能提供版已正式 EOL 停止维护**；现行功能本体已迁至 `main` 分支原生 Mod，**通过 KubeJS 调用原生 Mod 接口仍长期受支持并欢迎贡献与反馈**。现行工程规范请切换至 `main` 分支查阅 `AGENTS.md` 与 `README-LLM.md`。  
+> **历史前置说明**：查阅本分支旧 `.js` 脚本前，可参考 [`docs/kube-mods-rhino-es5-es6-compatibility.md`](docs/kube-mods-rhino-es5-es6-compatibility.md)。
 
 ---
 

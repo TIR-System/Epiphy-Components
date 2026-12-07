@@ -1,18 +1,16 @@
-# Epiphy KubeJS 组件与魔改脚本集 (`epiphy-kubejs-components`)
+# Epiphy KubeJS 组件与魔改脚本集 (`epiphy-kubejs-components`) [EOL · 纯脚本提供版已停止维护]
+
+> [!CAUTION]
+> **生命周期终止声明（EOL / End of Life）**
+> 1. **KubeJS 格式的功能提供版已正式 EOL**：本分支（`legacy-kubejs`，封版 Tag `v6.3.0-kubejs-eol`）是以纯 KubeJS 脚本实现并提供组件本体的历史版本。**该版本现已正式进入 EOL，无共存期、无 Maintenance LTS，官方维护、缺陷修复与功能更新已全部终止。**
+> 2. **通过 KubeJS 调用原生 Mod 功能依然长期受支持**：项目功能本体已全面迁往 **`main` 分支原生模组（Minecraft 1.20.1 · Forge · Kotlin + Java）**。安装原生 Mod 后，**通过 KubeJS 调用原生 Mod 暴露的 Epiphy 接口（`EpiphyNative` / `EpiphyControlBus` / V7）是长期受支持的官方用法，欢迎贡献与反馈**——除非未来 KubeJS 本身不再作为新版 Minecraft 的主流脚本工具。
+> 3. **单向升级、请自行备份数据**：不保证从新版原生 Mod 降级回本旧脚本分支时数据仍可读，升级前请自行完整备份存档与 `epiphy-data/`。
+> 4. **仅支持 Forge**：本历史分支与 `main` 分支原生 Mod 均面向 **Forge**，暂不推出 Fabric 版。
 
 [中文 (默认)](README.md) · [English](README_EN.md) · [原生 Mod 迁移计划书](docs/native-mod-migration-plan.md) · [渲染子系统路线图](docs/rendering-subsystem-roadmap.md) · [LLM 工程规范](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md)
 
-一套运行在 **Minecraft 1.20.1 (Forge 47.x + KubeJS 2001.6.x)** 上的通用视听表现引擎与服务端基础设施库。  
-你可以用它以声明式脚本绘制**屏幕弹幕、动态 HUD 进度面板、世界 3D 全息告示牌、武器 3D 环绕特效、3D 空间音乐声场**，并获得**抗回滚权限管理、低开销方块追踪、大范围流体/地形批处理**与**原版重进世界血量截断修复**等开箱即用的底层能力。
-
-> [!IMPORTANT]
-> **版本演进、兼容性与平台声明（Phase 4 原生 Mod 迁移前最终封版）**
-> 1. **无共存期、纯脚本版直接 EOL**：本项目正迁往 **Kotlin + Java** 独立原生模组（详见 [`docs/native-mod-migration-plan.md`](docs/native-mod-migration-plan.md)）。**原生 Mod 正式发布后，不会设立共存期，现有的纯 KubeJS 脚本版也不会提供 Maintenance LTS（长期维护），将直接进入 EOL 并停止官方维护。**
-> 2. **单向升级、请自行备份数据**：官方**不保证从新版原生 Mod 降级回旧 KubeJS 脚本版时数据仍完整可读**，升级前请务必自行备份存档与 `epiphy-data/`。
-> 3. **KubeJS 调用支持与兼容边界**：
->    - **官方推荐的脚本用法**：Mod 化后，**通过 KubeJS 调用原生 Mod 直接暴露的 Epiphy 组件接口完全可行——如果你需要以脚本形式编排功能，依然推荐这种模式，并且会得到长期广泛支持**；
->    - **旧脚本兼容预期**：原有的 KubeJS 脚本仍能通过同样的调用方式拿到**行为类似**的功能（由于底层接口已升级且未来会持续迭代，旧脚本直接调用可能出现 Bug 属预期行为）；虽会尽可能保证向前兼容，但 Mod 化属于大更新，**不兼容的旧功能不会特意修复**。
-> 4. **仅支持 Forge**：当前版本与未来的独立原生 Mod 均基于 **Forge**（`Kotlin for Forge`），**暂时不会推出 Fabric 版**。
+一套运行在 **Minecraft 1.20.1 (Forge 47.x + KubeJS 2001.6.x)** 上的历史原型视听表现引擎与服务端基础设施库（已归档，现行工程请切换至 `main` 分支）。  
+你可以用它以声明式脚本绘制**屏幕弹幕、动态 HUD 进度面板、世界 3D 全息告示牌、武器 3D 环绕特效、3D 空间音乐声场**，并获得**抗回滚权限管理、低开销方块追踪、大范围流体/地形批处理**与**原版重进世界血量截断修复**等底层能力。
 
 ### 运行环境与可选联动依赖
 
