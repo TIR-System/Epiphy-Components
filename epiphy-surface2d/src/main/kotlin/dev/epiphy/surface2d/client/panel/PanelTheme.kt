@@ -47,10 +47,14 @@ object PanelTheme {
     const val LINE_CARD_BORDER: Int = 0xFFC9C4B7.toInt()
     const val LINE_HAIRLINE: Int = 0xFFDDD9CE.toInt()
     const val LINE_HATCH: Int = 0xFFBEB9AC.toInt()
-    const val LINE_ASTROLABE_MAIN: Int = 0x386E7078
+    const val LINE_ASTROLABE_MAIN: Int = 0x306E7078
     const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
-    const val LINE_ASTROLABE_SKY: Int = 0x485D8AA8
-    const val LINE_CONTOUR_TOPO: Int = 0x6E56738C
+    const val LINE_ASTROLABE_SKY: Int = 0x365D8AA8
+    const val LINE_CONTOUR_TOPO: Int = 0x26666B73
+    const val LINE_CONTOUR_INDEX: Int = 0x3A5C636E
+    const val DIAL_GAUGE_TRACK: Int = 0x2E6E7078
+    const val DIAL_SECTOR_BORDER: Int = 0xFF23262E.toInt()
+    const val DIAL_SECTOR_HOVER_BG: Int = 0xFFF2EFE7.toInt()
     const val LINE_TOPO_GRID: Int = 0x5EBDB8AA
     const val TRANSPARENT: Int = 0x00000000
 
@@ -461,42 +465,17 @@ object PanelTheme {
     ) {
         drawOrbitalBackdrop(g, font, x, y, w, h, ageSeconds)
         if (w < 200 || h < 120) return
-        val px = parallaxX.coerceIn(-1f, 1f) * 14f
-        val py = parallaxY.coerceIn(-1f, 1f) * 10f
+        val px = parallaxX.coerceIn(-1f, 1f) * 10f
+        val py = parallaxY.coerceIn(-1f, 1f) * 7f
         SmoothVectorRenderer.drawTopographicContourLines(
             g,
-            x.toFloat() + px * 0.55f,
-            y.toFloat() + py * 0.55f,
+            x.toFloat() - px * 0.45f,
+            y.toFloat() - py * 0.45f,
             w.toFloat(),
             h.toFloat(),
             ageSeconds,
             LINE_CONTOUR_TOPO,
-            LINE_ASTROLABE_SKY
-        )
-        SmoothVectorRenderer.drawIndustrialAstrolabeBackdrop(
-            g,
-            x.toFloat() + px,
-            y.toFloat() + py,
-            w.toFloat(),
-            h.toFloat(),
-            ageSeconds,
-            LINE_ASTROLABE_MAIN,
-            LINE_ASTROLABE_ACCENT,
-            LINE_ASTROLABE_SKY
-        )
-        val dialX = x + w * 0.28f + px * 1.15f
-        val dialY = y + h * 0.45f + py * 1.15f
-        val dialR = min(w, h) * 0.30f
-        SmoothVectorRenderer.drawSmoothDisc(g, dialX, dialY, 2.4f, LINE_ASTROLABE_ACCENT)
-        SmoothVectorRenderer.drawOverviewControlDial(
-            g,
-            dialX,
-            dialY,
-            dialR,
-            ageSeconds,
-            DIAL_CENTER_RING_SUBTLE,
-            LINE_ASTROLABE_ACCENT,
-            LINE_ASTROLABE_SKY
+            LINE_CONTOUR_INDEX
         )
     }
 

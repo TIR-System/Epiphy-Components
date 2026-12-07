@@ -92,6 +92,10 @@ class StudioViewModel(
     var stateRevision: Long = 0L
         private set
 
+    private var livePreviewDirty: Boolean = false
+    private var lastLivePreviewSyncMs: Long = 0L
+    private var lastSyncedAudioSoundId: String? = null
+
     val operatingMode: BusOperatingMode
         get() = modeProvider()
 
@@ -256,8 +260,26 @@ class StudioViewModel(
     }
 
     fun setParamValue(targetId: String, paramId: String, value: Any) {
-        valuesByTarget.computeIfAbsent(targetId) { LinkedHashMap() }[paramId] = value
+        val bucket = valuesByTarget.computeIfAbsent(targetId) { LinkedHashMap() }
+        val prev = bucket.put(paramId, value)
+        if (prev == value) return
+        val target = targets().firstOrNull { it.targetId == targetId }
+        if (target != null) {
+            val derived = runCatching { target.onParamMutated(paramId, value, snapshotValues(target)) }.getOrDefault(emptyMap())
+            if (derived.isNotEmpty()) {
+                val specMap = target.buildParams().associateBy { it.paramId }
+                for ((dk, dv) in derived) {
+                    if (dk == paramId) continue
+                    val dSpec = specMap[dk] ?: continue
+                    if (dSpec is StudioParamSpec.GroupHeader) continue
+                    bucket[dk] = coerceParamValue(dSpec, dv)
+                }
+            }
+        }
         stateRevision++
+        if (previewActive && targetId == activeTargetId) {
+            livePreviewDirty = true
+        }
     }
 
     fun resetActiveTarget() {
@@ -270,6 +292,9 @@ class StudioViewModel(
             }
         }
         stateRevision++
+        if (previewActive) {
+            livePreviewDirty = true
+        }
         postFeedback(true, "epiphy_surface2d.studio.toast.reset")
     }
 
@@ -303,9 +328,13 @@ class StudioViewModel(
             return false
         }
         val target = currentTarget() ?: return false
-        val fb = runCatching { target.triggerPreview(snapshotValues(target)) }
+        val snap = snapshotValues(target)
+        val fb = runCatching { target.triggerPreview(snap) }
             .getOrElse { PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed") }
         previewActive = fb.ok
+        livePreviewDirty = false
+        lastLivePreviewSyncMs = System.currentTimeMillis()
+        lastSyncedAudioSoundId = (snap["sound"] as? String)?.trim()
         postFeedback(fb.ok, fb.messageKey, fb.args)
         return fb.ok
     }
@@ -317,6 +346,56 @@ class StudioViewModel(
         }
         runCatching { ControlPanelRegistry.studioMediaHost()?.stopAudition() }
         previewActive = false
+        livePreviewDirty = false
+        lastSyncedAudioSoundId = null
+    }
+
+    /**
+     * 当 `previewActive == true` 且用户在表单或画布上修改了参数时，按 60ms 节流窗口把最新快照同步到活跃的实景预览或试播声道：
+     * - 音频声场目标优先通过 [ControlPanelRegistry.studioMediaHost] 原位热调制音量、音高、半径与衰减曲线，零断流响应拖拽；
+     * - 2D HUD / 3D 世界空间预览目标直接推送更新包刷新当前预览槽位，无需手动再次点击“实景试播”。
+     */
+    fun syncLivePreview(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!previewActive || !livePreviewDirty || isReadOnlyLocked) return false
+        if (nowMs - lastLivePreviewSyncMs < 60L) return false
+        val target = currentTarget() ?: run {
+            livePreviewDirty = false
+            return false
+        }
+        livePreviewDirty = false
+        lastLivePreviewSyncMs = nowMs
+        val snap = snapshotValues(target)
+
+        if (dev.epiphy.api.panel.StudioPreviewCapability.AUDIO_AUDITION in target.previewCapabilities) {
+            val host = ControlPanelRegistry.studioMediaHost()
+            val curSound = (snap["sound"] as? String)?.trim().orEmpty()
+            val anchorMode = ((snap["anchorMode"] as? String) ?: "pos").trim().lowercase(Locale.ROOT)
+            val falloff = ((snap["falloff"] as? String) ?: "smooth").trim().lowercase(Locale.ROOT)
+            val curvePoints = ((snap["curvePoints"] as? String) ?: "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0").trim()
+            val wireFalloff = if (falloff == "custom") "custom:$curvePoints" else falloff
+            val range = ((snap["range"] as? Number)?.toFloat() ?: 32.0f).coerceIn(4f, 128f)
+            val volume = ((snap["volume"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.1f, 2.0f)
+            val pitch = ((snap["pitch"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
+            val spatial3D = (anchorMode != "global_2d" && falloff != "flat")
+            if (host != null && curSound.isNotEmpty() && curSound == lastSyncedAudioSoundId) {
+                val modulated = runCatching {
+                    host.modulateAudition(volume, pitch, range, wireFalloff, spatial3D)
+                }.getOrDefault(false)
+                if (modulated) return true
+            }
+            val fb = runCatching { target.triggerPreview(snap) }.getOrNull()
+            if (fb != null && fb.ok) {
+                lastSyncedAudioSoundId = curSound
+                return true
+            }
+            return false
+        }
+
+        if (dev.epiphy.api.panel.StudioPreviewCapability.WORLD_LIVE_PREVIEW in target.previewCapabilities) {
+            val fb = runCatching { target.triggerPreview(snap) }.getOrNull()
+            return fb?.ok == true
+        }
+        return false
     }
 
     fun importFromClipboardText(rawText: String): Boolean {

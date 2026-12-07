@@ -322,6 +322,9 @@
   "epiphy_surface2d.studio.toast.draftLoaded": "已载入草稿 '%s'。",
   "epiphy_surface2d.studio.toast.draftFailed": "草稿名称非法、路径受限或草稿文件不存在。",
   "epiphy_surface2d.studio.toast.previewStarted": "已向屏幕投射实景 2D HUD 预览。",
+  "epiphy_surface2d.studio.toast.blockPreviewStarted": "已在准星或身前方生成实景方块浮窗预览。",
+  "epiphy_surface2d.studio.toast.previewStopped": "已停止并清理当前 Studio 实景预览槽位。",
+  "epiphy_surface2d.studio.toast.needWorld": "需先进入存档或服务器世界方可投射空间实景预览。",
 
   "epiphy_surface2d.studio.hud.title": "2D HUD 与弹幕叠加层 (surface2d.hud)",
   "epiphy_surface2d.studio.hud.sub": "直接在右侧画布拖拽布局控制柄，导出 V7 JSON、扁平指令、KubeJS 与预设",

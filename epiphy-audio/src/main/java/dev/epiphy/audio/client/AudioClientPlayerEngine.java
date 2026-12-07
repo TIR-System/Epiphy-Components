@@ -54,8 +54,8 @@ public final class AudioClientPlayerEngine {
         final int handleId;
         final String soundId;
         final SoundSource source;
-        final AudioFalloff falloff;
-        final AudioAnchorKind anchorKind;
+        AudioFalloff falloff;
+        AudioAnchorKind anchorKind;
         final String dimension;
         final int followEntityId;
         final boolean loop;
@@ -65,8 +65,8 @@ public final class AudioClientPlayerEngine {
         final boolean playerTier;
         final long createdMs;
         final long createdTick;
-        final float[] customDistStops;
-        final float[] customGainStops;
+        float[] customDistStops;
+        float[] customGainStops;
 
         double x;
         double y;
@@ -745,6 +745,79 @@ public final class AudioClientPlayerEngine {
         activeAuditionSoundId = trimmed;
         mc.getSoundManager().play(ui);
         return true;
+    }
+
+    /**
+     * 原位热调制当前正在播放的 Studio 试听声道（音量、音高、衰减半径、衰减模型与多节点自定义曲线），
+     * 避免拖拽参数或衰减节点时频繁断流重播；若当前无活跃试听则返回 `false`。
+     */
+    public synchronized boolean modulateLocalAudition(
+        float volume,
+        float pitch,
+        float range,
+        AudioFalloff falloff,
+        boolean spatial3D,
+        String customCurveSpec
+    ) {
+        float safeVol = Math.max(0.05f, Math.min(2.0f, Float.isFinite(volume) ? volume : 1.0f));
+        float safePitch = Math.max(0.5f, Math.min(2.0f, Float.isFinite(pitch) ? pitch : 1.0f));
+        float safeRange = Math.max(1.0f, Math.min(512.0f, Float.isFinite(range) ? range : 24.0f));
+        AudioFalloff effFalloff = (falloff == null) ? AudioFalloff.SMOOTH : falloff;
+
+        ActiveEntry entry = auditionEntry;
+        if (entry != null) {
+            boolean deadExternal = entry.isExternal && (entry.externalHandle == null || entry.externalHandle.decodeFailed);
+            if (!deadExternal) {
+                float prevPitch = entry.pitch;
+                entry.volume = safeVol;
+                entry.pitch = safePitch;
+                entry.range = safeRange;
+                boolean effective3D = spatial3D && effFalloff != AudioFalloff.FLAT;
+                entry.falloff = effective3D ? effFalloff : AudioFalloff.FLAT;
+                entry.anchorKind = effective3D ? AudioAnchorKind.POS : AudioAnchorKind.NONE;
+                entry.is2D = !effective3D;
+                if (entry.falloff == AudioFalloff.CUSTOM) {
+                    String safeCurve = customCurveSpec == null ? "" : customCurveSpec.trim();
+                    float[][] parsed = AudioAttenuationMath.parseCustomCurve(safeCurve);
+                    entry.customDistStops = parsed[0];
+                    entry.customGainStops = parsed[1];
+                } else {
+                    entry.customDistStops = null;
+                    entry.customGainStops = null;
+                }
+                Minecraft mc = Minecraft.getInstance();
+                if (effective3D && mc != null && mc.player != null) {
+                    Vec3 look = mc.player.getLookAngle();
+                    double distAhead = Math.min(6.0, Math.max(2.5, safeRange * 0.15));
+                    Vec3 origin = mc.player.getEyePosition().add(look.scale(distAhead));
+                    entry.x = origin.x;
+                    entry.y = origin.y;
+                    entry.z = origin.z;
+                }
+                if (!entry.isExternal && entry.instance != null && Math.abs(entry.pitch - prevPitch) > 1e-4f) {
+                    NativeAudioClientAccess.INSTANCE.updateChannelPitch(entry.instance, entry.pitch);
+                }
+                return true;
+            }
+        }
+
+        SoundInstance ui = auditionUiInstance;
+        if (ui != null) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getSoundManager() != null && mc.getSoundManager().isActive(ui)) {
+                NativeAudioClientAccess.INSTANCE.updateChannelPitch(ui, safePitch);
+                float catMul = NativeAudioClientAccess.INSTANCE.getCategoryGainMultiplier(SoundSource.RECORDS.name());
+                NativeAudioClientAccess.INSTANCE.applyChannelGainAndPauseState(
+                    ui,
+                    Math.max(0.001f, safeVol),
+                    safeVol * catMul,
+                    false,
+                    false
+                );
+                return true;
+            }
+        }
+        return false;
     }
 
     public synchronized void stopLocalAudition() {

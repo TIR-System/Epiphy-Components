@@ -55,6 +55,95 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
     companion object {
         const val PREVIEW_NAMESPACE: String = "epiphy_panel_preview"
+
+        // 会话级概览模块显隐记忆（重开控制台保持用户上次在圆盘中开关的布局组合）
+        private var ovShowMetrics: Boolean = true
+        private var ovShowPerf: Boolean = true
+        private var ovShowSession: Boolean = true
+        private var ovShowEnv: Boolean = true
+        private var ovShowHealth: Boolean = false
+        private var ovShowDomains: Boolean = false
+
+        /**
+         * 计算零 Z 偏移的 2D 连续伪 3D 视差微倾仿射参数 `[sx, sy, kx, ky, tx, ty]`，
+         * 严格保持顶点 `z = 0, w = 1` 不触碰 Minecraft GUI 正交近/远裁剪面。
+         */
+        @JvmStatic
+        fun computeOverviewAffineParams(px: Float, py: Float, weight: Float, out6: FloatArray) {
+            val w = weight.coerceIn(0f, 1f)
+            val cpx = px.coerceIn(-1f, 1f)
+            val cpy = py.coerceIn(-1f, 1f)
+            out6[0] = 1.0f - kotlin.math.abs(cpx) * 0.008f * w
+            out6[1] = 1.0f - kotlin.math.abs(cpy) * 0.008f * w
+            out6[2] = -cpy * 0.0085f * w
+            out6[3] = cpx * 0.0085f * w
+            out6[4] = cpx * 4.2f * w
+            out6[5] = cpy * 3.0f * w
+        }
+
+        @JvmStatic
+        fun inverseProjectOverviewPoint(
+            screenX: Double,
+            screenY: Double,
+            cx: Float,
+            cy: Float,
+            px: Float,
+            py: Float,
+            weight: Float,
+            outXY: DoubleArray
+        ) {
+            val p = FloatArray(6)
+            computeOverviewAffineParams(px, py, weight, p)
+            val sx = p[0].toDouble()
+            val sy = p[1].toDouble()
+            val kx = p[2].toDouble()
+            val ky = p[3].toDouble()
+            val ux = screenX - (cx + p[4])
+            val uy = screenY - (cy + p[5])
+            val det = sx * sy - kx * ky
+            if (kotlin.math.abs(det) < 1.0e-5) {
+                outXY[0] = screenX
+                outXY[1] = screenY
+                return
+            }
+            outXY[0] = cx + (sy * ux - kx * uy) / det
+            outXY[1] = cy + (-ky * ux + sx * uy) / det
+        }
+
+        /**
+         * 极坐标环形扇区命中测试：命中返回 `0 until sectorCount` 的扇区索引，未命中返回 `-1`。
+         */
+        @JvmStatic
+        fun hitTestAnnularSector(
+            mx: Double,
+            my: Double,
+            cx: Float,
+            cy: Float,
+            innerR: Float,
+            outerR: Float,
+            sectorCount: Int,
+            startCenterDeg: Double = -90.0,
+            gapDeg: Double = 4.0
+        ): Int {
+            if (sectorCount <= 0 || outerR <= innerR) return -1
+            val dx = mx - cx
+            val dy = my - cy
+            val dist = kotlin.math.hypot(dx, dy)
+            if (dist < innerR - 1.5 || dist > outerR + 3.0) return -1
+            val angDeg = Math.toDegrees(kotlin.math.atan2(dy, dx))
+            val stepDeg = 360.0 / sectorCount
+            val halfSpan = (stepDeg - gapDeg) * 0.5
+            for (i in 0 until sectorCount) {
+                val center = startCenterDeg + i * stepDeg
+                var diff = (angDeg - center) % 360.0
+                if (diff > 180.0) diff -= 360.0
+                if (diff < -180.0) diff += 360.0
+                if (kotlin.math.abs(diff) <= halfSpan) {
+                    return i
+                }
+            }
+            return -1
+        }
     }
 
     private class HitRegion(
@@ -147,14 +236,17 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private val overviewPerfTimesScratch = FloatArray(360)
     private val overviewPerfNormXScratch = FloatArray(360)
     private var studioDockExpanded: Boolean = false
-    private var ovShowMetrics: Boolean = false
-    private var ovShowPerf: Boolean = true
-    private var ovShowSession: Boolean = false
-    private var ovShowEnv: Boolean = false
-    private var ovShowHealth: Boolean = false
-    private var ovShowDomains: Boolean = false
     private var overviewParallaxX: Float = 0f
     private var overviewParallaxY: Float = 0f
+    private val overviewAffineScratch = FloatArray(6)
+    private val overviewInvMouseScratch = DoubleArray(2)
+    private var overviewTiltActive: Boolean = false
+    private var overviewViewportBounds = intArrayOf(0, 0, 0, 0)
+    private var overviewTiltCx: Float = 0f
+    private var overviewTiltCy: Float = 0f
+    private var overviewTiltWeight: Float = 0f
+    private val overviewPolarHandlers = ArrayList<(Double, Double) -> Boolean>(4)
+    private var activeControlDropdown: PanelIndustrialWidgets.PanelDropdownOverlay? = null
 
     private fun registerHitRegion(region: HitRegion) {
         if (!scissorStack.clipRectToActive(region.x, region.y, region.w, region.h, clipScratch)) {
@@ -227,6 +319,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     }
 
     private fun switchWorkspace(tab: PanelWorkspaceTab, focusKey: String? = null) {
+        activeControlDropdown = null
         val prevOrd = viewModel.activeTab.ordinal
         val nextOrd = tab.ordinal
         if (viewModel.activeTab != tab) {
@@ -246,6 +339,8 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         viewModel.expireToastIfElapsed()
         hitRegions.clear()
         sliderRegions.clear()
+        overviewPolarHandlers.clear()
+        overviewTiltActive = false
         cachedTopologyListBounds[0] = 0
         cachedTopologyListBounds[1] = 0
         cachedTopologyListBounds[2] = 0
@@ -311,22 +406,6 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         scissorStack.pushRect(guiGraphics, sx - 16, sy - 14, sw + 240, revealH)
         try {
             guiGraphics.pose().withPose {
-                if (isOverview && !motion.isClosing && openProgress > 0.4f) {
-                    val tiltWeight = ((openProgress - 0.4f) / 0.6f).coerceIn(0f, 1f)
-                    val rotYRad = Math.toRadians((overviewParallaxX * 2.4f * tiltWeight).toDouble()).toFloat()
-                    val rotXRad = Math.toRadians((-overviewParallaxY * 1.9f * tiltWeight).toDouble()).toFloat()
-                    val cx = sx + sw * 0.5f
-                    val cy = sy + sh * 0.5f
-                    val mat = last().pose()
-                    mat.translate(cx, cy, 0f)
-                    val persp = Matrix4f()
-                    persp.m23(-1.0f / 1400.0f)
-                    mat.mul(persp)
-                    mat.rotateY(rotYRad)
-                    mat.rotateX(rotXRad)
-                    mat.translate(-cx, -cy, 0f)
-                }
-
                 guiGraphics.fill(sx + 1, sy + 1, sx + sw - 1, sy + sh - 1, PanelTheme.PAPER_CANVAS)
                 PanelTheme.drawIndustrialShellFrame(guiGraphics, sx, sy, sw, sh)
 
@@ -341,7 +420,11 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     motion.ageSeconds
                 )
 
-                // 3. 主工作区视口（精确 pushRect 裁剪 + 冷钛渐变托盘 & 仅概览页等高线圆盘 + 方向性切页滑入）
+                // 3. 主工作区视口（精确轴对齐 pushRect 裁剪 + 仅概览页单标量等高线与零 Z 越界 2D 伪 3D 视差）
+                overviewViewportBounds[0] = vx
+                overviewViewportBounds[1] = vy
+                overviewViewportBounds[2] = vw
+                overviewViewportBounds[3] = vh
                 scissorStack.pushRect(guiGraphics, vx, vy, vw, vh)
                 try {
                     if (isOverview) {
@@ -370,7 +453,48 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         PanelWorkspaceTab.OVERVIEW_GUIDE -> renderSubViewGuarded(
                             guiGraphics, overviewBreaker, vx, vy, vw, mouseX, mouseY
                         ) {
-                            renderOverviewPage(guiGraphics, contentStartX, contentStartY, contentW, vh, mouseX, mouseY)
+                            val tiltW = if (!motion.isClosing && openProgress > 0.35f) {
+                                ((openProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            overviewTiltCx = vx + vw * 0.5f
+                            overviewTiltCy = vy + vh * 0.5f
+                            overviewTiltWeight = tiltW
+                            overviewTiltActive = tiltW > 0.01f
+                            var ovMx = mouseX
+                            var ovMy = mouseY
+                            if (overviewTiltActive) {
+                                inverseProjectOverviewPoint(
+                                    mouseX.toDouble(),
+                                    mouseY.toDouble(),
+                                    overviewTiltCx,
+                                    overviewTiltCy,
+                                    overviewParallaxX,
+                                    overviewParallaxY,
+                                    tiltW,
+                                    overviewInvMouseScratch
+                                )
+                                ovMx = overviewInvMouseScratch[0].roundToInt()
+                                ovMy = overviewInvMouseScratch[1].roundToInt()
+                            }
+                            var ovHeight = 0
+                            guiGraphics.pose().withPose {
+                                if (overviewTiltActive) {
+                                    computeOverviewAffineParams(overviewParallaxX, overviewParallaxY, tiltW, overviewAffineScratch)
+                                    val mat = last().pose()
+                                    mat.translate(overviewTiltCx + overviewAffineScratch[4], overviewTiltCy + overviewAffineScratch[5], 0f)
+                                    val aff = Matrix4f()
+                                    aff.m00(overviewAffineScratch[0])
+                                    aff.m01(overviewAffineScratch[3])
+                                    aff.m10(overviewAffineScratch[2])
+                                    aff.m11(overviewAffineScratch[1])
+                                    mat.mul(aff)
+                                    mat.translate(-overviewTiltCx, -overviewTiltCy, 0f)
+                                }
+                                ovHeight = renderOverviewPage(guiGraphics, contentStartX, contentStartY, contentW, vh, ovMx, ovMy, openProgress)
+                            }
+                            ovHeight
                         }
 
                         PanelWorkspaceTab.MODULE_CONTROLS -> renderSubViewGuarded(
@@ -423,7 +547,10 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
         }
 
-        if (!motion.isClosing && openProgress > 0.85f) {
+        val dd = activeControlDropdown
+        if (dd != null) {
+            dd.render(guiGraphics, this.font, motion, scissorStack, this.width, this.height, mouseX, mouseY)
+        } else if (!motion.isClosing && openProgress > 0.85f) {
             renderHoveredTooltip(guiGraphics, mouseX, mouseY)
         }
     }
@@ -605,215 +732,436 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         w: Int,
         viewportH: Int,
         mouseX: Int,
-        mouseY: Int
+        mouseY: Int,
+        openProgress: Float
     ): Int {
         val screenFont = this.font
         val snap = OverviewRuntimeSampler.snapshot()
         val stats = viewModel.overviewStats().take(4)
         val healthRows = viewModel.collectAllHealthRows()
         val failedChecks = healthRows.count { !it.passed }
+        val totalChecks = max(1, healthRows.size)
+        val passedChecks = totalChecks - failedChecks
         val domains = viewModel.domainStatuses()
 
-        // 1. 顶部精简标题区（大面积留白透出蓝图闭合地形等高线与测绘衬底）
+        // 1. 顶部精简标题栏与 Studio 快捷入口
         var ly = y
         g.drawString(screenFont, "// SYSTEM ARCHIVE · EPIPHY CONTROL CENTER", x, ly, PanelTheme.TEXT_CAPTION, false)
-        ly += 12
-        val heroTitle = tr("epiphy_surface2d.panel.overview.heroTitle")
-        g.pose().withPose {
-            translate(x.toDouble(), ly.toDouble(), 0.0)
-            scale(1.18f, 1.18f, 1f)
-            g.drawString(screenFont, ellipsize(heroTitle, (w / 1.18f).roundToInt()), 0, 0, PanelTheme.TEXT_INK, false)
-        }
-        ly += 17
-        g.drawString(screenFont, ellipsize(tr("epiphy_surface2d.panel.overview.heroSub"), w), x, ly, PanelTheme.TEXT_BODY, false)
-        ly += 16
-
-        // 2. 控制中心径向圆盘开关枢纽（围绕中心圆盘左右分布 6 个主界面功能块开关，不承担顶部页签导航）
-        val hubHeight = 128
-        val dialR = if (w < 400) 36f else 48f
-        val hubCx = x + w * 0.5f
-        val hubCy = ly + hubHeight * 0.48f
-
-        SmoothVectorRenderer.drawOverviewControlDial(
-            g,
-            hubCx,
-            hubCy,
-            dialR,
-            motion.ageSeconds,
-            PanelTheme.LINE_ASTROLABE_MAIN,
-            PanelTheme.ACCENT_ORANGE,
-            PanelTheme.ACCENT_SKY
-        )
-
-        // 圆心稳态状态核（禁止展示每帧高速闪烁的毫秒数；点击在“仅保留性能/全收起”间切换）
-        val hubCoreR = 22f
-        val coreHovered = kotlin.math.hypot((mouseX - hubCx).toDouble(), (mouseY - hubCy).toDouble()) <= hubCoreR
-        val coreColor = if (coreHovered) PanelTheme.INK_CONSOLE_HOVER else PanelTheme.INK_CONSOLE
-        SmoothVectorRenderer.drawSmoothDisc(g, hubCx, hubCy, hubCoreR + 1.5f, PanelTheme.ACCENT_ORANGE)
-        SmoothVectorRenderer.drawSmoothDisc(g, hubCx, hubCy, hubCoreR, coreColor)
-        g.drawCenteredString(screenFont, "CORE", hubCx.roundToInt(), hubCy.roundToInt() - 8, PanelTheme.ACCENT_ORANGE)
-        val mountedTag = "${stats.firstOrNull()?.let { runCatching { it.valueSupplier() }.getOrNull() } ?: "-"} MOD"
-        g.drawCenteredString(screenFont, mountedTag, hubCx.roundToInt(), hubCy.roundToInt() + 2, PanelTheme.TEXT_ON_DARK)
-        registerHitRegion(
-            HitRegion(
-                x = (hubCx - hubCoreR).roundToInt(),
-                y = (hubCy - hubCoreR).roundToInt(),
-                w = (hubCoreR * 2).roundToInt(),
-                h = (hubCoreR * 2).roundToInt(),
-                widgetId = "ov.hubCenter",
-                tooltipKey = "epiphy_surface2d.panel.overview.hubCollapseTip"
+        val studioBtnLbl = tr("epiphy_surface2d.panel.overview.openStudioBtn")
+        val studioBtnW = min(148, screenFont.width(studioBtnLbl) + 16)
+        if (w >= 360) {
+            drawInteractiveChamferButton(
+                g = g,
+                id = "ov.heroStudio",
+                label = ellipsize(studioBtnLbl, studioBtnW - 8),
+                x = x + w - studioBtnW,
+                y = ly + 2,
+                w = studioBtnW,
+                h = 18,
+                mouseX = mouseX,
+                mouseY = mouseY,
+                primary = true,
+                accentHighlight = true,
+                tooltipKey = "epiphy_surface2d.panel.overview.openStudioTip"
             ) {
-                val anyExtraOpen = ovShowMetrics || ovShowSession || ovShowEnv || ovShowHealth || ovShowDomains
-                if (anyExtraOpen || !ovShowPerf) {
-                    ovShowMetrics = false
-                    ovShowPerf = true
-                    ovShowSession = false
-                    ovShowEnv = false
-                    ovShowHealth = false
-                    ovShowDomains = false
-                } else {
-                    ovShowPerf = false
+                val studio = EpiphyPanelHostBridge.createStudioScreenOrNull(this@EpiphyControlPanelScreen, null)
+                if (studio != null) {
+                    this@EpiphyControlPanelScreen.minecraft?.setScreen(studio)
                 }
             }
-        )
+        }
+        ly += 11
+        val heroTitle = tr("epiphy_surface2d.panel.overview.heroTitle")
+        val heroMaxW = if (w >= 360) (w - studioBtnW - 12) else w
+        g.pose().withPose {
+            translate(x.toDouble(), ly.toDouble(), 0.0)
+            scale(1.12f, 1.12f, 1f)
+            g.drawString(screenFont, ellipsize(heroTitle, (heroMaxW / 1.12f).roundToInt()), 0, 0, PanelTheme.TEXT_INK, false)
+        }
+        ly += 14
+        val heroSub = tr("epiphy_surface2d.panel.overview.heroSub")
+        g.drawString(screenFont, ellipsize(heroSub, heroMaxW), x, ly, PanelTheme.TEXT_CAPTION, false)
+        ly += 12
 
-        data class RadialNode(
+        // 2. 控制中心大尺寸分块环形扇区圆盘（6 瓣环形扇区控制主界面 6 个功能块显隐，圆心三轨同心比例弧）
+        val wideFlankLayout = w >= 510
+        val rOuter = when {
+            w >= 580 -> 74f
+            w >= 460 -> 66f
+            else -> 56f
+        }
+        val rInner = rOuter * 0.67f
+        val stageMinH = (rOuter * 2f + 22f).roundToInt()
+
+        data class SectorMod(
             val id: String,
             val labelKey: String,
-            val side: Int,
-            val deg: Double,
+            val engCode: String,
             val active: Boolean,
-            val dotColor: Int,
+            val accentCol: Int,
+            val hasAlert: Boolean = false,
             val onToggle: () -> Unit
         )
 
-        val radialNodes = listOf(
-            RadialNode("metrics", "epiphy_surface2d.panel.overview.mod.metrics", -1, -142.0, ovShowMetrics, PanelTheme.ACCENT_SKY) {
-                ovShowMetrics = !ovShowMetrics
-            },
-            RadialNode("perf", "epiphy_surface2d.panel.overview.mod.perf", -1, 180.0, ovShowPerf, PanelTheme.STATE_OK) {
+        val sectors = listOf(
+            SectorMod("perf", "epiphy_surface2d.panel.overview.mod.perf", "PERF", ovShowPerf, PanelTheme.ACCENT_ORANGE) {
                 ovShowPerf = !ovShowPerf
             },
-            RadialNode("session", "epiphy_surface2d.panel.overview.mod.session", -1, 142.0, ovShowSession, PanelTheme.INK_CONSOLE) {
-                ovShowSession = !ovShowSession
-            },
-            RadialNode("env", "epiphy_surface2d.panel.overview.mod.env", 1, -38.0, ovShowEnv, PanelTheme.TECH_NAVY) {
+            SectorMod("env", "epiphy_surface2d.panel.overview.mod.env", "ENV", ovShowEnv, PanelTheme.ACCENT_SKY) {
                 ovShowEnv = !ovShowEnv
             },
-            RadialNode(
+            SectorMod(
                 "health",
                 "epiphy_surface2d.panel.overview.mod.health",
-                1,
-                0.0,
+                "HEALTH",
                 ovShowHealth,
-                if (failedChecks == 0) PanelTheme.STATE_OK else PanelTheme.STATE_DANGER
+                if (failedChecks == 0) PanelTheme.STATE_OK else PanelTheme.STATE_DANGER,
+                hasAlert = failedChecks > 0
             ) {
                 ovShowHealth = !ovShowHealth
             },
-            RadialNode("domains", "epiphy_surface2d.panel.overview.mod.domains", 1, 38.0, ovShowDomains, PanelTheme.ACCENT_ORANGE) {
+            SectorMod("domains", "epiphy_surface2d.panel.overview.mod.domains", "DOMAINS", ovShowDomains, PanelTheme.TECH_NAVY) {
                 ovShowDomains = !ovShowDomains
+            },
+            SectorMod("session", "epiphy_surface2d.panel.overview.mod.session", "SESSION", ovShowSession, PanelTheme.INK_CONSOLE) {
+                ovShowSession = !ovShowSession
+            },
+            SectorMod("metrics", "epiphy_surface2d.panel.overview.mod.metrics", "METRICS", ovShowMetrics, PanelTheme.ACCENT_SKY) {
+                ovShowMetrics = !ovShowMetrics
             }
         )
 
-        val pillW = min(116, max(72, (w - (dialR * 2.5f).roundToInt() - 40) / 2))
-        val pillH = 20
-        val leftColEdgeX = (hubCx - dialR - 36f).roundToInt()
-        val rightColEdgeX = (hubCx + dialR + 36f).roundToInt()
+        val wingGap = 18
+        val wingW = if (wideFlankLayout) ((w - (rOuter * 2f).roundToInt() - wingGap * 2) / 2).coerceAtLeast(136) else 0
+        val leftWingCards = ArrayList<Pair<Int, (Int, Int, Int) -> Unit>>(2)
+        val rightWingCards = ArrayList<Pair<Int, (Int, Int, Int) -> Unit>>(2)
+        val bottomCards = ArrayList<Pair<Int, (Int, Int, Int) -> Unit>>(6)
 
-        for (node in radialNodes) {
-            val rad = Math.toRadians(node.deg)
-            val ringX = hubCx + cos(rad).toFloat() * dialR
-            val ringY = hubCy + sin(rad).toFloat() * dialR
-            val elbowX = hubCx + cos(rad).toFloat() * (dialR + 18f)
-            val elbowY = hubCy + sin(rad).toFloat() * (dialR + 14f)
-
-            val pillX = if (node.side < 0) (leftColEdgeX - pillW) else rightColEdgeX
-            val pillY = (elbowY - pillH * 0.5f).roundToInt()
-            val edgeConnectX = if (node.side < 0) (pillX + pillW).toFloat() else pillX.toFloat()
-            val edgeConnectY = (pillY + pillH * 0.5f)
-
-            val lineCol = if (node.active) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_ASTROLABE_SKY
-            SmoothVectorRenderer.drawSmoothConnector(g, ringX, ringY, elbowX, elbowY, lineCol, 1.15f, false, false)
-            SmoothVectorRenderer.drawSmoothConnector(g, elbowX, elbowY, edgeConnectX, edgeConnectY, lineCol, 1.15f, false, false)
-            SmoothVectorRenderer.drawSmoothDisc(g, ringX, ringY, if (node.active) 2.8f else 2.0f, lineCol)
-
-            val hov = mouseX in pillX until (pillX + pillW) && mouseY in pillY until (pillY + pillH)
-            val bg = when {
-                node.active -> PanelTheme.INK_CONSOLE
-                hov -> PanelTheme.PAPER_CARD_HOVER
-                else -> PanelTheme.OVERVIEW_POD_IDLE
+        if (wideFlankLayout) {
+            if (ovShowMetrics) {
+                leftWingCards.add(58 to { px, py, pw -> renderOverviewMetricsCard(g, px, py, pw, stats) })
             }
-            val border = if (node.active || hov) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER
-            PanelTheme.drawChamferedBox(
-                g = g,
-                x = pillX,
-                y = pillY,
-                w = pillW,
-                h = pillH,
-                chamferBottomRight = 4,
-                chamferTopLeft = if (node.side < 0) 4 else 0,
-                fillColor = bg,
-                outlineColor = border
+            if (ovShowSession) {
+                leftWingCards.add(76 to { px, py, pw -> renderOverviewSessionCard(g, px, py, pw, snap, mouseX, mouseY) })
+            }
+            if (ovShowEnv) {
+                rightWingCards.add(64 to { px, py, pw -> renderOverviewEnvCard(g, px, py, pw, snap) })
+            }
+            if (ovShowDomains && domains.size <= 5) {
+                val dh = 30 + max(1, domains.size) * 16
+                rightWingCards.add(dh to { px, py, pw -> renderOverviewDomainsCard(g, px, py, pw, domains) })
+            } else if (ovShowDomains) {
+                val dh = 30 + max(1, domains.size) * 16
+                bottomCards.add(dh to { px, py, pw -> renderOverviewDomainsCard(g, px, py, pw, domains) })
+            }
+            if (ovShowPerf) {
+                bottomCards.add(124 to { px, py, pw -> renderOverviewPerfCard(g, px, py, pw, snap, mouseX, mouseY) })
+            }
+            if (ovShowHealth) {
+                val hh = 44 + max(1, healthRows.size) * 15
+                bottomCards.add(hh to { px, py, pw -> renderOverviewHealthCard(g, px, py, pw, healthRows, failedChecks, mouseX, mouseY) })
+            }
+        } else {
+            if (ovShowMetrics) bottomCards.add(58 to { px, py, pw -> renderOverviewMetricsCard(g, px, py, pw, stats) })
+            if (ovShowPerf) bottomCards.add(124 to { px, py, pw -> renderOverviewPerfCard(g, px, py, pw, snap, mouseX, mouseY) })
+            if (ovShowSession) bottomCards.add(76 to { px, py, pw -> renderOverviewSessionCard(g, px, py, pw, snap, mouseX, mouseY) })
+            if (ovShowEnv) bottomCards.add(64 to { px, py, pw -> renderOverviewEnvCard(g, px, py, pw, snap) })
+            if (ovShowHealth) {
+                val hh = 44 + max(1, healthRows.size) * 15
+                bottomCards.add(hh to { px, py, pw -> renderOverviewHealthCard(g, px, py, pw, healthRows, failedChecks, mouseX, mouseY) })
+            }
+            if (ovShowDomains) {
+                val dh = 30 + max(1, domains.size) * 16
+                bottomCards.add(dh to { px, py, pw -> renderOverviewDomainsCard(g, px, py, pw, domains) })
+            }
+        }
+
+        val leftTotalH = if (leftWingCards.isEmpty()) 0 else (leftWingCards.sumOf { it.first } + (leftWingCards.size - 1) * 8)
+        val rightTotalH = if (rightWingCards.isEmpty()) 0 else (rightWingCards.sumOf { it.first } + (rightWingCards.size - 1) * 8)
+        val stageH = max(stageMinH, max(leftTotalH, rightTotalH) + 6)
+
+        val hubCx = x + w * 0.5f
+        val hubCy = ly + stageH * 0.5f
+
+        // 外围精密点状测绘环
+        val ringReveal = ((openProgress - 0.05f) / 0.45f).coerceIn(0f, 1f)
+        if (ringReveal > 0.02f) {
+            SmoothVectorRenderer.drawDottedCircle(
+                g,
+                hubCx,
+                hubCy,
+                rOuter + 6.5f,
+                84,
+                0.75f,
+                PanelTheme.withAlpha(PanelTheme.DIAL_SECTOR_BORDER, 0.45f * ringReveal)
             )
-            PanelTheme.drawStatusDot(g, (pillX + 9).toFloat(), (pillY + 10).toFloat(), radius = 2.4f, color = node.dotColor)
-            val lbl = ellipsize(tr(node.labelKey), pillW - 22)
-            g.drawString(screenFont, lbl, pillX + 16, pillY + 6, if (node.active) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_INK, false)
+        }
 
-            registerHitRegion(
-                HitRegion(pillX, pillY, pillW, pillH, widgetId = "ov.radial.${node.id}", onClick = node.onToggle)
+        val pointerInsideViewport = scissorStack.containsPoint(mouseX, mouseY)
+        val hoveredSectorIdx = if (pointerInsideViewport) {
+            hitTestAnnularSector(mouseX.toDouble(), mouseY.toDouble(), hubCx, hubCy, rInner, rOuter, sectors.size, -90.0, 4.0)
+        } else {
+            -1
+        }
+
+        // 顺时针错峰绘制 6 枚环形扇区瓣
+        val stepDeg = 360.0 / sectors.size
+        val gapDeg = 4.0
+        for ((idx, sec) in sectors.withIndex()) {
+            val secReveal = ((openProgress - 0.08f - idx * 0.055f) / 0.48f).coerceIn(0f, 1f)
+            if (secReveal <= 0.02f) continue
+
+            val isHov = hoveredSectorIdx == idx
+            val hvProg = motion.widgetHover("ov.dial.sec.${sec.id}", isHov)
+            val radShift = (1f - secReveal) * 7f + hvProg * 2.4f
+            val curInR = rInner + (1f - secReveal) * 3f
+            val curOutR = rOuter + radShift
+
+            val centerDeg = -90.0 + idx * stepDeg
+            val startRad = Math.toRadians(centerDeg - (stepDeg - gapDeg) * 0.5).toFloat()
+            val endRad = Math.toRadians(centerDeg + (stepDeg - gapDeg) * 0.5).toFloat()
+
+            val fillBase = when {
+                sec.active -> PanelTheme.lerpArgb(PanelTheme.INK_CONSOLE, PanelTheme.INK_CONSOLE_HOVER, hvProg * 0.65f)
+                else -> PanelTheme.lerpArgb(PanelTheme.PAPER_CARD, PanelTheme.DIAL_SECTOR_HOVER_BG, hvProg)
+            }
+            val borderBase = when {
+                sec.active -> PanelTheme.INK_CONSOLE
+                isHov -> PanelTheme.ACCENT_ORANGE
+                else -> PanelTheme.DIAL_SECTOR_BORDER
+            }
+            SmoothVectorRenderer.drawAnnularSector(
+                g,
+                hubCx,
+                hubCy,
+                curInR,
+                curOutR,
+                startRad,
+                endRad,
+                PanelTheme.withAlpha(fillBase, secReveal),
+                PanelTheme.withAlpha(borderBase, secReveal),
+                if (sec.active || isHov) 1.0f else 0.78f
             )
-        }
-        ly += hubHeight + 6
 
-        // 3. 模块化功能卡片承接区（仅渲染圆盘打开的功能块，单张时横跨居中，多张时双列平衡瀑布流）
-        data class ActivePanel(val id: String, val height: Int, val drawer: (px: Int, py: Int, pw: Int) -> Unit)
-        val activePanels = ArrayList<ActivePanel>(6)
+            // 激活态外弧强调微条或异常状态角标
+            if (sec.active) {
+                val arcSpan = (endRad - startRad) * 0.44f
+                val midRad = (startRad + endRad) * 0.5f
+                SmoothVectorRenderer.drawAnnularSector(
+                    g,
+                    hubCx,
+                    hubCy,
+                    curOutR - 2.3f,
+                    curOutR - 0.6f,
+                    midRad - arcSpan * 0.5f,
+                    midRad + arcSpan * 0.5f,
+                    PanelTheme.withAlpha(sec.accentCol, secReveal),
+                    0,
+                    0f
+                )
+            } else if (sec.hasAlert) {
+                val badgeRad = Math.toRadians(centerDeg)
+                val bx = (hubCx + cos(badgeRad).toFloat() * (curOutR - 5f)).roundToInt()
+                val by = (hubCy + sin(badgeRad).toFloat() * (curOutR - 5f)).roundToInt()
+                g.fill(bx - 2, by - 2, bx + 3, by + 3, PanelTheme.withAlpha(PanelTheme.STATE_DANGER, secReveal))
+            }
 
-        if (ovShowPerf) {
-            activePanels.add(ActivePanel("perf", 124) { px, py, pw ->
-                renderOverviewPerfCard(g, px, py, pw, snap, mouseX, mouseY)
-            })
-        }
-        if (ovShowMetrics) {
-            activePanels.add(ActivePanel("metrics", 58) { px, py, pw ->
-                renderOverviewMetricsCard(g, px, py, pw, stats)
-            })
-        }
-        if (ovShowSession) {
-            activePanels.add(ActivePanel("session", 76) { px, py, pw ->
-                renderOverviewSessionCard(g, px, py, pw, snap, mouseX, mouseY)
-            })
-        }
-        if (ovShowEnv) {
-            activePanels.add(ActivePanel("env", 64) { px, py, pw ->
-                renderOverviewEnvCard(g, px, py, pw, snap)
-            })
-        }
-        if (ovShowHealth) {
-            val hCardH = 44 + max(1, healthRows.size) * 15
-            activePanels.add(ActivePanel("health", hCardH) { px, py, pw ->
-                renderOverviewHealthCard(g, px, py, pw, healthRows, failedChecks, mouseX, mouseY)
-            })
-        }
-        if (ovShowDomains) {
-            val dCardH = 30 + max(1, domains.size) * 16
-            activePanels.add(ActivePanel("domains", dCardH) { px, py, pw ->
-                renderOverviewDomainsCard(g, px, py, pw, domains)
-            })
+            // 扇区几何质心双行标签（主标题 + 英文微标）
+            val midAngle = Math.toRadians(centerDeg)
+            val labelR = (curInR + curOutR) * 0.5f
+            val lx = hubCx + cos(midAngle).toFloat() * labelR
+            val lyText = hubCy + sin(midAngle).toFloat() * labelR
+            val mainFg = PanelTheme.withAlpha(if (sec.active) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_INK, secReveal)
+            val subFg = PanelTheme.withAlpha(if (sec.active) PanelTheme.TEXT_ON_DARK_DIM else PanelTheme.TEXT_CAPTION, secReveal)
+            val mainLbl = tr(sec.labelKey)
+
+            g.pose().withPose {
+                translate(lx.toDouble(), (lyText - 3.6f).toDouble(), 0.0)
+                scale(0.84f, 0.84f, 1f)
+                val mw = screenFont.width(mainLbl)
+                g.drawString(screenFont, mainLbl, -mw / 2, 0, mainFg, false)
+            }
+            g.pose().withPose {
+                translate(lx.toDouble(), (lyText + 4.2f).toDouble(), 0.0)
+                scale(0.56f, 0.56f, 1f)
+                val swTxt = screenFont.width(sec.engCode)
+                g.drawString(screenFont, sec.engCode, -swTxt / 2, 0, subFg, false)
+            }
         }
 
+        // 圆心三轨同心稳态比例弧（健康率 / 模块活跃率 / JVM 堆占用率 — 顺滑不闪烁）
+        val healthRatio = (passedChecks.toFloat() / totalChecks.toFloat()).coerceIn(0f, 1f)
+        val activeDomCount = domains.count { runCatching { it.statusSupplier().ok }.getOrDefault(true) }
+        val domRatio = if (domains.isEmpty()) 1f else (activeDomCount.toFloat() / domains.size.toFloat()).coerceIn(0f, 1f)
+        val heapRatio = snap.heapRatio.coerceIn(0.03f, 1f)
+
+        val gaugeStart = Math.toRadians(-90.0).toFloat()
+        val gaugeSweep = Math.toRadians(232.0).toFloat()
+        val gR1 = rInner * 0.74f
+        val gR2 = rInner * 0.59f
+        val gR3 = rInner * 0.44f
+        val arcThick = max(2.2f, rInner * 0.068f)
+
+        SmoothVectorRenderer.drawGaugeArc(
+            g, hubCx, hubCy, gR1, gaugeStart, gaugeSweep, arcThick,
+            PanelTheme.DIAL_GAUGE_TRACK,
+            if (failedChecks == 0) PanelTheme.INK_CONSOLE else PanelTheme.STATE_DANGER,
+            healthRatio * ringReveal
+        )
+        SmoothVectorRenderer.drawGaugeArc(
+            g, hubCx, hubCy, gR2, gaugeStart, gaugeSweep, arcThick,
+            PanelTheme.DIAL_GAUGE_TRACK,
+            PanelTheme.ACCENT_SKY,
+            domRatio * ringReveal
+        )
+        SmoothVectorRenderer.drawGaugeArc(
+            g, hubCx, hubCy, gR3, gaugeStart, gaugeSweep, arcThick,
+            PanelTheme.DIAL_GAUGE_TRACK,
+            PanelTheme.ACCENT_ORANGE,
+            heapRatio * ringReveal
+        )
+
+        // 12 点钟弧线起点左侧三行微型对齐读数图例
+        if (rInner >= 40f && ringReveal > 0.4f) {
+            val legLines = arrayOf(
+                "CHK $passedChecks/$totalChecks",
+                "DOM ${domains.size}",
+                "MEM ${(snap.heapRatio * 100f).roundToInt()}%"
+            )
+            val legRadii = floatArrayOf(gR1, gR2, gR3)
+            for (li in legLines.indices) {
+                g.pose().withPose {
+                    translate((hubCx - 3.5f).toDouble(), (hubCy - legRadii[li] - 2.2f).toDouble(), 0.0)
+                    scale(0.50f, 0.50f, 1f)
+                    val tw = screenFont.width(legLines[li])
+                    g.drawString(screenFont, legLines[li], -tw, 0, PanelTheme.TEXT_CAPTION, false)
+                }
+            }
+        }
+
+        // 圆心中央核心状态与一键全展/精简开关
+        val openCount = sectors.count { it.active }
+        val coreHitR = rInner * 0.38f
+        val coreHovered = pointerInsideViewport &&
+            kotlin.math.hypot((mouseX - hubCx).toDouble(), (mouseY - hubCy).toDouble()) <= coreHitR
+        val badgeW = 30
+        val badgeX = (hubCx - badgeW * 0.5f).roundToInt()
+        val badgeY = (hubCy - 9f).roundToInt()
+        PanelTheme.drawChamferedBox(
+            g,
+            badgeX,
+            badgeY,
+            badgeW,
+            8,
+            chamferBottomRight = 2,
+            fillColor = if (coreHovered) PanelTheme.ACCENT_ORANGE else PanelTheme.INK_CONSOLE
+        )
+        g.pose().withPose {
+            translate(hubCx.toDouble(), (badgeY + 2).toDouble(), 0.0)
+            scale(0.54f, 0.54f, 1f)
+            val tag = "PANELS"
+            g.drawString(screenFont, tag, -screenFont.width(tag) / 2, 0, PanelTheme.TEXT_ON_DARK, false)
+        }
+        val countStr = "$openCount / ${sectors.size}"
+        g.pose().withPose {
+            translate(hubCx.toDouble(), (hubCy + 2f).toDouble(), 0.0)
+            scale(0.95f, 0.95f, 1f)
+            g.drawString(screenFont, countStr, -screenFont.width(countStr) / 2, 0, PanelTheme.TEXT_INK, false)
+        }
+
+        // 保留圆心悬浮提示框，并使用精确极坐标闭包处理圆盘扇区和圆心点击
+        registerHitRegion(
+            HitRegion(
+                x = (hubCx - coreHitR).roundToInt(),
+                y = (hubCy - coreHitR).roundToInt(),
+                w = (coreHitR * 2f).roundToInt(),
+                h = (coreHitR * 2f).roundToInt(),
+                tooltipKey = "epiphy_surface2d.panel.overview.hubCollapseTip"
+            ) {}
+        )
+        overviewPolarHandlers.add { clickMx, clickMy ->
+            if (!scissorStack.containsPoint(clickMx.roundToInt(), clickMy.roundToInt()) && false) {
+                false
+            } else {
+                val dist = kotlin.math.hypot(clickMx - hubCx, clickMy - hubCy)
+                if (dist <= coreHitR) {
+                    motion.triggerWidgetPress("ov.hubCenter")
+                    val allOpen = ovShowMetrics && ovShowPerf && ovShowSession && ovShowEnv && ovShowHealth && ovShowDomains
+                    if (allOpen) {
+                        ovShowMetrics = true
+                        ovShowPerf = true
+                        ovShowSession = true
+                        ovShowEnv = true
+                        ovShowHealth = false
+                        ovShowDomains = false
+                    } else {
+                        ovShowMetrics = true
+                        ovShowPerf = true
+                        ovShowSession = true
+                        ovShowEnv = true
+                        ovShowHealth = true
+                        ovShowDomains = true
+                    }
+                    true
+                } else {
+                    val hitIdx = hitTestAnnularSector(clickMx, clickMy, hubCx, hubCy, rInner, rOuter, sectors.size, -90.0, 4.0)
+                    if (hitIdx in sectors.indices) {
+                        motion.triggerWidgetPress("ov.sec.$hitIdx")
+                        sectors[hitIdx].onToggle()
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+
+        // 渲染左右对称翼卡片与连接圆盘赤道的水平机械对位引线
+        if (wideFlankLayout) {
+            if (leftWingCards.isNotEmpty()) {
+                val lxCard = x
+                var cyLeft = (hubCy - leftTotalH * 0.5f).roundToInt().coerceAtLeast(ly)
+                val anchorLineX0 = (lxCard + wingW).toFloat()
+                val anchorLineX1 = hubCx - rOuter - 7f
+                if (anchorLineX1 > anchorLineX0 + 3f) {
+                    SmoothVectorRenderer.drawSmoothConnector(g, anchorLineX0, hubCy, anchorLineX1, hubCy, PanelTheme.DIAL_SECTOR_BORDER, 0.85f, false, false)
+                    g.fill((anchorLineX1 - 3f).roundToInt(), (hubCy - 2f).roundToInt(), anchorLineX1.roundToInt(), (hubCy + 2f).roundToInt(), PanelTheme.INK_CONSOLE)
+                }
+                for ((ch, drawer) in leftWingCards) {
+                    drawer(lxCard, cyLeft, wingW)
+                    cyLeft += ch + 8
+                }
+            }
+            if (rightWingCards.isNotEmpty()) {
+                val rxCard = x + w - wingW
+                var cyRight = (hubCy - rightTotalH * 0.5f).roundToInt().coerceAtLeast(ly)
+                val anchorLineX0 = hubCx + rOuter + 7f
+                val anchorLineX1 = rxCard.toFloat()
+                if (anchorLineX1 > anchorLineX0 + 3f) {
+                    SmoothVectorRenderer.drawSmoothConnector(g, anchorLineX0, hubCy, anchorLineX1, hubCy, PanelTheme.DIAL_SECTOR_BORDER, 0.85f, false, false)
+                    g.fill(anchorLineX0.roundToInt(), (hubCy - 2f).roundToInt(), (anchorLineX0 + 3f).roundToInt(), (hubCy + 2f).roundToInt(), PanelTheme.INK_CONSOLE)
+                }
+                for ((ch, drawer) in rightWingCards) {
+                    drawer(rxCard, cyRight, wingW)
+                    cyRight += ch + 8
+                }
+            }
+        }
+
+        ly += stageH + 8
+
+        // 3. 下方宽幅承接区（单张通栏，多张宽屏双列瀑布流）
         var bottomY = ly
-        if (activePanels.size == 1) {
-            val only = activePanels[0]
-            only.drawer(x, ly, w)
-            bottomY = ly + only.height
-        } else if (activePanels.size > 1) {
-            val twoCol = w >= 430
-            if (!twoCol) {
+        if (bottomCards.size == 1) {
+            val (hOnly, drawerOnly) = bottomCards[0]
+            drawerOnly(x, ly, w)
+            bottomY = ly + hOnly
+        } else if (bottomCards.size > 1) {
+            if (w < 440) {
                 var cy = ly
-                for (p in activePanels) {
-                    p.drawer(x, cy, w)
-                    cy += p.height + 8
+                for ((ch, drawer) in bottomCards) {
+                    drawer(x, cy, w)
+                    cy += ch + 8
                 }
                 bottomY = cy
             } else {
@@ -823,13 +1171,13 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 val rightX = x + leftW + colGap
                 var colY0 = ly
                 var colY1 = ly
-                for (p in activePanels) {
+                for ((ch, drawer) in bottomCards) {
                     if (colY0 <= colY1) {
-                        p.drawer(x, colY0, leftW)
-                        colY0 += p.height + 8
+                        drawer(x, colY0, leftW)
+                        colY0 += ch + 8
                     } else {
-                        p.drawer(rightX, colY1, rightW)
-                        colY1 += p.height + 8
+                        drawer(rightX, colY1, rightW)
+                        colY1 += ch + 8
                     }
                 }
                 bottomY = max(colY0, colY1)
@@ -1604,23 +1952,61 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 drawTitleWithSubDesc(g, rx + textShiftX, ry, rh, maxTextW, tr(item.labelKey), inlineDesc)
                 val curId = item.getter()
                 val selIdx = item.options.indexOfFirst { it.optionId.equals(curId, ignoreCase = true) }.coerceAtLeast(0)
-                renderSegmentedSelector(
-                    g = g,
-                    controlId = item.id,
-                    x = rx + rw - segW,
-                    y = ry + (rh - 20) / 2,
-                    w = segW,
-                    h = 20,
-                    labels = item.options.map { tr(it.labelKey) },
-                    selectedIndex = selIdx,
-                    enabled = !locked,
-                    tooltipKey = item.tooltipKey,
-                    mouseX = mouseX,
-                    mouseY = mouseY
-                ) { nextIdx ->
-                    val chosen = item.options.getOrNull(nextIdx)
-                    if (chosen != null && viewModel.markDraftMutated()) {
-                        item.setter(chosen.optionId)
+                val labels = item.options.map { tr(it.labelKey) }
+                val fitsInline = item.options.size <= 3 && labels.all { this.font.width(it) + 10 <= segW / max(1, item.options.size) }
+                val ctrlX = rx + rw - segW
+                val ctrlY = ry + (rh - 20) / 2
+                if (fitsInline) {
+                    renderSegmentedSelector(
+                        g = g,
+                        controlId = item.id,
+                        x = ctrlX,
+                        y = ctrlY,
+                        w = segW,
+                        h = 20,
+                        labels = labels,
+                        selectedIndex = selIdx,
+                        enabled = !locked,
+                        tooltipKey = item.tooltipKey,
+                        mouseX = mouseX,
+                        mouseY = mouseY
+                    ) { nextIdx ->
+                        val chosen = item.options.getOrNull(nextIdx)
+                        if (chosen != null && viewModel.markDraftMutated()) {
+                            item.setter(chosen.optionId)
+                        }
+                    }
+                } else {
+                    val activeLbl = labels.getOrNull(selIdx) ?: curId
+                    drawInteractiveChamferButton(
+                        g = g,
+                        id = "cfg.dd.${item.id}",
+                        label = "${ellipsize(activeLbl, max(24, segW - 22))} ▾",
+                        x = ctrlX,
+                        y = ctrlY,
+                        w = segW,
+                        h = 20,
+                        mouseX = mouseX,
+                        mouseY = mouseY,
+                        primary = false,
+                        enabled = !locked && item.options.isNotEmpty(),
+                        tooltipKey = item.tooltipKey
+                    ) {
+                        val pairs = item.options.map { it.optionId to tr(it.labelKey) }
+                        activeControlDropdown = PanelIndustrialWidgets.PanelDropdownOverlay(
+                            anchorX = ctrlX,
+                            anchorY = ctrlY + 2,
+                            anchorW = segW,
+                            options = pairs,
+                            selectedId = curId,
+                            onSelect = { chosen ->
+                                if (viewModel.markDraftMutated()) {
+                                    item.setter(chosen)
+                                }
+                                activeControlDropdown = null
+                            },
+                            onDismiss = { activeControlDropdown = null }
+                        )
                     }
                 }
             }
@@ -3823,6 +4209,10 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (motion.isClosing) return true
+        val dd = activeControlDropdown
+        if (dd != null) {
+            return dd.mouseClicked(mouseX, mouseY, button)
+        }
         // 右键点击交互拓扑画布中的任意节点：临时隐藏该节点及杂乱连线以辅助聚焦分析
         if (button == 1 && viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY && activeGraphSupportsCamera) {
             val hitNode = cachedGraphTargets.asReversed().firstOrNull {
@@ -3870,7 +4260,41 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     }
                 }
             }
-            val hit = hitRegions.asReversed().firstOrNull { it.contains(mouseX, mouseY) }
+            // 概览页视口内优先使用逆仿射坐标命中环形扇区与圆盘，再匹配常规矩形热区
+            val vb = overviewViewportBounds
+            val inOvViewport = viewModel.activeTab == PanelWorkspaceTab.OVERVIEW_GUIDE &&
+                mouseX >= vb[0] && mouseX < vb[0] + vb[2] &&
+                mouseY >= vb[1] && mouseY < vb[1] + vb[3]
+            var testMx = mouseX
+            var testMy = mouseY
+            if (inOvViewport && overviewTiltActive) {
+                inverseProjectOverviewPoint(
+                    mouseX,
+                    mouseY,
+                    overviewTiltCx,
+                    overviewTiltCy,
+                    overviewParallaxX,
+                    overviewParallaxY,
+                    overviewTiltWeight,
+                    overviewInvMouseScratch
+                )
+                testMx = overviewInvMouseScratch[0]
+                testMy = overviewInvMouseScratch[1]
+            }
+            if (inOvViewport) {
+                for (handler in overviewPolarHandlers.asReversed()) {
+                    if (handler(testMx, testMy)) {
+                        return true
+                    }
+                }
+            }
+            val hit = hitRegions.asReversed().firstOrNull {
+                if (inOvViewport && it.y >= vb[1] && it.y + it.h <= vb[1] + vb[3]) {
+                    it.contains(testMx, testMy)
+                } else {
+                    it.contains(mouseX, mouseY)
+                }
+            }
             if (hit != null) {
                 if (hit.enabled) {
                     if (hit.widgetId != null) {
@@ -3894,6 +4318,10 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     }
 
     override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
+        val dd = activeControlDropdown
+        if (dd != null && button == 0) {
+            return dd.mouseDragged(mouseY)
+        }
         if (button == 0 && mainScrollbar.dragging) {
             mainScrollbar.mouseDragged(mouseY) { next ->
                 targetScrollY = next.coerceIn(0.0, maxScrollY())
@@ -3928,6 +4356,11 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     }
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        val dd = activeControlDropdown
+        if (dd != null) {
+            dd.mouseReleased()
+            return true
+        }
         if (button == 0) {
             if (mainScrollbar.dragging) {
                 mainScrollbar.mouseReleased()
@@ -3966,6 +4399,11 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, delta: Double): Boolean {
         if (motion.isClosing) return true
+        val dd = activeControlDropdown
+        if (dd != null) {
+            return dd.mouseScrolled(delta)
+        }
+        activeControlDropdown = null
         if (viewModel.activeTab == PanelWorkspaceTab.EOM_TOPOLOGY) {
             val ib = cachedInspectorScrollBounds
             if (ib[2] > 0 && inspectorMaxScrollY > 0.0 &&
@@ -4034,6 +4472,10 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 }
             }
         } else {
+            if (activeControlDropdown != null && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                activeControlDropdown = null
+                return true
+            }
             val pressedKey = InputConstants.getKey(keyCode, scanCode)
             if (keyCode == GLFW.GLFW_KEY_ESCAPE ||
                 (pressedKey != InputConstants.UNKNOWN && EpiphySurface2DClientBootstrap.openPanelKeyMapping.key == pressedKey)

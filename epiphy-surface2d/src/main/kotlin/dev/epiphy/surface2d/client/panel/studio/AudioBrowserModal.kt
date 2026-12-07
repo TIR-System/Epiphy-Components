@@ -159,6 +159,10 @@ class AudioBrowserModal(
         g.fill(0, 0, screenW, screenH, PanelTheme.BG_SCREEN_SCRIM)
         PanelTheme.drawEditorialSheet(g, modalX, modalY, modalW, modalH, anchorColor = PanelTheme.ACCENT_ORANGE)
         g.drawString(font, tr("epiphy_surface2d.studio.audio.browserTitle"), modalX + 10, modalY + 8, PanelTheme.TEXT_INK, false)
+        drawBtn(g, font, modalX + modalW - 26, modalY + 5, 16, 16, "×", false, mouseX, mouseY) {
+            stopAnyAudition()
+            onCancel()
+        }
 
         // 三源标签页
         val tabs = listOf(
@@ -432,6 +436,11 @@ class AudioBrowserModal(
         }
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
+        if (mx < modalX - 6 || mx > modalX + modalW + 6 || my < modalY - 6 || my > modalY + modalH + 6) {
+            stopAnyAudition()
+            onCancel()
+            return true
+        }
         val hit = clickBoxes.asReversed().firstOrNull { mx in it.x until (it.x + it.w) && my in it.y until (it.y + it.h) }
         hit?.action?.invoke()
         return true

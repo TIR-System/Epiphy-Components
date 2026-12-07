@@ -442,4 +442,148 @@ class StudioAndOverviewTest {
         assertEquals(0.0, gEnd, 1e-4)
         assertEquals("0.00:0.25,0.70:1.65,1.00:0.00", StudioPreviewCanvas.formatCurvePoints(parsed))
     }
+
+    @Test
+    fun `overview 2d affine inverse projection, 6-sector annular dial hit-test, scalar heightfield, scissor point guard and live preview sync hold`() {
+        // 1. Overview 零 Z 2D 仿射前缩变换与解析逆投影往返精度 (< 1e-3 px)
+        val cx = 320f
+        val cy = 190f
+        val px = 0.72f
+        val py = -0.58f
+        val weight = 1.0f
+        val aff = FloatArray(6)
+        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeOverviewAffineParams(px, py, weight, aff)
+        val lx = 412.5
+        val ly = 128.25
+        val dx = lx - cx
+        val dy = ly - cy
+        val screenX = cx + aff[4] + aff[0] * dx + aff[2] * dy
+        val screenY = cy + aff[5] + aff[3] * dx + aff[1] * dy
+        val inv = DoubleArray(2)
+        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.inverseProjectOverviewPoint(
+            screenX, screenY, cx, cy, px, py, weight, inv
+        )
+        assertEquals(lx, inv[0], 1e-3)
+        assertEquals(ly, inv[1], 1e-3)
+
+        // 2. 6 扇区环形圆盘极坐标命中与间隙拒绝测试
+        val innerR = 46f
+        val outerR = 76f
+        val midR = 61.0
+        for (expectedIdx in 0 until 6) {
+            val rad = Math.toRadians(-90.0 + expectedIdx * 60.0)
+            val mx = cx + kotlin.math.cos(rad) * midR
+            val my = cy + kotlin.math.sin(rad) * midR
+            assertEquals(
+                expectedIdx,
+                dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.hitTestAnnularSector(
+                    mx, my, cx, cy, innerR, outerR, 6, -90.0, 4.5
+                )
+            )
+        }
+        // 扇区交界缝隙 (-60° = -90° + 30°) 与圆心空腔必须返回 -1
+        val gapRad = Math.toRadians(-60.0)
+        assertEquals(
+            -1,
+            dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.hitTestAnnularSector(
+                cx + kotlin.math.cos(gapRad) * midR,
+                cy + kotlin.math.sin(gapRad) * midR,
+                cx, cy, innerR, outerR, 6, -90.0, 4.5
+            )
+        )
+        assertEquals(
+            -1,
+            dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.hitTestAnnularSector(
+                cx.toDouble(), cy.toDouble(), cx, cy, innerR, outerR, 6, -90.0, 4.5
+            )
+        )
+
+        // 3. 单标量地形高度场有限性与非退化梯度校验
+        var hMin = Float.POSITIVE_INFINITY
+        var hMax = Float.NEGATIVE_INFINITY
+        for (iy in 0..10) {
+            for (ix in 0..10) {
+                val h = dev.epiphy.surface2d.client.panel.SmoothVectorRenderer.sampleTopographicHeight(
+                    ix / 10f, iy / 10f, 0.35f
+                )
+                assertTrue(h.isFinite())
+                if (h < hMin) hMin = h
+                if (h > hMax) hMax = h
+            }
+        }
+        assertTrue(hMax - hMin > 0.35f, "Topographic scalar field must exhibit non-trivial relief")
+
+        // 4. ScissorStack.containsPoint 嵌套视口裁剪判定
+        val sc = dev.epiphy.surface2d.client.panel.ScissorStack()
+        assertTrue(sc.containsPoint(999, 999))
+        sc.pushRect(null, 100, 50, 200, 120)
+        sc.pushRect(null, 150, 80, 300, 200)
+        assertTrue(sc.containsPoint(180, 100))
+        assertTrue(!sc.containsPoint(120, 100)) // 被内层左边界 150 裁掉
+        assertTrue(!sc.containsPoint(260, 175)) // 被外层底边界 170 裁掉
+        sc.pop(null)
+        sc.pop(null)
+
+        // 5. StudioViewModel.syncLivePreview 实时同步、60ms 节流与无断流音频热调制
+        var livePushCount = 0
+        var modulatedVol = -1f
+        val fakeAudioTarget = object : dev.epiphy.api.panel.StudioTargetDescriptor {
+            override val targetId = "test.audio"
+            override val moduleId = "epiphy_test"
+            override val sortOrder = 1
+            override val titleKey = "t"
+            override val subtitleKey = "s"
+            override val v7OnTarget = "audio.field"
+            override val previewCapabilities = setOf(dev.epiphy.api.panel.StudioPreviewCapability.AUDIO_AUDITION)
+            override fun buildParams() = listOf(
+                dev.epiphy.api.panel.StudioParamSpec.SoundRef("sound", "l", "minecraft:block.note_block.harp"),
+                dev.epiphy.api.panel.StudioParamSpec.Range("volume", "v", 0.1, 2.0, 0.05, "", 1.0),
+                dev.epiphy.api.panel.StudioParamSpec.Choice("presetChoice", "p", listOf(dev.epiphy.api.panel.PanelChoiceOption("a", "la"), dev.epiphy.api.panel.PanelChoiceOption("b", "lb")), "a")
+            )
+            override fun onParamMutated(paramId: String, newValue: Any, currentValues: Map<String, Any>): Map<String, Any> =
+                if (paramId == "presetChoice" && newValue == "b") mapOf("volume" to 1.45) else emptyMap()
+            override fun exportAll(values: Map<String, Any>) = dev.epiphy.api.panel.StudioExportBundle("{}", "", "")
+            override fun triggerPreview(values: Map<String, Any>): dev.epiphy.api.panel.PanelActionFeedback {
+                livePushCount++
+                return dev.epiphy.api.panel.PanelActionFeedback(true, "ok")
+            }
+        }
+        ControlPanelRegistry.clearAllForTest()
+        try {
+            ControlPanelRegistry.registerStudioMediaHost(object : dev.epiphy.api.panel.StudioMediaHostSpi {
+                override fun listLocalAudioFiles() = emptyList<dev.epiphy.api.panel.StudioMediaAssetEntry>()
+                override fun listLocalAudioAliases() = emptyMap<String, String>()
+                override fun upsertLocalAudioAlias(aliasId: String, fileRef: String) = false
+                override fun deleteLocalAudioAlias(aliasId: String) = false
+                override fun openLocalAudioDirectory() = false
+                override fun listServerSharedAudio() = emptyList<dev.epiphy.api.panel.StudioMediaAssetEntry>()
+                override fun requestRefreshServerSharedAudio() {}
+                override fun auditionSound(soundId: String, volume: Float, pitch: Float, range: Float, falloff: String, spatial3D: Boolean) = true
+                override fun stopAudition() {}
+                override fun activeAuditionSoundId(): String? = "minecraft:block.note_block.harp"
+                override fun modulateAudition(volume: Float, pitch: Float, range: Float, falloff: String, spatial3D: Boolean): Boolean {
+                    modulatedVol = volume
+                    return true
+                }
+            })
+            val vm = dev.epiphy.surface2d.client.panel.studio.StudioViewModel(
+                modeProvider = { dev.epiphy.api.bus.BusOperatingMode.GOVERNED_CORE_BUS },
+                targetsSupplier = { listOf(fakeAudioTarget) }
+            )
+            vm.initialize("test.audio")
+            assertTrue(vm.triggerActivePreview())
+            assertEquals(1, livePushCount)
+
+            // 派生回填 + 试播中热调制（不重新触发 triggerPreview 断流）
+            vm.setParamValue("test.audio", "presetChoice", "b")
+            assertEquals(1.45, (vm.snapshotValues(fakeAudioTarget)["volume"] as Number).toDouble(), 1e-4)
+            val tNow = System.currentTimeMillis() + 120L
+            assertTrue(!vm.syncLivePreview(tNow - 110L)) // 60ms 节流窗口内不重复推送
+            assertTrue(vm.syncLivePreview(tNow))
+            assertEquals(1.45f, modulatedVol, 1e-3f)
+            assertEquals(1, livePushCount)
+        } finally {
+            ControlPanelRegistry.clearAllForTest()
+        }
+    }
 }

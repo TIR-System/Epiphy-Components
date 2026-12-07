@@ -504,6 +504,13 @@ interface StudioMediaHostSpi {
     ): Boolean
     fun stopAudition()
     fun activeAuditionSoundId(): String?
+    fun modulateAudition(
+        volume: Float = 1.0f,
+        pitch: Float = 1.0f,
+        range: Float = 24.0f,
+        falloff: String = "smooth",
+        spatial3D: Boolean = false
+    ): Boolean = false
 }
 
 /**
@@ -649,6 +656,8 @@ interface StudioTargetDescriptor {
         PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
 
     fun stopPreview() {}
+
+    fun onParamMutated(paramId: String, newValue: Any, currentValues: Map<String, Any>): Map<String, Any> = emptyMap()
 
     fun importFromText(rawText: String): Map<String, Any>? = null
 }

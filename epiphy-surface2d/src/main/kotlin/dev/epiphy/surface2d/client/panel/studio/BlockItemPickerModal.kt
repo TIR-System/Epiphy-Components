@@ -217,10 +217,14 @@ class BlockItemPickerModal(
         val titleKey = if (pickBlocks) "epiphy_surface2d.studio.picker.blockTitle" else "epiphy_surface2d.studio.picker.itemTitle"
         g.drawString(font, tr(titleKey), modalX + 10, modalY + 8, PanelTheme.TEXT_INK, false)
 
-        // 右上角：准星方块 / 主手物品快速拾取按钮
+        // 右上角：准星方块 / 主手物品快速拾取按钮 + × 关闭按钮
+        val closeX = modalX + modalW - 26
+        val closeY = modalY + 5
+        drawActionButton(g, font, "picker.close", closeX, closeY, 16, 16, "×", false, mouseX, mouseY)
+
         val quickLabel = tr(if (pickBlocks) "epiphy_surface2d.studio.picker.pickCrosshair" else "epiphy_surface2d.studio.picker.pickMainhand")
         val quickW = min(160, font.width(quickLabel) + 14)
-        val quickX = modalX + modalW - quickW - 10
+        val quickX = closeX - quickW - 6
         val quickY = modalY + 5
         drawActionButton(g, font, "picker.quick", quickX, quickY, quickW, 16, quickLabel, true, mouseX, mouseY)
 
@@ -477,6 +481,15 @@ class BlockItemPickerModal(
         if (button != 0) return true
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
+        if (mx < modalX - 6 || mx > modalX + modalW + 6 || my < modalY - 6 || my > modalY + modalH + 6) {
+            onCancel()
+            return true
+        }
+        val closeX = modalX + modalW - 26
+        if (mx in closeX until (closeX + 16) && my in (modalY + 5) until (modalY + 21)) {
+            onCancel()
+            return true
+        }
         val prevFocused = focusedField
 
         if (modScrollbar.mouseClicked(mouseX, mouseY, modScrollOffset.toDouble()) { next ->
@@ -520,7 +533,7 @@ class BlockItemPickerModal(
 
         val quickLabel = tr(if (pickBlocks) "epiphy_surface2d.studio.picker.pickCrosshair" else "epiphy_surface2d.studio.picker.pickMainhand")
         val quickW = min(160, Minecraft.getInstance().font.width(quickLabel) + 14)
-        val quickX = modalX + modalW - quickW - 10
+        val quickX = modalX + modalW - 26 - quickW - 6
         val quickY = modalY + 5
         if (mx in quickX until (quickX + quickW) && my in quickY until (quickY + 16)) {
             pickFromWorldOrHand()

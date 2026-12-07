@@ -95,6 +95,7 @@ class ColorPickerWidget(
         g.fill(0, 0, screenW, screenH, PanelTheme.BG_SCREEN_SCRIM)
         PanelTheme.drawEditorialSheet(g, modalX, modalY, modalW, modalH, anchorColor = PanelTheme.ACCENT_ORANGE)
         g.drawString(font, tr("epiphy_surface2d.studio.picker.colorTitle"), modalX + 10, modalY + 8, PanelTheme.TEXT_INK, false)
+        drawButton(g, font, modalX + modalW - 26, modalY + 5, 16, 16, "×", false, mouseX, mouseY)
 
         svX = modalX + 12
         svY = modalY + 24
@@ -249,7 +250,7 @@ class ColorPickerWidget(
             font = font,
             motion = motion,
             wipeSpanScratch = wipeScratch,
-            id = "col.${if (primary) "ok" else "cancel"}",
+            id = "col.$x.$y.$w",
             label = label,
             x = x,
             y = y,
@@ -264,6 +265,14 @@ class ColorPickerWidget(
         if (button != 0) return true
         val mx = mouseX.toInt()
         val my = mouseY.toInt()
+        if (mx < modalX - 6 || mx > modalX + modalW + 6 || my < modalY - 6 || my > modalY + modalH + 6) {
+            onCancel()
+            return true
+        }
+        if (mx in (modalX + modalW - 26) until (modalX + modalW - 10) && my in (modalY + 5) until (modalY + 21)) {
+            onCancel()
+            return true
+        }
         hexFocused = false
         hexSelectionAll = false
 

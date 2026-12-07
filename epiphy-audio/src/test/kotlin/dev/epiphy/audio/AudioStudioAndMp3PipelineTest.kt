@@ -216,4 +216,104 @@ class AudioStudioAndMp3PipelineTest {
             Files.deleteIfExists(sharedSample)
         }
     }
+
+    @Test
+    fun `AudioDurationProbe parses WAV FLAC OGG and Xing MP3 headers accurately and rejects malformed bytes`() {
+        // 1. WAV: 48000 Hz stereo 16-bit => byteRate = 192000, dataSize = 576000 => 3.0s ("00:03")
+        val wavBuf = java.nio.ByteBuffer.allocate(44 + 64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        wavBuf.put("RIFF".toByteArray(Charsets.US_ASCII))
+        wavBuf.putInt(36 + 576_000)
+        wavBuf.put("WAVE".toByteArray(Charsets.US_ASCII))
+        wavBuf.put("fmt ".toByteArray(Charsets.US_ASCII))
+        wavBuf.putInt(16)
+        wavBuf.putShort(1) // PCM
+        wavBuf.putShort(2) // stereo
+        wavBuf.putInt(48_000)
+        wavBuf.putInt(192_000) // byteRate
+        wavBuf.putShort(4)
+        wavBuf.putShort(16)
+        wavBuf.put("data".toByteArray(Charsets.US_ASCII))
+        wavBuf.putInt(576_000)
+        val wavFile = Files.createTempFile("epiphy_probe_test_", ".wav")
+        try {
+            // 写入完整文件大小使安全夹紧后的 dataSize == 576_000
+            val fullWav = ByteArray(44 + 576_000)
+            System.arraycopy(wavBuf.array(), 0, fullWav, 0, 44)
+            Files.write(wavFile, fullWav)
+            assertEquals(3.0, dev.epiphy.audio.client.AudioDurationProbe.probeDurationSeconds(wavFile), 0.02)
+            assertEquals("00:03", dev.epiphy.audio.client.AudioDurationProbe.formatDuration(wavFile))
+        } finally {
+            Files.deleteIfExists(wavFile)
+        }
+
+        // 2. FLAC STREAMINFO: sampleRate = 44100 Hz, totalSamples = 44100 * 134 = 5_909_400 => 134.0s ("02:14")
+        val flac = ByteArray(42)
+        System.arraycopy("fLaC".toByteArray(Charsets.US_ASCII), 0, flac, 0, 4)
+        flac[4] = 0x80.toByte() // last block, type 0 (STREAMINFO)
+        flac[5] = 0
+        flac[6] = 0
+        flac[7] = 34 // length = 34
+        val sr = 44_100
+        val totalSamples = 5_909_400L
+        // STREAMINFO starts at index 8; bytes 10..17 inside STREAMINFO are indices 18..25
+        flac[18] = ((sr ushr 12) and 0xFF).toByte()
+        flac[19] = ((sr ushr 4) and 0xFF).toByte()
+        flac[20] = ((sr and 0x0F) shl 4).toByte()
+        flac[21] = ((totalSamples ushr 32) and 0x0F).toByte()
+        flac[22] = ((totalSamples ushr 24) and 0xFF).toByte()
+        flac[23] = ((totalSamples ushr 16) and 0xFF).toByte()
+        flac[24] = ((totalSamples ushr 8) and 0xFF).toByte()
+        flac[25] = (totalSamples and 0xFF).toByte()
+        val flacSec = dev.epiphy.audio.client.AudioDurationProbe.probeDurationSeconds(flac, "flac")
+        assertEquals(134.0, flacSec, 0.02)
+        assertEquals("02:14", dev.epiphy.audio.client.AudioDurationProbe.formatMmSs(flacSec))
+
+        // 3. OGG Vorbis: 48000 Hz, final granule = 3_600_000 => 75.0s ("01:15")
+        val ogg = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        ogg.put("OggS".toByteArray(Charsets.US_ASCII))
+        ogg.put(0) // version
+        ogg.put(0x02) // BOS
+        ogg.putLong(0L) // granule 0
+        ogg.putInt(1)
+        ogg.putInt(0)
+        ogg.putInt(0)
+        ogg.put(1) // 1 segment
+        ogg.put(30)
+        ogg.put(0x01)
+        ogg.put("vorbis".toByteArray(Charsets.US_ASCII))
+        ogg.putInt(0) // vorbis version 0
+        ogg.put(2) // channels
+        ogg.putInt(48_000) // sampleRate
+        ogg.position(64)
+        ogg.put("OggS".toByteArray(Charsets.US_ASCII))
+        ogg.put(0) // version
+        ogg.put(0x04) // EOS
+        ogg.putLong(3_600_000L) // 75.0s * 48000
+        ogg.putInt(1)
+        ogg.putInt(1)
+        ogg.putInt(0)
+        ogg.put(0)
+        val oggSec = dev.epiphy.audio.client.AudioDurationProbe.probeDurationSeconds(ogg.array(), "ogg")
+        assertEquals(75.0, oggSec, 0.02)
+        assertEquals("01:15", dev.epiphy.audio.client.AudioDurationProbe.formatMmSs(oggSec))
+
+        // 4. Xing MP3: MPEG1 Layer III 44100 Hz stereo, 7082 frames => 7082 * 1152 / 44100 ≈ 184.999s ("03:05")
+        val mp3 = java.nio.ByteBuffer.allocate(96).order(java.nio.ByteOrder.BIG_ENDIAN)
+        // 0xFFFB9000 => sync=FFE, ver=11 (MPEG1), layer=01 (L3), no CRC, bitrateIdx=9 (128kbps), srIdx=0 (44100), stereo(00)
+        mp3.put(0xFF.toByte())
+        mp3.put(0xFB.toByte())
+        mp3.put(0x90.toByte())
+        mp3.put(0x00.toByte())
+        mp3.position(4 + 32) // MPEG1 stereo side info = 32 bytes
+        mp3.put("Xing".toByteArray(Charsets.US_ASCII))
+        mp3.putInt(0x01) // frames flag
+        mp3.putInt(7082)
+        val mp3Sec = dev.epiphy.audio.client.AudioDurationProbe.probeDurationSeconds(mp3.array(), "mp3")
+        assertEquals(185.0, mp3Sec, 0.05)
+        assertEquals("03:05", dev.epiphy.audio.client.AudioDurationProbe.formatMmSs(mp3Sec))
+
+        // 5. 损坏输入安全回退
+        assertTrue(dev.epiphy.audio.client.AudioDurationProbe.probeDurationSeconds(byteArrayOf(1, 2, 3), "ogg") < 0.0)
+        assertEquals("", dev.epiphy.audio.client.AudioDurationProbe.formatMmSs(-1.0))
+    }
 }

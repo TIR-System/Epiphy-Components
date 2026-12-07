@@ -723,8 +723,45 @@ public final class SmoothVectorRenderer {
         drawSmoothRotatedDiamond(g, hx, hy, beamWidth * 1.45f, angle, coreArgb);
     }
 
+    private static final int CONTOUR_COLS = 52;
+    private static final int CONTOUR_ROWS = 32;
+    private static final float[] CONTOUR_FIELD_BUF = new float[(CONTOUR_COLS + 1) * (CONTOUR_ROWS + 1)];
+
     /**
-     * 绘制清晰可读的闭合工程地形等高线簇与高程测量准星（仅概览控制中心使用，含首曲线与加粗计曲线层次）。
+     * 计算归一化地形坐标 {@code (u, v)} 处的连续单标量高程值（盆地鞍部居中、山脊自然蜿蜒延伸，确保等值线物理上零交叉）。
+     */
+    public static float sampleTopographicHeight(float u, float v, float slowPhase) {
+        float duC = u - 0.50f;
+        float dvC = v - 0.44f;
+        float centerBasin = -0.36f * (float) Math.exp(-(duC * duC / 0.085f + dvC * dvC / 0.105f));
+
+        float du1 = u - 0.08f;
+        float dv1 = v - 0.84f;
+        float swRidge = 0.56f * (float) Math.exp(-(du1 * du1 / 0.11f + dv1 * dv1 / 0.15f));
+
+        float du2 = u - 0.90f;
+        float dv2 = v - 0.14f;
+        float neRidge = 0.60f * (float) Math.exp(-(du2 * du2 / 0.10f + dv2 * dv2 / 0.17f));
+
+        float du3 = u - 0.94f;
+        float dv3 = v - 0.88f;
+        float seSpur = 0.40f * (float) Math.exp(-(du3 * du3 / 0.13f + dv3 * dv3 / 0.09f));
+
+        float du4 = u - 0.10f;
+        float dv4 = v - 0.12f;
+        float nwShoulder = 0.34f * (float) Math.exp(-(du4 * du4 / 0.12f + dv4 * dv4 / 0.11f));
+
+        float warp1 = (float) Math.sin(3.3f * v + 1.4f * u + slowPhase);
+        float warp2 = (float) Math.cos(3.8f * u - 2.1f * v - slowPhase * 0.6f);
+        float fbm = 0.105f * (float) Math.sin(4.4f * u + 2.9f * v + 0.65f * warp1)
+                + 0.062f * (float) Math.cos(7.2f * v - 4.8f * u + 0.55f * warp2)
+                + 0.028f * (float) Math.sin(12.6f * u + 10.4f * v);
+
+        return 0.44f + centerBasin + swRidge + neRidge + seSpur + nwShoulder + fbm;
+    }
+
+    /**
+     * 基于单标量连续地形场的 Marching Squares 等高线提取渲染（零交叉、极细首曲线/计曲线层次，仅概览控制中心使用）。
      */
     public static void drawTopographicContourLines(
             GuiGraphics g,
@@ -734,7 +771,7 @@ public final class SmoothVectorRenderer {
             float vh,
             double ageSeconds,
             int baseLineArgb,
-            int skyHintArgb
+            int indexLineArgb
     ) {
         if (vw < 140f || vh < 90f) {
             return;
@@ -745,61 +782,105 @@ public final class SmoothVectorRenderer {
         float bg = ((baseLineArgb >>> 8) & 0xFF) / 255f;
         float bb = (baseLineArgb & 0xFF) / 255f;
 
-        float sa = ((skyHintArgb >>> 24) & 0xFF) / 255f;
-        float sr = ((skyHintArgb >>> 16) & 0xFF) / 255f;
-        float sg = ((skyHintArgb >>> 8) & 0xFF) / 255f;
-        float sb = (skyHintArgb & 0xFF) / 255f;
+        float ia = ((indexLineArgb >>> 24) & 0xFF) / 255f;
+        float ir = ((indexLineArgb >>> 16) & 0xFF) / 255f;
+        float ig = ((indexLineArgb >>> 8) & 0xFF) / 255f;
+        float ib = (indexLineArgb & 0xFF) / 255f;
+
+        float slowPhase = (float) (ageSeconds * 0.035);
+        int stride = CONTOUR_COLS + 1;
+        for (int r = 0; r <= CONTOUR_ROWS; r++) {
+            float v = (float) r / (float) CONTOUR_ROWS;
+            int rowOff = r * stride;
+            for (int c = 0; c <= CONTOUR_COLS; c++) {
+                float u = (float) c / (float) CONTOUR_COLS;
+                CONTOUR_FIELD_BUF[rowOff + c] = sampleTopographicHeight(u, v, slowPhase);
+            }
+        }
 
         Matrix4f pose = g.pose().last().pose();
         VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+        float cellW = vw / (float) CONTOUR_COLS;
+        float cellH = vh / (float) CONTOUR_ROWS;
 
-        float[][] clusters = new float[][] {
-            { vx + vw * 0.22f, vy + vh * 0.28f, Math.min(vw, vh) * 0.54f, 0.4f },
-            { vx + vw * 0.80f, vy + vh * 0.68f, Math.min(vw, vh) * 0.58f, 1.9f },
-            { vx + vw * 0.52f, vy + vh * 0.46f, Math.max(vw, vh) * 0.44f, 3.2f }
-        };
-        float drift = (float) (ageSeconds * 0.14);
-        int segs = 44;
+        int numLevels = 10;
+        for (int lvIdx = 0; lvIdx < numLevels; lvIdx++) {
+            float iso = 0.18f + lvIdx * 0.082f;
+            boolean isIndex = (lvIdx % 4 == 2);
+            float strokeW = isIndex ? 0.62f : 0.42f;
+            float cr = isIndex ? ir : br;
+            float cg = isIndex ? ig : bg;
+            float cb = isIndex ? ib : bb;
+            float ca = isIndex ? ia : ba;
 
-        for (int c = 0; c < clusters.length; c++) {
-            float ccx = clusters[c][0];
-            float ccy = clusters[c][1];
-            float maxR = clusters[c][2];
-            float seed = clusters[c][3];
-            int rings = (c == 2) ? 5 : 6;
-            for (int ring = 1; ring <= rings; ring++) {
-                float rBase = maxR * ((float) ring / (float) rings);
-                boolean indexContour = (ring % 3 == 0);
-                boolean skyTint = (c == 1 && ring % 2 == 0) || (c == 2 && ring == 3);
-                float strokeW = indexContour ? 1.35f : 0.85f;
-                float cr = skyTint ? sr : br;
-                float cg = skyTint ? sg : bg;
-                float cb = skyTint ? sb : bb;
-                float ca = skyTint
-                    ? Math.min(0.62f, sa * (indexContour ? 1.35f : 0.92f))
-                    : Math.min(0.68f, ba * (indexContour ? 1.15f : 0.78f));
+            for (int r = 0; r < CONTOUR_ROWS; r++) {
+                int r0 = r * stride;
+                int r1 = (r + 1) * stride;
+                float y0 = vy + r * cellH;
+                float y1 = y0 + cellH;
+                for (int c = 0; c < CONTOUR_COLS; c++) {
+                    float v00 = CONTOUR_FIELD_BUF[r0 + c];
+                    float v10 = CONTOUR_FIELD_BUF[r0 + c + 1];
+                    float v11 = CONTOUR_FIELD_BUF[r1 + c + 1];
+                    float v01 = CONTOUR_FIELD_BUF[r1 + c];
 
-                float prevX = 0f;
-                float prevY = 0f;
-                for (int s = 0; s <= segs; s++) {
-                    double theta = (Math.PI * 2.0 * s) / segs;
-                    float mod = 1.0f
-                        + 0.14f * (float) Math.sin(theta * 2.0 + seed + ring * 0.45f + drift * 0.35f)
-                        + 0.08f * (float) Math.cos(theta * 3.0 - seed * 0.7f - drift * 0.25f);
-                    float rr = rBase * mod;
-                    float px = ccx + (float) Math.cos(theta) * rr * 1.18f;
-                    float py = ccy + (float) Math.sin(theta) * rr * 0.82f;
-                    if (s > 0) {
-                        emitFeatheredSegment(buf, pose, prevX, prevY, px, py, strokeW, feather, cr, cg, cb, ca);
+                    int mask = 0;
+                    if (v00 >= iso) mask |= 1;
+                    if (v10 >= iso) mask |= 2;
+                    if (v11 >= iso) mask |= 4;
+                    if (v01 >= iso) mask |= 8;
+                    if (mask == 0 || mask == 15) continue;
+
+                    float x0 = vx + c * cellW;
+                    float x1 = x0 + cellW;
+
+                    // 4 edges: top(0), right(1), bottom(2), left(3)
+                    float tx = x0 + interpIso(v00, v10, iso) * cellW;
+                    float ry = y0 + interpIso(v10, v11, iso) * cellH;
+                    float bx = x0 + interpIso(v01, v11, iso) * cellW;
+                    float ly = y0 + interpIso(v00, v01, iso) * cellH;
+
+                    switch (mask) {
+                        case 1, 14 -> emitFeatheredSegment(buf, pose, x0, ly, tx, y0, strokeW, feather, cr, cg, cb, ca);
+                        case 2, 13 -> emitFeatheredSegment(buf, pose, tx, y0, x1, ry, strokeW, feather, cr, cg, cb, ca);
+                        case 3, 12 -> emitFeatheredSegment(buf, pose, x0, ly, x1, ry, strokeW, feather, cr, cg, cb, ca);
+                        case 4, 11 -> emitFeatheredSegment(buf, pose, x1, ry, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                        case 6, 9 -> emitFeatheredSegment(buf, pose, tx, y0, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                        case 7, 8 -> emitFeatheredSegment(buf, pose, x0, ly, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                        case 5 -> {
+                            float center = 0.25f * (v00 + v10 + v11 + v01);
+                            if (center >= iso) {
+                                emitFeatheredSegment(buf, pose, x0, ly, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                                emitFeatheredSegment(buf, pose, tx, y0, x1, ry, strokeW, feather, cr, cg, cb, ca);
+                            } else {
+                                emitFeatheredSegment(buf, pose, x0, ly, tx, y0, strokeW, feather, cr, cg, cb, ca);
+                                emitFeatheredSegment(buf, pose, x1, ry, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                            }
+                        }
+                        case 10 -> {
+                            float center = 0.25f * (v00 + v10 + v11 + v01);
+                            if (center >= iso) {
+                                emitFeatheredSegment(buf, pose, x0, ly, tx, y0, strokeW, feather, cr, cg, cb, ca);
+                                emitFeatheredSegment(buf, pose, x1, ry, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                            } else {
+                                emitFeatheredSegment(buf, pose, x0, ly, bx, y1, strokeW, feather, cr, cg, cb, ca);
+                                emitFeatheredSegment(buf, pose, tx, y0, x1, ry, strokeW, feather, cr, cg, cb, ca);
+                            }
+                        }
+                        default -> {}
                     }
-                    prevX = px;
-                    prevY = py;
                 }
             }
-            // 高程测量中心十字标
-            emitFeatheredSegment(buf, pose, ccx - 5f, ccy, ccx + 5f, ccy, 0.9f, feather, sr, sg, sb, Math.min(0.75f, sa * 1.35f));
-            emitFeatheredSegment(buf, pose, ccx, ccy - 5f, ccx, ccy + 5f, 0.9f, feather, sr, sg, sb, Math.min(0.75f, sa * 1.35f));
         }
+    }
+
+    private static float interpIso(float a, float b, float iso) {
+        float denom = b - a;
+        if (Math.abs(denom) < 1.0e-5f) {
+            return 0.5f;
+        }
+        float t = (iso - a) / denom;
+        return t < 0f ? 0f : (t > 1f ? 1f : t);
     }
 
     /**
@@ -1181,6 +1262,140 @@ public final class SmoothVectorRenderer {
         buf.vertex(pose, x0, y0, 0f)
                 .color(((colTL >>> 16) & 0xFF) / 255f, ((colTL >>> 8) & 0xFF) / 255f, (colTL & 0xFF) / 255f, ((colTL >>> 24) & 0xFF) / 255f)
                 .endVertex();
+    }
+
+    /**
+     * 绘制抗锯齿环形扇区瓣（带平滑实心弧带填充与内外弧及双径向边羽化描边，供概览控制中心圆盘开关使用）。
+     */
+    public static void drawAnnularSector(
+            GuiGraphics g,
+            float cx,
+            float cy,
+            float innerR,
+            float outerR,
+            float startRad,
+            float endRad,
+            int fillArgb,
+            int outlineArgb,
+            float outlineWidth
+    ) {
+        if (outerR <= innerR || endRad <= startRad) {
+            return;
+        }
+        float feather = resolvePhysicalFeatherUnits();
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+
+        int segs = Math.max(12, (int) Math.ceil((endRad - startRad) / (Math.PI / 36.0)));
+        float fa = ((fillArgb >>> 24) & 0xFF) / 255f;
+        if (fa > 0.004f) {
+            float fr = ((fillArgb >>> 16) & 0xFF) / 255f;
+            float fg = ((fillArgb >>> 8) & 0xFF) / 255f;
+            float fb = (fillArgb & 0xFF) / 255f;
+
+            for (int i = 0; i < segs; i++) {
+                float a0 = startRad + (endRad - startRad) * ((float) i / segs);
+                float a1 = startRad + (endRad - startRad) * ((float) (i + 1) / segs);
+                float c0 = (float) Math.cos(a0);
+                float s0 = (float) Math.sin(a0);
+                float c1 = (float) Math.cos(a1);
+                float s1 = (float) Math.sin(a1);
+
+                float ix0 = cx + c0 * innerR;
+                float iy0 = cy + s0 * innerR;
+                float ox0 = cx + c0 * outerR;
+                float oy0 = cy + s0 * outerR;
+                float ox1 = cx + c1 * outerR;
+                float oy1 = cy + s1 * outerR;
+                float ix1 = cx + c1 * innerR;
+                float iy1 = cy + s1 * innerR;
+
+                // Ensure CCW vertex order on screen (+Y down)
+                buf.vertex(pose, ix0, iy0, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, ix1, iy1, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, ox1, oy1, 0f).color(fr, fg, fb, fa).endVertex();
+                buf.vertex(pose, ox0, oy0, 0f).color(fr, fg, fb, fa).endVertex();
+            }
+        }
+
+        float oa = ((outlineArgb >>> 24) & 0xFF) / 255f;
+        if (oa > 0.004f && outlineWidth > 0.05f) {
+            float or = ((outlineArgb >>> 16) & 0xFF) / 255f;
+            float og = ((outlineArgb >>> 8) & 0xFF) / 255f;
+            float ob = (outlineArgb & 0xFF) / 255f;
+
+            emitArcSegments(buf, pose, cx, cy, outerR, startRad, endRad, segs, false, outlineWidth, feather, or, og, ob, oa);
+            emitArcSegments(buf, pose, cx, cy, innerR, startRad, endRad, segs, false, outlineWidth, feather, or, og, ob, oa);
+
+            float cs = (float) Math.cos(startRad);
+            float ss = (float) Math.sin(startRad);
+            emitFeatheredSegment(buf, pose, cx + cs * innerR, cy + ss * innerR, cx + cs * outerR, cy + ss * outerR, outlineWidth, feather, or, og, ob, oa);
+
+            float ce = (float) Math.cos(endRad);
+            float se = (float) Math.sin(endRad);
+            emitFeatheredSegment(buf, pose, cx + ce * innerR, cy + se * innerR, cx + ce * outerR, cy + se * outerR, outlineWidth, feather, or, og, ob, oa);
+        }
+    }
+
+    /**
+     * 绘制圆盘圆心同心比例弧量表（底色轨道弧 + 顺时针比例填充弧）。
+     */
+    public static void drawGaugeArc(
+            GuiGraphics g,
+            float cx,
+            float cy,
+            float radius,
+            float startRad,
+            float sweepRad,
+            float thickness,
+            int trackArgb,
+            int fillArgb,
+            float ratio
+    ) {
+        if (radius <= 2f || sweepRad <= 0.01f) {
+            return;
+        }
+        float rIn = Math.max(1f, radius - thickness * 0.5f);
+        float rOut = radius + thickness * 0.5f;
+        drawAnnularSector(g, cx, cy, rIn, rOut, startRad, startRad + sweepRad, trackArgb, 0, 0f);
+        float clamped = clamp(ratio, 0f, 1f);
+        if (clamped > 0.01f) {
+            drawAnnularSector(g, cx, cy, rIn, rOut, startRad, startRad + sweepRad * clamped, fillArgb, 0, 0f);
+        }
+    }
+
+    /**
+     * 绘制测绘外环精细均匀圆点刻度圈。
+     */
+    public static void drawDottedCircle(
+            GuiGraphics g,
+            float cx,
+            float cy,
+            float radius,
+            int dotCount,
+            float strokeW,
+            int argb
+    ) {
+        if (radius <= 4f || dotCount <= 4) {
+            return;
+        }
+        float a = ((argb >>> 24) & 0xFF) / 255f;
+        if (a <= 0.004f) return;
+        float r = ((argb >>> 16) & 0xFF) / 255f;
+        float gr = ((argb >>> 8) & 0xFF) / 255f;
+        float b = (argb & 0xFF) / 255f;
+        float feather = resolvePhysicalFeatherUnits();
+        Matrix4f pose = g.pose().last().pose();
+        VertexConsumer buf = g.bufferSource().getBuffer(RenderType.gui());
+        float dashArc = (float) ((Math.PI * 2.0 / dotCount) * 0.30);
+        for (int i = 0; i < dotCount; i++) {
+            float a0 = (float) ((Math.PI * 2.0 * i) / dotCount);
+            float c0 = (float) Math.cos(a0);
+            float s0 = (float) Math.sin(a0);
+            float c1 = (float) Math.cos(a0 + dashArc);
+            float s1 = (float) Math.sin(a0 + dashArc);
+            emitFeatheredSegment(buf, pose, cx + c0 * radius, cy + s0 * radius, cx + c1 * radius, cy + s1 * radius, strokeW, feather, r, gr, b, a);
+        }
     }
 
     private static float clamp(float v, float minVal, float maxVal) {

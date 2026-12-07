@@ -487,12 +487,18 @@ object EpiphyAudioClientBootstrap {
                         if (ext in SUPPORTED_EXTS) {
                             val rel = realRoot.relativize(realFile).toString().replace('\\', '/')
                             val sz = runCatching { Files.size(realFile) }.getOrDefault(0L)
+                            val durText = AudioDurationProbe.formatDuration(realFile)
+                            val detailStr = if (durText.isNotEmpty()) {
+                                "${ext.uppercase(Locale.ROOT)} · $durText"
+                            } else {
+                                ext.uppercase(Locale.ROOT)
+                            }
                             out.add(
                                 StudioMediaAssetEntry(
                                     id = "file:$rel",
                                     sourceKind = "file",
                                     displayName = rel,
-                                    detail = ext.uppercase(Locale.ROOT),
+                                    detail = detailStr,
                                     sizeBytes = sz,
                                     cachedLocally = true
                                 )
@@ -551,6 +557,21 @@ object EpiphyAudioClientBootstrap {
             spatial3D: Boolean
         ): Boolean = AudioClientPlayerEngine.INSTANCE.playLocalAudition(
             soundId,
+            volume,
+            pitch,
+            range,
+            AudioFalloff.parse(falloff),
+            spatial3D,
+            AudioFalloff.extractCustomCurveSpec(falloff)
+        )
+
+        override fun modulateAudition(
+            volume: Float,
+            pitch: Float,
+            range: Float,
+            falloff: String,
+            spatial3D: Boolean
+        ): Boolean = AudioClientPlayerEngine.INSTANCE.modulateLocalAudition(
             volume,
             pitch,
             range,

@@ -322,6 +322,9 @@
   "epiphy_surface2d.studio.toast.draftLoaded": "Loaded draft '%s'.",
   "epiphy_surface2d.studio.toast.draftFailed": "Invalid draft name, restricted path, or missing draft file.",
   "epiphy_surface2d.studio.toast.previewStarted": "Live 2D HUD preview projected onto screen.",
+  "epiphy_surface2d.studio.toast.blockPreviewStarted": "Projected live world-plane block preview in world.",
+  "epiphy_surface2d.studio.toast.previewStopped": "Stopped and cleared active Studio live preview slot.",
+  "epiphy_surface2d.studio.toast.needWorld": "Enter a world first to project spatial live previews.",
 
   "epiphy_surface2d.studio.hud.title": "2D HUD & Danmaku Overlay (surface2d.hud)",
   "epiphy_surface2d.studio.hud.sub": "Drag layout gizmos on the canvas and export V7 JSON, flat commands, KubeJS & presets",

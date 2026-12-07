@@ -389,12 +389,12 @@ object EpiphyFx3DClientBootstrap {
 
         override fun triggerPreview(values: Map<String, Any>): PanelActionFeedback {
             val mc = net.minecraft.client.Minecraft.getInstance()
-            val player = mc.player ?: return PanelActionFeedback(false, "epiphy_fx3d.studio.world.title")
-            val level = mc.level ?: return PanelActionFeedback(false, "epiphy_fx3d.studio.world.title")
+            val player = mc.player ?: return PanelActionFeedback(false, "epiphy_fx3d.studio.toast.needWorld")
+            val level = mc.level ?: return PanelActionFeedback(false, "epiphy_fx3d.studio.toast.needWorld")
             val op = ((values["op"] as? String) ?: "emit").trim().lowercase(Locale.ROOT)
             if (op == "stop") {
                 stopPreview()
-                return PanelActionFeedback(true, "epiphy_fx3d.studio.world.title")
+                return PanelActionFeedback(true, "epiphy_fx3d.studio.toast.previewStopped")
             }
             val anchorMode = ((values["previewAnchor"] as? String) ?: "crosshair").trim().lowercase(Locale.ROOT)
             val look = player.lookAngle
@@ -436,7 +436,7 @@ object EpiphyFx3DClientBootstrap {
             Fx3DClientBridgeHooks.enqueueLocalWorldEnvelope?.invoke(
                 Fx3DWorldEnvelopeParser.parsePureEnvelope(envMap, Fx3DWorldAction.PUSH)
             )
-            return PanelActionFeedback(true, "epiphy_fx3d.studio.world.title")
+            return PanelActionFeedback(true, "epiphy_fx3d.studio.toast.previewStarted")
         }
 
         override fun stopPreview() {
@@ -540,6 +540,23 @@ object EpiphyFx3DClientBootstrap {
         )
 
         override fun buildParams(): List<StudioParamSpec> = params
+
+        override fun onParamMutated(paramId: String, newValue: Any, currentValues: Map<String, Any>): Map<String, Any> {
+            if (paramId != "pointPreset") return emptyMap()
+            val presetId = newValue.toString().trim()
+            if (presetId.isEmpty()) return emptyMap()
+            val resolved = PresetRegistry.domain<Map<String, Any?>>("fx3d.point_instance").resolve(presetId) ?: return emptyMap()
+            val updates = LinkedHashMap<String, Any>()
+            resolved["shape"]?.toString()?.trim()?.lowercase(Locale.ROOT)?.let { sh ->
+                if (sh in setOf("cross3", "octa", "cross2", "quad")) updates["shape"] = sh
+            }
+            parseNum(resolved["count"])?.let { cnt -> updates["count"] = cnt.coerceIn(1.0, 64.0) }
+            parseNum(resolved["radius"])?.let { rad -> updates["radius"] = rad.coerceIn(0.5, 16.0) }
+            resolved["color"]?.toString()?.trim()?.let { col ->
+                if (col.startsWith("#")) updates["color"] = col
+            }
+            return updates
+        }
 
         private fun sanitizePresetName(raw: String?): String =
             raw.orEmpty().trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_./-]"), "").ifEmpty { "points" }

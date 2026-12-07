@@ -61,7 +61,8 @@ class EngineeringCharterGuardTest {
         }
 
         assertTrue(checks.all { it.second == "x" }, "Every Studio acceptance scenario must pass before closing S3.5-C")
-        val descriptor = Regex("""object\s+(\w+)\s*:\s*StudioTargetDescriptor\s*\{\s*override\s+val\s+targetId\s*(?::\s*String)?\s*=\s*"([^"]+)"""")
+        val objHeader = Regex("""object\s+(\w+)\s*:\s*StudioTargetDescriptor\s*\{""")
+        val targetIdProp = Regex("""override\s+val\s+targetId\s*(?::\s*String)?\s*=\s*"([^"]+)"""")
         val registration = Regex("""ControlPanelRegistry\.registerStudioTarget\(\s*(\w+)\s*\)""")
         val sourcesByModule = discoverIncludedModules(root)
             .filter { it != "epiphy-bundle" }
@@ -76,8 +77,18 @@ class EngineeringCharterGuardTest {
             }
         val sources = sourcesByModule.values.flatten()
         val registeredNames = sources.flatMap { registration.findAll(it).map { match -> match.groupValues[1] }.toList() }.toSet()
-        val registered = sources.flatMap { descriptor.findAll(it).toList() }
-            .filter { it.groupValues[1] in registeredNames }.map { it.groupValues[2] }.toSet()
+        val registered = LinkedHashSet<String>()
+        for (src in sources) {
+            for (hdr in objHeader.findAll(src)) {
+                val objName = hdr.groupValues[1]
+                if (objName !in registeredNames) continue
+                val blockSlice = extractBalancedBraces(src, hdr.range.last)
+                val idMatch = targetIdProp.find(blockSlice)
+                if (idMatch != null) {
+                    registered.add(idMatch.groupValues[1])
+                }
+            }
+        }
         val expected = V7Capability.entries.filter { it != V7Capability.BUS_SIGNAL && it != V7Capability.BUS_COORD }
             .map { it.id }.toSet()
         assertEquals(emptySet<String>(), expected - registered, "Missing Studio capability descriptors")
@@ -115,6 +126,23 @@ class EngineeringCharterGuardTest {
                 "Module '$mod' registers StudioTargetDescriptor(s) but lacks real V7ProgramParser/V7ProgramRuntime consumer verification tests"
             )
         }
+    }
+
+    private fun extractBalancedBraces(text: String, openBraceIdx: Int): String {
+        if (openBraceIdx < 0 || openBraceIdx >= text.length || text[openBraceIdx] != '{') return ""
+        var depth = 0
+        var i = openBraceIdx
+        while (i < text.length) {
+            when (text[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return text.substring(openBraceIdx, i + 1)
+                }
+            }
+            i++
+        }
+        return text.substring(openBraceIdx)
     }
 
     private fun locateRepoRoot(): Path {
@@ -501,7 +529,10 @@ class EngineeringCharterGuardTest {
         val bannedPerfectionRegex = Regex("""(?<!不)完""" + """美""")
 
         val unmeasuredLatencyClaimRegex = Regex("""(?:<=?|<)\s*\d+(?:\.\d+)?\s*(?:ns|us|µs|ms)\b""", RegexOption.IGNORE_CASE)
-        val nonPromotionalThresholdHintRegex = Regex("""(?:阈值|下限|上限|截断|间隔|预算|timeout|threshold|budget|clamp|interval|truncat)""", RegexOption.IGNORE_CASE)
+        val nonPromotionalThresholdHintRegex = Regex(
+            """(?:阈值|下限|上限|截断|间隔|预算|防抖|断档|采样|分桶|帧耗时|步长|插值|淡入|淡出|冷却|节流|timeout|threshold|budget|clamp|interval|truncat|debounce|gap|bucket|window|tick|tps|mspt|frame|cooldown|throttle)""",
+            RegexOption.IGNORE_CASE
+        )
 
         val violations = ArrayList<String>()
 
@@ -1261,11 +1292,23 @@ class EngineeringCharterGuardTest {
             "epiphy.panel.health.label.",
             "epiphy.config.button."
         )
+        val sharedApiSources = StringBuilder()
+        val sharedApiMainDir = root.resolve("epiphy-api/src/main")
+        if (Files.isDirectory(sharedApiMainDir)) {
+            Files.walk(sharedApiMainDir).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (Files.isRegularFile(f) && (fn.endsWith(".kt") || fn.endsWith(".java"))) {
+                        sharedApiSources.append(Files.readString(f, StandardCharsets.UTF_8)).append('\n')
+                    }
+                }
+            }
+        }
         val deadKeysAll = ArrayList<String>()
         for ((modDir, modNamespace) in langBundleSpecs) {
             val enPath = root.resolve("$modDir/src/main/resources/assets/$modNamespace/lang/en_us.json")
             val enMap = BusTextCatalog.parseFlatLangJson(Files.readString(enPath, StandardCharsets.UTF_8))
-            val mainSources = StringBuilder()
+            val mainSources = StringBuilder(sharedApiSources)
             Files.walk(root.resolve("$modDir/src/main")).use { stream ->
                 for (f in stream) {
                     val fn = f.fileName.toString()
@@ -1979,7 +2022,7 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/BlockItemPickerModal.kt"),
             StandardCharsets.UTF_8
         )
-        if (!blockPickerText.contains("g.flush()\n                scissorStack.pop(g)")) {
+        if (!Regex("""g\.flush\(\)\s+scissorStack\.pop\(g\)""").containsMatchIn(blockPickerText)) {
             violations.add("BlockItemPickerModal must call g.flush() before scissorStack.pop(g) to prevent RenderItem depth bleed")
         }
 
@@ -1987,6 +2030,138 @@ class EngineeringCharterGuardTest {
             emptyList<String>(),
             violations,
             "Tightened C2S, sandbox, and doc-drift guard failed:\n  - " + violations.joinToString("\n  - ")
+        )
+    }
+
+    @Test
+    fun `roadmap completion claims, GUI orthographic safety, and anti-stub UI guards hold`() {
+        val root = locateRepoRoot()
+        val violations = ArrayList<String>()
+
+        // 1. GUI 正交视锥安全守卫：禁止在 2D GUI 面板向 Matrix4f 注入透视分母 m23/m32 导致近/远裁剪面斜切面板
+        val panelDirs = listOf(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel"),
+            root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel")
+        )
+        val forbiddenPerspRegex = Regex("""\.(?:m23|m32|setPerspective|perspective)\s*\(""")
+        for (dir in panelDirs) {
+            if (!Files.isDirectory(dir)) continue
+            Files.walk(dir).use { stream ->
+                for (f in stream) {
+                    val fn = f.fileName.toString()
+                    if (!Files.isRegularFile(f) || (!fn.endsWith(".kt") && !fn.endsWith(".java"))) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    for ((idx, line) in Files.readAllLines(f, StandardCharsets.UTF_8).withIndex()) {
+                        val code = line.substringBefore("//")
+                        if (forbiddenPerspRegex.containsMatchIn(code)) {
+                            violations.add("$rel:${idx + 1} mutates perspective w-divisor inside Minecraft orthographic GUI frustum (causes diagonal near/far plane clipping)")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Scissor 裁剪视口与悬停一致性 + 真实 Marching Squares 等高线 + 环形扇区控制盘守卫
+        val scissorSrc = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/ScissorStack.java"),
+            StandardCharsets.UTF_8
+        )
+        if (!scissorSrc.contains("containsPoint(")) {
+            violations.add("ScissorStack.java must expose containsPoint(px, py) so scrolled-out widgets do not trigger hidden hover animations")
+        }
+        val smoothVecSrc = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/panel/SmoothVectorRenderer.java"),
+            StandardCharsets.UTF_8
+        )
+        if (!smoothVecSrc.contains("sampleTopographicHeight(") || !smoothVecSrc.contains("drawAnnularSector(")) {
+            violations.add("SmoothVectorRenderer.java must implement single-scalar Marching Squares contours (sampleTopographicHeight) and annular sector primitive (drawAnnularSector)")
+        }
+        val controlScreenSrc = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/EpiphyControlPanelScreen.kt"),
+            StandardCharsets.UTF_8
+        )
+        if (!controlScreenSrc.contains("drawAnnularSector(") || !controlScreenSrc.contains("PanelDropdownOverlay(")) {
+            violations.add("EpiphyControlPanelScreen.kt must use drawAnnularSector for the Overview hub and PanelDropdownOverlay for multi-option Choice selection")
+        }
+
+        // 3. 防敷衍试播反馈键与实时预览同步守卫
+        val previewHeaderRegex = Regex("""override\s+fun\s+triggerPreview\s*\([^)]*\)\s*:\s*PanelActionFeedback\s*\{""")
+        val feedbackKeyRegex = Regex("""PanelActionFeedback\s*\([^,]+,\s*"([^"]+)"""")
+        val stubFeedbackSuffixes = listOf(".title", ".sub", ".liveBtn", ".auditionBtn")
+        for (srcRoot in discoverProdSourceRoots(root)) {
+            Files.walk(srcRoot).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f) || !f.fileName.toString().endsWith(".kt")) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    val text = Files.readString(f, StandardCharsets.UTF_8)
+                    for (hdr in previewHeaderRegex.findAll(text)) {
+                        val body = extractBalancedBraces(text, hdr.range.last)
+                        for (fb in feedbackKeyRegex.findAll(body)) {
+                            val key = fb.groupValues[1]
+                            if (stubFeedbackSuffixes.any { key.endsWith(it) }) {
+                                violations.add("$rel triggerPreview(...) returns static title/button label '$key' as a stub action toast instead of a real status message key")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val studioVmSrc = Files.readString(
+            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioViewModel.kt"),
+            StandardCharsets.UTF_8
+        )
+        if (!studioVmSrc.contains("consumeLivePreviewDirty") && !studioVmSrc.contains("syncLivePreview")) {
+            violations.add("StudioViewModel.kt must track live-preview parameter mutations so active previews update in real time without re-clicking Start")
+        }
+
+        // 4. 路线图文档声明与真实代码证据强制对账（彻底阻断“未完成却宣称已完成”）
+        val roadmapSrc = Files.readString(root.resolve("docs/next-stage-evolution-roadmap.md"), StandardCharsets.UTF_8)
+        if (roadmapSrc.contains("展示格式与时长")) {
+            val audioBootSrc = Files.readString(
+                root.resolve("epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt"),
+                StandardCharsets.UTF_8
+            )
+            if (!audioBootSrc.contains("AudioDurationProbe")) {
+                violations.add("docs/next-stage-evolution-roadmap.md claims local file: audio displays format AND duration, but EpiphyAudioClientBootstrap lacks AudioDurationProbe")
+            }
+        }
+
+        // 未完成阶段防虚标门禁锁：若未来将 C4 / E0..E4 / GUI Takeover 标为已完成，必须具备对应核心类与安全测试代码证据
+        fun isStageMarkedDone(stageId: String): Boolean =
+            Regex("""\|\s*\*\*${Regex.escape(stageId)}\*\*\s*\|[^\n]*\|\s*`(?:COMPLETED|VERIFIED)`\s*\|""").containsMatchIn(roadmapSrc)
+
+        if (isStageMarkedDone("C4")) {
+            val hasGovC2S = Files.walk(root.resolve("epiphy-bus/src")).use { s ->
+                s.filter { Files.isRegularFile(it) }.anyMatch { Files.readString(it, StandardCharsets.UTF_8).contains("denyOwner") }
+            }
+            if (!hasGovC2S) {
+                violations.add("Stage C4 is marked COMPLETED in roadmap without governance C2S / non-OP security tests")
+            }
+        }
+        val eomRequiredClasses = mapOf(
+            "E0" to "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/ir/EomBehaviorIR.java",
+            "E1" to "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/ap/MixinLoweringEmitter.java",
+            "E2" to "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/AsmBehaviorWeaver.java"
+        )
+        for ((stageId, reqClassRel) in eomRequiredClasses) {
+            if (isStageMarkedDone(stageId) && !Files.isRegularFile(root.resolve(reqClassRel))) {
+                violations.add("Stage $stageId is marked COMPLETED in roadmap, but required implementation '$reqClassRel' does not exist")
+            }
+        }
+        val guiTakeoverDoc = Files.readString(
+            root.resolve("docs/surface2d-gui-takeover-and-v7-preset-roadmap.md"),
+            StandardCharsets.UTF_8
+        )
+        if (!guiTakeoverDoc.contains("PROPOSAL") &&
+            !Files.isRegularFile(root.resolve("epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/takeover/CompiledScreenPlan.java"))
+        ) {
+            violations.add("surface2d-gui-takeover-and-v7-preset-roadmap.md left PROPOSAL state without CompiledScreenPlan implementation")
+        }
+
+        assertEquals(
+            emptyList<String>(),
+            violations,
+            "Anti-stub, orthographic safety, and roadmap-evidence reconciliation guard failed:\n  - " + violations.joinToString("\n  - ")
         )
     }
 }

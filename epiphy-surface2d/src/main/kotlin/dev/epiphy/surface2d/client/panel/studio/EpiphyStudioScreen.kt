@@ -96,6 +96,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
     private var hoveredTooltipKeyId: String = ""
     private var hoveredTooltipStartMs: Long = 0L
     private var lastDisplayedFeedback: StudioViewModel.FeedbackBanner? = null
+    private var draftSelectAll: Boolean = false
+    private var draftModalBounds = intArrayOf(0, 0, 0, 0)
 
     private data class HitBox(
         val x: Int,
@@ -126,6 +128,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
     override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         SmoothVectorRenderer.refreshFrameFeatherCache()
         viewModel.expireFeedbackIfElapsed()
+        viewModel.syncLivePreview()
         hitBoxes.clear()
 
         motion.stepFrame(
@@ -574,7 +577,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                 if (spec is StudioParamSpec.GroupHeader) {
                     if (spec.groupId !in visibleGroupIds) continue
                     val exp = viewModel.isGroupExpanded(target.targetId, spec.groupId)
-                    val hv = mouseX in (x + 8) until (x + innerW - 8) && mouseY in py until (py + 17)
+                    val hv = scissorStack.containsPoint(mouseX, mouseY) &&
+                        mouseX in (x + 8) until (x + innerW - 8) && mouseY in py until (py + 17)
                     val snapHv = motion.widgetSnapHover("grp.${target.targetId}.${spec.groupId}", hv)
                     val hdrBg = PanelTheme.lerpArgb(PanelTheme.PAPER_SUBPANEL, PanelTheme.PAPER_CARD_HOVER, snapHv)
                     PanelTheme.drawChamferedBox(g, x + 8, py, innerW - 14, 17, chamferBottomRight = 3, fillColor = hdrBg, outlineColor = PanelTheme.LINE_HAIRLINE)
@@ -648,7 +652,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                     }
                     is StudioParamSpec.Toggle -> {
                         val bVal = (curVal as? Boolean) ?: spec.defaultValue
-                        val hv = mouseX in ctrlX until (ctrlX + 40) && mouseY in (py + 2) until (py + 17)
+                        val hv = scissorStack.containsPoint(mouseX, mouseY) &&
+                            mouseX in ctrlX until (ctrlX + 40) && mouseY in (py + 2) until (py + 17)
                         PanelIndustrialWidgets.drawAnimatedRectToggle(g, motion, rowId, ctrlX, py + 2, 40, 15, bVal, enabled = true, hovered = hv)
                         val lbl = tr(if (bVal) "epiphy.config.value.on" else "epiphy.config.value.off")
                         g.drawString(this.font, lbl, ctrlX + 46, py + 5, if (bVal) PanelTheme.ACCENT_ORANGE else PanelTheme.TEXT_CAPTION, false)
@@ -1013,9 +1018,16 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         val mh = min(this.height - 28, 240)
         val mx = (this.width - mw) / 2
         val my = (this.height - mh) / 2
+        draftModalBounds = intArrayOf(mx, my, mw, mh)
         g.fill(0, 0, this.width, this.height, PanelTheme.BG_SCREEN_SCRIM)
         PanelTheme.drawEditorialSheet(g, mx, my, mw, mh, anchorColor = PanelTheme.ACCENT_ORANGE)
-        g.drawString(this.font, tr("epiphy_surface2d.studio.drafts.title"), mx + 10, my + 8, PanelTheme.TEXT_INK, false)
+        g.drawString(this.font, ellipsize(tr("epiphy_surface2d.studio.drafts.title"), mw - 42), mx + 10, my + 8, PanelTheme.TEXT_INK, false)
+
+        drawBtn(g, "drf.x", "×", mx + mw - 26, my + 5, 16, 16, primary = false, active = false, enabled = true, mouseX = mouseX, mouseY = mouseY) {
+            draftInputFocused = false
+            draftSelectAll = false
+            viewModel.closeModal()
+        }
 
         val inpX = mx + 10
         val inpY = my + 24
@@ -1024,7 +1036,10 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         g.fill(inpX, inpY, inpX + inpW, inpY + 16, PanelTheme.PAPER_INPUT)
         PanelTheme.drawOutline(g, inpX, inpY, inpW, 16, if (draftInputFocused) PanelTheme.ACCENT_ORANGE else PanelTheme.LINE_CARD_BORDER)
         g.drawString(this.font, ellipsize(draftNameInput + if (draftInputFocused) "|" else "", inpW - 8), inpX + 4, inpY + 4, PanelTheme.TEXT_INK, false)
-        hitBoxes.add(HitBox(inpX, inpY, inpW, 16, true) { draftInputFocused = true })
+        hitBoxes.add(HitBox(inpX, inpY, inpW, 16, true) {
+            draftInputFocused = true
+            draftSelectAll = false
+        })
 
         drawBtn(g, "drf.save", tr("epiphy_surface2d.studio.drafts.saveBtn"), inpX + inpW + 6, inpY, saveBtnW, 16, primary = true, active = false, enabled = !viewModel.isReadOnlyLocked, mouseX = mouseX, mouseY = mouseY) {
             if (viewModel.saveDraft(draftNameInput)) {
@@ -1184,7 +1199,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         tooltipKey: String? = null,
         onClick: () -> Unit
     ) {
-        val hov = enabled && mouseX in x until (x + w) && mouseY in y until (y + h)
+        val hov = enabled && scissorStack.containsPoint(mouseX, mouseY) &&
+            mouseX in x until (x + w) && mouseY in y until (y + h)
         PanelIndustrialWidgets.drawChamferButton(
             g = g,
             font = this.font,
@@ -1230,6 +1246,15 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                 ) {
                     return true
                 }
+                val db = draftModalBounds
+                if (button == 0 && db[2] > 0 &&
+                    (mouseX < db[0] - 6 || mouseX > db[0] + db[2] + 6 || mouseY < db[1] - 6 || mouseY > db[1] + db[3] + 6)
+                ) {
+                    draftInputFocused = false
+                    draftSelectAll = false
+                    viewModel.closeModal()
+                    return true
+                }
             }
             StudioViewModel.ModalState.None -> {}
         }
@@ -1268,6 +1293,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             }
             if (inspectorScrollbar.mouseClicked(mouseX, mouseY, inspectorScrollY.toDouble()) { next ->
                     inspectorScrollY = next.roundToInt().coerceIn(0, inspectorMaxScrollY)
+                    activeDropdown = null
                 }
             ) {
                 return true
@@ -1340,6 +1366,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             if (inspectorScrollbar.dragging) {
                 inspectorScrollbar.mouseDragged(mouseY) { next ->
                     inspectorScrollY = next.roundToInt().coerceIn(0, inspectorMaxScrollY)
+                    activeDropdown = null
                 }
                 return true
             }
@@ -1436,6 +1463,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         val ib = inspectorBounds
         if (mouseX >= ib[0] && mouseX < ib[0] + ib[2] && mouseY >= ib[1] && mouseY < ib[1] + ib[3]) {
             inspectorScrollY = (inspectorScrollY + step).coerceIn(0, inspectorMaxScrollY)
+            activeDropdown = null
             return true
         }
         return super.mouseScrolled(mouseX, mouseY, delta)
@@ -1448,7 +1476,9 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             is StudioViewModel.ModalState.AudioBrowser -> return activeAudioBrowser?.charTyped(codePoint) ?: true
             StudioViewModel.ModalState.DraftDrawer -> {
                 if (draftInputFocused && SharedConstants.isAllowedChatCharacter(codePoint)) {
-                    draftNameInput = (draftNameInput + codePoint).take(48)
+                    val base = if (draftSelectAll) "" else draftNameInput
+                    draftSelectAll = false
+                    draftNameInput = (base + codePoint).take(48)
                 }
                 return true
             }
@@ -1473,12 +1503,29 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             StudioViewModel.ModalState.DraftDrawer -> {
                 if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                     draftInputFocused = false
+                    draftSelectAll = false
                     viewModel.closeModal()
                     return true
                 }
-                if (draftInputFocused && keyCode == GLFW.GLFW_KEY_BACKSPACE) {
-                    draftNameInput = draftNameInput.dropLast(1)
-                    return true
+                if (draftInputFocused) {
+                    when {
+                        keyCode == GLFW.GLFW_KEY_BACKSPACE -> {
+                            draftNameInput = if (draftSelectAll) "" else draftNameInput.dropLast(1)
+                            draftSelectAll = false
+                        }
+                        keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER -> {
+                            if (!viewModel.isReadOnlyLocked && viewModel.saveDraft(draftNameInput)) {
+                                refreshDraftNamesCache()
+                            }
+                        }
+                        isSelectAll(keyCode) -> draftSelectAll = true
+                        isPaste(keyCode) -> {
+                            val pasted = Minecraft.getInstance().keyboardHandler.clipboard.filter(SharedConstants::isAllowedChatCharacter)
+                            val base = if (draftSelectAll) "" else draftNameInput
+                            draftSelectAll = false
+                            draftNameInput = (base + pasted).take(48)
+                        }
+                    }
                 }
                 return true
             }

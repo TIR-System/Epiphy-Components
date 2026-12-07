@@ -110,6 +110,20 @@ public final class ScissorStack {
     }
 
     /**
+     * 判断屏幕坐标点 {@code (px, py)} 是否落在当前栈顶激活裁剪视口之内（无裁剪层时恒返回 {@code true}）。
+     */
+    public boolean containsPoint(int px, int py) {
+        if (depth <= 0) {
+            return true;
+        }
+        int base = (depth - 1) * 4;
+        return px >= boundsStack[base]
+                && px < boundsStack[base + 2]
+                && py >= boundsStack[base + 1]
+                && py < boundsStack[base + 3];
+    }
+
+    /**
      * 读取当前栈顶求交后的 {@code [x0, y0, x1, y1]} 边界拷贝（仅供测试断言）。
      */
     public int[] peekBoundsForTest() {

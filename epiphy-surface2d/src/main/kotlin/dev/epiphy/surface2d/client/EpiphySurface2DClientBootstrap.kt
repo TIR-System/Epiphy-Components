@@ -896,7 +896,7 @@ object EpiphySurface2DClientBootstrap {
             val op = ((values["op"] as? String) ?: "push").trim().lowercase(Locale.ROOT)
             if (op == "close") {
                 stopPreview()
-                return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+                return PanelActionFeedback(true, "epiphy_surface2d.studio.toast.previewStopped")
             }
             val tf = (values["transform"] as? StudioTransform2D) ?: StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
             val staySec = ((values["stay"] as? Number)?.toDouble() ?: 4.0).coerceIn(1.0, 30.0)
@@ -1131,11 +1131,11 @@ object EpiphySurface2DClientBootstrap {
             val op = ((values["op"] as? String) ?: "bind").trim().lowercase(Locale.ROOT)
             if (op == "unbind") {
                 stopPreview()
-                return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+                return PanelActionFeedback(true, "epiphy_surface2d.studio.toast.previewStopped")
             }
             val mc = Minecraft.getInstance()
-            val player = mc.player ?: return PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
-            val level = mc.level ?: return PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
+            val player = mc.player ?: return PanelActionFeedback(false, "epiphy_surface2d.studio.toast.needWorld")
+            val level = mc.level ?: return PanelActionFeedback(false, "epiphy_surface2d.studio.toast.needWorld")
             val hit = mc.hitResult
             val (wx, wy, wz) = if (hit is net.minecraft.world.phys.BlockHitResult && hit.type == net.minecraft.world.phys.HitResult.Type.BLOCK) {
                 val bp = hit.blockPos
@@ -1163,7 +1163,7 @@ object EpiphySurface2DClientBootstrap {
                 "title" to ((values["title"] as? String) ?: "BLOCK STATUS").ifBlank { "BLOCK STATUS" }
             )
             Surface2DClientEngine.enqueueEnvelope(Surface2DEnvelopeParser.parsePureEnvelope(envMap))
-            return PanelActionFeedback(true, "epiphy_surface2d.studio.preview.liveBtn")
+            return PanelActionFeedback(true, "epiphy_surface2d.studio.toast.blockPreviewStarted")
         }
 
         override fun stopPreview() {
