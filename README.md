@@ -2,11 +2,20 @@
 
 # Epiphy
 
-**Epiphy 是面向 Minecraft 的模块化视听表现与服务端基础设施框架。** 项目为模组开发者和整合包作者提供二维界面、三维渲染、空间音频和世界编辑能力，并为服务器提供任务调度、权限管理和运行诊断。
+**Epiphy 是面向 Minecraft 的模块化视听与服务端基础设施框架。** 模组开发者和整合包作者可以按需选装二维界面、三维渲染、空间音频和世界编辑模块。服主可以管理权限、调度作业并查看运行诊断。
 
-各功能模块可以独立选装。模组、数据包和 KubeJS 脚本通过统一的 V7 声明式协议描述效果与操作，由相应模块执行。
+[English](README_EN.md) · [发行版本](https://github.com/TIR-System/Epiphy-Components/releases) · [兼容性](#兼容性与生命周期) · [安装](#安装) · [贡献与反馈](#贡献与反馈)
 
-[English](README_EN.md) · [发行版本](https://github.com/TIR-System/Epiphy-Components/releases) · [部署](#安装) · [指令与控制台](#指令与控制台) · [V7 接口](#v7-声明式-api) · [架构](#架构一览) · [贡献与反馈](#贡献与反馈) · [许可证](#作者与许可证)
+<br clear="right">
+
+| 阅读方向 | 直接访问 |
+| --- | --- |
+| 使用与部署 | [功能概览](#功能概览) · [部署方式](#部署方式) · [指令与控制台](#指令与控制台) · [Studio 编辑与导出](#studio-编辑与导出) |
+| 模组与脚本开发 | [V7 声明式 API](#v7-声明式-api) · [数据包与热重载](#加载入口与热重载) · [Kotlin / Java 示例](#示例-1kotlin--java-强类型-api) · [KubeJS 示例](#示例-2kubejs-脚本) |
+| 受管对象模型 | [EOM 是什么](#eom受管对象模型与-mixin-治理) · [受管 Mixin 示例](#最小示例受管-mixin) · [EOM 使用手册](docs/eom-guide-and-examples.md) |
+| 工程与架构 | [模块拓扑](#架构一览) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [构建与门禁](#构建与自动化门禁) · [演进规划](docs/next-stage-evolution-roadmap.md) · [GUI 规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
+| 项目协作 | [报告问题](#报告问题) · [贡献指南](CONTRIBUTING.md) · [AI 协作宪章](AGENTS.md) · [工程宪章](.agent/rules/epiphy-engineering-charter.md) · [交接说明](README-LLM.md) |
+| 授权与署名 | [作者与许可证](#作者与许可证) · [整合包与服主须知](#给整合包使用者玩家与服主) · [模组开发者须知](#给其他-mod-制作者) · [RAL 1.6](LICENSE.md) · [生态附加条款](LICENSE-ECO-MC.md) |
 
 ## 兼容性与生命周期
 
@@ -18,12 +27,14 @@
 
 当前 Forge 构建不能直接用于 NeoForge 或 Fabric。跨加载器转译环境不属于原生适配。
 
-**KubeJS 支持范围**　通过 KubeJS 调用原生 Epiphy 接口是长期支持的用法。完全由脚本提供组件的旧版已停止维护，归档于 `legacy-kubejs` 分支，标签为 `v6.3.0-kubejs-eol`。两种实现不能共存，降级后旧版可能无法读取新数据。
+**KubeJS 集成**　脚本可调用 Epiphy 的原生接口。如无特殊情况，这项支持将持续到 KubeJS 不再是新版 Minecraft 的主要脚本工具为止。
+
+**旧脚本版**　完全由 KubeJS 脚本实现的 Epiphy 已停止维护，归档于 `legacy-kubejs` 分支（标签 `v6.3.0-kubejs-eol`）。旧脚本版与原生模组不能共存。降级后，旧版可能无法读取新数据。
 
 <details>
 <summary>发行渠道、适用环境与兼容性承诺</summary>
 
-### 发版渠道一览（详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)）
+完整的发布与维护规则见[贡献指南](CONTRIBUTING.md)。
 
 | 发版渠道 | 版本 / Tag 形态 | 适用对象与兼容预期 |
 | :--- | :--- | :--- |
@@ -42,7 +53,9 @@
 - **空间音频** · `epiphy-audio`　将声源绑定至方块或实体，控制距离衰减和原版音乐避让，支持外部 WAV、OGG、MP3、FLAC 音频。
 - **世界作业** · `epiphy-worldops`　在服务端按预算分批处理流体、替换方块、生成地表轮廓、开挖地形及放置结构。
 
-**公共服务**　`epiphy-core` 负责存储、网络、资源分发、方块追踪和诊断。`epiphy-bus` 提供权限管理、配额和审计。模块关系及对象模型见[架构一览](#架构一览)。
+**公共服务**　`epiphy-core` 负责存储、网络、资源分发、方块追踪和诊断。`epiphy-bus` 提供权限管理、配额和审计。模块依赖见[架构一览](#架构一览)。
+
+**[受管对象模型（EOM）](#eom受管对象模型与-mixin-治理)**　当多个模块修改同一个方法时，EOM 记录哪些注入点可以生效、哪些被排除，以及作出决定的原因。
 
 ## 安装
 
@@ -65,7 +78,7 @@
 | 分模块安装 | `epiphy-<版本>-core-bus.jar` + 所需功能模块 | 保留控制总线、权限管理和审计，按需选择功能。 |
 | 精简安装 | `epiphy-<版本>-core-lite.jar` + 所需功能模块 | 不含控制总线，无法使用其细粒度授权与治理功能。 |
 
-聚合包已包含底座和功能模块，请勿重复安装。`core-bus` 与 `core-lite` 共用模组 ID `epiphy`，只能选择其一。两个底座均包含对象模型运行时。独立的 `epiphy-<版本>-object-model.jar` 供单独使用该 Java 库的项目选用。
+`core-bus` 与 `core-lite` 共用模组 ID `epiphy`，不能同时安装。两者均包含对象模型运行时。独立的 `epiphy-<版本>-object-model.jar` 供单独使用该 Java 库的项目选用。
 
 > [!IMPORTANT]
 > **升级前请同时备份世界存档和游戏目录下的 `epiphy-data/`。** 权限、授权撤销记录和世界关联信息保存在存档目录之外。只复制世界目录无法保留完整的运行环境。
@@ -80,6 +93,19 @@
 | <kbd>Num Lock</kbd> 或 `/epiphy surface2d panel` | 打开控制台，查看模块配置、注入拓扑和诊断信息。快捷键可在游戏设置中修改。 |
 | `/epiphy surface2d studio [targetId]` | 打开独立编辑器。例如 `/epiphy surface2d studio surface2d.hud` 直接进入 HUD 编辑页。 |
 | `/epiphy worldops list`、`/epiphy worldops status` | 查询活动作业及调度器状态。 |
+
+<details>
+<summary>子命令与拓扑检视</summary>
+
+指令使用 `V7FlatSpecParser` 解析扁平参数，支持 Tab 补全。
+
+- **授权与诊断**　`auth` 管理三态权限和 `AUTHORIZED` 细粒度授权。`debug` 提供 `log` 和 `renderperf`。
+- **视听效果**　`surface2d`（别名 `danmaku`）、`fx3d` 和 `audio` 分别管理二维界面、三维特效和音频。
+- **世界作业**　`purge`、`sweep`、`replace`、`contour`、`carve` 和 `structure` 用于修改世界。`cancel` 停止作业，`undo` 请求回滚。
+
+控制台拓扑图展示 EOM 注入链和同一宿主上的 Mixin。可拖动、隐藏或恢复节点，展开检视器查看模组来源与方法信息。检视器支持五级来源识别，通过 ASM 读取方法信息，无需加载目标类。
+
+</details>
 
 > [!WARNING]
 > **世界作业会直接修改方块。** 取消仅停止后续处理，已写入的内容会保留。撤销依赖有容量上限的内存日志，重启后日志清空。日志只记录方块状态，不包含完整的方块实体 NBT。作业中途取消或区块未加载时，可能无法完整恢复。执行批量修改前应另行备份世界。
@@ -96,38 +122,41 @@
 | `world.ops` | 导入后应复核操作类型、范围和目标。部分参数无法完整回填。 |
 | `object_model` | 支持导出 V7 步骤与 KubeJS 片段。 |
 
-各操作可用的 V7 JSON、`define` 预设、扁平指令和 KubeJS 片段并不相同。导出结果不保证可以无损导回。需要继续编辑时，请保存本地草稿（`epiphy-data/studio-drafts/`）。同名保存会覆盖旧稿。故障隔离状态下禁止保存草稿和启动运行期预览。
+**保存与恢复**　可用的导出格式取决于目标和操作。V7 JSON、`define` 预设、扁平指令和 KubeJS 片段未必能完整导回。若需继续编辑，请将草稿保存在 `epiphy-data/studio-drafts/`。同名保存会覆盖旧稿。
+
+故障隔离期间，Studio 禁止保存草稿和启动运行期预览。
 
 ---
 
 ## 开发与扩展
 
-[能力与执行器](#能力执行器一览) · [Kotlin / Java](#示例-1kotlin--java-强类型-api) · [KubeJS](#示例-2kubejs-脚本长期受支持) · [EOM 手册](docs/eom-guide-and-examples.md) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [构建与门禁](#构建与自动化门禁)
+[能力与执行器](#能力执行器一览) · [加载与热重载](#加载入口与热重载) · [权限与校验](#能力查询访问权限与加载校验) · [EOM 原理](#eom受管对象模型与-mixin-治理) · [EOM 接入手册](docs/eom-guide-and-examples.md)
 
 当前原生模组使用 Kotlin 2.2.21 与 Java 17。声明式接口以 `dev.epiphy.api.v7.*` 为准。[PROTO v6](docs/archive/proto_v6_schema.json) 仅供历史查阅，原生模块不提供旧协议转换器。各模块独立维护 `assets/<modid>/lang/{en_us,zh_cn}.json`，由 `BusTextCatalog` 汇总。
 
 ## V7 声明式 API
 
-V7 把 2D、3D、音频、服务端空间批处理与对象模型的声明方式收敛到同一套规则：模组里调用 **Kotlin / Java 强类型 API**，整合包侧直接编写**原版数据包 JSON** 或在 **KubeJS 脚本**中传入普通配置对象，三者进入同一条静态校验与两阶段加载管线。
+V7 清单描述要调用的能力、参数和触发时机。无论清单来自数据包、KubeJS 脚本还是模组代码，加载器都会先校验声明，再将操作交给对应模块的执行器。
 
-| 设计规则 | 对使用者意味着什么 |
+| 规则 | 写法与行为 |
 | :--- | :--- |
-| **值自带单位** | 距离写 `"30 block"` / `"12 px@64"`，时间写 `"20 tick"` / `"1000 ms"`，角速度写 `"90 deg/s"`，颜色写 `"#E89B24"`；同维度自动换算，把时间填进距离字段会在加载期报错 |
-| **按能力声明依赖** | 步骤里写明要调用的能力（如 `fx3d.item`），加载器自动推导依赖并核对已安装模块的能力主版本，不用手抄 `requires` |
-| **私用与导出分开** | 清单内部复用的放 `locals`（`$locals.*`）；共享给其他清单的放 `define`（强制 `<owner>:` 命名空间，禁止跨所有者覆盖，按清单整批撤销） |
-| **静态绑定与运行期触发分开** | 给物品绑图层、给方块绑声场加载后立即生效；弹幕、世界特效等加载时只登记模板，等事件触发再执行 |
-| **结果归预设，机制归能力** | 例如“三正交面片星芒”是通用能力 `fx3d.point_instance` 的一个预设，不单独做成能力 |
+| **量纲与格式** | 距离 `"30 block"`、`"12 px@64"`，时长 `"20 tick"`、`"1000 ms"`，角速度 `"90 deg/s"`，颜色 `"#E89B24"`。相同量纲可自动换算，量纲不匹配时加载失败。 |
+| **依赖声明** | 加载器根据步骤中的能力标识（如 `fx3d.item`）推导依赖，并核对能力主版本，无需重复填写 `requires`。 |
+| **可见范围** | 清单内部引用使用 `locals`（`$locals.*`）。对外共享使用 `define`，必须带 `<owner>:` 前缀，禁止跨所有者覆盖。撤销清单时一并撤销其导出项。 |
+| **生效时机** | 物品图层、方块声场等静态绑定在加载后生效。弹幕和世界特效在加载时注册模板，由运行期事件触发。 |
+| **预设** | 预设为已有能力指定一组参数。例如，三正交面片星芒是 `fx3d.point_instance` 的一种预设。 |
 
 ### 加载入口与热重载
 
-V7 清单支持三种长期受支持的官方入口，共用同一套静态校验与执行器派发管线：
-1. **原版数据包自动加载**：将 `.json` 清单放入 `data/<namespace>/epiphy_v7/<file>.json`，随世界加载与 `/reload` 自动校验并热更新，无需额外脚本胶水；
-2. **KubeJS 脚本网关（长期受支持 · 欢迎贡献与反馈）**：`core-bus` 与 `core-lite` 下均可通过 `EpiphyNative.submitV7Program(...)` 或幂等热更新接口 `EpiphyNative.upsertV7Program(...)`（`core-bus` 亦可走 `EpiphyControlBus.upsertV7(...)`）提交清单，适配 `/kubejs reload` 重复重载而不触发 `programId` 冲突；
-3. **Kotlin / Java 强类型 API**：通过 `V7Program.create(...)` 构建并调用 `loadBatch` / `upsertBatch` / `reloadAll`。
+**数据包**　将 JSON 清单放入 `data/<namespace>/epiphy_v7/<file>.json`。加载世界或执行 `/reload` 时，系统会自动校验并加载清单。
+
+**KubeJS**　两个底座均可通过 `EpiphyNative.submitV7Program(...)` 提交清单。如果脚本随 `/kubejs reload` 重复执行，使用 `EpiphyNative.upsertV7Program(...)` 更新同一 `programId`，避免重复注册。`core-bus` 还提供 `EpiphyControlBus.upsertV7(...)`。
+
+**Kotlin / Java**　通过 `V7Program.create(...)` 构建清单，再按需调用 `loadBatch`、`upsertBatch` 或 `reloadAll`。
 
 ### 能力执行器一览
 
-下表区分可直接执行的操作和供其他操作引用的预设。分模块安装时，请确认所需模块已经加载。缺少执行器时，清单加载会返回 `EXECUTOR_NOT_REGISTERED`。
+缺少所需执行器时，清单加载会返回 `EXECUTOR_NOT_REGISTERED`。仅用于定义预设的能力由其他操作引用。
 
 | 能力 | 执行器状态 |
 | :--- | :--- |
@@ -141,7 +170,7 @@ V7 清单支持三种长期受支持的官方入口，共用同一套静态校�
 ### 示例 1：Kotlin / Java 强类型 API
 
 <details>
-<summary>Kotlin 示例 · 创建、加载、触发与撤销</summary>
+<summary>创建、加载、触发与撤销清单</summary>
 
 ```kotlin
 // 创建归属于 "example_pack" 的 V7 清单；programId 用于单独触发运行期模板或整批撤销
@@ -220,10 +249,10 @@ runtime.revokeProgram("demo_prog")                                             /
 
 </details>
 
-### 示例 2：KubeJS 脚本（长期受支持）
+### 示例 2：KubeJS 脚本
 
 <details>
-<summary>KubeJS 示例 · 查询能力与校验清单</summary>
+<summary>查询能力与校验清单</summary>
 
 ```js
 // 1. 查询能力可用状态（模块与执行器维度）
@@ -260,33 +289,29 @@ if (!checkRes.valid) {
 
 </details>
 
-> 同构 JSON 清单亦可直接放入原版数据包 `data/<namespace>/epiphy_v7/<file>.json`，随 `/reload` 自动加载与热更新。
+### 能力查询、访问权限与加载校验
 
-> [!TIP]
-> **语义分层提醒**：
-> - **能力状态 ≠ 直取许可**：`checkCapability(...) == 'AVAILABLE'` 仅表示模块与执行器在位；在 `core-bus` 底座（含默认聚合包 `bundle`）下，`EpiphyNative.get*` 默认返回 `null`、`require*` 直接抛出 `SecurityException`，需通过 `EpiphyNative.submitV7Program(...)` / `upsertV7Program(...)`（`core-lite` 与 `core-bus` 均可用）或 `EpiphyControlBus.upsertV7(...)` 提交（仅本地开发排错可加 `-Depiphy.devMode=true`，或用 `EpiphyNative.isDirectEngineAccessAllowed()` 预判）。
-> - **静态预演 ≠ 运行期加载**：`validateV7Program(...)` 只校验清单语法与量纲契约（即便目标能力执行器尚未挂接也可通过）；实际调用 `loadV7Programs(...)` / `upsertV7Programs(...)` 时才会校验执行器挂接状态与总线权限阀。
-
-### `/epiphy` 指令中心与交互式控制台
-
-- **统一指令入口**：基于 `V7FlatSpecParser` 提供无包裹扁平语法与实时 Tab 补全，覆盖 `/epiphy help`、`auth`（三态权限与细粒度 `AUTHORIZED` 授权）、`debug`（含 `log` 与 `renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio` 与 `worldops`（`purge` / `sweep` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
-- **交互式控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（各模组配置按钮自动升级至此入口）。内置 EOM 受管注入链与 Mixin 宿主共存图，支持五级 Mod 归源、零类加载 ASM 方法检视、节点拖拽/隐藏恢复与检视器展开。
+- **能力查询**　`checkCapability(...) == 'AVAILABLE'` 仅表示模块与执行器已就绪。直接访问引擎前，使用 `EpiphyNative.isDirectEngineAccessAllowed()` 检查权限。
+- **直接访问**　在 `core-bus` 和聚合包中，`EpiphyNative.get*` 默认返回 `null`，`require*` 抛出 `SecurityException`。常规调用请通过[清单入口](#加载入口与热重载)提交。`-Depiphy.devMode=true` 仅用于本地排错。
+- **加载校验**　`validateV7Program(...)` 检查清单语法与量纲。实际调用 `loadV7Programs(...)` 或 `upsertV7Programs(...)` 时，还会检查执行器注册状态和适用的总线权限。
 
 ---
 
 ## EOM：受管对象模型与 Mixin 治理
 
-**Epiphyllum oxypetalum [昙]**（工程名 **Epiphy Object Model / EOM**）是建立在 Mixin 与 MixinExtras 之上的一层治理与组合机制。它不替换 Mixin 语法，而是给每个注入点加上身份、冲突规则和故障开关，并提供一套只在加载期求值的对象模型。
+**Epiphy Object Model（EOM，昙，Epiphyllum oxypetalum）** 是 Epiphy 用于管理 Mixin 注入点和组合模块声明的对象模型。模块通过 Mixin 或 MixinExtras 声明注入方法，EOM 为每个受管节点记录归属、冲突规则和故障策略。
+
+[冲突处理](#它解决什么问题) · [运行机制](#能做什么) · [最小接入示例](#最小示例受管-mixin) · [使用手册与完整示例](docs/eom-guide-and-examples.md)
 
 ### 它解决什么问题
 
-| 原生 Mixin 的常见痛点 | EOM 的做法 |
+| 场景 | EOM 的处理方式 |
 | :--- | :--- |
-| 多个模块改同一处时，只能靠整数 `priority` 同时决定“谁赢”和“谁先跑” | **准入仲裁与执行顺序分离**：先按主权、侵入度、仲裁权重决定谁能进入，再按显式 `before` / `after` 拓扑决定执行顺序 |
-| 某个注入方法反复抛异常会拖垮整个功能 | **方法级熔断**：每个注入方法有独立开关槽与故障计数，连续失败达到阈值后只关掉这一个方法；成对钩子可用 `faultGroup` 共进退 |
-| 出问题后无法在运行期关掉某个补丁 | **运行期撤销**：控制总线可按节点或按模块撤销，下一次进入方法时即生效，不需要卸载字节码 |
-| 不知道谁改了什么、为什么没生效 | **决策树导出**：`/epiphy debug` 或 `getEomDecisionTrees()` 列出每个注入点的准入结果与淘汰原因 |
-| 下游想改写上游预设、复用上游配置，只能复制粘贴 | **冷路径对象模型**：预设重定向、注入点重定义、跨模块字段多继承、对象间关系改写，在加载/重载时编译展平 |
+| 多个模块声明同一注入点 | **准入仲裁**根据主权、侵入度和权重选择节点。`before` / `after` 约束 `object_model@1` 的分派顺序。Java 注入方法的实际执行顺序仍由 Mixin 决定。 |
+| 注入方法连续抛出异常 | **方法级熔断**按节点计数，达到阈值后停用相应方法。配对钩子可通过 `faultGroup` 一起停用。 |
+| 运行期间需要停用补丁 | **运行期撤销**可按节点或模块停用行为。下次进入方法时跳过相应节点，已织入的字节码保留。 |
+| 排查注入点未生效的原因 | **决策树**列出每个注入点的准入结果和排除原因，可通过 `/epiphy debug` 或 `getEomDecisionTrees()` 查看。 |
+| 下游模块复用或调整上游配置 | **加载期求值**在加载或重载时处理预设重定向、注入点重定义、跨模块字段继承和对象关系改写。 |
 
 ### 能做什么
 
@@ -355,7 +380,7 @@ flowchart TB
     BUS & CORE -. "编译期单向依赖" .-> API
 ```
 
-运行期请求自上而下经过控制总线审批；编译期同级功能模块之间及对 `epiphy-bus` 保持零横向依赖，`epiphy-object-model` 对仓库内其他子工程零依赖，因此功能模块可以分开安装，也能在 `core-bus` 与 `core-lite` 上零分叉运行。完整的五层职责、三类受控连接与故障隔离机制见 [控制总线架构规范](docs/control-bus-architecture-proposal.md)。
+各功能模块在编译期互不依赖，也不依赖 `epiphy-bus`。`epiphy-object-model` 可独立构建。模块职责、连接方式和故障隔离机制见[控制总线架构规范](docs/control-bus-architecture-proposal.md)。
 
 <details>
 <summary><b>仓库目录结构</b></summary>
@@ -366,10 +391,10 @@ flowchart TB
 ├── epiphy-object-model/   # 独立纯 Java 17 零前置 EOM 库：EOM 声明模型、五档准入仲裁、Kahn DAG 拓扑、跨环境检视快照 (inspect.*)、@V7Envelope 注解处理器与字节码织入器
 ├── epiphy-core/           # 核心基础设施（modId: epiphy）；与对象模型编译核合并即为 core-lite 底座
 │   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、CoreEomPanelContributors、遥测、着色器、全服唯一 NativeBlockTrackerService、内核认领与握手隔离
-│   └── src/compat/        #   KubeJS 调用网关 EpiphyNative 与 EpiphyMath（含 ScriptDataNormalizer，长期受支持）
+│   └── src/compat/        #   KubeJS 调用网关 EpiphyNative 与 EpiphyMath（含 ScriptDataNormalizer）
 ├── epiphy-bus/            # 控制总线；打包期与 core + object-model 合并为 core-bus 底座
 │   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、IMixinConfig 外部 Mixin 反向审计与 BusMixinPanelContributor
-│   └── src/compat/        #   KubeJS 调用网关 EpiphyControlBus（长期受支持）
+│   └── src/compat/        #   KubeJS 调用网关 EpiphyControlBus
 ├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、纯基座控制面板 (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) 与世界平面交互
 ├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item / fx3d.world 执行器、程序化网格、世界批量图元
 ├── epiphy-audio/          # 空间音频模块（modId: epiphy_audio）：服务端声场调度与球簇合并、客户端 3D OpenAL 访问器与音乐避让、audio.field@1 执行器与 /epiphy audio
@@ -391,7 +416,7 @@ flowchart TB
      - `<gameDir>/config/` 存放 6 份独立 `ForgeConfigSpec` 配置文件：`epiphy-common.toml`、`epiphy-client.toml`、`epiphy_surface2d-client.toml`、`epiphy_fx3d-client.toml`、`epiphy_audio-client.toml`、`epiphy_worldops-common.toml`。
      - `EpiphyDataManager` 校验路径边界与盘符，拦截写入 `saves/<world>/` 的安全配置路径；比对存档内 `epiphy_world_id.json` 与外部记录，检测到复制存档时自动分叉独立目录。
    - **`EpiphyAssetDistributionService`**：按 `SHA-256` 报价校验与单报价下载配额（含全服每 Tick 分片上限与符号链接 `toRealPath` 边界检查）下放 `shared-assets/` 下的资产，客户端在独立后台 I/O 线程验签落盘并按 256 MB LRU 淘汰旧缓存。
-   - **`EpiphyConfig` 与控制台升级**：未安装 `epiphy-surface2d` 时由 `EpiphyConfigScreen` 聚合设置分区；安装后各模块均经 `EpiphyPanelHostBridge.createBestConfigScreen` 自动升级为 `EpiphyControlPanelScreen`（默认 `Num Lock` 或 `/epiphy surface2d panel` 呼出）。
+   - **配置界面**　`EpiphyPanelHostBridge.createBestConfigScreen` 在安装 `epiphy-surface2d` 时打开 `EpiphyControlPanelScreen`，否则使用 `EpiphyConfigScreen`。
    - **`NativeBlockTrackerService`**：全服唯一的物理方块追踪与渐进式区块段扫描底座，统一承接 `LevelChunkBlockChangeMixin` 实时变更与 `NativeBlockTrackerSavedData` 持久化，供 `epiphy-surface2d`、`epiphy-audio` 与脚本共享消费，避免多模块重复扫描。
    - **`EpiphyLogEngine`、`EpiphyDebugHub` 与 `EpiphyRenderPerfReporter`**：有界队列 + 独立守护线程写盘，目录切换命令保序执行，按时间窗口折叠重复日志；诊断中心对单个提供者异常隔离；性能报告在后台守护线程异步落盘（含冷却保护），附带运行环境五元组与 512 帧 P50/P95/Max CPU 提交段统计。
    - **V7 运行时**：`V7ProgramRuntime` 在锁内做影子预演与单批次精准回滚（带 `$locals` 总展开节点预算防指数爆炸），支持 `loadBatch` / `upsertBatch` / `reloadAll` 与原版数据包 `data/<ns>/epiphy_v7/*.json` 自动加载；能力 ID 全链路统一 `Locale.ROOT` 小写规范化。
@@ -413,13 +438,13 @@ flowchart TB
 
 ## 构建与自动化门禁
 
-需要 **JDK 17**（Gradle 会自动从 `~/.jdks` 检测）：
+在仓库根目录使用 **JDK 17** 构建。Gradle 可从 `~/.jdks` 自动检测 JDK。
 
 ```bash
 ./gradlew check build
 ```
 
-`check` 会运行全部 9 个子模块的测试与产物门禁：
+`check` 覆盖 9 个子项目的测试与产物检查。
 
 | 门禁 | 主要检查内容 |
 | :--- | :--- |
