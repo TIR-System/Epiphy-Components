@@ -1,59 +1,27 @@
-# Epiphy (`epiphy`)
+<img align="right" width="184" alt="Epiphy" src="docs/epiphy-emblem-a.png">
 
-**Minecraft 1.20.1 模块化视听表现与服务端基础设施模组**
+# Epiphy
 
-面向 **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** 构建，Kotlin 2.2.21 + Java 17 混编。可以作为单个聚合包一键安装，也可以按需分模块安装。
+**Epiphy 是面向 Minecraft 的模块化视听表现与服务端基础设施框架。** 项目为模组开发者和整合包作者提供二维界面、三维渲染、空间音频和世界编辑能力，并为服务器提供任务调度、权限管理和运行诊断。
 
-| 我想… | 从这里开始 |
-| :--- | :--- |
-| 装进整合包或开服使用 | [安装](#安装) · [兼容性与生命周期](#兼容性与生命周期) · [整合包与服主速览](#许可证速览整合包使用者服主与-mod-制作者指引) |
-| 用 KubeJS、数据包或 Kotlin/Java 调用功能 | [V7 声明式 API](#v7-声明式-api) · [KubeJS 网关](#示例-2kubejs-脚本长期受支持) |
-| 在功能模块里写受管 Mixin | [EOM 受管对象模型](#eom受管对象模型与-mixin-治理) · [EOM 手册](docs/eom-guide-and-examples.md) |
-| 了解整体架构与演进路线 | [架构一览](#架构一览) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [下一阶段演进总纲](docs/next-stage-evolution-roadmap.md) · [2D GUI 接管规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
-| 参与开发与贡献 | [贡献与发布指南](CONTRIBUTING.md) · [构建与门禁](#构建与自动化门禁) · [AI 协作宪章](AGENTS.md) · [工程宪章](.agent/rules/epiphy-engineering-charter.md) |
+各功能模块可以独立选装。模组、数据包和 KubeJS 脚本通过统一的 V7 声明式协议描述效果与操作，由相应模块执行。
 
-[English](README_EN.md) · [贡献与发布指南](CONTRIBUTING.md) · [下一阶段演进总纲](docs/next-stage-evolution-roadmap.md) · [2D GUI 接管规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) · [跨上下文交接指南](README-LLM.md) · [许可证 (RAL 1.6)](LICENSE.md) · [生态附加条款 (RAL-ECO-MC)](LICENSE-ECO-MC.md)
-
----
-
-## 功能概览
-
-| 领域 | 提供的能力 | 所在模块 |
-| :--- | :--- | :--- |
-| **2D 平面与界面** | 屏幕弹幕与自定义面板、逐字富文本动效（含可选 ModernUI SDF 描边）、物理分辨率离屏 FBO 合成、容器槽位叠加、世界悬浮平面交互，以及 `Num Lock` 呼出的交互式控制台与 Studio 导出台 | `epiphy-surface2d` |
-| **3D 物品与空间特效** | 不依赖 `CodeChickenLib` 的物品 3D 图层（支持自定义材质、着色器与程序化网格）、世界空间圆环/球壳/螺旋等批量图元，兼容原版与常见光影管线 | `epiphy-fx3d` |
-| **空间音频** | 服务端声场调度、方块/实体锚点与球簇合并、外置 WAV/OGG/MP3/FLAC 流式解码与 3D OpenAL 控制、原版音乐避让、`audio.field@1` 执行器与 `/epiphy audio` | `epiphy-audio` |
-| **服务端空间改造** | 纯服务端、零 Mixin、零反射的分帧空间批处理（流体剥离、加权替换、贴地轮廓、弹坑开挖、`.nbt` 结构分帧放置与写前撤销回滚）、`world.ops@1` 执行器与 `/epiphy worldops` | `epiphy-worldops` |
-| **存储、资产与诊断** | 存档外原子 JSON 存储与复制存档分叉、`shared-assets/` 内容寻址资产下放、全服唯一方块追踪底座、异步限频日志、数据包 V7 自动加载与性能报告 | `epiphy-core` |
-| **治理与扩展** | 控制总线与三态权限阀（`/epiphy` 指令中心）、V7 声明式协议、纯 Java 17 零前置 EOM 受管对象模型、外部 Mixin 五级归源与零类加载宿主共存图 | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS 调用联动（长期受支持）** | 安装 KubeJS 时自动暴露受控网关 `EpiphyNative`、`EpiphyMath`、`EpiphyControlBus` 及各模块纯数据门面（无 KubeJS 时不启用）；通过 KubeJS 调用原生 Mod 功能为长期受支持用法，欢迎贡献与反馈 | `epiphy-core` · `epiphy-bus` 的 `compat` 源集 |
-
----
-
-## 安装
-
-**必需前置**：`Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+`（`MixinExtras` 已随包内嵌）  
-**可选软兼容**（安装后自动启用，未安装不影响基础功能）：`KubeJS 2001.6.5+` · `ModernUI` · `Curios API`
-
-| 安装形态 | 放入 `mods/` 的文件 | 适合场景 |
-| :--- | :--- | :--- |
-| **聚合包** | `epiphy-<版本>-bundle.jar` | 不想挑选，一次装全（含 `core-bus` + Surface2D + 3DFX + Audio + WorldOps） |
-| **分模块** | 底座二选一：`epiphy-<版本>-core-bus.jar`（带控制总线与权限治理）或 `epiphy-<版本>-core-lite.jar`（无权限治理的极简底座）；再按需加 `epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops`（另提供独立纯 Java 前置包 `epiphy-<版本>-object-model.jar`） | 专用服务端、只需部分组件 |
-
-> [!NOTE]
-> `core-bus` 与 `core-lite` 共用 `modId = "epiphy"`，只能装一个。功能模块在两种底座上都能运行，无需区分版本。
-
----
+[English](README_EN.md) · [发行版本](https://github.com/TIR-System/Epiphy-Components/releases) · [部署](#安装) · [指令与控制台](#指令与控制台) · [V7 接口](#v7-声明式-api) · [架构](#架构一览) · [贡献与反馈](#贡献与反馈) · [许可证](#作者与许可证)
 
 ## 兼容性与生命周期
 
-> [!IMPORTANT]
-> 1. **仅支持 Forge**：暂不推出 Fabric 版。
-> 2. **V7 原生唯一协议**：`dev.epiphy.api.v7.*` 为全仓唯一的声明式协议标准；历史 `PROTO v6` 文档已归档至 `docs/archive/proto_v6_schema.json`，不在原生模组内维护旧版兼容转换器。
-> 3. **组件独立语言包与控制总线拼合**：所有指令反馈、报错提示与界面标签均按组件各自持有 `assets/<modid>/lang/{en_us,zh_cn}.json`，并在初始化时经 `ControlBusSpi.textCatalog`（`BusTextCatalog`）统一拼合，零源码硬编码单语种文案。
-> 4. **KubeJS 格式功能提供版已明确 EOL，但通过 KubeJS 调用原生 Mod 长期受支持**：
->    - **已 EOL（停止维护）**：以纯 KubeJS 脚本格式实现并提供组件本体的历史版本（归档于 `legacy-kubejs` 分支，Tag `v6.3.0-kubejs-eol`）已正式进入 **EOL**，无共存期、无维护支持；**不保证从原生 Mod 降级回旧脚本版时数据可读**，升级前请备份存档与 `epiphy-data/`。
->    - **长期受支持（欢迎贡献与反馈）**：安装本原生 Mod 后，**通过 KubeJS 脚本调用原生 Mod 暴露的 Epiphy 功能（`EpiphyNative` / `EpiphyControlBus` / V7）是长期受支持的官方用法，欢迎提交贡献与反馈**——除非未来 KubeJS 本身不再作为新版 Minecraft 的主流脚本工具。
+| Minecraft 版本 | 加载器 | 支持范围 |
+| --- | --- | --- |
+| 1.20.1 | Forge（LexForge）47.2.20+ | 当前实现。本文的安装要求、构建步骤和示例以此版本为准。 |
+| 后续版本 | NeoForge、Fabric | 后续版本将面向这两个平台开发。具体版本和依赖以相应发行说明为准。 |
+| 后续版本 | LexForge | 不再适配。当前 1.20.1 版本的支持范围不受影响。 |
+
+当前 Forge 构建不能直接用于 NeoForge 或 Fabric。跨加载器转译环境不属于原生适配。
+
+**KubeJS 支持范围**　通过 KubeJS 调用原生 Epiphy 接口是长期支持的用法。完全由脚本提供组件的旧版已停止维护，归档于 `legacy-kubejs` 分支，标签为 `v6.3.0-kubejs-eol`。两种实现不能共存，降级后旧版可能无法读取新数据。
+
+<details>
+<summary>发行渠道、适用环境与兼容性承诺</summary>
 
 ### 发版渠道一览（详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)）
 
@@ -65,7 +33,78 @@
 | **早期内测版 (`Alpha`)** | `X.Y.Z-alpha.N` | 面向开发者与早期内测者；经节点筛选与基础冒烟，**比 `Nightly Build` 稍安全**，无向后兼容承诺，使用前请备份 |
 | **每日构建 (`Nightly Build`)** | `X.Y.Z-nightly.<日期>.<sha>` | 面向核心开发者与高阶测试者；随 `main` 主干自动产出，**无稳定性、兼容性与数据可读承诺**，使用前务必备份存档与 `epiphy-data/` |
 
+</details>
+
+## 功能概览
+
+- **二维界面** · `epiphy-surface2d`　绘制 HUD、弹幕和富文本，叠加容器槽位信息，提供世界悬浮面板、控制台与 Studio。
+- **三维渲染** · `epiphy-fx3d`　为物品添加材质、着色器和程序化网格，在世界空间批量绘制圆环、球壳、螺旋等图元。
+- **空间音频** · `epiphy-audio`　将声源绑定至方块或实体，控制距离衰减和原版音乐避让，支持外部 WAV、OGG、MP3、FLAC 音频。
+- **世界作业** · `epiphy-worldops`　在服务端按预算分批处理流体、替换方块、生成地表轮廓、开挖地形及放置结构。
+
+**公共服务**　`epiphy-core` 负责存储、网络、资源分发、方块追踪和诊断。`epiphy-bus` 提供权限管理、配额和审计。模块关系及对象模型见[架构一览](#架构一览)。
+
+## 安装
+
+### 环境要求
+
+| 依赖 | Minecraft 1.20.1 构建要求 |
+| --- | --- |
+| 运行环境 | Java 17、Forge 47.2.20 或更高的 1.20.1 版本 |
+| 必需前置 | Kotlin for Forge 4.12.0 及以上的 4.x 版本、Sinytra MixinBooster 0.1.3+ |
+| 随包提供 | MixinExtras |
+| 可选联动 | KubeJS 2001.6.5+、ModernUI、Curios API |
+
+### 部署方式
+
+将必需前置与下列**一种**部署方案的文件放入游戏实例的 `mods/` 目录。
+
+| 方案 | 文件 | 适用范围 |
+| --- | --- | --- |
+| 聚合安装 | `epiphy-<版本>-bundle.jar` | 内含受控底座与全部四个功能模块。 |
+| 分模块安装 | `epiphy-<版本>-core-bus.jar` + 所需功能模块 | 保留控制总线、权限管理和审计，按需选择功能。 |
+| 精简安装 | `epiphy-<版本>-core-lite.jar` + 所需功能模块 | 不含控制总线，无法使用其细粒度授权与治理功能。 |
+
+聚合包已包含底座和功能模块，请勿重复安装。`core-bus` 与 `core-lite` 共用模组 ID `epiphy`，只能选择其一。两个底座均包含对象模型运行时。独立的 `epiphy-<版本>-object-model.jar` 供单独使用该 Java 库的项目选用。
+
+> [!IMPORTANT]
+> **升级前请同时备份世界存档和游戏目录下的 `epiphy-data/`。** 权限、授权撤销记录和世界关联信息保存在存档目录之外。只复制世界目录无法保留完整的运行环境。
+
+## 指令与控制台
+
+指令以 `/epiphy` 为根节点。可用子命令取决于已安装模块和执行者权限。控制台与 Studio 需要客户端安装 `epiphy-surface2d`。
+
+| 入口 | 用途 |
+| --- | --- |
+| `/epiphy help` | 查看命令帮助与参数。部分可点击条目会直接执行命令。 |
+| <kbd>Num Lock</kbd> 或 `/epiphy surface2d panel` | 打开控制台，查看模块配置、注入拓扑和诊断信息。快捷键可在游戏设置中修改。 |
+| `/epiphy surface2d studio [targetId]` | 打开独立编辑器。例如 `/epiphy surface2d studio surface2d.hud` 直接进入 HUD 编辑页。 |
+| `/epiphy worldops list`、`/epiphy worldops status` | 查询活动作业及调度器状态。 |
+
+> [!WARNING]
+> **世界作业会直接修改方块。** 取消仅停止后续处理，已写入的内容会保留。撤销依赖有容量上限的内存日志，重启后日志清空。日志只记录方块状态，不包含完整的方块实体 NBT。作业中途取消或区块未加载时，可能无法完整恢复。执行批量修改前应另行备份世界。
+
+### Studio 编辑与导出
+
+独立编辑器 `EpiphyStudioScreen` 提供参数编辑、二维画布、三维示意预览和音频试听。预览精度因目标而异。导出文本供指令、数据包或脚本使用，复制文本本身不会执行其中的操作。
+
+| 编辑目标 | 格式与限制 |
+| --- | --- |
+| `surface2d.hud`、`surface2d.block` | HUD 支持画布定位。方块绑定没有对应的扁平指令。 |
+| `fx3d.world`、`fx3d.item`、`fx3d.point_instance` | 点实例以预设形式声明，微缩视图可能简化显示数量。 |
+| `audio.field` | 位置音频在不同导出格式中使用不同的坐标基准，使用前需核对维度和位置。 |
+| `world.ops` | 导入后应复核操作类型、范围和目标。部分参数无法完整回填。 |
+| `object_model` | 支持导出 V7 步骤与 KubeJS 片段。 |
+
+各操作可用的 V7 JSON、`define` 预设、扁平指令和 KubeJS 片段并不相同。导出结果不保证可以无损导回。需要继续编辑时，请保存本地草稿（`epiphy-data/studio-drafts/`）。同名保存会覆盖旧稿。故障隔离状态下禁止保存草稿和启动运行期预览。
+
 ---
+
+## 开发与扩展
+
+[能力与执行器](#能力执行器一览) · [Kotlin / Java](#示例-1kotlin--java-强类型-api) · [KubeJS](#示例-2kubejs-脚本长期受支持) · [EOM 手册](docs/eom-guide-and-examples.md) · [控制总线规范](docs/control-bus-architecture-proposal.md) · [构建与门禁](#构建与自动化门禁)
+
+当前原生模组使用 Kotlin 2.2.21 与 Java 17。声明式接口以 `dev.epiphy.api.v7.*` 为准。[PROTO v6](docs/archive/proto_v6_schema.json) 仅供历史查阅，原生模块不提供旧协议转换器。各模块独立维护 `assets/<modid>/lang/{en_us,zh_cn}.json`，由 `BusTextCatalog` 汇总。
 
 ## V7 声明式 API
 
@@ -88,7 +127,7 @@ V7 清单支持三种长期受支持的官方入口，共用同一套静态校�
 
 ### 能力执行器一览
 
-全部原生模块能力均已挂接对应执行器。若分模块部署时缺少某个能力模块，加载清单时会明确返回 `EXECUTOR_NOT_REGISTERED` 并拒绝加载，不会静默丢弃步骤。
+下表区分可直接执行的操作和供其他操作引用的预设。分模块安装时，请确认所需模块已经加载。缺少执行器时，清单加载会返回 `EXECUTOR_NOT_REGISTERED`。
 
 | 能力 | 执行器状态 |
 | :--- | :--- |
@@ -100,6 +139,9 @@ V7 清单支持三种长期受支持的官方入口，共用同一套静态校�
 | `world.ops` | 已挂接（`epiphy-worldops`） |
 
 ### 示例 1：Kotlin / Java 强类型 API
+
+<details>
+<summary>Kotlin 示例 · 创建、加载、触发与撤销</summary>
 
 ```kotlin
 // 创建归属于 "example_pack" 的 V7 清单；programId 用于单独触发运行期模板或整批撤销
@@ -176,7 +218,12 @@ runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact")) /
 runtime.revokeProgram("demo_prog")                                             // 整批撤销
 ```
 
+</details>
+
 ### 示例 2：KubeJS 脚本（长期受支持）
+
+<details>
+<summary>KubeJS 示例 · 查询能力与校验清单</summary>
 
 ```js
 // 1. 查询能力可用状态（模块与执行器维度）
@@ -211,6 +258,8 @@ if (!checkRes.valid) {
 }
 ```
 
+</details>
+
 > 同构 JSON 清单亦可直接放入原版数据包 `data/<namespace>/epiphy_v7/<file>.json`，随 `/reload` 自动加载与热更新。
 
 > [!TIP]
@@ -222,7 +271,6 @@ if (!checkRes.valid) {
 
 - **统一指令入口**：基于 `V7FlatSpecParser` 提供无包裹扁平语法与实时 Tab 补全，覆盖 `/epiphy help`、`auth`（三态权限与细粒度 `AUTHORIZED` 授权）、`debug`（含 `log` 与 `renderperf`）、`surface2d`（别名 `danmaku`）、`fx3d`、`audio` 与 `worldops`（`purge` / `sweep` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`）。
 - **交互式控制台与拓扑图**：默认按 `Num Lock` 或执行 `/epiphy surface2d panel` 呼出 `EpiphyControlPanelScreen`（各模组配置按钮自动升级至此入口）。内置 EOM 受管注入链与 Mixin 宿主共存图，支持五级 Mod 归源、零类加载 ASM 方法检视、节点拖拽/隐藏恢复与检视器展开。
-- **独立 Studio 可视化创作台**：通过控制台主页面入口或 `/epiphy surface2d studio` 打开 `EpiphyStudioScreen`（隔离模式下自动锁定只读浏览/导出），完整覆盖 `surface2d.hud`、`surface2d.block`、`fx3d.world`、`fx3d.point_instance`、`fx3d.item`、`audio.field`、`world.ops` 与 `object_model` 共 8 类能力目标，内置 HSVA 拾色器、方块/物品选择器、三源音频浏览器、穿透世界 2D 拖拽画布、3D 微缩预览与外置草稿箱，并支持 V7 JSON / `define` 预设 / 扁平指令 / KubeJS 片段双向导入导出。
 
 ---
 
@@ -251,6 +299,9 @@ if (!checkRes.valid) {
 
 ### 最小示例：受管 Mixin
 
+<details>
+<summary>Java 示例 · 声明受管注入点</summary>
+
 ```java
 @V7Envelope(owner = "example_mod", programId = "item_overlay", side = EomMixinSide.CLIENT)
 public final class ItemOverlayV7 {
@@ -272,6 +323,8 @@ public final class ItemOverlayV7 {
 }
 ```
 
+</details>
+
 三层结构对应三种职责：`@V7Envelope` 声明归属与默认策略，内部 `static @Mixin` 指定目标类，`@EomNode` 声明每个注入方法自己的槽位、拓扑与故障策略。`.mixins.json` 只需保留空的类列表，内部 Mixin 由插件自动发现。完整规则、各注解回退行为与已知边界见 **[EOM 使用指南与受管 Mixin 示范手册](docs/eom-guide-and-examples.md)**。
 
 > [!NOTE]
@@ -280,6 +333,8 @@ public final class ItemOverlayV7 {
 ---
 
 ## 架构一览
+
+下图以受控底座为例。实线表示运行期请求，虚线表示模块协作或编译期依赖。精简底座不包含图中的控制总线。
 
 ```mermaid
 flowchart TB
@@ -376,6 +431,22 @@ flowchart TB
 | 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、全量内部 ABI 字节码链接守卫、UTF-8 编码、聚合包与独立 `object-model` 清单有效 |
 
 参与开发前请先阅读 [AI 协作宪章](AGENTS.md) 与 [工程宪章](.agent/rules/epiphy-engineering-charter.md)。
+
+---
+
+## 贡献与反馈
+
+### 报告问题
+
+请先[检索已有 Issue](https://github.com/TIR-System/Epiphy-Components/issues)。确认问题仍存在后，使用 [Bug 反馈表](https://github.com/TIR-System/Epiphy-Components/issues/new?template=bug_report.yml)提交。
+
+请提供模组文件名、加载器版本、安装方式、最小复现步骤、预期结果与实际结果。附上完整日志与控制台受管快照。多人环境请同时提供客户端和服务端日志，上传前请隐去凭证及个人信息。
+
+### 提交改动
+
+文档勘误、翻译和局部修复可直接提交 Pull Request。新增模块、公开协议调整和大范围重构，请先查阅[演进规划](docs/next-stage-evolution-roadmap.md)与 [GUI 规划](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md)，通过[功能提案](https://github.com/TIR-System/Epiphy-Components/issues/new?template=feature_proposal.yml)说明使用场景、预期行为及兼容性影响。
+
+[贡献与发布指南](CONTRIBUTING.md) · [PR 检查表](.github/PULL_REQUEST_TEMPLATE.md) · [协作交接说明](README-LLM.md)
 
 ---
 

@@ -1,59 +1,27 @@
-# Epiphy (`epiphy`)
+<img align="right" width="184" alt="Epiphy" src="docs/epiphy-emblem-a.png">
 
-**Modular audiovisual & server infrastructure mod suite for Minecraft 1.20.1**
+# Epiphy
 
-Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** (Kotlin 2.2.21 + Java 17). Install it as one bundled JAR, or pick individual modules.
+**Epiphy is a modular framework for audiovisual effects and server infrastructure in Minecraft.** It provides 2D interfaces, 3D rendering, spatial audio and world editing for mod and modpack developers, along with job scheduling, permissions and diagnostics for server operators.
 
-| I want to… | Start here |
-| :--- | :--- |
-| Drop into a modpack or server | [Installation](#installation) · [Compatibility & lifecycle](#compatibility--lifecycle) · [Modpack & server quick reference](#license-quick-reference-modpack-makers-server-operators--mod-developers) |
-| Call features from KubeJS, DataPacks or Kotlin/Java | [V7 declarative API](#v7-declarative-api) · [KubeJS gateway](#example-2-kubejs-script-long-term-supported) |
-| Write managed Mixins in a feature module | [EOM managed object model](#eom-managed-object-model--mixin-governance) · [EOM guide](docs/eom-guide-and-examples.md) |
-| Understand architecture & roadmaps | [Architecture at a glance](#architecture-at-a-glance) · [Control-bus spec](docs/control-bus-architecture-proposal.md) · [Next-stage roadmap](docs/next-stage-evolution-roadmap.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
-| Contribute | [Contributing & release lifecycle](CONTRIBUTING.md) · [Build & gates](#build--automated-gates) · [AI collaboration charter](AGENTS.md) · [Engineering charter](.agent/rules/epiphy-engineering-charter.md) |
+Feature modules can be installed individually. Mods, data packs and KubeJS scripts use the same V7 declarative protocol to describe effects and operations. Each module executes the operations it supports.
 
-[中文](README.md) · [Contributing & releases](CONTRIBUTING.md) · [Next-stage roadmap](docs/next-stage-evolution-roadmap.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) · [LLM handover guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md) · [Ecosystem Addendum (RAL-ECO-MC)](LICENSE-ECO-MC.md)
-
----
-
-## Feature Overview
-
-| Area | What it provides | Module |
-| :--- | :--- | :--- |
-| **2D surfaces & UI** | Screen danmaku and custom panels, per-character rich-text animation (optional ModernUI SDF outlines), physical-resolution offscreen FBO compositing, container slot overlays, in-world floating panels, plus the `Num Lock` console and Studio exporter | `epiphy-surface2d` |
-| **3D items & world effects** | 3D item layers without `CodeChickenLib` (custom materials, shaders & procedural meshes) and batched world-space rings / spheres / helices aligned to vanilla and common shader pipelines | `epiphy-fx3d` |
-| **Spatial audio** | Server sound-field scheduling, block/entity anchors & cluster merging, streaming WAV/OGG/MP3/FLAC decode & 3D OpenAL channel control, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` | `epiphy-audio` |
-| **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge, weighted block replacement, surface contours, crater carving, `.nbt` structure placement & undo rollback), `world.ops@1` executor & `/epiphy worldops` | `epiphy-worldops` |
-| **Storage, assets & diagnostics** | External atomic JSON storage with copied-save forking, `shared-assets/` content-addressed asset distribution, server-wide block tracker, rate-limited async logging, DataPack V7 auto-loading & performance reports | `epiphy-core` |
-| **Governance & extension** | Control bus with tri-state permission valve (`/epiphy` command hub), V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS integration (long-term supported)** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed; calling native mod features from KubeJS is long-term supported and contributions / feedback are welcome | `compat` source sets of `epiphy-core` · `epiphy-bus` |
-
----
-
-## Installation
-
-**Required**: `Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+` (`MixinExtras` is bundled)  
-**Optional soft dependencies** (enabled automatically when present): `KubeJS 2001.6.5+` · `ModernUI` · `Curios API`
-
-| Mode | Files in `mods/` | When to use |
-| :--- | :--- | :--- |
-| **Bundle** | `epiphy-<version>-bundle.jar` | Install everything at once (`core-bus` + Surface2D + 3DFX + Audio + WorldOps) |
-| **Per module** | One base: `epiphy-<version>-core-bus.jar` (with control bus and permission governance) or `epiphy-<version>-core-lite.jar` (minimal base without governance); then add `epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio` / `epiphy-worldops` as needed (plus standalone pure-Java `epiphy-<version>-object-model.jar`) | Dedicated servers, partial setups |
-
-> [!NOTE]
-> `core-bus` and `core-lite` share `modId = "epiphy"`, so install only one. Feature modules run on either base without separate builds.
-
----
+[中文](README.md) · [Releases](https://github.com/TIR-System/Epiphy-Components/releases) · [Installation](#installation) · [Console](#commands-and-console) · [V7 API](#v7-declarative-api) · [Architecture](#architecture-at-a-glance) · [Contribute](#contributions-and-feedback) · [License](#authors--license)
 
 ## Compatibility & Lifecycle
 
-> [!IMPORTANT]
-> 1. **Forge only**: no Fabric version is planned.
-> 2. **V7 as sole native protocol**: `dev.epiphy.api.v7.*` is the single declarative protocol SSOT across the codebase; historical `PROTO v6` documentation is archived under `docs/archive/proto_v6_schema.json` without legacy script-era adapters in native modules.
-> 3. **Per-component localization merged via Control Bus**: all command outputs, error notices, and UI labels live in each component's own `assets/<modid>/lang/{en_us,zh_cn}.json` and merge into `ControlBusSpi.textCatalog` (`BusTextCatalog`) with zero hardcoded single-language strings in source code.
-> 4. **The KubeJS-script feature edition is formally EOL, while calling this native mod from KubeJS is long-term supported**:
->    - **EOL (unmaintained)**: The legacy pure-KubeJS script edition that implemented Epiphy components in `.js` scripts is archived on the `legacy-kubejs` branch (tag `v6.3.0-kubejs-eol`) with no coexistence period or maintenance. **Downgrading data back to the script edition is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
->    - **Long-term supported (contributions & feedback welcome)**: With this native mod installed, **calling Epiphy's native mod APIs from KubeJS scripts (`EpiphyNative` / `EpiphyControlBus` / V7) is an officially supported long-term workflow and welcomes contributions and feedback** — unless KubeJS itself ceases to be a mainstream scripting tool for newer Minecraft versions.
+| Minecraft version | Loader | Support |
+| --- | --- | --- |
+| 1.20.1 | Forge (LexForge) 47.2.20+ | Current implementation. This document covers installation, builds and examples for this target. |
+| Future versions | NeoForge and Fabric | Development will target both loaders. Specific Minecraft versions and dependencies will be listed in the corresponding release notes. |
+| Future versions | LexForge | No further ports. The existing 1.20.1 target is unaffected. |
+
+The current Forge build cannot be installed directly on NeoForge or Fabric. Translation layers are outside the scope of native support.
+
+**KubeJS support** — Calling native Epiphy APIs from KubeJS remains supported long term. The script-only edition reached end of life on the `legacy-kubejs` branch at tag `v6.3.0-kubejs-eol`. The two editions cannot coexist. Older versions may be unable to read data after a downgrade.
+
+<details>
+<summary>Release channels, intended environments and compatibility commitments</summary>
 
 ### Release Channels (see [`CONTRIBUTING.md`](CONTRIBUTING.md))
 
@@ -65,7 +33,78 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 | **Early Alpha (`Alpha`)** | `X.Y.Z-alpha.N` | Developers & early testers; curated checkpoint with basic smoke checks (**slightly safer than `Nightly Build`**), no compatibility guarantee — back up first |
 | **Nightly Build** | `X.Y.Z-nightly.<date>.<sha>` | Core developers & advanced testers; automated snapshots from `main` with **no stability, compatibility, or save-readability guarantee** — back up saves and `epiphy-data/` first |
 
+</details>
+
+## Feature Overview
+
+- **2D interfaces** · `epiphy-surface2d`　HUD overlays, animated text, inventory slot overlays, floating panels, the console and Studio.
+- **3D rendering** · `epiphy-fx3d`　Item materials, shaders and procedural meshes, plus batched world geometry such as rings, shells and helices.
+- **Spatial audio** · `epiphy-audio`　Block and entity sound sources, distance falloff, music ducking and external WAV, OGG, MP3 and FLAC files.
+- **World operations** · `epiphy-worldops`　Server-side fluid removal, block replacement, surface contours, terrain carving and structure placement under a processing budget.
+
+**Shared services** — `epiphy-core` provides storage, networking, asset distribution, block tracking and diagnostics. `epiphy-bus` manages permissions, quotas and auditing. See [Architecture](#architecture-at-a-glance) for module relationships and the object model.
+
+## Installation
+
+### Requirements
+
+| Dependency | Minecraft 1.20.1 build |
+| --- | --- |
+| Runtime | Java 17 and Forge 47.2.20 or a later build for 1.20.1 |
+| Required mods | Kotlin for Forge 4.x starting at 4.12.0, Sinytra MixinBooster 0.1.3+ |
+| Included | MixinExtras |
+| Optional integrations | KubeJS 2001.6.5+, ModernUI, Curios API |
+
+### Deployment options
+
+Place the required mods and the files from **one** of the following configurations in the instance’s `mods/` directory.
+
+| Configuration | Files | Scope |
+| --- | --- | --- |
+| Bundle | `epiphy-<version>-bundle.jar` | Governed base and all four feature modules. |
+| Modular | `epiphy-<version>-core-bus.jar` + selected modules | Control bus, permissions and auditing with a choice of features. |
+| Minimal | `epiphy-<version>-core-lite.jar` + selected modules | Omits the control bus and its fine-grained authorization and governance features. |
+
+The bundle already contains the base and feature modules. Do not install duplicate copies. The two bases share the mod ID `epiphy` and are mutually exclusive. Both include the object model runtime. The standalone `epiphy-<version>-object-model.jar` is for projects using that Java library independently.
+
+> [!IMPORTANT]
+> **Back up both the world and the game directory’s `epiphy-data/` before upgrading.** Permissions, revocations and world associations are stored outside the save directory. A copy of the world alone does not preserve the full environment.
+
+## Commands and console
+
+Commands share the `/epiphy` root. Available subcommands depend on installed modules and caller permissions. The console and Studio require `epiphy-surface2d` on the client.
+
+| Entry point | Purpose |
+| --- | --- |
+| `/epiphy help` | Inspect commands and parameters. Some clickable entries execute commands immediately. |
+| <kbd>Num Lock</kbd> or `/epiphy surface2d panel` | Inspect settings, injection topology and diagnostics. The key binding can be changed in game. |
+| `/epiphy surface2d studio [targetId]` | Open the standalone editor. For example, `/epiphy surface2d studio surface2d.hud` opens the HUD editor. |
+| `/epiphy worldops list` and `/epiphy worldops status` | Inspect active jobs and scheduler status. |
+
+> [!WARNING]
+> **World operations modify blocks directly.** Cancellation stops further processing and leaves previous changes in place. Undo relies on bounded in-memory journals that disappear on restart. They record block states without complete block entity NBT. Cancellation or unloaded chunks can prevent full recovery. Back up the world before bulk changes.
+
+### Studio editing and export
+
+The standalone Studio editor (`EpiphyStudioScreen`) provides parameter editing, a 2D canvas, schematic 3D previews and audio auditioning. Preview fidelity varies by target. Copying an export does not execute the operation.
+
+| Target | Formats and limitations |
+| --- | --- |
+| `surface2d.hud`, `surface2d.block` | Position HUD elements on the canvas. Block binding has no flat command equivalent. |
+| `fx3d.world`, `fx3d.item`, `fx3d.point_instance` | Point instances are preset definitions. The miniature view can display fewer instances than the export specifies. |
+| `audio.field` | Positional audio uses different coordinate references across formats. Check the dimension and position before use. |
+| `world.ops` | Check the operation, range and target after import. Some parameters may be lost. |
+| `object_model` | Exports V7 steps and KubeJS snippets. |
+
+Support for V7 JSON, `define` presets, flat commands and KubeJS snippets varies by operation. Exports may not round-trip intact. Keep editable drafts in `epiphy-data/studio-drafts/`. Saving under an existing name overwrites that draft. Quarantine mode prevents saving drafts and starting live previews.
+
 ---
+
+## Development and extensions
+
+[Executors](#capability-executors) · [Kotlin / Java](#example-1-strongly-typed-kotlin--java-api) · [KubeJS](#example-2-kubejs-script-long-term-supported) · [EOM guide](docs/eom-guide-and-examples.md) · [Control bus](docs/control-bus-architecture-proposal.md) · [Build](#build--automated-gates)
+
+The native mod uses Kotlin 2.2.21 and Java 17. The declarative contract is defined in `dev.epiphy.api.v7.*`. [PROTO v6](docs/archive/proto_v6_schema.json) is archived for reference. Native modules provide no legacy protocol converter. Each module maintains `assets/<modid>/lang/{en_us,zh_cn}.json`, combined by `BusTextCatalog`.
 
 ## V7 Declarative API
 
@@ -88,7 +127,7 @@ V7 manifests share one validation and dispatch pipeline across three long-term s
 
 ### Capability executors
 
-All native module capabilities have registered executors. When running a partial per-module setup without a required module, manifest loading returns `EXECUTOR_NOT_REGISTERED` instead of silently dropping steps.
+The table separates executable operations from presets used by other operations. With a modular installation, check that the required modules are loaded. A missing executor causes manifest loading to return `EXECUTOR_NOT_REGISTERED`.
 
 | Capability | Executor |
 | :--- | :--- |
@@ -100,6 +139,9 @@ All native module capabilities have registered executors. When running a partial
 | `world.ops` | Registered (`epiphy-worldops`) |
 
 ### Example 1: Strongly-typed Kotlin / Java API
+
+<details>
+<summary>Kotlin example · create, load, trigger and revoke</summary>
 
 ```kotlin
 // A V7 manifest owned by "example_pack"; programId lets you trigger runtime templates or revoke as a unit
@@ -176,7 +218,12 @@ runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact")) /
 runtime.revokeProgram("demo_prog")                                             // revoke as a unit
 ```
 
+</details>
+
 ### Example 2: KubeJS Script (Long-Term Supported)
+
+<details>
+<summary>KubeJS example · check capabilities and validate a manifest</summary>
 
 ```js
 // 1. Check capability availability (module & executor presence)
@@ -211,6 +258,8 @@ if (!checkRes.valid) {
 }
 ```
 
+</details>
+
 > Equivalent JSON manifests can also be dropped directly into vanilla DataPacks at `data/<namespace>/epiphy_v7/<file>.json` for automatic `/reload` updates.
 
 > [!TIP]
@@ -222,7 +271,6 @@ if (!checkRes.valid) {
 
 - **Unified commands**: parsed and suggested via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (tri-state permissions & fine-grained `AUTHORIZED` grants), `debug` (`log` & `renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio`, and `worldops` (`purge` / `sweep` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
 - **Interactive console & topology graphs**: press `Num Lock` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons upgrade automatically). Built-in views inspect EOM managed injection chains and the Mixin host coexistence graph with 5-tier Mod attribution, zero-classload ASM method details, node dragging, hide/restore, and an expandable inspector.
-- **Standalone Visual Studio Workbench**: open `EpiphyStudioScreen` from the Overview page or `/epiphy surface2d studio` (automatically read-only under quarantine mode). Covers all 8 capability targets (`surface2d.hud`, `surface2d.block`, `fx3d.world`, `fx3d.point_instance`, `fx3d.item`, `audio.field`, `world.ops`, `object_model`) with built-in HSVA color picker, block/item picker, 3-source audio browser, world-passthrough 2D drag canvas, 3D mini previews, external draft storage, and round-trip V7 JSON / `define` preset / flat command / KubeJS snippet import/export.
 
 ---
 
@@ -251,6 +299,9 @@ if (!checkRes.valid) {
 
 ### Minimal example: a managed Mixin
 
+<details>
+<summary>Java example · declare a managed injection point</summary>
+
 ```java
 @V7Envelope(owner = "example_mod", programId = "item_overlay", side = EomMixinSide.CLIENT)
 public final class ItemOverlayV7 {
@@ -272,6 +323,8 @@ public final class ItemOverlayV7 {
 }
 ```
 
+</details>
+
 Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each inner `static @Mixin` picks a target class, and each `@EomNode` declares that method's slots, topology and fault policy. `.mixins.json` keeps empty class lists; inner Mixins are discovered by the plugin. Full rules, per-annotation fallbacks and known limits are in the **[EOM guide](docs/eom-guide-and-examples.md)**.
 
 > [!NOTE]
@@ -280,6 +333,8 @@ Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each in
 ---
 
 ## Architecture at a Glance
+
+This diagram shows the governed base. Solid lines represent runtime requests. Dotted lines show coordination or compile-time dependencies. The minimal base omits the control bus.
 
 ```mermaid
 flowchart TB
@@ -376,6 +431,22 @@ Requires **JDK 17** (Gradle detects it under `~/.jdks`):
 | Artifact gates | No bundled Kotlin stdlib, no AP service file in runtime JARs, no JPMS split packages, no lateral coupling between peer modules, complete Mixin `refmap`, bundle internal ABI linkage guard, UTF-8 encoding, valid bundle & standalone `object-model` metadata |
 
 Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/rules/epiphy-engineering-charter.md) before contributing.
+
+---
+
+## Contributions and feedback
+
+### Reporting issues
+
+[Search existing issues](https://github.com/TIR-System/Epiphy-Components/issues) before filing a [bug report](https://github.com/TIR-System/Epiphy-Components/issues/new?template=bug_report.yml).
+
+Include the mod filename, loader version, installation type, minimal reproduction steps, expected behavior and actual outcome. Attach complete logs and the managed console snapshot. For multiplayer issues include both client and server logs. Redact credentials and personal information before uploading.
+
+### Submitting changes
+
+Documentation corrections, translations and local fixes can be submitted as pull requests. For new modules, public protocol changes and major refactoring, consult the [roadmap](docs/next-stage-evolution-roadmap.md) and [GUI plans](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md). Open a [feature proposal](https://github.com/TIR-System/Epiphy-Components/issues/new?template=feature_proposal.yml) describing the use case, expected behavior and compatibility implications.
+
+[Contribution and release guide](CONTRIBUTING.md) · [PR checklist](.github/PULL_REQUEST_TEMPLATE.md) · [Handover notes](README-LLM.md)
 
 ---
 
