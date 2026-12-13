@@ -22,6 +22,7 @@
   "epiphy_bus.valve.deny.require_op_or_scope": "Insufficient permission: requires Operator (OP) or granted scope [%s].",
   "epiphy_bus.valve.deny.require_op_only": "Insufficient permission: requires Operator (OP).",
   "epiphy_bus.valve.deny.untrusted_source": "Blocked undeclared non-interactive source (%s). Register via declareCaller + withDeclaration first.",
+  "epiphy_bus.valve.deny.fault_quarantined": "Control bus is in read-only FAULT_QUARANTINED mode; mutating command /%s %s is blocked (only read-only status and diagnostics are allowed).",
 
   "epiphy_bus.store.namegrant.already_enabled": "Name-based fallback grant mode is already enabled for this world.",
   "epiphy_bus.store.namegrant.no_pending": "No pending enable request found; run /epiphy auth namegrant enable first.",

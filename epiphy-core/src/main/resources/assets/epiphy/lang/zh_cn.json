@@ -45,6 +45,7 @@
   "epiphy.panel.eom.inspectorMeta": "所属：%s  |  方式：%s  |  作用域：%s  |  门禁槽 #%s（异常 %s/%s）",
   "epiphy.panel.eom.toggleSlotLabel": "门禁放行",
   "epiphy.panel.eom.resetFaultBtn": "清零异常",
+  "epiphy.panel.eom.confirmResetFault": "确认清零异常计数并重新激活门禁槽 #%s 吗？（影响关联此槽位的受管织入钩子）",
   "epiphy.panel.eom.exportBtn": "导出快照",
   "epiphy.panel.eom.exportBtn.tooltip": "将跨环境通用的 eom.inspect@1 快照写入 epiphy-data/diagnostics/eom-inspection-snapshot.json，供外部或 IDE 工具读取。",
   "epiphy.panel.eom.toastExported": "已导出至 epiphy-data/diagnostics/eom-inspection-snapshot.json",
@@ -124,5 +125,8 @@
   "epiphy.studio.eom.intrusiveness.rewire": "REWIRE（通道改线）",
   "epiphy.studio.eom.param.priority": "仲裁优先级",
   "epiphy.studio.eom.param.presetRedirects": "预设重定向",
-  "epiphy.studio.eom.param.presetRedirects.tooltip": "逗号分隔的预设域重定向规则（例如 domain:from->to）。"
+  "epiphy.studio.eom.param.presetRedirects.tooltip": "逗号分隔的预设域重定向规则（例如 domain:from->to）。",
+  "epiphy.studio.eom.export.noCmdOrDefineReason": "object_model 声明受管织入单元与冷路径重编译契约，不提供聊天栏扁平命令或静态 define 视觉预设；请使用 V7 JSON 或 KubeJS。",
+  "epiphy.studio.eom.import.unknownOp": "拒绝导入：object_model 仅支持 'register' 与 'revoke'，不支持 '%s'。",
+  "epiphy.studio.eom.import.invalidParam": "拒绝导入：object_model 参数 '%s' 超出范围或枚举值非法。"
 }

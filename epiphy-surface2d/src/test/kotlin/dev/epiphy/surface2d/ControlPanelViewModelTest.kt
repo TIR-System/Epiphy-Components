@@ -79,31 +79,135 @@ class ControlPanelViewModelTest {
 
     @Test
     fun `failed settings commit preserves the draft and reports failure`() {
-        var shouldFail = true
+        var shouldFailWorldOpsDisk = true
+        var coreInMemorySynced = false
+        var coreDiskPersisted = 0
+        var worldOpsInMemorySynced = false
+        var worldOpsDiskPersisted = 0
+
         ControlPanelRegistry.registerSection(object : PanelSectionContributor {
-            override val sectionId = "save_test"
-            override val moduleId = "test"
+            override val sectionId = "core_debug"
+            override val moduleId = "epiphy"
             override val indexBadge = "01"
             override val sortOrder = 100
-            override val titleKey = "test.title"
-            override val subtitleKey = "test.subtitle"
+            override val titleKey = "core.title"
+            override val subtitleKey = "core.subtitle"
             override fun loadDrafts() {}
             override fun resetDraftsToDefault() {}
             override fun buildControls(): List<PanelControlItem> = emptyList()
             override fun commitAndSave() {
-                check(!shouldFail) { "Injected config write failure" }
+                coreInMemorySynced = true
+                coreDiskPersisted++
             }
         })
+        ControlPanelRegistry.registerSection(object : PanelSectionContributor {
+            override val sectionId = "worldops"
+            override val moduleId = "epiphy_worldops"
+            override val indexBadge = "02"
+            override val sortOrder = 200
+            override val titleKey = "wop.title"
+            override val subtitleKey = "wop.subtitle"
+            override fun loadDrafts() {}
+            override fun resetDraftsToDefault() {}
+            override fun buildControls(): List<PanelControlItem> = emptyList()
+            override fun commitAndSave() {
+                // 模拟 Config.saveAndSync() 先热同步内存镜像、再落盘时遇到磁盘 I/O 失败
+                worldOpsInMemorySynced = true
+                check(!shouldFailWorldOpsDisk) { "Read-only config file worldops-common.toml" }
+                worldOpsDiskPersisted++
+            }
+        })
+
         val vm = ControlPanelViewModel { BusOperatingMode.GOVERNED_CORE_BUS }
         vm.initializeSession()
         assertTrue(vm.markDraftMutated())
-        assertFalse(vm.commitAllDrafts())
-        assertTrue(vm.hasUnsavedDrafts)
-        assertEquals("epiphy_surface2d.panel.toast.saveFailed", vm.activeToast?.messageKey)
 
-        shouldFail = false
+        // P1-06: 单模块落盘失败时，内存运行态已应用，但必须保留未保存草稿状态、准确报告部分成功 (1/2) 与诊断原因
+        assertFalse(vm.commitAllDrafts())
+        assertTrue(coreInMemorySynced)
+        assertTrue(worldOpsInMemorySynced)
+        assertEquals(1, coreDiskPersisted)
+        assertEquals(0, worldOpsDiskPersisted)
+        assertTrue(vm.hasUnsavedDrafts)
+        assertEquals(listOf("worldops"), vm.failedSaveSectionIds)
+        assertEquals(1, vm.lastSavedSectionCount)
+        assertEquals("epiphy_surface2d.panel.toast.savePartialFailed", vm.activeToast?.messageKey)
+        assertEquals(listOf(1, 2, "worldops"), vm.activeToast?.args)
+        assertTrue(vm.lastSaveSummary?.failureReasons?.get("worldops")?.contains("worldops-common.toml") == true)
+
+        // 恢复磁盘可写后点击重试 -> 清空失败列表与未保存状态，报告重试完成
+        shouldFailWorldOpsDisk = false
         assertTrue(vm.commitAllDrafts())
         assertFalse(vm.hasUnsavedDrafts)
+        assertTrue(vm.failedSaveSectionIds.isEmpty())
+        assertEquals(1, worldOpsDiskPersisted)
+        assertEquals("epiphy_surface2d.panel.toast.saveRetrySucceeded", vm.activeToast?.messageKey)
+    }
+
+    @Test
+    fun `S03 - dangerous actions require two-step confirmation with scope prompt and abort mutates zero state`() {
+        val vm = ControlPanelViewModel { BusOperatingMode.GOVERNED_CORE_BUS }
+        vm.initializeSession()
+
+        var activeJobs = 5
+        var invocations = 0
+
+        // 1. 首次触发危险动作：仅挂起确认提示并上报影响范围与数量，零副作用
+        val executedFirst = vm.triggerOrConfirmAction(
+            actionId = "worldops.cancel_all",
+            dangerous = true,
+            confirmPromptSupplier = {
+                PanelActionFeedback(true, "epiphy_worldops.panel.action.cancelAllConfirm", listOf(activeJobs))
+            },
+            nowMs = 1_000L
+        ) {
+            invocations++
+            activeJobs = 0
+            PanelActionFeedback(true, "epiphy_worldops.panel.action.cancelAllQueued", listOf(5))
+        }
+        assertFalse(executedFirst)
+        assertEquals(0, invocations)
+        assertEquals(5, activeJobs)
+        assertEquals("worldops.cancel_all", vm.pendingDangerousAction?.actionId)
+        assertEquals(listOf(5), vm.pendingDangerousAction?.promptArgs)
+
+        // 2. 用户放弃确认：清除待确认状态，零状态变更
+        assertTrue(vm.cancelDangerousConfirmation(nowMs = 1_500L))
+        assertEquals(null, vm.pendingDangerousAction)
+        assertEquals(0, invocations)
+        assertEquals(5, activeJobs)
+        assertEquals("epiphy_surface2d.panel.toast.confirmCancelled", vm.activeToast?.messageKey)
+
+        // 3. 重新点击并二次确认：真正执行动作并反馈已投递/完成
+        assertFalse(
+            vm.triggerOrConfirmAction(
+                actionId = "worldops.cancel_all",
+                dangerous = true,
+                confirmPromptSupplier = { PanelActionFeedback(true, "epiphy_worldops.panel.action.cancelAllConfirm", listOf(activeJobs)) },
+                nowMs = 2_000L
+            ) {
+                invocations++
+                activeJobs = 0
+                PanelActionFeedback(true, "epiphy_worldops.panel.action.cancelAllDone", listOf(5))
+            }
+        )
+        assertTrue(
+            vm.triggerOrConfirmAction(
+                actionId = "worldops.cancel_all",
+                dangerous = true,
+                nowMs = 3_000L
+            ) {
+                invocations++
+                val cancelled = activeJobs
+                activeJobs = 0
+                PanelActionFeedback(true, "epiphy_worldops.panel.action.cancelAllDone", listOf(cancelled))
+            }
+        )
+        assertEquals(1, invocations)
+        assertEquals(0, activeJobs)
+        assertEquals(null, vm.pendingDangerousAction)
+        assertEquals("epiphy_worldops.panel.action.cancelAllDone", vm.activeToast?.messageKey)
+        assertEquals(listOf(5), vm.activeToast?.args)
     }
 
     @Test

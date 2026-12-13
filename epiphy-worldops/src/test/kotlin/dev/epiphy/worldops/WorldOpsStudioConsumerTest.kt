@@ -148,4 +148,98 @@ class WorldOpsStudioConsumerTest {
         val dirtyJson = JsonParser.parseString(dirtyBundle.v7StepJson).asJsonObject
         assertEquals("minecraft:igloo/top", dirtyJson.getAsJsonObject("params").get("structure").asString)
     }
+
+    @Test
+    fun `F03 & P1-05 - world ops preserves custom contour width thickness, structure rotation snap, 64-bit jobIds and rejects queries or invalid inputs`() {
+        val target = WorldOpsPanelContributions.WorldOpsStudioTarget
+
+        // 1. surface_contour 自定义 width / thickness 在 V7、Flat、KubeJS 三格式往返保真
+        val contourBundle = target.exportAll(
+            mapOf(
+                "op" to "surface_contour",
+                "radius" to 28.0,
+                "width" to 7.0,
+                "thickness" to 5.0,
+                "block" to "minecraft:blackstone",
+                "undo" to false
+            )
+        )
+        for (exported in listOf(contourBundle.v7StepJson, contourBundle.flatCommand, contourBundle.kubeJsSnippet)) {
+            val outcome = target.parseImport(exported)
+            assertTrue(outcome is dev.epiphy.api.panel.StudioImportOutcome.Accepted, "Expected Accepted for: $exported, got $outcome")
+            val vals = (outcome as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+            assertEquals("surface_contour", vals["op"])
+            assertEquals(28.0, (vals["radius"] as Number).toDouble(), 1e-6)
+            assertEquals(7.0, (vals["width"] as Number).toDouble(), 1e-6)
+            assertEquals(5.0, (vals["thickness"] as Number).toDouble(), 1e-6)
+            assertEquals("minecraft:blackstone", vals["block"])
+            assertEquals(false, vals["undo"])
+        }
+
+        // 2. place_structure 完整保留 rotation (270°) 与 snap=false
+        val structBundle = target.exportAll(
+            mapOf(
+                "op" to "place_structure",
+                "template" to "minecraft:pillager_outpost/watchtower",
+                "rotation" to "270",
+                "snap" to false,
+                "undo" to true
+            )
+        )
+        for (exported in listOf(structBundle.v7StepJson, structBundle.flatCommand, structBundle.kubeJsSnippet)) {
+            val outcome = target.parseImport(exported)
+            assertTrue(outcome is dev.epiphy.api.panel.StudioImportOutcome.Accepted, "Expected Accepted for: $exported, got $outcome")
+            val vals = (outcome as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+            assertEquals("place_structure", vals["op"])
+            assertEquals("minecraft:pillager_outpost/watchtower", vals["template"])
+            assertEquals("270", vals["rotation"])
+            assertEquals(false, vals["snap"])
+            assertEquals(true, vals["undo"])
+        }
+
+        // 3. 大于 10000 的 64-bit 递增 Long 作业编号在 cancel / undo 三格式下完整保留不截断
+        val bigJobId = "987654321123"
+        for (lifeOp in listOf("cancel", "undo")) {
+            val lifeBundle = target.exportAll(mapOf("op" to lifeOp, "jobId" to bigJobId))
+            assertTrue(lifeBundle.v7StepJson.contains(bigJobId))
+            assertTrue(lifeBundle.flatCommand.contains(bigJobId))
+            assertTrue(lifeBundle.kubeJsSnippet.contains(bigJobId))
+            for (exported in listOf(lifeBundle.v7StepJson, lifeBundle.flatCommand, lifeBundle.kubeJsSnippet)) {
+                val outcome = target.parseImport(exported)
+                assertTrue(outcome is dev.epiphy.api.panel.StudioImportOutcome.Accepted, "Expected Accepted for $lifeOp: $exported")
+                val vals = (outcome as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+                assertEquals(lifeOp, vals["op"])
+                assertEquals(bigJobId, vals["jobId"].toString())
+            }
+        }
+
+        // 4. P1-05: 查询指令、批量取消、未知操作与越界参数一律返回 Rejected 且决不回退成 purge_fluid
+        val mustRejectSamples = listOf(
+            "/epiphy worldops status",
+            "/epiphy worldops list",
+            "/epiphy worldops help",
+            "/epiphy worldops cancel all",
+            "/epiphy worldops cancel all confirm",
+            "/epiphy worldops unknown_nuke r=32",
+            "/epiphy worldops purge r=9999",
+            "/epiphy worldops structure \"minecraft:igloo/top\" rotation=45",
+            """{"on":"world.ops","op":"unknown_op","params":{"radius":"16 block"}}""",
+            """EpiphyWorldOps.cancelAll();"""
+        )
+        for (bad in mustRejectSamples) {
+            val outcome = target.parseImport(bad)
+            assertTrue(
+                outcome is dev.epiphy.api.panel.StudioImportOutcome.Rejected,
+                "Expected Rejected for '$bad', but got $outcome"
+            )
+            org.junit.jupiter.api.Assertions.assertNull(target.importFromText(bad))
+            assertTrue((outcome as dev.epiphy.api.panel.StudioImportOutcome.Rejected).reasonKey.startsWith("epiphy_worldops.studio.import."))
+        }
+
+        // 非 world.ops 领域的文本返回 Unmatched（供其他模块能力匹配）
+        assertEquals(
+            dev.epiphy.api.panel.StudioImportOutcome.Unmatched,
+            target.parseImport("/epiphy audio stopall")
+        )
+    }
 }

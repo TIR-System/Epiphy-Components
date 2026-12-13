@@ -1921,7 +1921,8 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                 cy += 15
                 for ((aIdx, act) in actionControls.withIndex()) {
                     val stagger = motion.cardStaggerOffsetY((editableControls.size + aIdx).coerceAtMost(6)).roundToInt()
-                    val ah = 30
+                    val pendingConfirm = viewModel.pendingDangerousAction?.takeIf { it.actionId == act.id }
+                    val ah = if (pendingConfirm != null) 38 else 30
                     PanelTheme.drawChamferedBox(
                         g = g,
                         x = bodyX,
@@ -1930,38 +1931,85 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                         h = ah,
                         chamferBottomRight = 4,
                         fillColor = PanelTheme.PAPER_CARD,
-                        outlineColor = PanelTheme.LINE_CARD_BORDER
+                        outlineColor = if (pendingConfirm != null) PanelTheme.STATE_DANGER else PanelTheme.LINE_CARD_BORDER
                     )
-                    val descLine = resolveInlineDesc(act.labelKey, act.tooltipKey)
-                    val btnText = tr(act.buttonLabelKey)
-                    val btnW = max(72, this.font.width(btnText) + 20)
-                    val maxLabelW = w - btnW - 28
-                    if (descLine != null) {
-                        g.drawString(this.font, ellipsize(tr(act.labelKey), maxLabelW), bodyX + 12, cy + stagger + 5, PanelTheme.TEXT_INK, false)
-                        g.drawString(this.font, ellipsize(descLine, maxLabelW), bodyX + 12, cy + stagger + 17, PanelTheme.TEXT_CAPTION, false)
-                    } else {
-                        g.drawString(this.font, ellipsize(tr(act.labelKey), maxLabelW), bodyX + 12, cy + stagger + 11, PanelTheme.TEXT_INK, false)
-                    }
+                    if (pendingConfirm != null) {
+                        val confirmLabel = tr("epiphy_surface2d.panel.confirm.proceedBtn")
+                        val abortLabel = tr("epiphy_surface2d.panel.confirm.abortBtn")
+                        val confirmW = max(56, this.font.width(confirmLabel) + 14)
+                        val abortW = max(44, this.font.width(abortLabel) + 12)
+                        val rightButtonsW = confirmW + abortW + 6
+                        val maxLabelW = max(60, w - rightButtonsW - 28)
+                        val promptText = tr(pendingConfirm.promptKey, *pendingConfirm.promptArgs.toTypedArray())
+                        g.drawString(this.font, ellipsize(tr(act.labelKey), maxLabelW), bodyX + 12, cy + stagger + 5, PanelTheme.STATE_DANGER, false)
+                        g.drawString(this.font, ellipsize(promptText, maxLabelW), bodyX + 12, cy + stagger + 19, PanelTheme.TEXT_INK, false)
 
-                    drawInteractiveChamferButton(
-                        g = g,
-                        id = "act.${act.id}",
-                        label = btnText,
-                        x = bodyX + w - btnW - 10,
-                        y = cy + stagger + 5,
-                        w = btnW,
-                        h = 20,
-                        mouseX = mouseX,
-                        mouseY = mouseY,
-                        primary = !act.dangerous,
-                        dangerStyle = act.dangerous,
-                        enabled = !locked,
-                        tooltipKey = act.tooltipKey
-                    ) {
-                        val fb = runCatching { act.onInvoke() }.getOrElse {
-                            PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed")
+                        val abortX = bodyX + w - abortW - 10
+                        val confirmX = abortX - confirmW - 6
+                        drawInteractiveChamferButton(
+                            g = g,
+                            id = "act.confirm.${act.id}",
+                            label = confirmLabel,
+                            x = confirmX,
+                            y = cy + stagger + (ah - 20) / 2,
+                            w = confirmW,
+                            h = 20,
+                            mouseX = mouseX,
+                            mouseY = mouseY,
+                            primary = true,
+                            dangerStyle = true,
+                            enabled = !locked
+                        ) {
+                            viewModel.triggerOrConfirmAction(act.id, act.dangerous, act.confirmPromptSupplier) {
+                                act.onInvoke()
+                            }
                         }
-                        viewModel.postFeedback(fb)
+                        drawInteractiveChamferButton(
+                            g = g,
+                            id = "act.abort.${act.id}",
+                            label = abortLabel,
+                            x = abortX,
+                            y = cy + stagger + (ah - 20) / 2,
+                            w = abortW,
+                            h = 20,
+                            mouseX = mouseX,
+                            mouseY = mouseY,
+                            primary = false,
+                            enabled = true
+                        ) {
+                            viewModel.cancelDangerousConfirmation()
+                        }
+                    } else {
+                        val descLine = resolveInlineDesc(act.labelKey, act.tooltipKey)
+                        val btnText = tr(act.buttonLabelKey)
+                        val btnW = max(72, this.font.width(btnText) + 20)
+                        val maxLabelW = w - btnW - 28
+                        if (descLine != null) {
+                            g.drawString(this.font, ellipsize(tr(act.labelKey), maxLabelW), bodyX + 12, cy + stagger + 5, PanelTheme.TEXT_INK, false)
+                            g.drawString(this.font, ellipsize(descLine, maxLabelW), bodyX + 12, cy + stagger + 17, PanelTheme.TEXT_CAPTION, false)
+                        } else {
+                            g.drawString(this.font, ellipsize(tr(act.labelKey), maxLabelW), bodyX + 12, cy + stagger + 11, PanelTheme.TEXT_INK, false)
+                        }
+
+                        drawInteractiveChamferButton(
+                            g = g,
+                            id = "act.${act.id}",
+                            label = btnText,
+                            x = bodyX + w - btnW - 10,
+                            y = cy + stagger + 5,
+                            w = btnW,
+                            h = 20,
+                            mouseX = mouseX,
+                            mouseY = mouseY,
+                            primary = !act.dangerous,
+                            dangerStyle = act.dangerous,
+                            enabled = !locked,
+                            tooltipKey = act.tooltipKey
+                        ) {
+                            viewModel.triggerOrConfirmAction(act.id, act.dangerous, act.confirmPromptSupplier) {
+                                act.onInvoke()
+                            }
+                        }
                     }
                     cy += ah + 6
                 }
@@ -2734,28 +2782,75 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             }
 
             if (actCtrl != null) {
-                val rstLabel = tr(actCtrl.labelKey)
-                val rstW = this.font.width(rstLabel) + 12
-                drawInteractiveChamferButton(
-                    g = g,
-                    id = "insp.act.${actCtrl.actionId}",
-                    label = rstLabel,
-                    x = ctrlRightEdge - rstW,
-                    y = ctrlRowY,
-                    w = rstW,
-                    h = 17,
-                    mouseX = mouseX,
-                    mouseY = mouseY,
-                    primary = false,
-                    dangerStyle = actCtrl.dangerous,
-                    enabled = !viewModel.isReadOnlyLocked,
-                    tooltipKey = actCtrl.tooltipKey
-                ) {
-                    val fb = actCtrl.onInvoke()
-                    viewModel.refreshTopologyProviders()
-                    viewModel.postFeedback(fb)
+                val topoActKey = "topo.${actCtrl.actionId}"
+                val pendingTopo = viewModel.pendingDangerousAction?.takeIf { it.actionId == topoActKey }
+                if (pendingTopo != null) {
+                    val abortLabel = tr("epiphy_surface2d.panel.confirm.abortBtn")
+                    val confirmLabel = tr("epiphy_surface2d.panel.confirm.proceedBtn")
+                    val abortW = this.font.width(abortLabel) + 10
+                    val confirmW = this.font.width(confirmLabel) + 12
+                    drawInteractiveChamferButton(
+                        g = g,
+                        id = "insp.act.abort.${actCtrl.actionId}",
+                        label = abortLabel,
+                        x = ctrlRightEdge - abortW,
+                        y = ctrlRowY,
+                        w = abortW,
+                        h = 17,
+                        mouseX = mouseX,
+                        mouseY = mouseY,
+                        primary = false
+                    ) {
+                        viewModel.cancelDangerousConfirmation()
+                    }
+                    ctrlRightEdge -= (abortW + 4)
+                    drawInteractiveChamferButton(
+                        g = g,
+                        id = "insp.act.confirm.${actCtrl.actionId}",
+                        label = confirmLabel,
+                        x = ctrlRightEdge - confirmW,
+                        y = ctrlRowY,
+                        w = confirmW,
+                        h = 17,
+                        mouseX = mouseX,
+                        mouseY = mouseY,
+                        primary = true,
+                        dangerStyle = true,
+                        enabled = !viewModel.isReadOnlyLocked
+                    ) {
+                        viewModel.triggerOrConfirmAction(topoActKey, actCtrl.dangerous, actCtrl.confirmPromptSupplier) {
+                            val fb = actCtrl.onInvoke()
+                            viewModel.refreshTopologyProviders()
+                            fb
+                        }
+                    }
+                    ctrlRightEdge -= (confirmW + 5)
+                } else {
+                    val rstLabel = tr(actCtrl.labelKey)
+                    val rstW = this.font.width(rstLabel) + 12
+                    drawInteractiveChamferButton(
+                        g = g,
+                        id = "insp.act.${actCtrl.actionId}",
+                        label = rstLabel,
+                        x = ctrlRightEdge - rstW,
+                        y = ctrlRowY,
+                        w = rstW,
+                        h = 17,
+                        mouseX = mouseX,
+                        mouseY = mouseY,
+                        primary = false,
+                        dangerStyle = actCtrl.dangerous,
+                        enabled = !viewModel.isReadOnlyLocked,
+                        tooltipKey = actCtrl.tooltipKey
+                    ) {
+                        viewModel.triggerOrConfirmAction(topoActKey, actCtrl.dangerous, actCtrl.confirmPromptSupplier) {
+                            val fb = actCtrl.onInvoke()
+                            viewModel.refreshTopologyProviders()
+                            fb
+                        }
+                    }
+                    ctrlRightEdge -= (rstW + 5)
                 }
-                ctrlRightEdge -= (rstW + 5)
             }
 
             for ((pIdx, pv) in pivots.take(2).withIndex()) {
@@ -4138,6 +4233,15 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
             locked -> {
                 dotCol = PanelTheme.STATE_DANGER
                 statusText = tr("epiphy_surface2d.panel.footer.quarantineReadOnly")
+            }
+            viewModel.failedSaveSectionIds.isNotEmpty() -> {
+                dotCol = PanelTheme.STATE_DANGER
+                statusText = tr(
+                    "epiphy_surface2d.panel.footer.partialSavePending",
+                    viewModel.lastSavedSectionCount,
+                    viewModel.activeSections.size,
+                    viewModel.failedSaveSectionIds.joinToString(", ")
+                )
             }
             unsaved -> {
                 dotCol = PanelTheme.ACCENT_ORANGE

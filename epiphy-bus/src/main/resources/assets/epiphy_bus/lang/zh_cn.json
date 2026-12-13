@@ -22,6 +22,7 @@
   "epiphy_bus.valve.deny.require_op_or_scope": "权限不足：需要管理员 (OP) 或已被授权作用域 [%s] 的对象。",
   "epiphy_bus.valve.deny.require_op_only": "权限不足：需要管理员 (OP) 方可执行。",
   "epiphy_bus.valve.deny.untrusted_source": "已拦截未声明的非交互式调用源 (%s)；请先通过 declareCaller 与 withDeclaration 声明。",
+  "epiphy_bus.valve.deny.fault_quarantined": "当前控制总线处于故障只读隔离态 (FAULT_QUARANTINED)，已冻结非只读操作 /%s %s；仅允许状态查询与健康自检。",
 
   "epiphy_bus.store.namegrant.already_enabled": "当前世界已开启按名字授权备用模式。",
   "epiphy_bus.store.namegrant.no_pending": "没有待确认的开启请求，请先执行 /epiphy auth namegrant enable。",

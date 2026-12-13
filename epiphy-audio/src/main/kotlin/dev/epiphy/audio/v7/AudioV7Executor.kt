@@ -85,12 +85,15 @@ object AudioV7Executor : V7CapabilityExecutor {
             "play", "push" -> {
                 val soundId = text(merged["sound"] ?: merged["soundId"])?.trim().orEmpty()
                 if (soundId.isEmpty()) return
+                val explicitAnchorMode = text(merged["anchorMode"])?.trim()?.lowercase(Locale.ROOT)
                 val dim = text(merged["dimension"] ?: merged["dim"])?.trim().orEmpty()
                 val x = scalar(merged["x"])?.toDouble()
                 val y = scalar(merged["y"])?.toDouble()
                 val z = scalar(merged["z"])?.toDouble()
                 val anchor = if (x != null && y != null && z != null) {
                     AudioAnchor.FixedPos(dim, x, y, z)
+                } else if (explicitAnchorMode == "pos") {
+                    return
                 } else {
                     AudioAnchor.Global2D
                 }

@@ -6,6 +6,7 @@ import dev.epiphy.api.bus.ControlBusHolder
 import dev.epiphy.api.panel.ControlPanelRegistry
 import dev.epiphy.api.panel.PanelActionFeedback
 import dev.epiphy.api.panel.StudioExportBundle
+import dev.epiphy.api.panel.StudioImportOutcome
 import dev.epiphy.api.panel.StudioParamSpec
 import dev.epiphy.api.panel.StudioTargetDescriptor
 import dev.epiphy.api.panel.StudioTransform2D
@@ -15,9 +16,11 @@ import java.util.Locale
  * 独立 Studio 创作台无头视图状态机（面向 `ControlPanelRegistry` 消费跨模块 [StudioTargetDescriptor]，零兄弟模块引用）。
  *
  * 工作机制与已知边界：
- * 1. 管理当前选中的能力目标、参数草稿值、折叠分组、4 格式导出状态（空串表示不支持，UI 自动禁用复制）、
- *    剪贴板文本双向解析回填、半透明穿透模式开关与磁盘草稿箱读写；
- * 2. 严格遵守 [BusOperatingMode.FAULT_QUARANTINED] 故障只读隔离：隔离态下拒绝写磁盘草稿与触发实时试播预览；
+ * 1. 管理当前选中的能力目标、参数草稿值、折叠分组、4 格式导出状态（自动切换有效格式并解释不可用原因）、
+ *    剪贴板文本原子校验与替换/合并回填、半透明穿透模式开关与磁盘草稿箱读写；
+ * 2. 严格遵守 [BusOperatingMode.FAULT_QUARANTINED] 故障只读隔离策略（`S02`）：
+ *    - **允许**：切换浏览 8 个能力目标、切换查看导出格式、复制现有导出代码、只读打开草稿列表；
+ *    - **禁止**：一切临时表单参数修改、重置、剪贴板导入、草稿载入回填、磁盘草稿保存/删除/恢复以及运行期试播投射；
  * 3. 已知边界：草稿写入统一委托 [StudioDraftStorage]，仅限 `<gameDir>/epiphy-data/studio-drafts/`。
  */
 class StudioViewModel(
@@ -29,12 +32,26 @@ class StudioViewModel(
     }
 ) {
 
-    enum class ExportFormatTab {
-        V7_JSON,
-        DEFINE_PRESET,
-        FLAT_COMMAND,
-        KUBEJS
+    enum class ExportFormatTab(val formatId: String) {
+        V7_JSON("v7"),
+        DEFINE_PRESET("define"),
+        FLAT_COMMAND("cmd"),
+        KUBEJS("kjs")
     }
+
+    enum class ImportApplyMode {
+        /** 默认替换模式：先将目标参数重置为默认值再写入导入字段，杜绝上一轮编辑残留旧值。 */
+        REPLACE,
+        /** 合并模式：保留当前目标未在导入文本中声明的参数值，仅覆盖导入命中的字段。 */
+        MERGE
+    }
+
+    data class ImportDiffSummary(
+        val targetId: String,
+        val mode: ImportApplyMode,
+        val changedFields: List<String>,
+        val resetToDefaultFields: List<String>
+    )
 
     sealed class ModalState {
         data object None : ModalState()
@@ -59,6 +76,7 @@ class StudioViewModel(
         ) : ModalState()
 
         data object DraftDrawer : ModalState()
+        data object UnsavedCloseConfirm : ModalState()
     }
 
     data class FeedbackBanner(
@@ -78,6 +96,24 @@ class StudioViewModel(
         private set
 
     var activeExportTab: ExportFormatTab = ExportFormatTab.V7_JSON
+        private set
+
+    var importApplyMode: ImportApplyMode = ImportApplyMode.REPLACE
+        private set
+
+    var lastImportDiff: ImportDiffSummary? = null
+        private set
+
+    var currentDraftTitle: String = "studio_draft_01"
+        private set
+
+    var loadedDraftSlug: String? = null
+        private set
+
+    var pendingOverwriteDraftTitle: String? = null
+        private set
+
+    var hasUnsavedChanges: Boolean = false
         private set
 
     var previewActive: Boolean = false
@@ -117,7 +153,11 @@ class StudioViewModel(
             val prev = activeTargetId
             (if (prev != null) list.firstOrNull { it.targetId == prev } else null) ?: list.first()
         }
+        val firstInit = activeTargetId == null
         selectTarget(chosen.targetId)
+        if (firstInit) {
+            hasUnsavedChanges = false
+        }
     }
 
     fun currentTarget(): StudioTargetDescriptor? {
@@ -138,11 +178,18 @@ class StudioViewModel(
         }
         activeTargetId = found.targetId
         activeModal = ModalState.None
-        for (spec in found.buildParams()) {
+        pendingOverwriteDraftTitle = null
+        ensureTargetDefaultsPopulated(found)
+        ensureValidExportTabSelected()
+    }
+
+    private fun ensureTargetDefaultsPopulated(target: StudioTargetDescriptor) {
+        val bucket = valuesByTarget.computeIfAbsent(target.targetId) { LinkedHashMap() }
+        for (spec in target.buildParams()) {
             if (spec is StudioParamSpec.GroupHeader) {
-                expandedGroups.putIfAbsent("${found.targetId}::${spec.groupId}", spec.defaultExpanded)
+                expandedGroups.putIfAbsent("${target.targetId}::${spec.groupId}", spec.defaultExpanded)
             } else {
-                getParamValue(found.targetId, spec)
+                bucket.computeIfAbsent(spec.paramId) { defaultValueFor(spec) }
             }
         }
     }
@@ -160,15 +207,57 @@ class StudioViewModel(
         return passthroughWorldMode
     }
 
+    fun toggleImportApplyMode(): ImportApplyMode {
+        importApplyMode = if (importApplyMode == ImportApplyMode.REPLACE) ImportApplyMode.MERGE else ImportApplyMode.REPLACE
+        return importApplyMode
+    }
+
+    fun setImportApplyMode(mode: ImportApplyMode) {
+        importApplyMode = mode
+    }
+
+    fun updateDraftTitleInput(rawInput: String) {
+        currentDraftTitle = rawInput.replace('\r', ' ').replace('\n', ' ').take(64)
+        if (pendingOverwriteDraftTitle != null && pendingOverwriteDraftTitle != currentDraftTitle.trim()) {
+            pendingOverwriteDraftTitle = null
+        }
+    }
+
     fun selectExportTab(tab: ExportFormatTab) {
         activeExportTab = tab
     }
 
+    /**
+     * 当切换目标或切换 `op` 导致当前导出格式页为空时，自动选中第一个有内容的有效格式页。
+     */
+    fun ensureValidExportTabSelected(bundleOverride: StudioExportBundle? = null): ExportFormatTab {
+        val bundle = bundleOverride ?: exportActiveBundle() ?: return activeExportTab
+        if (formatContentFor(bundle, activeExportTab).isNotBlank()) {
+            return activeExportTab
+        }
+        val firstAvailable = ExportFormatTab.entries.firstOrNull { formatContentFor(bundle, it).isNotBlank() }
+        if (firstAvailable != null) {
+            activeExportTab = firstAvailable
+        }
+        return activeExportTab
+    }
+
+    fun explainUnsupportedExport(tab: ExportFormatTab = activeExportTab): Pair<String, List<Any>>? {
+        val target = currentTarget() ?: return null
+        val custom = runCatching { target.unsupportedExportReason(tab.formatId, snapshotValues(target)) }.getOrNull()
+        return custom ?: ("epiphy_surface2d.panel.studio.unsupportedFormat" to emptyList())
+    }
+
     fun openModal(modal: ModalState) {
+        if (isReadOnlyLocked && (modal is ModalState.ColorPicker || modal is ModalState.BlockItemPicker || modal is ModalState.AudioBrowser)) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return
+        }
         activeModal = modal
     }
 
     fun closeModal() {
+        pendingOverwriteDraftTitle = null
         activeModal = ModalState.None
     }
 
@@ -239,10 +328,7 @@ class StudioViewModel(
                 .replace('\n', ' ')
                 .take(spec.maxLength.coerceAtLeast(1))
             is StudioParamSpec.Transform2D -> (rawValue as? StudioTransform2D) ?: spec.defaultTransform
-            is StudioParamSpec.PresetRef -> {
-                val clean = rawValue.toString().trim().replace('\r', ' ').replace('\n', ' ').take(96)
-                clean
-            }
+            is StudioParamSpec.PresetRef -> rawValue.toString().trim().replace('\r', ' ').replace('\n', ' ').take(96)
             is StudioParamSpec.BlockRef -> {
                 val clean = rawValue.toString().trim().lowercase(Locale.ROOT)
                 if (clean.matches(Regex("""^[a-z0-9_.-]+:[a-z0-9_./-]+$"""))) clean.take(128) else spec.defaultBlockId
@@ -259,13 +345,29 @@ class StudioViewModel(
         }
     }
 
-    fun setParamValue(targetId: String, paramId: String, value: Any) {
-        val bucket = valuesByTarget.computeIfAbsent(targetId) { LinkedHashMap() }
-        val prev = bucket.put(paramId, value)
-        if (prev == value) return
+    fun setParamValue(targetId: String, paramId: String, value: Any): Boolean {
+        if (isReadOnlyLocked) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return false
+        }
+        return applyParamMutationInternal(targetId, paramId, value, markUnsaved = true)
+    }
+
+    private fun applyParamMutationInternal(
+        targetId: String,
+        paramId: String,
+        value: Any,
+        markUnsaved: Boolean
+    ): Boolean {
         val target = targets().firstOrNull { it.targetId == targetId }
+        val spec = target?.buildParams()?.firstOrNull { it.paramId == paramId && it !is StudioParamSpec.GroupHeader }
+        val normalized = if (spec != null) coerceParamValue(spec, value) else value
+        val bucket = valuesByTarget.computeIfAbsent(targetId) { LinkedHashMap() }
+        val prev = bucket.put(paramId, normalized)
+        if (prev == normalized) return true
+
         if (target != null) {
-            val derived = runCatching { target.onParamMutated(paramId, value, snapshotValues(target)) }.getOrDefault(emptyMap())
+            val derived = runCatching { target.onParamMutated(paramId, normalized, snapshotValues(target)) }.getOrDefault(emptyMap())
             if (derived.isNotEmpty()) {
                 val specMap = target.buildParams().associateBy { it.paramId }
                 for ((dk, dv) in derived) {
@@ -276,14 +378,25 @@ class StudioViewModel(
                 }
             }
         }
+        if (markUnsaved) {
+            hasUnsavedChanges = true
+        }
         stateRevision++
+        if (targetId == activeTargetId && paramId == "op") {
+            ensureValidExportTabSelected()
+        }
         if (previewActive && targetId == activeTargetId) {
             livePreviewDirty = true
         }
+        return true
     }
 
-    fun resetActiveTarget() {
-        val target = currentTarget() ?: return
+    fun resetActiveTarget(): Boolean {
+        if (isReadOnlyLocked) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return false
+        }
+        val target = currentTarget() ?: return false
         val bucket = valuesByTarget.computeIfAbsent(target.targetId) { LinkedHashMap() }
         bucket.clear()
         for (spec in target.buildParams()) {
@@ -291,11 +404,14 @@ class StudioViewModel(
                 bucket[spec.paramId] = defaultValueFor(spec)
             }
         }
+        hasUnsavedChanges = true
         stateRevision++
+        ensureValidExportTabSelected()
         if (previewActive) {
             livePreviewDirty = true
         }
         postFeedback(true, "epiphy_surface2d.studio.toast.reset")
+        return true
     }
 
     fun snapshotValues(target: StudioTargetDescriptor): Map<String, Any> {
@@ -351,9 +467,7 @@ class StudioViewModel(
     }
 
     /**
-     * 当 `previewActive == true` 且用户在表单或画布上修改了参数时，按 60ms 节流窗口把最新快照同步到活跃的实景预览或试播声道：
-     * - 音频声场目标优先通过 [ControlPanelRegistry.studioMediaHost] 原位热调制音量、音高、半径与衰减曲线，零断流响应拖拽；
-     * - 2D HUD / 3D 世界空间预览目标直接推送更新包刷新当前预览槽位，无需手动再次点击“实景试播”。
+     * 按 60ms 节流窗口同步活跃实景预览或试播声道（建议在 Screen `tick()` 或独立更新周期驱动，不耦合 `render` 副作用）。
      */
     fun syncLivePreview(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!previewActive || !livePreviewDirty || isReadOnlyLocked) return false
@@ -398,7 +512,98 @@ class StudioViewModel(
         return false
     }
 
-    fun importFromClipboardText(rawText: String): Boolean {
+    private fun buildStagedValuesAndDiff(
+        target: StudioTargetDescriptor,
+        incoming: Map<String, Any>,
+        mode: ImportApplyMode
+    ): Pair<LinkedHashMap<String, Any>, ImportDiffSummary> {
+        ensureTargetDefaultsPopulated(target)
+        val beforeSnap = snapshotValues(target)
+        val staged = LinkedHashMap<String, Any>()
+        val editableSpecs = target.buildParams().filter { it !is StudioParamSpec.GroupHeader }
+        val specsById = editableSpecs.associateBy { it.paramId }
+
+        for (spec in editableSpecs) {
+            staged[spec.paramId] = if (mode == ImportApplyMode.REPLACE) {
+                defaultValueFor(spec)
+            } else {
+                beforeSnap[spec.paramId] ?: defaultValueFor(spec)
+            }
+        }
+        for ((k, v) in incoming) {
+            val spec = specsById[k] ?: continue
+            val coerced = coerceParamValue(spec, v)
+            staged[k] = coerced
+            val derived = runCatching { target.onParamMutated(k, coerced, staged) }.getOrDefault(emptyMap())
+            for ((dk, dv) in derived) {
+                if (dk == k || dk in incoming) continue
+                val dSpec = specsById[dk] ?: continue
+                staged[dk] = coerceParamValue(dSpec, dv)
+            }
+        }
+
+        val changed = ArrayList<String>()
+        val resetFields = ArrayList<String>()
+        for (spec in editableSpecs) {
+            val pid = spec.paramId
+            val oldV = beforeSnap[pid]
+            val newV = staged[pid]
+            if (oldV != newV) {
+                if (pid in incoming) {
+                    changed.add(pid)
+                } else if (mode == ImportApplyMode.REPLACE) {
+                    resetFields.add(pid)
+                } else {
+                    changed.add(pid)
+                }
+            }
+        }
+        return staged to ImportDiffSummary(target.targetId, mode, changed, resetFields)
+    }
+
+    /**
+     * 无副作用预览剪贴板导入结果与字段差异（不会改动任何现有表单状态）。
+     */
+    fun previewClipboardImport(
+        rawText: String,
+        mode: ImportApplyMode = importApplyMode
+    ): Pair<StudioImportOutcome, ImportDiffSummary?> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            return StudioImportOutcome.Unmatched to null
+        }
+        val ordered = ArrayList<StudioTargetDescriptor>()
+        currentTarget()?.let { ordered.add(it) }
+        for (t in targets()) {
+            if (t.targetId != activeTargetId) ordered.add(t)
+        }
+        var firstRejection: StudioImportOutcome.Rejected? = null
+        for (candidate in ordered) {
+            val outcome = runCatching { candidate.parseImport(trimmed) }.getOrDefault(StudioImportOutcome.Unmatched)
+            when (outcome) {
+                is StudioImportOutcome.Accepted -> {
+                    if (outcome.values.isNotEmpty()) {
+                        val (_, diff) = buildStagedValuesAndDiff(candidate, outcome.values, mode)
+                        return outcome to diff
+                    }
+                }
+                is StudioImportOutcome.Rejected -> {
+                    if (firstRejection == null) firstRejection = outcome
+                }
+                StudioImportOutcome.Unmatched -> {}
+            }
+        }
+        return (firstRejection ?: StudioImportOutcome.Unmatched) to null
+    }
+
+    fun importFromClipboardText(
+        rawText: String,
+        mode: ImportApplyMode = importApplyMode
+    ): Boolean {
+        if (isReadOnlyLocked) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return false
+        }
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) {
             postFeedback(false, "epiphy_surface2d.studio.toast.importFailed")
@@ -409,40 +614,111 @@ class StudioViewModel(
         for (t in targets()) {
             if (t.targetId != activeTargetId) ordered.add(t)
         }
+        var firstRejection: StudioImportOutcome.Rejected? = null
         for (candidate in ordered) {
-            val parsed = runCatching { candidate.importFromText(trimmed) }.getOrNull()
-            if (parsed != null && parsed.isNotEmpty()) {
-                selectTarget(candidate.targetId)
-                val validSpecs = candidate.buildParams().associateBy { it.paramId }
-                for ((k, v) in parsed) {
-                    val spec = validSpecs[k] ?: continue
-                    if (spec is StudioParamSpec.GroupHeader) continue
-                    setParamValue(candidate.targetId, k, coerceParamValue(spec, v))
+            val outcome = runCatching { candidate.parseImport(trimmed) }.getOrDefault(StudioImportOutcome.Unmatched)
+            when (outcome) {
+                is StudioImportOutcome.Accepted -> {
+                    if (outcome.values.isNotEmpty()) {
+                        val (staged, diff) = buildStagedValuesAndDiff(candidate, outcome.values, mode)
+                        selectTarget(candidate.targetId)
+                        val bucket = valuesByTarget.computeIfAbsent(candidate.targetId) { LinkedHashMap() }
+                        bucket.clear()
+                        bucket.putAll(staged)
+                        lastImportDiff = diff
+                        hasUnsavedChanges = true
+                        stateRevision++
+                        ensureValidExportTabSelected()
+                        if (previewActive) livePreviewDirty = true
+                        val modeLabel = if (mode == ImportApplyMode.REPLACE) "REPLACE" else "MERGE"
+                        postFeedback(
+                            true,
+                            "epiphy_surface2d.studio.toast.importedWithDiff",
+                            listOf(candidate.targetId, modeLabel, diff.changedFields.size, diff.resetToDefaultFields.size)
+                        )
+                        return true
+                    }
                 }
-                postFeedback(true, "epiphy_surface2d.studio.toast.imported", listOf(candidate.targetId))
-                return true
+                is StudioImportOutcome.Rejected -> {
+                    if (firstRejection == null) firstRejection = outcome
+                }
+                StudioImportOutcome.Unmatched -> {}
             }
         }
-        postFeedback(false, "epiphy_surface2d.studio.toast.importFailed")
+        if (firstRejection != null) {
+            postFeedback(false, firstRejection.reasonKey, firstRejection.reasonArgs)
+        } else {
+            postFeedback(false, "epiphy_surface2d.studio.toast.importFailed")
+        }
         return false
     }
 
-    fun saveDraft(rawName: String): Boolean {
+    /**
+     * 请求保存草稿：
+     * - 当 `forceOverwrite == false` 且目标磁盘文件名已存在、又并非当前已载入草稿本身时，挂起同名覆盖确认，不直接静默覆盖；
+     * - 当 `forceOverwrite == true` 或保存回当前正在编辑的草稿时，原子落盘并清除 [hasUnsavedChanges]。
+     */
+    fun saveDraft(rawNameOrTitle: String, forceOverwrite: Boolean = true): Boolean {
         if (isReadOnlyLocked) {
             postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
             return false
         }
         val target = currentTarget() ?: return false
-        val ok = StudioDraftStorage.saveDraft(rawName, target.targetId, snapshotValues(target))
-        postFeedback(
-            ok,
-            if (ok) "epiphy_surface2d.studio.toast.draftSaved" else "epiphy_surface2d.studio.toast.draftFailed"
-        )
+        val cleanTitle = StudioDraftStorage.sanitizeDisplayTitle(rawNameOrTitle)
+        val slug = StudioDraftStorage.sanitizeDraftName(cleanTitle)
+        if (cleanTitle == null || slug == null) {
+            postFeedback(false, "epiphy_surface2d.studio.toast.draftFailed")
+            return false
+        }
+        if (!forceOverwrite && slug != loadedDraftSlug && StudioDraftStorage.draftExists(cleanTitle)) {
+            pendingOverwriteDraftTitle = cleanTitle
+            postFeedback(true, "epiphy_surface2d.studio.toast.draftOverwriteConfirm", listOf(cleanTitle))
+            return false
+        }
+        val ok = StudioDraftStorage.saveDraft(cleanTitle, target.targetId, snapshotValues(target))
+        if (ok) {
+            currentDraftTitle = cleanTitle
+            loadedDraftSlug = slug
+            pendingOverwriteDraftTitle = null
+            hasUnsavedChanges = false
+            postFeedback(true, "epiphy_surface2d.studio.toast.draftSavedNamed", listOf(cleanTitle, slug))
+        } else {
+            postFeedback(false, "epiphy_surface2d.studio.toast.draftFailed")
+        }
         return ok
     }
 
-    fun loadDraft(rawName: String): Boolean {
-        val loaded = StudioDraftStorage.loadDraft(rawName)
+    fun requestSaveDraftInteractive(rawNameOrTitle: String): Boolean =
+        saveDraft(rawNameOrTitle, forceOverwrite = false)
+
+    fun confirmOverwriteDraft(): Boolean {
+        val pending = pendingOverwriteDraftTitle ?: return false
+        return saveDraft(pending, forceOverwrite = true)
+    }
+
+    fun cancelOverwriteDraft() {
+        pendingOverwriteDraftTitle = null
+    }
+
+    fun saveDraftAsCopy(rawNameOrTitle: String): Boolean {
+        if (isReadOnlyLocked) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return false
+        }
+        val copyTitle = StudioDraftStorage.suggestNonConflictingTitle(rawNameOrTitle)
+        if (copyTitle == null) {
+            postFeedback(false, "epiphy_surface2d.studio.toast.draftFailed")
+            return false
+        }
+        return saveDraft(copyTitle, forceOverwrite = true)
+    }
+
+    fun loadDraft(rawNameOrSlug: String, mode: ImportApplyMode = ImportApplyMode.REPLACE): Boolean {
+        if (isReadOnlyLocked) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return false
+        }
+        val loaded = StudioDraftStorage.loadDraft(rawNameOrSlug)
         if (loaded == null) {
             postFeedback(false, "epiphy_surface2d.studio.toast.draftFailed")
             return false
@@ -452,24 +728,67 @@ class StudioViewModel(
             postFeedback(false, "epiphy_surface2d.studio.toast.draftFailed")
             return false
         }
+        val (staged, diff) = buildStagedValuesAndDiff(target, loaded.values, mode)
         selectTarget(target.targetId)
-        val specsById = target.buildParams().associateBy { it.paramId }
-        for ((k, v) in loaded.values) {
-            val spec = specsById[k] ?: continue
-            if (spec is StudioParamSpec.GroupHeader) continue
-            setParamValue(target.targetId, k, coerceParamValue(spec, v))
-        }
+        val bucket = valuesByTarget.computeIfAbsent(target.targetId) { LinkedHashMap() }
+        bucket.clear()
+        bucket.putAll(staged)
+        lastImportDiff = diff
+        currentDraftTitle = loaded.displayTitle
+        loadedDraftSlug = loaded.fileSlug
+        pendingOverwriteDraftTitle = null
+        hasUnsavedChanges = false
+        stateRevision++
+        ensureValidExportTabSelected()
         activeModal = ModalState.None
-        postFeedback(true, "epiphy_surface2d.studio.toast.draftLoaded", listOf(loaded.name))
+        postFeedback(true, "epiphy_surface2d.studio.toast.draftLoaded", listOf(loaded.displayTitle))
         return true
     }
 
-    fun deleteDraft(rawName: String): Boolean {
+    fun deleteDraft(rawNameOrSlug: String): Boolean {
         if (isReadOnlyLocked) {
             postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
             return false
         }
-        return StudioDraftStorage.deleteDraft(rawName)
+        val ok = StudioDraftStorage.deleteDraft(rawNameOrSlug)
+        if (ok) {
+            val slug = StudioDraftStorage.sanitizeDraftName(rawNameOrSlug)
+            if (slug != null && slug == loadedDraftSlug) {
+                loadedDraftSlug = null
+            }
+            val title = StudioDraftStorage.lastDeletedDisplayTitle() ?: rawNameOrSlug
+            postFeedback(true, "epiphy_surface2d.studio.toast.draftDeletedCanUndo", listOf(title))
+        }
+        return ok
+    }
+
+    fun restoreLastDeletedDraft(): Boolean {
+        if (isReadOnlyLocked) {
+            postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+            return false
+        }
+        val restored = StudioDraftStorage.restoreLastDeletedDraft() ?: return false
+        postFeedback(true, "epiphy_surface2d.studio.toast.draftRestored", listOf(restored.displayTitle))
+        return true
+    }
+
+    /**
+     * 请求关闭 Studio：若当前存在未保存修改且尚未处于关闭确认弹窗，则打开确认模态框并返回 `false`。
+     */
+    fun requestCloseStudio(): Boolean {
+        if (hasUnsavedChanges && !isReadOnlyLocked && activeModal != ModalState.UnsavedCloseConfirm) {
+            activeModal = ModalState.UnsavedCloseConfirm
+            return false
+        }
+        activeModal = ModalState.None
+        return true
+    }
+
+    fun discardChangesAndAllowClose(): Boolean {
+        hasUnsavedChanges = false
+        pendingOverwriteDraftTitle = null
+        activeModal = ModalState.None
+        return true
     }
 
     fun postFeedback(ok: Boolean, key: String, args: List<Any> = emptyList()) {

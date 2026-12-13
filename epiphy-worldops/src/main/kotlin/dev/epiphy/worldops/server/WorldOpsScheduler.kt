@@ -69,6 +69,9 @@ object WorldOpsScheduler {
         val tag: String,
         val undoJournal: WorldOpsUndoJournal?
     ) {
+        @Volatile
+        var terminalSettled: Boolean = false
+
         abstract fun doneUnits(): Int
         abstract fun totalUnits(): Int
     }
@@ -98,8 +101,7 @@ object WorldOpsScheduler {
         var loopsLeft: Int,
         val sweepCooldown: Int,
         var nextSweepTick: Long,
-        var expireTick: Long,
-        var notifiedDone: Boolean
+        var expireTick: Long
     ) : ActiveJob(jobId, "fluid_purge", owner, dim, tag, undoJournal) {
         override fun doneUnits(): Int = index
         override fun totalUnits(): Int = columns.size
@@ -182,11 +184,35 @@ object WorldOpsScheduler {
         owner: String,
         dim: String,
         tag: String,
+        val targetJournalJobId: Long,
         val sourceJournal: WorldOpsUndoJournal,
-        var cursor: Int
+        var cursor: Int,
+        val initialEntries: Int = sourceJournal.size(),
+        var restoredCount: Int = 0,
+        var alreadyMatchingCount: Int = 0,
+        var deferredUnloadedCount: Int = 0,
+        var writeFailedCount: Int = 0,
+        var postWriteConflicts: Int = 0
     ) : ActiveJob(jobId, "undo_rollback", owner, dim, tag, null) {
-        override fun doneUnits(): Int = sourceJournal.size() - cursor
-        override fun totalUnits(): Int = sourceJournal.size()
+        override fun doneUnits(): Int = (initialEntries - cursor).coerceAtLeast(0)
+        override fun totalUnits(): Int = initialEntries
+    }
+
+    private class SyntheticBudgetedJob(
+        jobId: Long,
+        kind: String,
+        owner: String,
+        dim: String,
+        tag: String,
+        undoJournal: WorldOpsUndoJournal?,
+        val totalSteps: Int,
+        var expireAfterTicks: Long = Long.MAX_VALUE,
+        val stepFn: (stepIndex: Int, journal: WorldOpsUndoJournal?) -> Boolean
+    ) : ActiveJob(jobId, kind, owner, dim, tag, undoJournal) {
+        var currentStep: Int = 0
+        var deferredCount: Int = 0
+        override fun doneUnits(): Int = currentStep
+        override fun totalUnits(): Int = totalSteps
     }
 
     private val lock = Any()
@@ -302,16 +328,19 @@ object WorldOpsScheduler {
 
         // 小半径直接单帧完成，不入跨帧队列
         if (totalR <= WorldOpsConfig.smallSphereDirectRadius.toDouble()) {
+            var skippedDirect = 0
             for (col in allCols) {
                 val mergedExcluded = mergeExcludedWithLease(normDim, col.chunkX, col.chunkZ, excluded)
-                NativeWorldOpsKernels.purgeChunkColumnFluids(
+                val st = NativeWorldOpsKernels.purgeChunkColumnFluids(
                     level, col.chunkX, col.chunkZ, req.centerX, req.centerY, req.centerZ,
                     totalR, rimShellRSq, y0, y1, req.shape, cylFloorY, mergedExcluded, journal, scratchPos
                 )
+                if (st == NativeWorldOpsKernels.STATUS_UNLOADED) skippedDirect++
             }
             if (journal != null && journal.size() > 0) storeUndoJournal(journal)
             totalCompletedJobs++
-            emitJobDoneSignal(jobId, "fluid_purge", req.owner, normDim, req.tag, allCols.size, 0)
+            val term = if (skippedDirect > 0) "PARTIAL_UNLOADED" else "COMPLETED"
+            emitJobDoneSignal(jobId, "fluid_purge", req.owner, normDim, req.tag, allCols.size, skippedDirect, term)
             return jobId
         }
 
@@ -360,11 +389,15 @@ object WorldOpsScheduler {
             loopsLeft = if (req.rimOnlySweep) 0 else max(0, safeLoops - 1),
             sweepCooldown = safeCooldown,
             nextSweepTick = 0L,
-            expireTick = tickCounter + safeTtl,
-            notifiedDone = req.rimOnlySweep
+            expireTick = tickCounter + safeTtl
         )
         synchronized(lock) {
-            if (activeJobs.size >= WorldOpsConfig.maxActiveJobs) return -1L
+            if (activeJobs.size >= WorldOpsConfig.maxActiveJobs) {
+                if (journal != null && journal.size() > 0) {
+                    storeUndoJournal(journal)
+                }
+                return -1L
+            }
             activeJobs.add(job)
         }
         return jobId
@@ -523,6 +556,7 @@ object WorldOpsScheduler {
             owner = owner,
             dim = journal.dimensionKey,
             tag = "undo:$targetJournalJobId",
+            targetJournalJobId = targetJournalJobId,
             sourceJournal = journal,
             cursor = journal.size()
         )
@@ -533,23 +567,135 @@ object WorldOpsScheduler {
         return jobId to journal.size()
     }
 
-    fun cancelJob(jobId: Long): Int = synchronized(lock) {
-        val before = activeJobs.size
-        activeJobs.removeIf { it.jobId == jobId }
-        before - activeJobs.size
+    fun cancelJob(jobId: Long): Int {
+        val cancelled = ArrayList<ActiveJob>(1)
+        synchronized(lock) {
+            val it = activeJobs.iterator()
+            while (it.hasNext()) {
+                val job = it.next()
+                if (job.jobId == jobId) {
+                    it.remove()
+                    if (!job.terminalSettled) {
+                        job.terminalSettled = true
+                        cancelled.add(job)
+                    }
+                }
+            }
+        }
+        for (job in cancelled) {
+            settleJobTermination(job, "CANCELLED", computeSkippedUnloaded(job), countAsCompleted = false)
+        }
+        return cancelled.size
     }
 
-    fun cancelByOwner(owner: String): Int = synchronized(lock) {
+    fun cancelByOwner(owner: String): Int {
         val norm = owner.trim().lowercase()
-        val before = activeJobs.size
-        activeJobs.removeIf { it.owner.equals(norm, ignoreCase = true) }
-        before - activeJobs.size
+        val cancelled = ArrayList<ActiveJob>()
+        synchronized(lock) {
+            val it = activeJobs.iterator()
+            while (it.hasNext()) {
+                val job = it.next()
+                if (job.owner.equals(norm, ignoreCase = true)) {
+                    it.remove()
+                    if (!job.terminalSettled) {
+                        job.terminalSettled = true
+                        cancelled.add(job)
+                    }
+                }
+            }
+        }
+        for (job in cancelled) {
+            settleJobTermination(job, "CANCELLED", computeSkippedUnloaded(job), countAsCompleted = false)
+        }
+        return cancelled.size
     }
 
-    fun cancelAll(): Int = synchronized(lock) {
-        val n = activeJobs.size
-        activeJobs.clear()
-        n
+    fun cancelAll(): Int {
+        val cancelled = ArrayList<ActiveJob>()
+        synchronized(lock) {
+            for (job in activeJobs) {
+                if (!job.terminalSettled) {
+                    job.terminalSettled = true
+                    cancelled.add(job)
+                }
+            }
+            activeJobs.clear()
+        }
+        for (job in cancelled) {
+            settleJobTermination(job, "CANCELLED", computeSkippedUnloaded(job), countAsCompleted = false)
+        }
+        return cancelled.size
+    }
+
+    fun getUndoJournalSummary(jobId: Long): Triple<Int, Boolean, String>? = synchronized(lock) {
+        val j = undoJournals[jobId] ?: return@synchronized null
+        Triple(j.size(), j.isTruncated, j.dimensionKey)
+    }
+
+    internal fun getUndoJournalForTest(jobId: Long): WorldOpsUndoJournal? = synchronized(lock) {
+        undoJournals[jobId]
+    }
+
+    internal fun enqueueSyntheticJobForTest(
+        owner: String,
+        kind: String = "fluid_purge",
+        dimensionKey: String = "minecraft:overworld",
+        tag: String = "test",
+        recordUndo: Boolean = true,
+        totalSteps: Int = 4,
+        ttlTicks: Long = 100L,
+        stepFn: (stepIndex: Int, journal: WorldOpsUndoJournal?) -> Boolean
+    ): Long {
+        val jobId = nextJobId.getAndIncrement()
+        val journal = if (recordUndo && WorldOpsConfig.maxUndoJournals > 0) {
+            WorldOpsUndoJournal(jobId, dimensionKey, owner, WorldOpsConfig.maxUndoEntriesPerJob)
+        } else null
+        val job = SyntheticBudgetedJob(
+            jobId = jobId,
+            kind = kind,
+            owner = owner,
+            dim = dimensionKey,
+            tag = tag,
+            undoJournal = journal,
+            totalSteps = totalSteps,
+            expireAfterTicks = tickCounter + ttlTicks,
+            stepFn = stepFn
+        )
+        synchronized(lock) {
+            activeJobs.add(job)
+        }
+        return jobId
+    }
+
+    internal fun stepSyntheticJobsForTest(maxStepsThisTick: Int = 1) {
+        val nowTick = ++tickCounter
+        val snapshot = synchronized(lock) { activeJobs.filterIsInstance<SyntheticBudgetedJob>() }
+        if (snapshot.isEmpty()) return
+        val completed = ArrayList<Pair<ActiveJob, String>>()
+        var remainingBudget = max(1, maxStepsThisTick)
+        for (job in snapshot) {
+            while (remainingBudget > 0 && job.currentStep < job.totalSteps) {
+                remainingBudget--
+                val ready = job.stepFn(job.currentStep, job.undoJournal)
+                if (ready) {
+                    job.currentStep++
+                    job.deferredCount = 0
+                } else {
+                    job.deferredCount = job.totalSteps - job.currentStep
+                    break
+                }
+            }
+            if (job.currentStep >= job.totalSteps) {
+                completed.add(job to "COMPLETED")
+            } else if (nowTick > job.expireAfterTicks) {
+                job.deferredCount = job.totalSteps - job.currentStep
+                completed.add(job to "COMPLETED_EXPIRED_UNLOADED")
+            }
+            if (remainingBudget <= 0) break
+        }
+        if (completed.isNotEmpty()) {
+            settleCompletedBatch(completed)
+        }
     }
 
     fun listActiveJobs(): List<WorldOpsJobSummary> = synchronized(lock) {
@@ -650,15 +796,18 @@ object WorldOpsScheduler {
         val deadlineNs = t0 + budgetNs
         val maxCols = WorldOpsConfig.maxColsPerTick
         var colsProcessed = 0
-        val completed = ArrayList<ActiveJob>()
+        val completed = ArrayList<Pair<ActiveJob, String>>()
 
         for (job in snapshot) {
             if (colsProcessed > 0 && (System.nanoTime() >= deadlineNs || colsProcessed >= maxCols)) {
                 break
             }
+            if (job is SyntheticBudgetedJob) {
+                continue
+            }
             val level = LevelLookup.resolveServerLevel(server, job.dimensionKey)
             if (level == null) {
-                completed.add(job)
+                completed.add(job to "DIMENSION_UNAVAILABLE")
                 continue
             }
 
@@ -666,7 +815,10 @@ object WorldOpsScheduler {
                 is FluidPurgeJob -> {
                     val result = stepFluidPurgeJob(level, job, deadlineNs, maxCols, colsProcessed)
                     colsProcessed = result.first
-                    if (result.second) completed.add(job)
+                    if (result.second) {
+                        val term = if (job.unloadedColumns.isNotEmpty()) "COMPLETED_EXPIRED_UNLOADED" else "COMPLETED"
+                        completed.add(job to term)
+                    }
                 }
                 is BlockReplaceJob -> {
                     while (job.index < job.columns.size && colsProcessed < maxCols) {
@@ -684,7 +836,10 @@ object WorldOpsScheduler {
                         if (st == NativeWorldOpsKernels.STATUS_MODIFIED) job.modifiedCols++
                         else if (st == NativeWorldOpsKernels.STATUS_UNLOADED) job.skippedUnloadedCols++
                     }
-                    if (job.index >= job.columns.size) completed.add(job)
+                    if (job.index >= job.columns.size) {
+                        val term = if (job.skippedUnloadedCols > 0) "PARTIAL_UNLOADED" else "COMPLETED"
+                        completed.add(job to term)
+                    }
                 }
                 is SurfaceContourJob -> {
                     var budget = WorldOpsConfig.ringBlocksPerTick
@@ -711,7 +866,10 @@ object WorldOpsScheduler {
                             }
                         }
                     }
-                    if (job.cursorPair >= totalPairs) completed.add(job)
+                    if (job.cursorPair >= totalPairs) {
+                        val term = if (job.skippedUnloadedCols > 0) "PARTIAL_UNLOADED" else "COMPLETED"
+                        completed.add(job to term)
+                    }
                 }
                 is StructurePlaceJob -> {
                     val before = job.cursor
@@ -720,35 +878,35 @@ object WorldOpsScheduler {
                         deadlineNs, job.loadBlockEntityNbt, job.protection, job.undoJournal, scratchPos
                     )
                     colsProcessed += max(1, (job.cursor - before) / 16)
-                    if (job.cursor >= job.batch.count) completed.add(job)
+                    if (job.cursor >= job.batch.count) completed.add(job to "COMPLETED")
                 }
                 is UndoRollbackJob -> {
                     val before = job.cursor
-                    job.cursor = job.sourceJournal.rollbackBatch(
+                    val stats = job.sourceJournal.rollbackBatchDetailed(
                         level, job.cursor, WorldOpsConfig.structureBlocksPerTick, deadlineNs, scratchPos
                     )
+                    job.cursor = stats.nextCursor
+                    job.restoredCount += stats.restored
+                    job.alreadyMatchingCount += stats.alreadyMatching
+                    job.deferredUnloadedCount += stats.deferredUnloaded
+                    job.writeFailedCount += stats.writeFailed
+                    job.postWriteConflicts += stats.postWriteConflicts
                     colsProcessed += max(1, (before - job.cursor) / 16)
-                    if (job.cursor <= 0) completed.add(job)
+                    if (job.cursor <= 0) {
+                        val term = if (job.deferredUnloadedCount > 0 || job.writeFailedCount > 0 || job.sourceJournal.isTruncated) {
+                            "PARTIAL"
+                        } else {
+                            "COMPLETED"
+                        }
+                        completed.add(job to term)
+                    }
                 }
+                is SyntheticBudgetedJob -> {}
             }
         }
 
         if (completed.isNotEmpty()) {
-            synchronized(lock) {
-                for (done in completed) {
-                    activeJobs.remove(done)
-                }
-            }
-            for (done in completed) {
-                done.undoJournal?.let { if (it.size() > 0) storeUndoJournal(it) }
-                totalCompletedJobs++
-                val skipped = when (done) {
-                    is BlockReplaceJob -> done.skippedUnloadedCols
-                    is SurfaceContourJob -> done.skippedUnloadedCols
-                    else -> 0
-                }
-                emitJobDoneSignal(done.jobId, done.kind, done.owner, done.dimensionKey, done.tag, done.doneUnits(), skipped)
-            }
+            settleCompletedBatch(completed)
         }
 
         val dtMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -833,15 +991,108 @@ object WorldOpsScheduler {
             return processed to false
         }
 
-        if (!job.notifiedDone) {
-            job.notifiedDone = true
-            emitJobDoneSignal(job.jobId, job.kind, job.owner, job.dimensionKey, job.tag, job.columns.size, job.unloadedColumns.size)
-        }
-
         if (job.unloadedColumns.isNotEmpty() && tickCounter <= job.expireTick) {
             return processed to false
         }
         return processed to true
+    }
+
+    private fun computeSkippedUnloaded(job: ActiveJob): Int = when (job) {
+        is FluidPurgeJob -> job.unloadedColumns.size
+        is BlockReplaceJob -> job.skippedUnloadedCols
+        is SurfaceContourJob -> job.skippedUnloadedCols
+        is UndoRollbackJob -> job.deferredUnloadedCount
+        is SyntheticBudgetedJob -> job.deferredCount
+        else -> 0
+    }
+
+    private fun settleCompletedBatch(completed: List<Pair<ActiveJob, String>>) {
+        val newlySettled = ArrayList<Pair<ActiveJob, String>>(completed.size)
+        synchronized(lock) {
+            for (pair in completed) {
+                val done = pair.first
+                val removed = activeJobs.remove(done)
+                if (removed && !done.terminalSettled) {
+                    done.terminalSettled = true
+                    newlySettled.add(pair)
+                }
+            }
+        }
+        for ((done, termState) in newlySettled) {
+            settleJobTermination(done, termState, computeSkippedUnloaded(done), countAsCompleted = true)
+        }
+    }
+
+    private fun settleJobTermination(
+        job: ActiveJob,
+        terminalState: String,
+        skippedUnloaded: Int,
+        countAsCompleted: Boolean
+    ) {
+        // P1-01: 先归档非空写前撤销日志（未写入方块的任务 size == 0 不产生空记录），再发出终态事件
+        job.undoJournal?.let { journal ->
+            if (journal.size() > 0) {
+                storeUndoJournal(journal)
+            }
+        }
+        val extraSummary: TerminalSignalExtra = if (job is UndoRollbackJob) {
+            val remainingPending = synchronized(lock) {
+                val rem = job.sourceJournal.compactPendingEntries()
+                if (rem <= 0) {
+                    undoJournals.remove(job.targetJournalJobId)
+                }
+                rem
+            }
+            TerminalSignalExtra.RollbackSummary(
+                targetJournalJobId = job.targetJournalJobId,
+                restoredBlocks = job.restoredCount,
+                alreadyMatchingBlocks = job.alreadyMatchingCount,
+                deferredUnloadedBlocks = job.deferredUnloadedCount,
+                writeFailedBlocks = job.writeFailedCount,
+                postWriteConflicts = job.postWriteConflicts,
+                remainingPendingBlocks = remainingPending,
+                journalTruncated = job.sourceJournal.isTruncated
+            )
+        } else if (job.undoJournal != null) {
+            TerminalSignalExtra.RecordedJournal(
+                recordedUndoBlocks = job.undoJournal.size(),
+                journalTruncated = job.undoJournal.isTruncated
+            )
+        } else {
+            TerminalSignalExtra.None
+        }
+        if (countAsCompleted) {
+            totalCompletedJobs++
+        }
+        emitJobDoneSignal(
+            job.jobId,
+            job.kind,
+            job.owner,
+            job.dimensionKey,
+            job.tag,
+            job.doneUnits(),
+            skippedUnloaded,
+            terminalState,
+            extraSummary
+        )
+    }
+
+    private sealed interface TerminalSignalExtra {
+        data object None : TerminalSignalExtra
+        data class RecordedJournal(
+            val recordedUndoBlocks: Int,
+            val journalTruncated: Boolean
+        ) : TerminalSignalExtra
+        data class RollbackSummary(
+            val targetJournalJobId: Long,
+            val restoredBlocks: Int,
+            val alreadyMatchingBlocks: Int,
+            val deferredUnloadedBlocks: Int,
+            val writeFailedBlocks: Int,
+            val postWriteConflicts: Int,
+            val remainingPendingBlocks: Int,
+            val journalTruncated: Boolean
+        ) : TerminalSignalExtra
     }
 
     private fun emitJobDoneSignal(
@@ -851,7 +1102,9 @@ object WorldOpsScheduler {
         dim: String,
         tag: String,
         processedUnits: Int,
-        skippedUnloaded: Int
+        skippedUnloaded: Int,
+        terminalState: String = "COMPLETED",
+        extra: TerminalSignalExtra = TerminalSignalExtra.None
     ) {
         val bus = ControlBusHolder.currentOrNull() ?: return
         val payload = linkedMapOf<String, Any?>(
@@ -861,8 +1114,26 @@ object WorldOpsScheduler {
             "dim" to dim,
             "tag" to tag,
             "processedUnits" to processedUnits,
-            "skippedUnloaded" to skippedUnloaded
+            "skippedUnloaded" to skippedUnloaded,
+            "terminalState" to terminalState
         )
+        when (extra) {
+            TerminalSignalExtra.None -> {}
+            is TerminalSignalExtra.RecordedJournal -> {
+                payload["recordedUndoBlocks"] = extra.recordedUndoBlocks
+                payload["journalTruncated"] = extra.journalTruncated
+            }
+            is TerminalSignalExtra.RollbackSummary -> {
+                payload["targetJournalJobId"] = extra.targetJournalJobId
+                payload["restoredBlocks"] = extra.restoredBlocks
+                payload["alreadyMatchingBlocks"] = extra.alreadyMatchingBlocks
+                payload["deferredUnloadedBlocks"] = extra.deferredUnloadedBlocks
+                payload["writeFailedBlocks"] = extra.writeFailedBlocks
+                payload["postWriteConflicts"] = extra.postWriteConflicts
+                payload["remainingPendingBlocks"] = extra.remainingPendingBlocks
+                payload["journalTruncated"] = extra.journalTruncated
+            }
+        }
         runCatching { bus.coordinationBroker.publish("epiphy_worldops", COORD_CHANNEL_JOB_DONE, payload) }
     }
 

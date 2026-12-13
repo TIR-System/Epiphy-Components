@@ -628,4 +628,243 @@ class StudioAndOverviewTest {
         repeat(40) { cam.step(0.05f) }
         assertTrue(cam.zoom >= 0.74f, "Focused node zoom should settle at readable scale, got ${cam.zoom}")
     }
+
+    @Test
+    fun `U01 U02 U03 U04 S02 F04 F05 - responsive 320-454-840 layout, draft lifecycle, text editor, replace vs merge diff, quarantine lock and schematic previews`() {
+        // 1. U01: 响应式布局在 320 / 454 / 840 GUI 宽度及中英文按钮宽度下不越界、零按钮丢失
+        for ((langTag, widths) in listOf(
+            "en_us" to listOf(62, 54, 58, 72, 64, 52),
+            "zh_cn" to listOf(56, 48, 52, 68, 58, 48)
+        )) {
+            val specs = listOf("preview", "passthrough", "importMode", "import", "drafts", "reset").mapIndexed { i, id ->
+                dev.epiphy.surface2d.client.panel.studio.StudioResponsiveLayout.TopActionSpec(id, "$langTag:$id", i == 0, widths[i])
+            }
+            for (vw in listOf(320, 454, 840)) {
+                val body = dev.epiphy.surface2d.client.panel.studio.StudioResponsiveLayout.computeWorkspaceBodyLayout(
+                    viewportWidth = vw,
+                    viewportHeight = 240,
+                    exportExpanded = false,
+                    compactTab = dev.epiphy.surface2d.client.panel.studio.StudioResponsiveLayout.CompactWorkspaceTab.PARAMS
+                )
+                assertTrue(body.shellRect.x >= 0 && body.shellRect.right <= vw, "Shell out of viewport at width=$vw ($langTag)")
+                if (vw < 500) {
+                    assertTrue(body.compactMode, "Expected compact mode at width=$vw")
+                    assertNotNull(body.compactTargetSelectorRect)
+                    assertNotNull(body.compactParamsTabRect)
+                    assertNotNull(body.compactPreviewTabRect)
+                    assertNotNull(body.inspectorRect)
+                    assertNull(body.previewRect)
+                    val switched = dev.epiphy.surface2d.client.panel.studio.StudioResponsiveLayout.computeWorkspaceBodyLayout(
+                        viewportWidth = vw,
+                        viewportHeight = 240,
+                        compactTab = dev.epiphy.surface2d.client.panel.studio.StudioResponsiveLayout.CompactWorkspaceTab.PREVIEW
+                    )
+                    assertNull(switched.inspectorRect)
+                    assertNotNull(switched.previewRect)
+                } else {
+                    assertFalse(body.compactMode)
+                    assertNotNull(body.targetListRect)
+                    assertNotNull(body.inspectorRect)
+                    assertNotNull(body.previewRect)
+                }
+
+                val top = dev.epiphy.surface2d.client.panel.studio.StudioResponsiveLayout.computeTopBarLayout(
+                    barX = body.shellRect.x + 2,
+                    barY = body.shellRect.y + 2,
+                    barW = body.shellRect.w - 4,
+                    backButtonWidth = 46,
+                    titleBlockWidth = 104,
+                    actions = specs
+                )
+                assertEquals(
+                    specs.map { it.id }.toSet(),
+                    (top.visibleActions.map { it.spec.id } + top.overflowActions.map { it.id }).toSet(),
+                    "Zero top-bar actions may disappear at width=$vw ($langTag)"
+                )
+                if (top.overflowActions.isNotEmpty()) {
+                    assertNotNull(top.overflowButtonRect)
+                }
+            }
+        }
+
+        // 2. U03: 单行文本与数值直输编辑器（光标、Shift 选区、复制/剪切/粘贴、长度上限、多步撤销）
+        val editor = dev.epiphy.surface2d.client.panel.studio.StudioTextEditorState("12.5", initialMaxLength = 12)
+        editor.moveHome(extendSelection = false)
+        assertEquals(0, editor.cursor)
+        editor.moveRight(extendSelection = true)
+        editor.moveRight(extendSelection = true)
+        assertEquals("12", editor.copy())
+        assertEquals("12", editor.cut())
+        assertEquals(".5", editor.text)
+        assertTrue(editor.insertText("64"))
+        assertEquals("64.5", editor.text)
+        editor.selectAll()
+        assertTrue(editor.insertText("128.759999999999")) // 超出 maxLength=12 自动截断
+        assertEquals(12, editor.text.length)
+        assertTrue(editor.undo())
+        assertEquals("64.5", editor.text)
+        assertTrue(editor.undo())
+        assertEquals(".5", editor.text)
+        assertTrue(editor.undo())
+        assertEquals("12.5", editor.text)
+
+        // 3. U02 + U03 + U04 + S02: 草稿中文名与内部文件名分离、覆盖确认、另存为、误删恢复、未保存关闭确认、替换 vs 合并差异预览及隔离态只读锁
+        val tempRoot = Files.createTempDirectory("epiphy_studio_audit_u02_u04_")
+        val mgr = EpiphyDataManager(tempRoot)
+        StudioDraftStorage.setDataManagerForTest(mgr)
+        try {
+            var mode = BusOperatingMode.GOVERNED_CORE_BUS
+            val targets = listOf(
+                EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget,
+                EpiphySurface2DClientBootstrap.Surface2DBlockStudioTarget
+            )
+            val vm = StudioViewModel(modeProvider = { mode }, targetsSupplier = { targets })
+            vm.initialize("surface2d.hud")
+            assertFalse(vm.hasUnsavedChanges)
+            assertTrue(vm.requestCloseStudio())
+
+            // 修改字段后关闭必须先弹 UnsavedCloseConfirm
+            assertTrue(vm.setParamValue("surface2d.hud", "title", "STAGE ONE"))
+            assertTrue(vm.setParamValue("surface2d.hud", "sub", "CUSTOM SUBTITLE"))
+            assertTrue(vm.hasUnsavedChanges)
+            assertFalse(vm.requestCloseStudio())
+            assertEquals(StudioViewModel.ModalState.UnsavedCloseConfirm, vm.activeModal)
+            vm.closeModal()
+
+            // 中文显示名与安全 ASCII slug 分离保存
+            assertTrue(vm.requestSaveDraftInteractive("主城Boss战横幅"))
+            assertFalse(vm.hasUnsavedChanges)
+            assertEquals("主城Boss战横幅", vm.currentDraftTitle)
+            val entries = StudioDraftStorage.listDraftSummaries()
+            assertEquals(1, entries.size)
+            assertEquals("主城Boss战横幅", entries.single().displayTitle)
+            assertTrue(entries.single().fileSlug.matches(Regex("^[a-z0-9_-]+$")))
+
+            // 切换到另一份新草稿后，尝试以已存在的“主城Boss战横幅”交互保存 -> 必须挂起覆盖确认而非静默覆盖
+            assertTrue(vm.saveDraftAsCopy("主城Boss战横幅"))
+            org.junit.jupiter.api.Assertions.assertNotEquals("主城Boss战横幅", vm.currentDraftTitle)
+            assertTrue(vm.setParamValue("surface2d.hud", "title", "OVERWRITE CANDIDATE"))
+            assertFalse(vm.requestSaveDraftInteractive("主城Boss战横幅"))
+            assertEquals("主城Boss战横幅", vm.pendingOverwriteDraftTitle)
+            assertEquals("STAGE ONE", StudioDraftStorage.loadDraft("主城Boss战横幅")?.values?.get("title"))
+            assertTrue(vm.confirmOverwriteDraft())
+            assertNull(vm.pendingOverwriteDraftTitle)
+            assertEquals("OVERWRITE CANDIDATE", StudioDraftStorage.loadDraft("主城Boss战横幅")?.values?.get("title"))
+
+            // 误删恢复 + 载入后标题同步
+            val savedSlug = entries.single().fileSlug
+            assertTrue(vm.deleteDraft(savedSlug))
+            assertNull(StudioDraftStorage.loadDraft(savedSlug))
+            assertTrue(vm.restoreLastDeletedDraft())
+            assertTrue(vm.setParamValue("surface2d.hud", "title", "TEMP DIRTY"))
+            vm.updateDraftTitleInput("other_name")
+            assertTrue(vm.loadDraft(savedSlug))
+            assertEquals("主城Boss战横幅", vm.currentDraftTitle)
+            assertEquals("OVERWRITE CANDIDATE", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+
+            // U03: 切换到 surface2d.block（无扁平指令与 define）时自动切离不可用页签，并解释不可用原因
+            vm.selectExportTab(StudioViewModel.ExportFormatTab.FLAT_COMMAND)
+            vm.selectTarget("surface2d.block")
+            assertEquals(StudioViewModel.ExportFormatTab.V7_JSON, vm.activeExportTab)
+            val reason = vm.explainUnsupportedExport(StudioViewModel.ExportFormatTab.FLAT_COMMAND)
+            assertNotNull(reason)
+            assertEquals("epiphy_surface2d.studio.export.blockBindOnlyReason", reason!!.first)
+
+            // surface2d.block unbind 与 KubeJS 往返 + 查询指令拒绝
+            val blkTarget = EpiphySurface2DClientBootstrap.Surface2DBlockStudioTarget
+            val unbindExp = blkTarget.exportAll(mapOf("op" to "unbind", "target" to "minecraft:RESPAWN_ANCHOR".lowercase()))
+            val unbindBack = blkTarget.importFromText(unbindExp.kubeJsSnippet)
+            assertNotNull(unbindBack)
+            assertEquals("unbind", unbindBack!!["op"])
+            assertEquals("minecraft:respawn_anchor", unbindBack["target"])
+            assertTrue(
+                EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget.parseImport("/epiphy surface2d status")
+                    is dev.epiphy.api.panel.StudioImportOutcome.Rejected
+            )
+
+            // U04: REPLACE vs MERGE 导入模式与无副作用差异预览 + 失败导入零改动保护
+            vm.selectTarget("surface2d.hud")
+            assertTrue(vm.setParamValue("surface2d.hud", "sub", "STALE_SUBTITLE"))
+            val incomingCmd = "/epiphy surface2d self title=\"FRESH\" stay=6s"
+            val (previewOutcome, mergeDiff) = vm.previewClipboardImport(incomingCmd, StudioViewModel.ImportApplyMode.MERGE)
+            assertTrue(previewOutcome is dev.epiphy.api.panel.StudioImportOutcome.Accepted)
+            assertNotNull(mergeDiff)
+            assertTrue(mergeDiff!!.resetToDefaultFields.isEmpty())
+            // preview 不得改动当前表单
+            assertEquals("OVERWRITE CANDIDATE", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+
+            assertTrue(vm.importFromClipboardText(incomingCmd, StudioViewModel.ImportApplyMode.MERGE))
+            assertEquals("FRESH", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+            assertEquals("STALE_SUBTITLE", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["sub"])
+
+            assertTrue(vm.importFromClipboardText(incomingCmd, StudioViewModel.ImportApplyMode.REPLACE))
+            assertEquals("FRESH", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+            org.junit.jupiter.api.Assertions.assertNotEquals(
+                "STALE_SUBTITLE",
+                vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["sub"],
+                "REPLACE import must reset unmentioned fields back to target defaults"
+            )
+
+            // 导入被拒绝的查询指令时，已有表单值毫发无损
+            assertFalse(vm.importFromClipboardText("/epiphy surface2d clear"))
+            assertEquals("FRESH", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+
+            // S02: FAULT_QUARANTINED 彻底锁死临时编辑、重置、剪贴板导入、草稿载入/保存/删除与预览，但保留目标浏览与导出文本读取
+            mode = BusOperatingMode.FAULT_QUARANTINED
+            assertTrue(vm.isReadOnlyLocked)
+            assertFalse(vm.setParamValue("surface2d.hud", "title", "MUTATED_IN_QUARANTINE"))
+            assertEquals("FRESH", vm.snapshotValues(EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget)["title"])
+            assertFalse(vm.resetActiveTarget())
+            assertFalse(vm.importFromClipboardText("/epiphy surface2d self title=\"HACK\""))
+            assertFalse(vm.loadDraft(savedSlug))
+            assertFalse(vm.saveDraft("quarantine_save"))
+            assertFalse(vm.deleteDraft(savedSlug))
+            assertFalse(vm.triggerActivePreview())
+            vm.selectTarget("surface2d.block")
+            assertEquals("surface2d.block", vm.activeTargetId)
+            assertTrue(vm.exportActiveBundle()!!.v7StepJson.isNotBlank())
+        } finally {
+            StudioDraftStorage.setDataManagerForTest(null)
+            tempRoot.toFile().deleteRecursively()
+        }
+
+        // 4. F04: 点实例数量 24 / 25 / 64 简化采样标记与半径 > 8 时的严格单调投影缩放
+        val m24 = StudioPreviewCanvas.computePreview3DMetrics("fx3d.point_instance", 2.5f, 24)
+        val m25 = StudioPreviewCanvas.computePreview3DMetrics("fx3d.point_instance", 8.0f, 25)
+        val m64 = StudioPreviewCanvas.computePreview3DMetrics("fx3d.point_instance", 16.0f, 64)
+        assertFalse(m24.simplifiedCount)
+        assertEquals(24, m24.renderedCount)
+        assertTrue(m25.simplifiedCount)
+        assertEquals(24, m25.renderedCount)
+        assertEquals(25, m25.requestedCount)
+        assertTrue(m64.simplifiedCount)
+        assertEquals(24, m64.renderedCount)
+        assertEquals(64, m64.requestedCount)
+        assertTrue(
+            m24.normalizedViewportScale < m25.normalizedViewportScale &&
+                m25.normalizedViewportScale < m64.normalizedViewportScale,
+            "3D preview viewport scale must remain strictly monotonic above radius 8 up to 16 (${m24.normalizedViewportScale}, ${m25.normalizedViewportScale}, ${m64.normalizedViewportScale})"
+        )
+
+        // 5. F05: WorldOps 预览按操作区分范围示意、结构原点与旋转角、取消/撤销任务摘要
+        val structPreview = StudioPreviewCanvas.describeWorldOpsPreview(
+            mapOf("op" to "place_structure", "template" to "minecraft:igloo/top", "rotation" to "180", "snap" to false)
+        )
+        assertFalse(structPreview.isLifecycleSummaryOnly)
+        assertTrue(structPreview.showOriginAxes)
+        assertEquals(180, structPreview.rotationDeg)
+        assertTrue(structPreview.detailLine.contains("Origin (0,0,0)"))
+
+        val cancelPreview = StudioPreviewCanvas.describeWorldOpsPreview(
+            mapOf("op" to "cancel", "jobId" to "987654321123")
+        )
+        assertTrue(cancelPreview.isLifecycleSummaryOnly)
+        assertTrue(cancelPreview.headline.contains("#987654321123"))
+
+        val undoPreview = StudioPreviewCanvas.describeWorldOpsPreview(
+            mapOf("op" to "undo", "jobId" to "42")
+        )
+        assertTrue(undoPreview.isLifecycleSummaryOnly)
+        assertTrue(undoPreview.detailLine.contains("BlockEntity NBT"))
+    }
 }

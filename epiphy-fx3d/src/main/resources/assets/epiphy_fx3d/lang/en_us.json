@@ -124,5 +124,13 @@
   "epiphy_fx3d.cmd.param.stay": "Active hold duration (e.g. 5s, 100t)",
   "epiphy_fx3d.cmd.param.tilt": "Pitch/roll/yaw tilt angles in degrees",
   "epiphy_fx3d.cmd.param.turns": "Helix revolution turn count",
-  "epiphy_fx3d.cmd.param.width": "Beam or ribbon stroke width in blocks"
+  "epiphy_fx3d.cmd.param.width": "Beam or ribbon stroke width in blocks",
+  "epiphy_fx3d.studio.export.noDefineForLifecycle": "fx3d.world '%s' lifecycle actions have no static define preset; use V7 JSON, Flat Cmd, or KubeJS.",
+  "epiphy_fx3d.studio.export.noCmdForPatch": "fx3d.world 'patch' updates have no flat chat command; use V7 JSON or KubeJS.",
+  "epiphy_fx3d.studio.export.pointPresetOnlyReason": "fx3d.point_instance defines reusable point presets referenced by fx3d.world and exports only define Preset and KubeJS.",
+  "epiphy_fx3d.studio.export.itemBindOnlyReason": "fx3d.item declares procedural 3D item bindings and has no flat chat command or standalone define preset; use V7 JSON or KubeJS.",
+  "epiphy_fx3d.studio.import.unknownOp": "Import rejected: unsupported or unknown 3DFX operation '%s'.",
+  "epiphy_fx3d.studio.import.queryNotEditable": "Import rejected: '%s' is a read-only diagnostic query with no editable 3DFX parameters.",
+  "epiphy_fx3d.studio.import.invalidShape": "Import rejected: unknown 3DFX shape '%s'.",
+  "epiphy_fx3d.studio.import.outOfRange": "Import rejected: 3DFX parameter '%s' is outside allowed range (%s)."
 }

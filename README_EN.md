@@ -32,9 +32,11 @@ The current Forge build cannot be installed directly on NeoForge or Fabric. Tran
 **Legacy script edition.** The script-only edition of Epiphy is no longer maintained. It is archived on the `legacy-kubejs` branch at tag `v6.3.0-kubejs-eol`. The two editions cannot coexist. Downgrading may leave the older edition unable to read newer data.
 
 <details>
-<summary>Release channels, intended environments and compatibility commitments</summary>
+<summary>Current acquisition status & planned five-tier release channels</summary>
 
-See the [contribution guide](CONTRIBUTING.md) for the full release policy.
+**Current status**: No public release of Epiphy has been published yet (there are currently no GitHub Releases and no automated CI artifact workflows). Today, the mod is obtained solely by cloning this repository and building from source as described under [Build & Automated Gates](#build--automated-gates). `0.1.0-alpha.1` in `gradle.properties` is an internal development identifier, and tag `v6.3.0-kubejs-eol` archives the discontinued script-only edition.
+
+The five-tier table below defines the release channel policy for future public distributions; see the [contribution guide](CONTRIBUTING.md) for full details.
 
 | Channel | Version / Tag pattern | Audience & compatibility expectations |
 | :--- | :--- | :--- |
@@ -42,7 +44,7 @@ See the [contribution guide](CONTRIBUTING.md) for the full release policy.
 | **Release Candidate (`RC` / `Pre-release`)** | `X.Y.Z-rc.N` | Modpack authors & final verifiers preparing to upgrade; feature-frozen, critical bugfixes only |
 | **Public Beta (`Beta`)** | `X.Y.Z-beta.N` | Early-adopter modpack authors & testers; milestone features complete and gate-verified, while Experimental surfaces may still evolve |
 | **Early Alpha (`Alpha`)** | `X.Y.Z-alpha.N` | Developers & early testers; curated checkpoint with basic smoke checks (**slightly safer than `Nightly Build`**), no compatibility guarantee — back up first |
-| **Nightly Build** | `X.Y.Z-nightly.<date>.<sha>` | Core developers & advanced testers; automated snapshots from `main` with **no stability, compatibility, or save-readability guarantee** — back up saves and `epiphy-data/` first |
+| **Nightly Build** | `X.Y.Z-nightly.<date>.<sha>` | Core developers & advanced testers; planned automated snapshots from `main` once CI release pipelines are enabled (not yet active — build locally from `main`), with **no stability, compatibility, or save-readability guarantee** |
 
 </details>
 
@@ -64,7 +66,7 @@ See the [contribution guide](CONTRIBUTING.md) for the full release policy.
 | Dependency | Minecraft 1.20.1 build |
 | --- | --- |
 | Runtime | Java 17 and Forge 47.2.20 or a later build for 1.20.1 |
-| Required mods | Kotlin for Forge 4.x starting at 4.12.0, Sinytra MixinBooster 0.1.3+ |
+| Required mods | Kotlin for Forge `[4.12.0, 5)` (4.12.0 or newer, below 5.0), Sinytra MixinBooster 0.1.3+ |
 | Included | MixinExtras |
 | Optional integrations | KubeJS 2001.6.5+, ModernUI, Curios API |
 
@@ -78,7 +80,16 @@ Place the required mods and the files from **one** of the following configuratio
 | Modular | `epiphy-<version>-core-bus.jar` + selected modules | Control bus, permissions and auditing with a choice of features. |
 | Minimal | `epiphy-<version>-core-lite.jar` + selected modules | Omits the control bus and its fine-grained authorization and governance features. |
 
-The two bases share the mod ID `epiphy` and cannot be installed together. Both include the object model runtime. The standalone `epiphy-<version>-object-model.jar` is for projects using the Java library independently.
+The two bases share the mod ID `epiphy` and cannot be installed together. Both bases (`core-bus` and `core-lite`) as well as the `bundle` already embed all EOM (`epiphy-object-model`) runtime and compiler classes — do not place an extra `object-model` JAR into a game instance's `mods/` folder. The standalone `epiphy-<version>-object-model.jar` is intended for external pure Java 17 projects, annotation-processing pipelines, or offline inspection tools outside Minecraft/Forge.
+
+### Role-Based Quick Start (Verify -> Operate -> Stop & Recover)
+
+| Role | 1. First check & minimal action | 2. Stop, undo & recover | 3. Next steps & external paths |
+| --- | --- | --- | --- |
+| **Players** | Press <kbd>Num Lock</kbd> to check subsystem health and toggle the privacy mask; tune client render/audio caps under Settings. | Use `/epiphy surface2d clear` or `/epiphy audio stopall` to stop active local overlays or audio. | Client audio cache: `<gameDir>/epiphy-data/client-asset-cache/` (256 MB bounded LRU). |
+| **Modpack authors** | Run `/epiphy surface2d studio` to edit parameters, audition live, and copy V7 JSON or KubeJS exports. | Drafts enforce overwrite confirmation, Save As copy, single-step undo after delete, and unsaved-close confirmation. | Drafts: `epiphy-data/studio-drafts/`; local audio aliases: `epiphy-data/local-audio-aliases.json`; datapacks: `data/<ns>/epiphy_v7/*.json`. |
+| **Server operators** | Run `/epiphy debug` and `/epiphy worldops status` to inspect health and jobs; grant fine-grained scopes via `/epiphy auth`. | Stop one job via `/epiphy worldops cancel <jobId>`; bulk cancellation requires `cancel all confirm` (`cancel abort` cancels confirmation); roll back via `/epiphy worldops undo <jobId>`. | Per-world permissions & tombstones: `epiphy-data/worlds/<slug>/`; server shared audio: `epiphy-data/shared-assets/`. |
+| **Mod developers** | Review the [V7 Declarative API](#v7-declarative-api) and [Managed Mixin example](#minimal-example-a-managed-mixin); run `./gradlew check build`. | Repeated hook exceptions trip per-method circuit breakers; inspect decision trees or confirm slot resets in the Topology tab. | See the [EOM guide](docs/eom-guide-and-examples.md) and [control bus specification](docs/control-bus-architecture-proposal.md). |
 
 > [!IMPORTANT]
 > **Back up both the world and the game directory’s `epiphy-data/` before upgrading.** Permissions, revocations and world associations are stored outside the save directory. A copy of the world alone does not preserve the full environment.
@@ -89,10 +100,10 @@ Commands share the `/epiphy` root. Available subcommands depend on installed mod
 
 | Entry point | Purpose |
 | --- | --- |
-| `/epiphy help` | Inspect commands and parameters. Some clickable entries execute commands immediately. |
+| `/epiphy help` | Inspect commands and parameters. Read-only status queries execute on click; stop, clear, and bulk-cancel entries prefill the chat box for confirmation. |
 | <kbd>Num Lock</kbd> or `/epiphy surface2d panel` | Inspect settings, injection topology and diagnostics. The key binding can be changed in game. |
 | `/epiphy surface2d studio [targetId]` | Open the standalone editor. For example, `/epiphy surface2d studio surface2d.hud` opens the HUD editor. |
-| `/epiphy worldops list` and `/epiphy worldops status` | Inspect active jobs and scheduler status. |
+| `/epiphy worldops list` and `/epiphy worldops status` | Inspect active jobs and scheduler status (on remote multiplayer servers without a local integrated server, the client panel explicitly marks server job counts as remote-unknown; use these commands for authoritative server counts). |
 
 <details>
 <summary>Subcommands and topology inspection</summary>
@@ -108,23 +119,31 @@ The console shows EOM injection chains and Mixins sharing a host. Drag, hide or 
 </details>
 
 > [!WARNING]
-> **World operations modify blocks directly.** Cancellation stops further processing and leaves previous changes in place. Undo relies on bounded in-memory journals that disappear on restart. They record block states without complete block entity NBT. Cancellation or unloaded chunks can prevent full recovery. Back up the world before bulk changes.
+> **World operations modify server blocks directly.** `WorldOpsUndoJournal` lives in server memory under per-job entry and archived-journal capacity caps (once the entry cap is reached, the journal marks itself truncated and stops appending; all journals clear on server restart or world unload). Journals record and restore `BlockState` only and exclude full `BlockEntity` NBT (default protection skips container blocks). Cancelling an in-progress budgeted job archives already-recorded states for rollback; entries in unloaded chunks are compacted and retained for retry once loaded, while truncation or persistently unloaded chunks yield a `PARTIAL` rollback. Back up the world before running large batch jobs.
 
 ### Studio editing and export
 
-The standalone Studio editor (`EpiphyStudioScreen`) provides parameter editing, a 2D canvas, schematic 3D previews and audio auditioning. Preview fidelity varies by target. Copying an export does not execute the operation.
+The standalone Studio editor (`EpiphyStudioScreen`) provides parameter editing (with single-line cursor/selection/undo, click-to-type numeric slider input, and responsive 320/454 compact layout with an overflow menu), a 2D canvas, schematic 3D previews, and three-source audio auditioning (registered sounds, local `file:` / aliases, and OP-gated server `shared-assets/` with interactive `falloff=custom` non-monotonic curves). Copying an export does not execute the operation in the world.
 
-| Target | Formats and limitations |
-| --- | --- |
-| `surface2d.hud`, `surface2d.block` | Position HUD elements on the canvas. Block binding has no flat command equivalent. |
-| `fx3d.world`, `fx3d.item`, `fx3d.point_instance` | Point instances are preset definitions. The miniature view can display fewer instances than the export specifies. |
-| `audio.field` | Positional audio uses different coordinate references across formats. Check the dimension and position before use. |
-| `world.ops` | Check the operation, range and target after import. Some parameters may be lost. |
-| `object_model` | Exports V7 steps and KubeJS snippets. |
+#### 8-Target Export, Re-import & Fidelity Matrix
 
-**Saving and recovery.** Export formats vary by target and operation. V7 JSON, `define` presets, flat commands and KubeJS snippets may lose information on reimport. Keep editable drafts in `epiphy-data/studio-drafts/`. Saving under an existing name overwrites that draft.
+Unsupported formats return empty content, auto-advance to the first valid format tab, and explain why inside the preview box. Clipboard import supports **`REPLACE` (resets unmentioned fields to defaults)** and **`MERGE` (retains unmentioned edits)** with diff previews, and rejects read-only queries (`status`, `list`, `presets`), `cancel all`, or out-of-range/unknown operations without mutating current form values.
 
-Quarantine mode prevents saving drafts and starting live previews.
+| Target | Operations (`op`) | Exportable formats | Re-importable formats | Fidelity & schematic notes |
+| --- | --- | --- | --- | --- |
+| `surface2d.hud` | `push` / `patch` / `close` | `push`: V7, `define`, Flat Command, KubeJS<br>`patch` / `close`: V7, Flat Command, KubeJS | All exported formats | Preserves canvas coordinates, anchor, scale, angle, node template, track, and fade style |
+| `surface2d.block` | `bind` / `unbind` | V7, KubeJS (`upsertV7Program`) | V7, KubeJS | Declarative block bindings have no flat chat command or `define` preset |
+| `fx3d.world` | `push` / `patch` / `stop` | `push`: all 4 formats<br>`patch`: V7, KubeJS (`patchNear`)<br>`stop`: V7, Flat Command, KubeJS (`stopNear`) | All exported formats | Preserves shape, radius, height, speed, blend mode, and see-through flag |
+| `fx3d.point_instance` | Preset definition | `define` preset, KubeJS (`upsertV7Program`) | `define` preset, KubeJS | Exports up to 64 instances; the 3D miniature viewport caps rendering at 24 and labels `24/N` simplified sampling |
+| `fx3d.item` | `bind` / `unbind` | V7, KubeJS (`upsertV7Program`) | V7, KubeJS | Preserves target item, style, normalized pixel geometry (`px@16`), color, and glow |
+| `audio.field` | `play` (fixed coords / relative `~ ~ ~` / global 2D), `bind`, `unbind`, `stop` | `play` fixed coords: V7, `/epiphy audio pos`, `EpiphyAudio.at` (unified dimension & coords)<br>`play` relative `~ ~ ~`: Flat Command & KubeJS (static V7 disabled with explicit reason)<br>`play` global 2D / `stop`: V7, Flat Command, KubeJS<br>`bind` / `unbind`: V7, KubeJS | All exported formats | Non-default dimensions, exact coordinates, and `curvePoints` round-trip losslessly; relative offsets (`~5`) or implicit-dimension `at <x y z>` are explicitly rejected |
+| `world.ops` | `purge_fluid`, `sweep_fluid`, `replace_blocks`, `surface_contour`, `carve`, `place_structure`, `cancel`, `undo` | V7, `/epiphy worldops` Flat Command, `EpiphyWorldOps.*` KubeJS (no `define`) | V7, Flat Command, KubeJS | Preserves contour `width` / `thickness`, structure `rotation` (0/90/180/270°) & `snap`, and 64-bit `Long` `jobId`; 3D view distinguishes schematic range, structure origin/heading, and cancel/undo task cards |
+| `object_model` | `register` / `revoke` | V7, KubeJS (`upsertV7Program`) | V7, KubeJS | Preserves `target` unit ID, `targetPoint`, `scope`, `intrusiveness`, arbitration priority, and `presetRedirects` |
+
+**Drafts, partial config saves & quarantine recovery**:
+- **Drafts**: Stored under `<gameDir>/epiphy-data/studio-drafts/` with safe ASCII filenames separated from Unicode/CJK display titles; interactive saving prompts before overwriting an existing draft (or use **Save As** for a copy), and recently deleted drafts can be restored in one click.
+- **Partial save diagnostics**: Multi-module console saves track persistence per section; if a `.toml` write fails, unsaved draft markers stay active, distinguishing applied runtime memory mirrors from failed disk files so you can retry directly.
+- **Quarantine (`FAULT_QUARANTINED`) & recovery**: When a bus handshake fault or `.corrupt.lock` triggers quarantine mode, server commands permit interactive read-only diagnostics (`help`, `debug status/checks`, `auth list/scopes/where`, `*.status`) while blocking all mutating commands, command blocks, and declared automation; Studio locks all temporary parameter edits, resets, clipboard imports, draft loads/saves/deletes, and live previews while keeping target browsing and export text inspection/copying available. Inspect logs, resolve the underlying storage issue (restore a verified `.bak` or remove `.corrupt.lock` after backing up), and restart to exit quarantine.
 
 ---
 

@@ -112,6 +112,10 @@ object EpiphyAudioClientBootstrap {
             StudioPreviewCapability.CURVE_PLOT
         )
 
+        private val SUPPORTED_OPS = setOf("play", "bind", "unbind", "stop")
+        private val SUPPORTED_FALLOFFS = setOf("smooth", "linear", "cutoff", "flat", "custom")
+        private val READ_ONLY_QUERY_VERBS = setOf("status", "list", "info", "help")
+
         private val params = listOf(
             StudioParamSpec.Choice(
                 paramId = "op",
@@ -133,6 +137,19 @@ object EpiphyAudioClientBootstrap {
                 ),
                 defaultOptionId = "pos"
             ),
+            StudioParamSpec.Choice(
+                paramId = "coordMode",
+                labelKey = "epiphy_audio.studio.param.coordMode",
+                options = listOf(
+                    PanelChoiceOption("absolute", "epiphy_audio.studio.coord.absolute"),
+                    PanelChoiceOption("relative", "epiphy_audio.studio.coord.relative")
+                ),
+                defaultOptionId = "absolute"
+            ),
+            StudioParamSpec.Text("dimension", "epiphy_audio.studio.param.dimension", "minecraft:overworld", 96),
+            StudioParamSpec.Text("x", "epiphy_audio.studio.param.x", "0.0", 24),
+            StudioParamSpec.Text("y", "epiphy_audio.studio.param.y", "64.0", 24),
+            StudioParamSpec.Text("z", "epiphy_audio.studio.param.z", "0.0", 24),
             StudioParamSpec.SoundRef("sound", "epiphy_audio.studio.param.sound", "minecraft:music_disc.otherside"),
             StudioParamSpec.BlockRef("bindBlock", "epiphy_audio.studio.param.bindBlock", "minecraft:jukebox"),
             StudioParamSpec.Choice(
@@ -162,9 +179,81 @@ object EpiphyAudioClientBootstrap {
 
         override fun buildParams(): List<StudioParamSpec> = params
 
-        private fun sanitizeBlockId(raw: String?): String {
+        override fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean {
+            val id = spec.paramId
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "play"
+            val isCustomCurve = (values["falloff"] as? String)?.equals("custom", ignoreCase = true) == true
+            return when (op) {
+                "stop" -> id == "op"
+                "unbind" -> id == "op" || id == "bindBlock"
+                "bind" -> id !in setOf("anchorMode", "coordMode", "dimension", "x", "y", "z") &&
+                    (id != "curvePoints" || isCustomCurve)
+                else -> {
+                    if (id == "bindBlock") return false
+                    if (id == "curvePoints" && !isCustomCurve) return false
+                    val anchorMode = (values["anchorMode"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "pos"
+                    if (anchorMode == "global_2d") {
+                        id !in setOf("coordMode", "dimension", "x", "y", "z")
+                    } else {
+                        val coordMode = (values["coordMode"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "absolute"
+                        if (coordMode == "relative") id !in setOf("dimension", "x", "y", "z") else true
+                    }
+                }
+            }
+        }
+
+        override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+            if (formatId == "define") {
+                return "epiphy_audio.studio.export.noDefineReason" to emptyList()
+            }
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "play"
+            if (formatId == "cmd" && (op == "bind" || op == "unbind")) {
+                return "epiphy_audio.studio.export.noCmdForBindReason" to listOf(op)
+            }
+            val anchorMode = (values["anchorMode"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "pos"
+            val coordMode = (values["coordMode"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "absolute"
+            if (formatId == "v7" && op == "play" && anchorMode == "pos" && coordMode == "relative") {
+                return "epiphy_audio.studio.export.noV7ForRelativeReason" to emptyList()
+            }
+            return null
+        }
+
+        private fun parseNonEmptyResourceId(raw: String?): String? {
             val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
-            return net.minecraft.resources.ResourceLocation.tryParse(clean)?.toString() ?: "minecraft:jukebox"
+            if (clean.isEmpty()) return null
+            val rl = net.minecraft.resources.ResourceLocation.tryParse(clean) ?: return null
+            if (rl.namespace.isEmpty() || rl.path.isEmpty()) return null
+            return rl.toString()
+        }
+
+        private fun parseExplicitNamespacedId(raw: String?): String? {
+            val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
+            if (':' !in clean) return null
+            return parseNonEmptyResourceId(clean)
+        }
+
+        private fun sanitizeBlockId(raw: String?): String =
+            parseNonEmptyResourceId(raw) ?: "minecraft:jukebox"
+
+        private fun sanitizeDimensionId(raw: String?): String =
+            parseNonEmptyResourceId(raw) ?: "minecraft:overworld"
+
+        private fun parseFiniteCoord(raw: Any?, fallback: Double): Double {
+            val v = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> raw.trim().toDoubleOrNull()
+                else -> null
+            }
+            return if (v != null && v.isFinite()) v else fallback
+        }
+
+        private fun formatCoord(v: Double): String {
+            val rounded = kotlin.math.round(v)
+            return if (kotlin.math.abs(v - rounded) < 1e-6) {
+                rounded.toLong().toString()
+            } else {
+                java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+            }
         }
 
         private fun normalizeSoundId(rawSoundInput: String): String {
@@ -179,8 +268,7 @@ object EpiphyAudioClientBootstrap {
                 if (path != null && ext in setOf("wav", "ogg", "mp3", "flac")) "$source:$path"
                 else "minecraft:music_disc.otherside"
             } else {
-                net.minecraft.resources.ResourceLocation.tryParse(resolved.lowercase(Locale.ROOT))?.toString()
-                    ?: "minecraft:music_disc.otherside"
+                parseNonEmptyResourceId(resolved) ?: "minecraft:music_disc.otherside"
             }
         }
 
@@ -251,20 +339,38 @@ object EpiphyAudioClientBootstrap {
             val kjsCurveField = if (falloff == "custom") """, curvePoints: ${com.google.gson.JsonPrimitive(curvePoints)}""" else ""
 
             if (anchorMode == "global_2d") {
+                stepParams["anchorMode"] = V7TypedValue.Text("global_2d")
                 val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "play", stepParams)
                 val flat = """/epiphy audio all $quotedSound $falloff$flatCurveSuffix range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
                 val kjs = """EpiphyAudio.toAll($quotedSound, { falloff: "$falloff"$kjsCurveField, range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
                 return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
             }
 
-            stepParams["dimension"] = V7TypedValue.Text("minecraft:overworld")
-            stepParams["x"] = V7TypedValue.Scalar(0.0)
-            stepParams["y"] = V7TypedValue.Scalar(64.0)
-            stepParams["z"] = V7TypedValue.Scalar(0.0)
-            val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "play", stepParams)
+            val coordMode = if ((values["coordMode"] as? String)?.trim()?.lowercase(Locale.ROOT) == "relative") "relative" else "absolute"
+            if (coordMode == "absolute") {
+                val dim = sanitizeDimensionId(values["dimension"] as? String)
+                val xVal = parseFiniteCoord(values["x"], 0.0)
+                val yVal = parseFiniteCoord(values["y"], 64.0)
+                val zVal = parseFiniteCoord(values["z"], 0.0)
+                val xStr = formatCoord(xVal)
+                val yStr = formatCoord(yVal)
+                val zStr = formatCoord(zVal)
+                val qDim = com.google.gson.JsonPrimitive(dim).toString()
+                stepParams["anchorMode"] = V7TypedValue.Text("pos")
+                stepParams["coordMode"] = V7TypedValue.Text("absolute")
+                stepParams["dimension"] = V7TypedValue.Text(dim)
+                stepParams["x"] = V7TypedValue.Scalar(xVal)
+                stepParams["y"] = V7TypedValue.Scalar(yVal)
+                stepParams["z"] = V7TypedValue.Scalar(zVal)
+                val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "play", stepParams)
+                val flat = """/epiphy audio pos $dim $xStr $yStr $zStr $quotedSound $falloff$flatCurveSuffix range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
+                val kjs = """EpiphyAudio.at($xStr, $yStr, $zStr, $qDim, $quotedSound, { falloff: "$falloff"$kjsCurveField, range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
+                return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
+            }
+
             val flat = """/epiphy audio at ~ ~ ~ $quotedSound $falloff$flatCurveSuffix range=$rStr volume=$vStr pitch=$pStr loop=$loop duck=$duck"""
             val kjs = """EpiphyAudio.at(pos.x, pos.y, pos.z, level, $quotedSound, { falloff: "$falloff"$kjsCurveField, range: $rStr, volume: $vStr, pitch: $pStr, loop: $loop, duckVanillaMusic: $duck });"""
-            return StudioExportBundle(v7StepJson = v7, flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
+            return StudioExportBundle(v7StepJson = "", flatCommand = flat, kubeJsSnippet = kjs, definePresetJson = "")
         }
 
         override fun triggerPreview(values: Map<String, Any>): PanelActionFeedback {
@@ -290,43 +396,140 @@ object EpiphyAudioClientBootstrap {
             AudioStudioHostImpl.stopAudition()
         }
 
-        override fun importFromText(rawText: String): Map<String, Any>? {
-            val trimmed = rawText.trim()
-            if (trimmed.isEmpty()) return null
-            val out = LinkedHashMap<String, Any>()
-            val obj = runCatching {
-                if (trimmed.startsWith("{")) com.google.gson.JsonParser.parseString(trimmed).asJsonObject else null
-            }.getOrNull()
-            if (obj != null) {
-                val on = obj.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
-                if (on == v7OnTarget) {
-                    val op = obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT) ?: "play"
-                    out["op"] = if (op in setOf("play", "bind", "unbind", "stop")) op else "play"
-                    obj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["bindBlock"] = sanitizeBlockId(it) }
-                    val p = obj.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
-                    if (p != null) {
-                        out["anchorMode"] = if (p.has("x") || p.has("y") || p.has("z")) "pos" else "global_2d"
-                        (p.get("sound") ?: p.get("soundId"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["sound"] = it }
-                        p.get("falloff")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["falloff"] = it }
-                        p.get("curvePoints")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["curvePoints"] = it }
-                        p.get("range")?.takeIf { it.isJsonPrimitive }?.asString?.split(' ')?.firstOrNull()?.toDoubleOrNull()?.let {
-                            out["range"] = it.coerceIn(4.0, 128.0)
-                        }
-                        p.get("volume")?.takeIf { it.isJsonPrimitive }?.let { el ->
-                            runCatching { el.asDouble }.getOrNull()?.let { out["volume"] = it.coerceIn(0.1, 2.0) }
-                        }
-                        p.get("pitch")?.takeIf { it.isJsonPrimitive }?.let { el ->
-                            runCatching { el.asDouble }.getOrNull()?.let { out["pitch"] = it.coerceIn(0.5, 2.0) }
-                        }
-                        p.get("loop")?.takeIf { it.isJsonPrimitive }?.let { el ->
-                            runCatching { el.asBoolean }.getOrNull()?.let { out["loop"] = it }
-                        }
-                        (p.get("duckVanillaMusic") ?: p.get("duck"))?.takeIf { it.isJsonPrimitive }?.let { el ->
-                            runCatching { el.asBoolean }.getOrNull()?.let { out["duck"] = it }
-                        }
-                    }
-                    return out
+        private fun unwrapJsonCandidate(trimmed: String): com.google.gson.JsonObject? {
+            if (trimmed.startsWith("{")) {
+                return runCatching { com.google.gson.JsonParser.parseString(trimmed).asJsonObject }.getOrNull()
+            }
+            val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
+                .matchEntire(trimmed)
+            if (match != null) {
+                return runCatching { com.google.gson.JsonParser.parseString(match.groupValues[1]).asJsonObject }.getOrNull()
+            }
+            return null
+        }
+
+        private fun absorbAudioCommonOptions(p: com.google.gson.JsonObject, out: MutableMap<String, Any>): dev.epiphy.api.panel.StudioImportOutcome? {
+            (p.get("sound") ?: p.get("soundId"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["sound"] = it }
+            if (p.has("falloff")) {
+                val fo = p.get("falloff")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                if (fo !in SUPPORTED_FALLOFFS) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("falloff=$fo"))
                 }
+                out["falloff"] = fo
+            }
+            p.get("curvePoints")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["curvePoints"] = it }
+            if (p.has("range")) {
+                val rEl = p.get("range")?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive
+                val rNum = when {
+                    rEl == null -> null
+                    rEl.isNumber -> rEl.asDouble
+                    else -> rEl.asString.trim().split(' ').firstOrNull()?.toDoubleOrNull()
+                }
+                if (rNum == null || !rNum.isFinite() || rNum !in 4.0..128.0) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.outOfRange", listOf("range", "4..128"))
+                }
+                out["range"] = rNum
+            }
+            if (p.has("volume")) {
+                val vNum = runCatching { p.get("volume").asDouble }.getOrNull()
+                if (vNum == null || !vNum.isFinite() || vNum !in 0.1..2.0) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.outOfRange", listOf("volume", "0.1..2.0"))
+                }
+                out["volume"] = vNum
+            }
+            if (p.has("pitch")) {
+                val pNum = runCatching { p.get("pitch").asDouble }.getOrNull()
+                if (pNum == null || !pNum.isFinite() || pNum !in 0.5..2.0) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.outOfRange", listOf("pitch", "0.5..2.0"))
+                }
+                out["pitch"] = pNum
+            }
+            if (p.has("loop")) {
+                val b = runCatching { p.get("loop").asJsonPrimitive.asBoolean }.getOrNull()
+                    ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("loop"))
+                out["loop"] = b
+            }
+            val duckEl = p.get("duckVanillaMusic") ?: p.get("duck")
+            if (duckEl != null) {
+                val b = runCatching { duckEl.asJsonPrimitive.asBoolean }.getOrNull()
+                    ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("duck"))
+                out["duck"] = b
+            }
+            return null
+        }
+
+        override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+            val out = LinkedHashMap<String, Any>()
+
+            val obj = unwrapJsonCandidate(trimmed)
+            if (obj != null) {
+                val stepObj = when {
+                    obj.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == v7OnTarget -> obj
+                    obj.get("run")?.takeIf { it.isJsonArray && it.asJsonArray.size() > 0 } != null -> {
+                        val first = obj.getAsJsonArray("run")[0]?.takeIf { it.isJsonObject }?.asJsonObject
+                        if (first?.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == v7OnTarget) first else null
+                    }
+                    else -> null
+                }
+                if (stepObj != null) {
+                    val rawOp = stepObj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    if (rawOp !in SUPPORTED_OPS) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unknownOp", listOf(rawOp.ifEmpty { "<missing>" }))
+                    }
+                    out["op"] = rawOp
+                    if (rawOp == "bind" || rawOp == "unbind") {
+                        val rawBlk = stepObj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                        val validBlk = parseNonEmptyResourceId(rawBlk)
+                            ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("target"))
+                        out["bindBlock"] = validBlk
+                    }
+                    val p = stepObj.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+                    if (p != null) {
+                        val hasCoords = p.has("x") || p.has("y") || p.has("z")
+                        val rawAnchor = p.get("anchorMode")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)
+                        val rawCoordMode = p.get("coordMode")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)
+                        if (rawOp == "play") {
+                            when {
+                                rawAnchor == "global_2d" -> {
+                                    out["anchorMode"] = "global_2d"
+                                }
+                                hasCoords || rawCoordMode == "absolute" -> {
+                                    if (!(p.has("x") && p.has("y") && p.has("z"))) {
+                                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidCoords")
+                                    }
+                                    val xNum = runCatching { p.get("x").asDouble }.getOrNull()?.takeIf { it.isFinite() }
+                                    val yNum = runCatching { p.get("y").asDouble }.getOrNull()?.takeIf { it.isFinite() }
+                                    val zNum = runCatching { p.get("z").asDouble }.getOrNull()?.takeIf { it.isFinite() }
+                                    if (xNum == null || yNum == null || zNum == null) {
+                                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidCoords")
+                                    }
+                                    val dimRaw = (p.get("dimension") ?: p.get("dim"))?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)
+                                        ?: "minecraft:overworld"
+                                    val validDim = parseExplicitNamespacedId(dimRaw)
+                                        ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidDimension", listOf(dimRaw))
+                                    out["anchorMode"] = "pos"
+                                    out["coordMode"] = "absolute"
+                                    out["dimension"] = validDim
+                                    out["x"] = formatCoord(xNum)
+                                    out["y"] = formatCoord(yNum)
+                                    out["z"] = formatCoord(zNum)
+                                }
+                                rawCoordMode == "relative" || rawAnchor == "pos" -> {
+                                    out["anchorMode"] = "pos"
+                                    out["coordMode"] = "relative"
+                                }
+                                else -> {
+                                    out["anchorMode"] = "global_2d"
+                                }
+                            }
+                        }
+                        absorbAudioCommonOptions(p, out)?.let { return it }
+                    }
+                    return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                }
+
                 val presets = obj.get("define")?.takeIf { it.isJsonObject }?.asJsonObject
                     ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject
                 if (presets != null) {
@@ -335,63 +538,241 @@ object EpiphyAudioClientBootstrap {
                         val cap = pObj.get("capability")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
                         if (cap != v7OnTarget) continue
                         out["op"] = "play"
-                        (pObj.get("sound") ?: pObj.get("soundId"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["sound"] = it }
-                        pObj.get("falloff")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["falloff"] = it }
-                        pObj.get("curvePoints")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["curvePoints"] = it }
-                        pObj.get("range")?.takeIf { it.isJsonPrimitive }?.let { pel ->
-                            runCatching { pel.asDouble }.getOrNull()?.let { out["range"] = it.coerceIn(4.0, 128.0) }
-                        }
-                        pObj.get("volume")?.takeIf { it.isJsonPrimitive }?.let { pel ->
-                            runCatching { pel.asDouble }.getOrNull()?.let { out["volume"] = it.coerceIn(0.1, 2.0) }
-                        }
-                        pObj.get("pitch")?.takeIf { it.isJsonPrimitive }?.let { pel ->
-                            runCatching { pel.asDouble }.getOrNull()?.let { out["pitch"] = it.coerceIn(0.5, 2.0) }
-                        }
-                        pObj.get("loop")?.takeIf { it.isJsonPrimitive }?.let { pel ->
-                            runCatching { pel.asBoolean }.getOrNull()?.let { out["loop"] = it }
-                        }
-                        (pObj.get("duckVanillaMusic") ?: pObj.get("duck"))?.takeIf { it.isJsonPrimitive }?.let { pel ->
-                            runCatching { pel.asBoolean }.getOrNull()?.let { out["duck"] = it }
-                        }
-                        return out
+                        absorbAudioCommonOptions(pObj, out)?.let { return it }
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
                     }
                 }
-                return null
+                return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             }
 
-            if (trimmed.startsWith("/epiphy", ignoreCase = true) && trimmed.contains("audio", ignoreCase = true)) {
-                val afterAudio = trimmed.replace(Regex("""^/epiphy\s+audio\s+""", RegexOption.IGNORE_CASE), "")
+            val cmdMatch = Regex("""^/?epiphy\s+audio(?:\s+(.*))?$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+            if (cmdMatch != null) {
+                val afterAudio = cmdMatch.groupValues[1].trim()
+                if (afterAudio.isEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unknownOp", listOf("<empty>"))
+                }
                 val verb = afterAudio.substringBefore(' ').lowercase(Locale.ROOT)
-                if (verb.startsWith("stop")) {
+                if (verb in READ_ONLY_QUERY_VERBS) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.queryNotEditable", listOf(verb))
+                }
+                if (verb == "stopall" || (verb == "stop" && afterAudio.trim().equals("stop", ignoreCase = true))) {
                     out["op"] = "stop"
-                    return out
+                    return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                }
+                if (verb in setOf("stop", "stoptag", "stopsound", "stopfor", "update", "follow", "play", "dim")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unsupportedAnchorExpr", listOf(verb))
+                }
+                if (verb !in setOf("all", "at", "pos")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unknownOp", listOf(verb))
                 }
                 out["op"] = "play"
-                out["anchorMode"] = if (verb == "all") "global_2d" else "pos"
-                val restSpec = when {
-                    verb == "at" -> afterAudio.removePrefix(afterAudio.substringBefore(' ')).trim()
-                        .replace(Regex("""^\S+\s+\S+\s+\S+\s+"""), "")
-                    verb == "pos" -> afterAudio.removePrefix(afterAudio.substringBefore(' ')).trim()
-                        .replace(Regex("""^\S+\s+\S+\s+\S+\s+\S+\s+"""), "")
-                    verb in setOf("play", "follow", "dim") -> afterAudio.removePrefix(afterAudio.substringBefore(' ')).trim()
-                        .replace(Regex("""^\S+\s+"""), "")
-                    verb == "all" -> afterAudio.removePrefix(afterAudio.substringBefore(' ')).trim()
-                    else -> afterAudio
+                var restSpec = afterAudio.removePrefix(afterAudio.substringBefore(' ')).trimStart()
+                when (verb) {
+                    "all" -> {
+                        out["anchorMode"] = "global_2d"
+                    }
+                    "at" -> {
+                        val parts = restSpec.split(Regex("""\s+"""), limit = 4)
+                        if (parts.size < 4) {
+                            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidCoords")
+                        }
+                        val c0 = parts[0]; val c1 = parts[1]; val c2 = parts[2]
+                        restSpec = parts[3]
+                        if (c0 == "~" && c1 == "~" && c2 == "~") {
+                            out["anchorMode"] = "pos"
+                            out["coordMode"] = "relative"
+                        } else if (c0.startsWith("~") || c1.startsWith("~") || c2.startsWith("~") ||
+                            c0.startsWith("^") || c1.startsWith("^") || c2.startsWith("^")
+                        ) {
+                            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unsupportedAnchorExpr", listOf("$c0 $c1 $c2"))
+                        } else {
+                            // `/epiphy audio at <x> <y> <z>` 隐含执行者当前维度，表单需显式维度，提示改用 pos <dim> <x> <y> <z> 或明确无法确定维度
+                            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.atMissingExplicitDim")
+                        }
+                    }
+                    "pos" -> {
+                        val parts = restSpec.split(Regex("""\s+"""), limit = 5)
+                        if (parts.size < 5) {
+                            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidCoords")
+                        }
+                        val rawDim = parts[0].trim().lowercase(Locale.ROOT)
+                        val validDim = parseExplicitNamespacedId(rawDim)
+                            ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidDimension", listOf(parts[0]))
+                        val c0 = parts[1]; val c1 = parts[2]; val c2 = parts[3]
+                        restSpec = parts[4]
+                        if (c0.startsWith("~") || c1.startsWith("~") || c2.startsWith("~") ||
+                            c0.startsWith("^") || c1.startsWith("^") || c2.startsWith("^")
+                        ) {
+                            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unsupportedAnchorExpr", listOf("$rawDim $c0 $c1 $c2"))
+                        }
+                        val xNum = c0.toDoubleOrNull()?.takeIf { it.isFinite() }
+                        val yNum = c1.toDoubleOrNull()?.takeIf { it.isFinite() }
+                        val zNum = c2.toDoubleOrNull()?.takeIf { it.isFinite() }
+                        if (xNum == null || yNum == null || zNum == null) {
+                            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidCoords")
+                        }
+                        out["anchorMode"] = "pos"
+                        out["coordMode"] = "absolute"
+                        out["dimension"] = validDim
+                        out["x"] = formatCoord(xNum)
+                        out["y"] = formatCoord(yNum)
+                        out["z"] = formatCoord(zNum)
+                    }
                 }
                 val (soundToken, optsTail) = extractLeadingQuotedOrWord(restSpec)
-                if (soundToken.isNotEmpty()) out["sound"] = soundToken
+                if (soundToken.isEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("sound"))
+                }
+                out["sound"] = soundToken
                 val parsed = V7FlatSpecParser.parse(optsTail, AudioCommands.SPEC_SCHEMA)
-                if (parsed.has("falloff")) out["falloff"] = parsed.getString("falloff", "smooth")
+                if (parsed.unknownKeys().isNotEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf(parsed.unknownKeys().first()))
+                }
+                if (parsed.has("falloff")) {
+                    val fo = parsed.getString("falloff", "smooth").trim().lowercase(Locale.ROOT)
+                    if (fo !in SUPPORTED_FALLOFFS) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("falloff=$fo"))
+                    out["falloff"] = fo
+                }
                 if (parsed.has("curvePoints")) out["curvePoints"] = parsed.getString("curvePoints", "0.0:1.0,0.35:0.85,0.7:0.35,1.0:0.0")
-                if (parsed.has("range")) out["range"] = parsed.getDouble("range", 32.0).coerceIn(4.0, 128.0)
-                if (parsed.has("volume")) out["volume"] = parsed.getDouble("volume", 1.0).coerceIn(0.1, 2.0)
-                if (parsed.has("pitch")) out["pitch"] = parsed.getDouble("pitch", 1.0).coerceIn(0.5, 2.0)
+                if (parsed.has("range")) {
+                    val r = parsed.getDouble("range", Double.NaN)
+                    if (!r.isFinite() || r !in 4.0..128.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.outOfRange", listOf("range", "4..128"))
+                    out["range"] = r
+                }
+                if (parsed.has("volume")) {
+                    val v = parsed.getDouble("volume", Double.NaN)
+                    if (!v.isFinite() || v !in 0.1..2.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.outOfRange", listOf("volume", "0.1..2.0"))
+                    out["volume"] = v
+                }
+                if (parsed.has("pitch")) {
+                    val p = parsed.getDouble("pitch", Double.NaN)
+                    if (!p.isFinite() || p !in 0.5..2.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.outOfRange", listOf("pitch", "0.5..2.0"))
+                    out["pitch"] = p
+                }
                 if (parsed.has("loop")) out["loop"] = parsed.getBoolean("loop", true)
                 if (parsed.has("duck")) out["duck"] = parsed.getBoolean("duck", true)
-                return out.ifEmpty { null }
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
-            return null
+
+            if (trimmed.startsWith("EpiphyAudio.")) {
+                val callMatch = Regex("""^EpiphyAudio\.([A-Za-z0-9_]+)\(([\s\S]*)\)\s*;?$""").matchEntire(trimmed)
+                    ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("KubeJS"))
+                val fn = callMatch.groupValues[1]
+                val args = splitTopLevelJsArgs(callMatch.groupValues[2].trim())
+                when (fn) {
+                    "stopAll" -> {
+                        out["op"] = "stop"
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    "toAll" -> {
+                        out["op"] = "play"
+                        out["anchorMode"] = "global_2d"
+                        val snd = args.getOrNull(0)?.trim()?.removeSurrounding("\"") ?: ""
+                        if (snd.isEmpty()) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("sound"))
+                        out["sound"] = snd
+                        val optsObj = args.getOrNull(1)?.let(::parseJsLiteralObjectOrNull)
+                        if (optsObj != null) absorbAudioCommonOptions(optsObj, out)?.let { return it }
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    "at" -> {
+                        if (args.size < 5) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidCoords")
+                        out["op"] = "play"
+                        out["anchorMode"] = "pos"
+                        val a0 = args[0].trim(); val a1 = args[1].trim(); val a2 = args[2].trim(); val a3 = args[3].trim()
+                        val snd = args[4].trim().removeSurrounding("\"")
+                        if (snd.isEmpty()) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("sound"))
+                        out["sound"] = snd
+                        if (a0 == "pos.x" && a1 == "pos.y" && a2 == "pos.z" && a3 == "level") {
+                            out["coordMode"] = "relative"
+                        } else {
+                            val xNum = a0.toDoubleOrNull()?.takeIf { it.isFinite() }
+                            val yNum = a1.toDoubleOrNull()?.takeIf { it.isFinite() }
+                            val zNum = a2.toDoubleOrNull()?.takeIf { it.isFinite() }
+                            if (xNum == null || yNum == null || zNum == null) {
+                                return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unsupportedAnchorExpr", listOf("$a0, $a1, $a2, $a3"))
+                            }
+                            if (!a3.startsWith("\"") || !a3.endsWith("\"")) {
+                                return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unsupportedAnchorExpr", listOf(a3))
+                            }
+                            val rawDim = a3.removeSurrounding("\"").trim().lowercase(Locale.ROOT)
+                            val validDim = parseExplicitNamespacedId(rawDim)
+                                ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidDimension", listOf(rawDim))
+                            out["coordMode"] = "absolute"
+                            out["dimension"] = validDim
+                            out["x"] = formatCoord(xNum)
+                            out["y"] = formatCoord(yNum)
+                            out["z"] = formatCoord(zNum)
+                        }
+                        val optsObj = args.getOrNull(5)?.let(::parseJsLiteralObjectOrNull)
+                        if (optsObj != null) absorbAudioCommonOptions(optsObj, out)?.let { return it }
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    "bindBlock" -> {
+                        val rawBlk = args.getOrNull(0)?.trim()?.removeSurrounding("\"")?.lowercase(Locale.ROOT).orEmpty()
+                        val validBlk = parseNonEmptyResourceId(rawBlk)
+                            ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("bindBlock"))
+                        out["op"] = "bind"
+                        out["bindBlock"] = validBlk
+                        val optsObj = args.getOrNull(1)?.let(::parseJsLiteralObjectOrNull)
+                        if (optsObj != null) absorbAudioCommonOptions(optsObj, out)?.let { return it }
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    "unbindBlock" -> {
+                        val rawBlk = args.getOrNull(0)?.trim()?.removeSurrounding("\"")?.lowercase(Locale.ROOT).orEmpty()
+                        val validBlk = parseNonEmptyResourceId(rawBlk)
+                            ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.invalidParam", listOf("bindBlock"))
+                        out["op"] = "unbind"
+                        out["bindBlock"] = validBlk
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    else -> return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_audio.studio.import.unknownOp", listOf(fn))
+                }
+            }
+
+            return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? =
+            (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
+
+        private fun splitTopLevelJsArgs(argBody: String): List<String> {
+            if (argBody.isBlank()) return emptyList()
+            val out = ArrayList<String>()
+            val cur = StringBuilder()
+            var brace = 0
+            var paren = 0
+            var inQuote = false
+            var escaped = false
+            for (ch in argBody) {
+                if (escaped) {
+                    cur.append(ch); escaped = false; continue
+                }
+                if (inQuote) {
+                    cur.append(ch)
+                    if (ch == '\\') escaped = true else if (ch == '"') inQuote = false
+                    continue
+                }
+                when (ch) {
+                    '"' -> { inQuote = true; cur.append(ch) }
+                    '{' -> { brace++; cur.append(ch) }
+                    '}' -> { brace--; cur.append(ch) }
+                    '(' -> { paren++; cur.append(ch) }
+                    ')' -> { paren--; cur.append(ch) }
+                    ',' -> if (brace == 0 && paren == 0) {
+                        out.add(cur.toString().trim()); cur.setLength(0)
+                    } else cur.append(ch)
+                    else -> cur.append(ch)
+                }
+            }
+            out.add(cur.toString().trim())
+            return out
+        }
+
+        private fun parseJsLiteralObjectOrNull(raw: String): com.google.gson.JsonObject? = runCatching {
+            val t = raw.trim()
+            if (!t.startsWith("{") || !t.endsWith("}")) return null
+            com.google.gson.JsonParser.parseString(t).asJsonObject
+        }.getOrNull()
 
         private fun extractLeadingQuotedOrWord(input: String): Pair<String, String> {
             val s = input.trimStart()

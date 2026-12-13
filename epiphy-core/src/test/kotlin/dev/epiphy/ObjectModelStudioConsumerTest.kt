@@ -88,6 +88,21 @@ class ObjectModelStudioConsumerTest {
         )
         assertEquals("revoke", revProgram.run.single().op)
 
+        // KubeJS upsertV7Program 导出回读与非法操作拒绝验证
+        val backFromKjs = target.importFromText(regBundle.kubeJsSnippet)
+        assertNotNull(backFromKjs)
+        assertEquals("register", backFromKjs!!["op"])
+        assertEquals("studio:custom_guard", backFromKjs["target"])
+        assertEquals("COMPOSABLE", backFromKjs["scope"])
+        assertEquals("WRAP", backFromKjs["intrusiveness"])
+        val revFromKjs = target.importFromText(revokeBundle.kubeJsSnippet)
+        assertNotNull(revFromKjs)
+        assertEquals("revoke", revFromKjs!!["op"])
+        assertEquals("studio:custom_guard", revFromKjs["target"])
+        assertTrue(
+            target.parseImport("""{"on":"object_model","op":"bogus_op","target":"studio:x"}""") is dev.epiphy.api.panel.StudioImportOutcome.Rejected
+        )
+
         val dirtyBundle = target.exportAll(
             mapOf(
                 "op" to "register",

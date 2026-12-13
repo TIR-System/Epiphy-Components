@@ -98,12 +98,10 @@ object WorldOpsConfig {
     }
 
     fun saveAndSync() {
-        runCatching {
-            if (COMMON_SPEC.isLoaded) {
-                COMMON_SPEC.save()
-            }
-        }
         syncFromSpec()
+        if (COMMON_SPEC.isLoaded) {
+            COMMON_SPEC.save()
+        }
     }
 
     fun snapshotMap(): Map<String, Any> = linkedMapOf(

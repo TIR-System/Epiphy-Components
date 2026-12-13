@@ -496,4 +496,286 @@ class ControlBusGovernanceAndValveTest {
         assertEquals(null, audit.exactMethodKey("render*(I)V"))
     }
 
+    @Test
+    fun `S01 & P1-04 - NativePermissionValve full carrier, actor, revocation, automation and quarantine access matrix`(
+        @TempDir tempDir: Path
+    ) {
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+
+        var fakeNowMs = 1_750_000_000_000L
+        val dm = EpiphyDataManager(tempDir)
+        val saveDir = tempDir.resolve("saves").resolve("matrix_world")
+        Files.createDirectories(saveDir.resolve("data"))
+        val worldCtx = dm.bindWorld(saveDir, "MatrixWorld")
+        val store = PermissionValveStore(dm, clockMs = { fakeNowMs })
+
+        // 通过 Unsafe 为无头单测分配真实 JVM 类型实例（确保 rawSource is ServerPlayer / MinecraftServer / RconConsoleSource 走真实 instanceof 分支）
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val stubLevel = unsafe.allocateInstance(net.minecraft.server.level.ServerLevel::class.java) as net.minecraft.server.level.ServerLevel
+
+        data class FakeServerState(
+            var dedicated: Boolean = true,
+            var allowCheatsForAll: Boolean = false,
+            var worldAllowCommands: Boolean = true,
+            val opUuids: MutableSet<java.util.UUID> = HashSet(),
+            var singleplayerOwnerUuid: java.util.UUID? = null
+        )
+
+        data class FakePlayerState(
+            val uuid: java.util.UUID,
+            val name: String,
+            var directPermLevel: Int = 0,
+            val server: net.minecraft.server.MinecraftServer
+        )
+
+        val serverStates = java.util.IdentityHashMap<net.minecraft.server.MinecraftServer, FakeServerState>()
+        val playerStates = java.util.IdentityHashMap<net.minecraft.server.level.ServerPlayer, FakePlayerState>()
+
+        fun newServerStub(state: FakeServerState): net.minecraft.server.MinecraftServer {
+            val srv = unsafe.allocateInstance(net.minecraft.server.dedicated.DedicatedServer::class.java) as net.minecraft.server.MinecraftServer
+            serverStates[srv] = state
+            return srv
+        }
+
+        fun newPlayerStub(uuidStr: String, name: String, srv: net.minecraft.server.MinecraftServer, permLv: Int = 0): net.minecraft.server.level.ServerPlayer {
+            val p = unsafe.allocateInstance(net.minecraft.server.level.ServerPlayer::class.java) as net.minecraft.server.level.ServerPlayer
+            playerStates[p] = FakePlayerState(java.util.UUID.fromString(uuidStr), name, permLv, srv)
+            return p
+        }
+
+        val rconCarrier = unsafe.allocateInstance(net.minecraft.server.rcon.RconConsoleSource::class.java) as net.minecraft.server.rcon.RconConsoleSource
+        val commandBlockCarrier = object : net.minecraft.world.level.BaseCommandBlock() {
+            override fun getLevel(): net.minecraft.server.level.ServerLevel = throw UnsupportedOperationException()
+            override fun onUpdated() {}
+            override fun getPosition(): net.minecraft.world.phys.Vec3 = net.minecraft.world.phys.Vec3.ZERO
+            override fun createCommandSourceStack(): net.minecraft.commands.CommandSourceStack = throw UnsupportedOperationException()
+            override fun isValid(): Boolean = true
+        }
+
+        val inspector = object : NativePermissionValve.SourceRuntimeInspector {
+            override fun rawSourceOf(stack: net.minecraft.commands.CommandSourceStack): Any? = stack.source
+            override fun playerOf(stack: net.minecraft.commands.CommandSourceStack): net.minecraft.server.level.ServerPlayer? =
+                stack.entity as? net.minecraft.server.level.ServerPlayer
+            override fun serverOf(stack: net.minecraft.commands.CommandSourceStack): net.minecraft.server.MinecraftServer? = stack.server
+            override fun stackHasPermission(stack: net.minecraft.commands.CommandSourceStack, level: Int): Boolean = stack.hasPermission(level)
+            override fun playerUuidOf(player: net.minecraft.server.level.ServerPlayer): String = playerStates.getValue(player).uuid.toString()
+            override fun playerUuidObjOf(player: net.minecraft.server.level.ServerPlayer): java.util.UUID = playerStates.getValue(player).uuid
+            override fun playerNameOf(player: net.minecraft.server.level.ServerPlayer): String = playerStates.getValue(player).name
+            override fun playerHasPermissions(player: net.minecraft.server.level.ServerPlayer, level: Int): Boolean =
+                playerStates.getValue(player).directPermLevel >= level
+            override fun serverOfPlayer(player: net.minecraft.server.level.ServerPlayer): net.minecraft.server.MinecraftServer =
+                playerStates.getValue(player).server
+            override fun isDedicatedServer(server: net.minecraft.server.MinecraftServer): Boolean = serverStates.getValue(server).dedicated
+            override fun isAllowCheatsForAllPlayers(server: net.minecraft.server.MinecraftServer): Boolean =
+                serverStates.getValue(server).allowCheatsForAll
+            override fun isWorldAllowCommands(server: net.minecraft.server.MinecraftServer): Boolean =
+                serverStates.getValue(server).worldAllowCommands
+            override fun isPlayerListOp(server: net.minecraft.server.MinecraftServer, player: net.minecraft.server.level.ServerPlayer): Boolean =
+                playerStates.getValue(player).uuid in serverStates.getValue(server).opUuids
+            override fun isSingleplayerOwner(server: net.minecraft.server.MinecraftServer, player: net.minecraft.server.level.ServerPlayer): Boolean =
+                serverStates.getValue(server).singleplayerOwnerUuid == playerStates.getValue(player).uuid
+        }
+
+        val valve = NativePermissionValve(store, inspector)
+        val authorizedSubScopes = NativePermissionValve.PermissionPolicy.AUTHORIZED.copy(allowSubScopes = true)
+        valve.registerSubcommandMeta(
+            NativePermissionValve.RegisteredSubcommandMeta(
+                name = "worldops",
+                summary = "WorldOps spatial jobs",
+                policy = authorizedSubScopes,
+                scopes = listOf(
+                    "worldops.purge" to "Purge fluid",
+                    "worldops.place" to "Place blocks",
+                    "worldops.cancel" to "Cancel jobs",
+                    "worldops.status" to "Read status"
+                )
+            )
+        )
+
+        fun buildStack(
+            raw: net.minecraft.commands.CommandSource,
+            srv: net.minecraft.server.MinecraftServer,
+            permLevel: Int,
+            entity: net.minecraft.world.entity.Entity? = null
+        ): net.minecraft.commands.CommandSourceStack = net.minecraft.commands.CommandSourceStack(
+            raw,
+            net.minecraft.world.phys.Vec3.ZERO,
+            net.minecraft.world.phys.Vec2.ZERO,
+            stubLevel,
+            permLevel,
+            "test",
+            net.minecraft.network.chat.Component.literal("test"),
+            srv,
+            entity
+        )
+
+        // --- 1. 专用服务端：真实 OP vs 普通玩家 vs withPermission(4) 伪造提权 vs 命令方块借壳 /execute as <OP> ---
+        val dedState = FakeServerState(dedicated = true)
+        val dedServer = newServerStub(dedState)
+        val opPlayer = newPlayerStub("11111111-1111-1111-1111-111111111111", "RealOp", dedServer, permLv = 0)
+        dedState.opUuids.add(playerStates.getValue(opPlayer).uuid)
+        val normalPlayer = newPlayerStub("22222222-2222-2222-2222-222222222222", "NormalUser", dedServer, permLv = 0)
+
+        val opStack = buildStack(opPlayer, dedServer, permLevel = 4, entity = opPlayer)
+        val normalStack = buildStack(normalPlayer, dedServer, permLevel = 0, entity = normalPlayer)
+        val spoofedPermStack = normalStack.withPermission(4) // 模拟外部指令执行器临时抬高 stack permission
+
+        assertTrue(valve.isPlayerRealAdmin(dedServer, opPlayer, 2))
+        assertFalse(valve.isPlayerRealAdmin(dedServer, normalPlayer, 2))
+        assertTrue(valve.evaluateSourceAccess(opStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+
+        // 普通玩家即使 stack.hasPermission(4) == true，访问 STRICT_OP / ADMIN / 未授权 AUTHORIZED / 专服 CHEATS 均必须拒绝
+        assertTrue(spoofedPermStack.hasPermission(4))
+        assertFalse(valve.evaluateSourceAccess(spoofedPermStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+        assertFalse(valve.evaluateSourceAccess(spoofedPermStack, "debug.status", NativePermissionValve.PermissionPolicy.ADMIN).allowed)
+        assertFalse(valve.evaluateSourceAccess(spoofedPermStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+        assertFalse(valve.evaluateSourceAccess(normalStack, "danmaku", NativePermissionValve.PermissionPolicy.CHEATS).allowed)
+        assertTrue(valve.evaluateSourceAccess(normalStack, "public_ping", NativePermissionValve.PermissionPolicy.PUBLIC).allowed)
+
+        // 命令方块借壳 `/execute as <在线OP>`（底层 rawSource 是 BaseCommandBlock，entity 指向 opPlayer，等级 4）
+        val hijackedCbStack = buildStack(commandBlockCarrier, dedServer, permLevel = 4, entity = opPlayer)
+        assertEquals(NativePermissionValve.SourceKind.COMMAND_BLOCK, valve.classifyCommandSource(hijackedCbStack).kind)
+        val cbStrictDec = valve.evaluateSourceAccess(hijackedCbStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP)
+        assertFalse(cbStrictDec.allowed)
+        assertEquals("epiphy_bus.valve.deny.command_block", cbStrictDec.reasonKey)
+        assertTrue(valve.evaluateSourceAccess(hijackedCbStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+
+        // --- 2. 限域授权、越界兄弟域拒绝、撤销墓碑与存档回滚防复活 ---
+        val normalUuid = playerStates.getValue(normalPlayer).uuid.toString()
+        assertTrue(store.grant(normalUuid, "NormalUser", "worldops.purge", "RealOp"))
+        val permBackup = tempDir.resolve("matrix_perm_backup.json")
+        Files.copy(worldCtx.externalWorldDir.resolve("permissions.json"), permBackup, StandardCopyOption.REPLACE_EXISTING)
+
+        assertTrue(valve.evaluateSourceAccess(normalStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+        assertFalse(valve.evaluateSourceAccess(normalStack, "worldops.place", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+        assertFalse(valve.evaluateSourceAccess(normalStack, "audio.play", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+
+        fakeNowMs += 10_000L
+        assertTrue(store.revoke(normalUuid, "NormalUser", "worldops.purge", "RealOp"))
+        assertFalse(valve.evaluateSourceAccess(normalStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+
+        // 模拟服务器世界回滚后重新加载权限表 -> 外部撤销墓碑必须阻断旧授权复活
+        Files.copy(permBackup, worldCtx.externalWorldDir.resolve("permissions.json"), StandardCopyOption.REPLACE_EXISTING)
+        store.reloadWorld()
+        assertFalse(valve.evaluateSourceAccess(normalStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+
+        // --- 3. 控制台 / RCON / 未声明非交互源 ---
+        val consoleStack = buildStack(dedServer, dedServer, permLevel = 4)
+        val lowConsoleStack = buildStack(dedServer, dedServer, permLevel = 0)
+        val rconStack = buildStack(rconCarrier, dedServer, permLevel = 4)
+        val untrustedStack = buildStack(net.minecraft.commands.CommandSource.NULL, dedServer, permLevel = 4)
+
+        assertEquals(NativePermissionValve.SourceKind.CONSOLE, valve.classifyCommandSource(consoleStack).kind)
+        assertEquals(NativePermissionValve.SourceKind.CONSOLE, valve.classifyCommandSource(rconStack).kind)
+        assertEquals(NativePermissionValve.SourceKind.UNTRUSTED_OTHER, valve.classifyCommandSource(untrustedStack).kind)
+        assertTrue(valve.evaluateSourceAccess(consoleStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+        assertTrue(valve.evaluateSourceAccess(rconStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+        assertFalse(valve.evaluateSourceAccess(lowConsoleStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+        assertFalse(valve.evaluateSourceAccess(untrustedStack, "worldops.purge", NativePermissionValve.PermissionPolicy.PUBLIC).allowed)
+
+        // --- 4. 单人集成服房主（作弊关 vs 作弊开）与局域网加入者 ---
+        val hostUuid = java.util.UUID.fromString("33333333-3333-3333-3333-333333333333")
+        val spState = FakeServerState(
+            dedicated = false,
+            allowCheatsForAll = false,
+            worldAllowCommands = false,
+            singleplayerOwnerUuid = hostUuid
+        )
+        val spServer = newServerStub(spState)
+        val hostPlayer = newPlayerStub(hostUuid.toString(), "LocalHost", spServer, permLv = 0)
+        val lanGuest = newPlayerStub("44444444-4444-4444-4444-444444444444", "LanGuest", spServer, permLv = 0)
+        val hostStack = buildStack(hostPlayer, spServer, permLevel = 0, entity = hostPlayer)
+        val guestStack = buildStack(lanGuest, spServer, permLevel = 0, entity = lanGuest)
+
+        // 未开作弊时，连单机房主也不可执行需作弊/OP命令
+        assertFalse(valve.isPlayerRealAdmin(spServer, hostPlayer, 2))
+        assertFalse(valve.evaluateSourceAccess(hostStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+
+        // 开启世界作弊后，房主具备管理员资格，而局域网加入者仅获 CHEATS 资格、无 ADMIN/未授权 AUTHORIZED 资格
+        spState.worldAllowCommands = true
+        assertTrue(valve.isPlayerRealAdmin(spServer, hostPlayer, 2))
+        assertFalse(valve.isPlayerRealAdmin(spServer, lanGuest, 2))
+        assertTrue(valve.evaluateSourceAccess(hostStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+        assertTrue(valve.evaluateSourceAccess(guestStack, "danmaku", NativePermissionValve.PermissionPolicy.CHEATS).allowed)
+        assertFalse(valve.evaluateSourceAccess(guestStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+        assertFalse(valve.evaluateSourceAccess(guestStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+
+        // --- 5. DECLARED_FUNCTION 自动化代调（作用域边界、载体安全、单次配额防链式派发） ---
+        val autoToken = valve.declareCaller("pack_automation", listOf("worldops.purge"))!!
+        assertNull(valve.withDeclaration(autoToken, pinnedRunner = normalPlayer) { "blocked_player_runner" })
+        assertNull(valve.withDeclaration(autoToken, pinnedRunner = commandBlockCarrier) { "blocked_cb_runner" })
+
+        valve.withDeclaration(autoToken, pinnedRunner = dedServer, maxDispatches = 1) {
+            assertEquals(NativePermissionValve.SourceKind.DECLARED_FUNCTION, valve.classifyCommandSource(consoleStack).kind)
+            // 未授权作用域与 ADMIN / STRICT_OP 策略拒绝（不消耗成功配额）
+            val wrongScope = valve.evaluateSourceAccess(consoleStack, "worldops.place", NativePermissionValve.PermissionPolicy.AUTHORIZED)
+            assertFalse(wrongScope.allowed)
+            assertEquals("epiphy_bus.valve.deny.caller_scope", wrongScope.reasonKey)
+            assertFalse(valve.evaluateSourceAccess(consoleStack, "auth", NativePermissionValve.PermissionPolicy.STRICT_OP).allowed)
+
+            // 首次合法派发通过并消耗唯一配额；二次链式派发立即报 dispatch_quota 拒绝
+            val firstOk = valve.evaluateSourceAccess(consoleStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED)
+            assertTrue(firstOk.allowed)
+            val secondBlocked = valve.evaluateSourceAccess(consoleStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED)
+            assertFalse(secondBlocked.allowed)
+            assertEquals("epiphy_bus.valve.deny.dispatch_quota", secondBlocked.reasonKey)
+        }
+
+        // --- 6. FAULT_QUARANTINED 故障只读隔离态允许/拒绝矩阵 ---
+        CoreKernelBridge.resetForTestOnly()
+        CoreKernelBridge.enterQuarantinedSafeMode("audit_matrix_test", IllegalStateException("simulated fault"))
+        assertEquals(BusOperatingMode.FAULT_QUARANTINED, ControlBusHolder.requireCurrent().mode)
+
+        // 控制台与真实 OP 仍可执行只读状态、健康自检与查看授权表
+        assertTrue(valve.evaluateSourceAccess(consoleStack, "debug.status", NativePermissionValve.PermissionPolicy.ADMIN).allowed)
+        assertTrue(valve.evaluateSourceAccess(opStack, "debug.checks", NativePermissionValve.PermissionPolicy.ADMIN).allowed)
+        assertTrue(valve.evaluateSourceAccess(opStack, "auth.read", NativePermissionValve.PermissionPolicy.ADMIN).allowed)
+        assertTrue(valve.evaluateSourceAccess(opStack, "worldops.status", NativePermissionValve.PermissionPolicy.AUTHORIZED).allowed)
+        assertTrue(valve.canSeeSubcommand(opStack, "worldops", authorizedSubScopes))
+
+        // 一切写操作、权限变更、命令方块与自动化代调在隔离态下一律以 fault_quarantined 拒绝
+        for ((sub, pol) in listOf(
+            "worldops.purge" to NativePermissionValve.PermissionPolicy.AUTHORIZED,
+            "worldops.cancel" to NativePermissionValve.PermissionPolicy.AUTHORIZED,
+            "debug.action" to NativePermissionValve.PermissionPolicy.ADMIN,
+            "auth" to NativePermissionValve.PermissionPolicy.STRICT_OP
+        )) {
+            val opWrite = valve.evaluateSourceAccess(opStack, sub, pol)
+            assertFalse(opWrite.allowed, "Expected $sub to be blocked in FAULT_QUARANTINED")
+            assertEquals("epiphy_bus.valve.deny.fault_quarantined", opWrite.reasonKey)
+            val consoleWrite = valve.evaluateSourceAccess(consoleStack, sub, pol)
+            assertFalse(consoleWrite.allowed, "Expected console $sub to be blocked in FAULT_QUARANTINED")
+            assertEquals("epiphy_bus.valve.deny.fault_quarantined", consoleWrite.reasonKey)
+        }
+        assertFalse(valve.evaluateSourceAccess(hijackedCbStack, "worldops.status", NativePermissionValve.PermissionPolicy.PUBLIC).allowed)
+        valve.withDeclaration(autoToken, pinnedRunner = dedServer) {
+            val autoInQuarantine = valve.evaluateSourceAccess(consoleStack, "worldops.purge", NativePermissionValve.PermissionPolicy.AUTHORIZED)
+            assertFalse(autoInQuarantine.allowed)
+            assertEquals("epiphy_bus.valve.deny.fault_quarantined", autoInQuarantine.reasonKey)
+        }
+        assertEquals(0, valve.runDeclaredCommand(dedServer, autoToken, "/epiphy worldops purge"))
+
+        // --- 7. P1-04 交互帮助直接运行安全门禁 ---
+        fun helpItem(cmd: String, direct: Boolean) = dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
+            syntax = cmd,
+            descKey = "test",
+            clickCommand = cmd,
+            runDirectly = direct
+        )
+        assertTrue(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy worldops status", true)))
+        assertTrue(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy audio list", true)))
+        assertTrue(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy fx3d presets", true)))
+        assertTrue(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy debug checks", true)))
+        assertTrue(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy auth scopes", true)))
+        // 任何批量写/停止/取消/清空操作即使误传 runDirectly=true 也必须被安全门禁降级为 false
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy worldops cancel all", true)))
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy audio stopall 500ms", true)))
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy fx3d stop *", true)))
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy fx3d clear", true)))
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy surface2d stop * 500ms 10", true)))
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy surface2d clear", true)))
+        assertFalse(NativePermissionValve.isDirectHelpExecutionSafe(helpItem("/epiphy auth grant @a *", true)))
+    }
 }

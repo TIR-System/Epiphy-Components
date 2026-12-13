@@ -93,6 +93,18 @@ class Fx3DStudioConsumerTest {
         val worldStop = worldTarget.exportAll(mapOf("op" to "stop", "slotId" to "boss_ring"))
         assertTrue(worldStop.flatCommand.contains("/epiphy fx3d stop"))
         assertEquals("stop", worldTarget.importFromText(worldStop.flatCommand)!!["op"])
+
+        // KubeJS 导出回读与查询/非法操作拒绝验证
+        val fromKjsSend = worldTarget.importFromText(bundle.kubeJsSnippet)
+        assertNotNull(fromKjsSend)
+        assertEquals("helix", fromKjsSend!!["shape"])
+        assertEquals(4.5, (fromKjsSend["radius"] as Number).toDouble(), 1e-6)
+        val fromKjsPatch = worldTarget.importFromText(worldPatch.kubeJsSnippet)
+        assertNotNull(fromKjsPatch)
+        assertEquals("patch", fromKjsPatch!!["op"])
+        assertEquals("boss_ring", fromKjsPatch["slotId"])
+        assertTrue(worldTarget.parseImport("/epiphy fx3d status") is dev.epiphy.api.panel.StudioImportOutcome.Rejected)
+        assertTrue(worldTarget.parseImport("/epiphy fx3d presets") is dev.epiphy.api.panel.StudioImportOutcome.Rejected)
     }
 
     @Test

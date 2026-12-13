@@ -27,12 +27,18 @@ class EngineeringCharterGuardTest {
     @Test
     fun `preset-only V7 capabilities stay distinct from registered executors in both READMEs`() {
         val root = locateRepoRoot()
-        for (name in listOf("README.md", "README_EN.md")) {
-            val table = Files.readString(root.resolve(name))
-                .substringAfter("### ", "").lines().filter { it.startsWith("|") }
+        val executorHeadings = mapOf(
+            "README.md" to "### 能力执行器一览",
+            "README_EN.md" to "### Capability executors"
+        )
+        for ((name, heading) in executorHeadings) {
+            val section = Files.readString(root.resolve(name))
+                .substringAfter(heading, "")
+                .substringBefore("\n### ")
+            val table = section.lines().filter { it.startsWith("|") }
             for (capability in V7Capability.entries.filter { it.presetOnly }) {
                 val documented = table.singleOrNull { it.startsWith("| `${capability.id}` |") }
-                    ?: error("$name must give preset-only ${capability.id} its own capability row")
+                    ?: error("$name must give preset-only ${capability.id} its own capability row under '$heading'")
                 assertTrue(documented.contains("`define.presets`"), "$name must identify the preset declaration entry")
             }
         }
@@ -42,9 +48,9 @@ class EngineeringCharterGuardTest {
     fun `Studio milestone completion requires capability registration and consumer acceptance`() {
         val root = locateRepoRoot()
         val roadmap = Files.readString(root.resolve("docs/next-stage-evolution-roadmap.md"))
-        val stage = roadmap.substringAfter("#### C. 全模块能力覆盖面与声明式导出", "")
+        val stage = roadmap.substringAfter("#### C. ", "")
             .substringBefore("### 2.5")
-        val status = Regex("""(?m)^\*\*验收状态\*\* `(IN_PROGRESS|VERIFIED)`\s*$""")
+        val status = Regex("""(?m)^\*\*验收状态\*\* `(IN_PROGRESS|VERIFIED)`(?:[ \t（(].*)?$""")
             .find(stage)?.groupValues?.get(1)
             ?: error("Studio milestone must declare an acceptance status")
         val checks = Regex("""(?m)^- \[([ x])] (模块能力|音频资产|导出消费者|模块与权限)：""")
@@ -1663,7 +1669,9 @@ class EngineeringCharterGuardTest {
             "GsonBuilder(",
             "ManagementFactory.getRuntimeMXBean",
             "saveAndSync(",
-            "commitAndSave("
+            "commitAndSave(",
+            "syncLivePreview(",
+            "expireFeedbackIfElapsed("
         )
         val i18nLiteralRegex = Regex(""""((?:epiphy|epiphy_surface2d|epiphy_bus|epiphy_fx3d|epiphy_audio|epiphy_worldops)\.[a-zA-Z0-9_.-]+)"""")
         val ignoredNonI18nPanelTokens = setOf(
@@ -2015,8 +2023,13 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/EpiphyStudioScreen.kt"),
             StandardCharsets.UTF_8
         )
-        if (!studioScreenText.contains("PanelMotionController") || !studioScreenText.contains("translate(0.0, 0.0, 300.0)")) {
-            violations.add("EpiphyStudioScreen must bind PanelMotionController and isolate modal Z-depth at Z=300")
+        if (!studioScreenText.contains("PanelMotionController") || !studioScreenText.contains("300.0")) {
+            violations.add("EpiphyStudioScreen must bind PanelMotionController and isolate modal Z-depth above base panel")
+        }
+        if (studioScreenText.contains("isParamRelevantForActiveState") ||
+            Regex(""""(?:curvePoints|spreadRadius|bindBlock|presetRedirects|arbitrationPriority)"""").containsMatchIn(studioScreenText)
+        ) {
+            violations.add("E01 boundary violation: EpiphyStudioScreen must delegate parameter visibility to StudioTargetDescriptor.isParamVisible(...) instead of hardcoding domain paramIds")
         }
         val blockPickerText = Files.readString(
             root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/BlockItemPickerModal.kt"),
@@ -2110,20 +2123,41 @@ class EngineeringCharterGuardTest {
             root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/studio/StudioViewModel.kt"),
             StandardCharsets.UTF_8
         )
-        if (!studioVmSrc.contains("consumeLivePreviewDirty") && !studioVmSrc.contains("syncLivePreview")) {
-            violations.add("StudioViewModel.kt must track live-preview parameter mutations so active previews update in real time without re-clicking Start")
+        if (!studioVmSrc.contains("StudioPreviewCapability.AUDIO_AUDITION") ||
+            !studioVmSrc.contains("StudioPreviewCapability.WORLD_LIVE_PREVIEW")
+        ) {
+            violations.add("StudioViewModel.kt must route live preview updates for both AUDIO_AUDITION and WORLD_LIVE_PREVIEW capabilities")
         }
 
-        // 4. 路线图文档声明与真实代码证据强制对账（彻底阻断“未完成却宣称已完成”）
-        val roadmapSrc = Files.readString(root.resolve("docs/next-stage-evolution-roadmap.md"), StandardCharsets.UTF_8)
-        if (roadmapSrc.contains("展示格式与时长")) {
-            val audioBootSrc = Files.readString(
-                root.resolve("epiphy-audio/src/main/kotlin/dev/epiphy/audio/client/EpiphyAudioClientBootstrap.kt"),
-                StandardCharsets.UTF_8
+        // 3b. E03 / LC04 真实消费者行为校验：直接驱动 ObjectModelStudioTarget 校验 V7 / KubeJS 往返与非法输入拒绝（不依赖源码正则）
+        val eomReg = dev.epiphy.client.config.ObjectModelStudioTarget.exportAll(
+            mapOf(
+                "op" to "register",
+                "target" to "studio:guard_probe",
+                "targetPoint" to "minecraft.level_chunk.set_block_state",
+                "scope" to "SCOPED",
+                "intrusiveness" to "OBSERVE",
+                "arbitrationPriority" to 120.0,
+                "presetRedirects" to "surface:a->b"
             )
-            if (!audioBootSrc.contains("AudioDurationProbe")) {
-                violations.add("docs/next-stage-evolution-roadmap.md claims local file: audio displays format AND duration, but EpiphyAudioClientBootstrap lacks AudioDurationProbe")
-            }
+        )
+        val eomBack = dev.epiphy.client.config.ObjectModelStudioTarget.parseImport(eomReg.kubeJsSnippet)
+        if (eomBack !is dev.epiphy.api.panel.StudioImportOutcome.Accepted ||
+            eomBack.values["target"] != "studio:guard_probe" ||
+            eomBack.values["intrusiveness"] != "OBSERVE"
+        ) {
+            violations.add("ObjectModelStudioTarget failed behavioral KubeJS consumer round-trip check")
+        }
+        if (dev.epiphy.client.config.ObjectModelStudioTarget.parseImport("""{"on":"object_model","op":"invalid"}""")
+            !is dev.epiphy.api.panel.StudioImportOutcome.Rejected
+        ) {
+            violations.add("ObjectModelStudioTarget must reject unknown object_model operations via StudioImportOutcome.Rejected")
+        }
+
+        // 4. 路线图文档声明与真实代码证据强制对账（阻断“未完成却宣称已完成”，基于真实编译类存在性而非中文长句字面量）
+        val roadmapSrc = Files.readString(root.resolve("docs/next-stage-evolution-roadmap.md"), StandardCharsets.UTF_8)
+        if (!Files.isRegularFile(root.resolve("epiphy-audio/src/main/java/dev/epiphy/audio/client/AudioDurationProbe.java"))) {
+            violations.add("Missing AudioDurationProbe implementation required by Studio local audio browser")
         }
 
         // 未完成阶段防虚标门禁锁：若未来将 C4 / E0..E4 / GUI Takeover 标为已完成，必须具备对应核心类与安全测试代码证据

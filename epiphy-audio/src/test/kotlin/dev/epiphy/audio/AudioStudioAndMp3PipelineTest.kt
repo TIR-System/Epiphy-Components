@@ -85,7 +85,7 @@ class AudioStudioAndMp3PipelineTest {
                     )
                 )
                 assertTrue(bundle.v7StepJson.isNotBlank())
-                assertTrue(bundle.flatCommand.startsWith("/epiphy audio at ~ ~ ~"))
+                assertTrue(bundle.flatCommand.startsWith("/epiphy audio pos minecraft:overworld "))
                 assertEquals("", bundle.definePresetJson)
                 assertTrue(bundle.kubeJsSnippet.startsWith("EpiphyAudio.at("))
                 val v7 = JsonParser.parseString(bundle.v7StepJson).asJsonObject
@@ -104,15 +104,15 @@ class AudioStudioAndMp3PipelineTest {
                 assertEquals("linear", parsedFlat.getString("falloff", ""))
                 assertEquals(48.0, parsedFlat.getDouble("range", 0.0), 1e-6)
 
-                val roundV7 = target.importFromText(bundle.v7StepJson)
-                assertNotNull(roundV7)
-                assertEquals("play", roundV7!!["op"])
-                assertEquals("linear", roundV7["falloff"])
-
-                val roundFlat = target.importFromText(bundle.flatCommand)
-                assertNotNull(roundFlat)
-                assertEquals("play", roundFlat!!["op"])
-                assertEquals("linear", roundFlat["falloff"])
+                for (exported in listOf(bundle.v7StepJson, bundle.flatCommand, bundle.kubeJsSnippet)) {
+                    val round = target.importFromText(exported)
+                    assertNotNull(round, "Round-trip failed for $exported")
+                    assertEquals("play", round!!["op"])
+                    assertEquals("pos", round["anchorMode"])
+                    assertEquals("absolute", round["coordMode"])
+                    assertEquals("minecraft:overworld", round["dimension"])
+                    assertEquals("linear", round["falloff"])
+                }
             }
 
             val globalBundle = target.exportAll(
@@ -181,6 +181,93 @@ class AudioStudioAndMp3PipelineTest {
                 )
             )
             assertEquals("stop", stopProg.run.single().op)
+
+            // F02: 非默认维度 + 精确绝对坐标在 V7 / Flat / KubeJS 间无损往返
+            val netherPosBundle = target.exportAll(
+                mapOf(
+                    "op" to "play",
+                    "anchorMode" to "pos",
+                    "coordMode" to "absolute",
+                    "dimension" to "minecraft:the_nether",
+                    "x" to "52882.5",
+                    "y" to "70",
+                    "z" to "-28180",
+                    "sound" to "server:shared/boss_bgm.mp3",
+                    "falloff" to "custom",
+                    "curvePoints" to "0.0:0.4,0.65:1.5,1.0:0.0",
+                    "range" to 64.0,
+                    "volume" to 1.4,
+                    "pitch" to 0.95,
+                    "loop" to true,
+                    "duck" to false
+                )
+            )
+            assertTrue(netherPosBundle.flatCommand.startsWith("/epiphy audio pos minecraft:the_nether 52882.5 70 -28180 "))
+            assertTrue(netherPosBundle.kubeJsSnippet.startsWith("""EpiphyAudio.at(52882.5, 70, -28180, "minecraft:the_nether","""))
+            for (exported in listOf(netherPosBundle.v7StepJson, netherPosBundle.flatCommand, netherPosBundle.kubeJsSnippet)) {
+                val outcome = target.parseImport(exported)
+                assertTrue(outcome is dev.epiphy.api.panel.StudioImportOutcome.Accepted, "Expected Accepted for: $exported, got $outcome")
+                val back = (outcome as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+                assertEquals("play", back["op"])
+                assertEquals("pos", back["anchorMode"])
+                assertEquals("absolute", back["coordMode"])
+                assertEquals("minecraft:the_nether", back["dimension"])
+                assertEquals("52882.5", back["x"])
+                assertEquals("70", back["y"])
+                assertEquals("-28180", back["z"])
+                assertEquals("custom", back["falloff"])
+                assertEquals("0.0:0.4,0.65:1.5,1.0:0.0", back["curvePoints"])
+                assertEquals(64.0, (back["range"] as Number).toDouble(), 1e-6)
+                assertEquals(1.4, (back["volume"] as Number).toDouble(), 1e-6)
+                assertEquals(0.95, (back["pitch"] as Number).toDouble(), 1e-6)
+                assertEquals(true, back["loop"])
+                assertEquals(false, back["duck"])
+            }
+
+            // F02: 相对坐标 (~ ~ ~) 在 Flat 与 KubeJS 间无损往返；静态 V7 JSON 无法表达时置空并显式给出原因
+            val relValues = mapOf(
+                "op" to "play",
+                "anchorMode" to "pos",
+                "coordMode" to "relative",
+                "sound" to "minecraft:music_disc.otherside",
+                "falloff" to "smooth",
+                "range" to 32.0,
+                "volume" to 1.0,
+                "pitch" to 1.0,
+                "loop" to false,
+                "duck" to true
+            )
+            val relBundle = target.exportAll(relValues)
+            assertEquals("", relBundle.v7StepJson)
+            assertEquals("epiphy_audio.studio.export.noV7ForRelativeReason", target.unsupportedExportReason("v7", relValues)?.first)
+            assertTrue(relBundle.flatCommand.startsWith("/epiphy audio at ~ ~ ~ "))
+            assertTrue(relBundle.kubeJsSnippet.startsWith("EpiphyAudio.at(pos.x, pos.y, pos.z, level, "))
+            for (relExp in listOf(relBundle.flatCommand, relBundle.kubeJsSnippet)) {
+                val backRel = (target.parseImport(relExp) as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+                assertEquals("pos", backRel["anchorMode"])
+                assertEquals("relative", backRel["coordMode"])
+            }
+
+            // bind / unbind KubeJS upsertV7Program 片段导回验证
+            val backBindKjs = (target.parseImport(bindBundle.kubeJsSnippet) as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+            assertEquals("bind", backBindKjs["op"])
+            assertEquals("minecraft:jukebox", backBindKjs["bindBlock"])
+            val backUnbindKjs = (target.parseImport(unbindBundle.kubeJsSnippet) as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+            assertEquals("unbind", backUnbindKjs["op"])
+            assertEquals("minecraft:jukebox", backUnbindKjs["bindBlock"])
+
+            // 不能无损表达的偏移相对坐标、隐式维度与只读查询指令必须显式返回 Rejected
+            for (badAudio in listOf(
+                "/epiphy audio at ~5 ~1 ~-2 \"minecraft:music_disc.otherside\" smooth",
+                "/epiphy audio at 10 64 10 \"minecraft:music_disc.otherside\" smooth",
+                "/epiphy audio status",
+                "/epiphy audio list",
+                "/epiphy audio info #1",
+                "/epiphy audio follow @s \"minecraft:music_disc.otherside\""
+            )) {
+                val badOutcome = target.parseImport(badAudio)
+                assertTrue(badOutcome is dev.epiphy.api.panel.StudioImportOutcome.Rejected, "Expected Rejected for '$badAudio', got $badOutcome")
+            }
         } finally {
             LocalAudioAliasStore.setStorePathForTest(null)
             Files.deleteIfExists(aliasFile)

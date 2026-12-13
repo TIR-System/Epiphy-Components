@@ -126,15 +126,15 @@ object Fx3DCommands {
                 EpiphySubcommandRegistry.CommandHelpItem(
                     syntax = "/epiphy fx3d stop [keyOrGroup|*]",
                     descKey = "epiphy_fx3d.cmd.help.stop",
-                    clickCommand = "/epiphy fx3d stop *",
-                    runDirectly = true,
+                    clickCommand = "/epiphy fx3d stop ",
+                    runDirectly = false,
                     scope = "fx3d.clear"
                 ),
                 EpiphySubcommandRegistry.CommandHelpItem(
                     syntax = "/epiphy fx3d clear [namespace]",
                     descKey = "epiphy_fx3d.cmd.help.clear",
-                    clickCommand = "/epiphy fx3d clear",
-                    runDirectly = true,
+                    clickCommand = "/epiphy fx3d clear ",
+                    runDirectly = false,
                     scope = "fx3d.clear"
                 ),
                 EpiphySubcommandRegistry.CommandHelpItem(

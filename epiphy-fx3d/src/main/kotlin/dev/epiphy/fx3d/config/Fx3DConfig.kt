@@ -90,8 +90,8 @@ object Fx3DConfig {
     }
 
     fun saveAndSync() {
-        if (CLIENT_SPEC.isLoaded) CLIENT_SPEC.save()
         syncFromSpec()
+        if (CLIENT_SPEC.isLoaded) CLIENT_SPEC.save()
     }
 
     fun snapshotMap(): Map<String, Any> = linkedMapOf(

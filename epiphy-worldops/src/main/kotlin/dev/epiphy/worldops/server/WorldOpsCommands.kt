@@ -19,6 +19,7 @@ import net.minecraft.commands.Commands
 import net.minecraft.commands.SharedSuggestionProvider
 import net.minecraftforge.eventbus.api.IEventBus
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 
 /**
@@ -77,11 +78,63 @@ object WorldOpsCommands {
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops contour [r=16 width=2 thickness=3 block=minecraft:obsidian undo=true]", "epiphy_worldops.cmd.help.contour", "/epiphy worldops contour r=16 width=2 thickness=3 block=minecraft:obsidian undo=true", runDirectly = false, scope = "worldops.place"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops carve [r=16 depth=10 undo=true]", "epiphy_worldops.cmd.help.carve", "/epiphy worldops carve r=16 depth=10 undo=true", runDirectly = false, scope = "worldops.place"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops structure <templateId> [rotation=0 snap=true undo=true]", "epiphy_worldops.cmd.help.structure", "/epiphy worldops structure \"minecraft:igloo/top\" snap=true undo=true", runDirectly = false, scope = "worldops.place"),
-                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops undo <jobId>", "epiphy_worldops.cmd.help.undo", "/epiphy worldops undo 1", runDirectly = false, scope = "worldops.cancel"),
-                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops cancel <jobId|all>", "epiphy_worldops.cmd.help.cancel", "/epiphy worldops cancel all", runDirectly = true, scope = "worldops.cancel")
+                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops undo <jobId>", "epiphy_worldops.cmd.help.undo", "/epiphy worldops undo ", runDirectly = false, scope = "worldops.cancel"),
+                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops cancel <jobId|all>", "epiphy_worldops.cmd.help.cancel", "/epiphy worldops cancel ", runDirectly = false, scope = "worldops.cancel")
             ),
             nodeBuilder = ::buildNode
         )
+    }
+
+    internal sealed interface CancelCommandDecision {
+        data class RequireConfirm(val activeCount: Int) : CancelCommandDecision
+        data object ConfirmationAborted : CancelCommandDecision
+        data class Executed(val cancelledCount: Int) : CancelCommandDecision
+        data object NoneMatched : CancelCommandDecision
+    }
+
+    private const val CANCEL_CONFIRM_TTL_MS = 60_000L
+    private val pendingCancelAllByActor = ConcurrentHashMap<String, Long>()
+
+    internal fun clearPendingConfirmationsForTest() {
+        pendingCancelAllByActor.clear()
+    }
+
+    internal fun evaluateCancelCommand(
+        actorKey: String,
+        rawTarget: String,
+        confirmToken: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): CancelCommandDecision {
+        val normActor = actorKey.trim().lowercase(Locale.ROOT).ifEmpty { "unknown" }
+        val cleanTarget = rawTarget.trim()
+        val cleanConfirm = confirmToken?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+        if (cleanTarget.equals("abort", ignoreCase = true) || cleanConfirm == "abort" || cleanConfirm == "cancel") {
+            pendingCancelAllByActor.remove(normActor)
+            return CancelCommandDecision.ConfirmationAborted
+        }
+
+        if (cleanTarget.equals("all", ignoreCase = true)) {
+            val activeNow = WorldOpsScheduler.activeJobCount()
+            if (activeNow <= 0) {
+                pendingCancelAllByActor.remove(normActor)
+                return CancelCommandDecision.NoneMatched
+            }
+            val issuedAt = pendingCancelAllByActor[normActor]
+            val explicitlyConfirmed = cleanConfirm == "confirm" ||
+                (issuedAt != null && (nowMs - issuedAt) in 0..CANCEL_CONFIRM_TTL_MS && cleanConfirm == "confirm")
+            if (!explicitlyConfirmed) {
+                pendingCancelAllByActor[normActor] = nowMs
+                return CancelCommandDecision.RequireConfirm(activeNow)
+            }
+            pendingCancelAllByActor.remove(normActor)
+            val cancelled = WorldOpsScheduler.cancelAll()
+            return if (cancelled > 0) CancelCommandDecision.Executed(cancelled) else CancelCommandDecision.NoneMatched
+        }
+
+        val id = cleanTarget.toLongOrNull() ?: return CancelCommandDecision.NoneMatched
+        val cancelled = WorldOpsScheduler.cancelJob(id)
+        return if (cancelled > 0) CancelCommandDecision.Executed(cancelled) else CancelCommandDecision.NoneMatched
     }
 
     private fun buildNode(auth: (CommandSourceStack, String) -> Boolean): LiteralArgumentBuilder<CommandSourceStack> {
@@ -124,19 +177,22 @@ object WorldOpsCommands {
                 Commands.literal("cancel")
                     .then(
                         Commands.argument("target", StringArgumentType.word())
-                            .suggests { _, b -> SharedSuggestionProvider.suggest(listOf("all"), b) }
+                            .suggests { _, b -> SharedSuggestionProvider.suggest(listOf("all", "abort"), b) }
                             .executes { ctx ->
                                 if (!auth(ctx.source, "worldops.cancel")) return@executes 0
                                 val raw = StringArgumentType.getString(ctx, "target").trim()
-                                val count = if (raw.equals("all", ignoreCase = true)) {
-                                    WorldOpsScheduler.cancelAll()
-                                } else {
-                                    raw.toLongOrNull()?.let { WorldOpsScheduler.cancelJob(it) } ?: 0
-                                }
-                                if (count > 0) replyInfo(ctx.source, "epiphy_worldops.cmd.cancel.ok", count)
-                                else replyErr(ctx.source, "epiphy_worldops.cmd.cancel.none")
-                                if (count > 0) 1 else 0
+                                handleCancelDecision(ctx.source, evaluateCancelCommand(ctx.source.textName, raw, null))
                             }
+                            .then(
+                                Commands.argument("confirm", StringArgumentType.word())
+                                    .suggests { _, b -> SharedSuggestionProvider.suggest(listOf("confirm", "abort"), b) }
+                                    .executes { ctx ->
+                                        if (!auth(ctx.source, "worldops.cancel")) return@executes 0
+                                        val raw = StringArgumentType.getString(ctx, "target").trim()
+                                        val conf = StringArgumentType.getString(ctx, "confirm").trim()
+                                        handleCancelDecision(ctx.source, evaluateCancelCommand(ctx.source.textName, raw, conf))
+                                    }
+                            )
                     )
             )
             .then(
@@ -146,12 +202,18 @@ object WorldOpsCommands {
                             .executes { ctx ->
                                 if (!auth(ctx.source, "worldops.cancel")) return@executes 0
                                 val targetId = LongArgumentType.getLong(ctx, "jobId")
+                                val summary = WorldOpsScheduler.getUndoJournalSummary(targetId)
                                 val res = WorldOpsScheduler.startUndoRollback(ctx.source.textName, targetId)
                                 if (res == null) {
                                     replyErr(ctx.source, "epiphy_worldops.cmd.undo.missing", targetId)
                                     0
                                 } else {
-                                    replyInfo(ctx.source, "epiphy_worldops.cmd.undo.started", res.first, targetId, res.second)
+                                    val key = if (summary?.second == true) {
+                                        "epiphy_worldops.cmd.undo.started_truncated"
+                                    } else {
+                                        "epiphy_worldops.cmd.undo.started"
+                                    }
+                                    replyInfo(ctx.source, key, res.first, targetId, res.second)
                                     1
                                 }
                             }
@@ -219,6 +281,25 @@ object WorldOpsCommands {
                             )
                     )
             )
+    }
+
+    private fun handleCancelDecision(src: CommandSourceStack, dec: CancelCommandDecision): Int = when (dec) {
+        is CancelCommandDecision.RequireConfirm -> {
+            replyInfo(src, "epiphy_worldops.cmd.cancel.confirm_required", dec.activeCount)
+            0
+        }
+        CancelCommandDecision.ConfirmationAborted -> {
+            replyInfo(src, "epiphy_worldops.cmd.cancel.aborted")
+            1
+        }
+        is CancelCommandDecision.Executed -> {
+            replyInfo(src, "epiphy_worldops.cmd.cancel.ok", dec.cancelledCount)
+            1
+        }
+        CancelCommandDecision.NoneMatched -> {
+            replyErr(src, "epiphy_worldops.cmd.cancel.none")
+            0
+        }
     }
 
     private fun warnUnknownIfAny(src: CommandSourceStack, parsed: V7FlatSpecParser.ParsedSpec) {

@@ -32,9 +32,11 @@
 **旧脚本版**　完全由 KubeJS 脚本实现的 Epiphy 已停止维护，归档于 `legacy-kubejs` 分支（标签 `v6.3.0-kubejs-eol`）。旧脚本版与原生模组不能共存。降级后，旧版可能无法读取新数据。
 
 <details>
-<summary>发行渠道、适用环境与兼容性承诺</summary>
+<summary>当前获取方式与未来五级发行渠道制度</summary>
 
-完整的发布与维护规则见[贡献指南](CONTRIBUTING.md)。
+**当前阶段说明**：本项目尚未对外发布过任何公开版本（GitHub Releases 目前暂无发行包，也尚未启用自动生成构建产物的 CI 工作流）。现阶段唯一获取方式为克隆本仓库并按[构建与自动化门禁](#构建与自动化门禁)在本地自行构建。`gradle.properties` 中的 `0.1.0-alpha.1` 为内部开发测试惯用标识，历史标签 `v6.3.0-kubejs-eol` 用于归档旧纯脚本版。
+
+下表描述面向后续公开发行的五级渠道制度，完整规则见[贡献指南](CONTRIBUTING.md)。
 
 | 发版渠道 | 版本 / Tag 形态 | 适用对象与兼容预期 |
 | :--- | :--- | :--- |
@@ -42,7 +44,7 @@
 | **发布候选版 (`RC` / `Pre-release`)** | `X.Y.Z-rc.N` | 面向准备升级的整合包作者与最终核验者；特性已冻结，仅修严重缺陷 |
 | **公测版 (`Beta`)** | `X.Y.Z-beta.N` | 面向尝鲜整合包作者与协助测试的玩家；大阶段核心功能已成型并过自动化门禁，实验面可按反馈调整 |
 | **早期内测版 (`Alpha`)** | `X.Y.Z-alpha.N` | 面向开发者与早期内测者；经节点筛选与基础冒烟，**比 `Nightly Build` 稍安全**，无向后兼容承诺，使用前请备份 |
-| **每日构建 (`Nightly Build`)** | `X.Y.Z-nightly.<日期>.<sha>` | 面向核心开发者与高阶测试者；随 `main` 主干自动产出，**无稳定性、兼容性与数据可读承诺**，使用前务必备份存档与 `epiphy-data/` |
+| **每日构建 (`Nightly Build`)** | `X.Y.Z-nightly.<日期>.<sha>` | 面向核心开发者与高阶测试者；规划在启用发布流水线后随 `main` 主干产出快照（当前未启用，请直接本地构建），**无稳定性、兼容性与数据可读承诺**，使用前务必备份存档与 `epiphy-data/` |
 
 </details>
 
@@ -64,7 +66,7 @@
 | 依赖 | Minecraft 1.20.1 构建要求 |
 | --- | --- |
 | 运行环境 | Java 17、Forge 47.2.20 或更高的 1.20.1 版本 |
-| 必需前置 | Kotlin for Forge 4.12.0 及以上的 4.x 版本、Sinytra MixinBooster 0.1.3+ |
+| 必需前置 | Kotlin for Forge `[4.12.0, 5)`（4.12.0 及以上且小于 5.0）、Sinytra MixinBooster 0.1.3+ |
 | 随包提供 | MixinExtras |
 | 可选联动 | KubeJS 2001.6.5+、ModernUI、Curios API |
 
@@ -78,7 +80,16 @@
 | 分模块安装 | `epiphy-<版本>-core-bus.jar` + 所需功能模块 | 保留控制总线、权限管理和审计，按需选择功能。 |
 | 精简安装 | `epiphy-<版本>-core-lite.jar` + 所需功能模块 | 不含控制总线，无法使用其细粒度授权与治理功能。 |
 
-`core-bus` 与 `core-lite` 共用模组 ID `epiphy`，不能同时安装。两者均包含对象模型运行时。独立的 `epiphy-<版本>-object-model.jar` 供单独使用该 Java 库的项目选用。
+`core-bus` 与 `core-lite` 共用模组 ID `epiphy`，不能同时安装。两个底座及聚合包均已内置 EOM（`epiphy-object-model`）的全部运行期与编译核类，游戏实例的 `mods/` 目录无需额外放入 `object-model` 构件。独立的 `epiphy-<版本>-object-model.jar` 面向脱离 Minecraft / Forge 环境的纯 Java 17 外部工程、注解处理器或离线检视工具。
+
+### 按角色快速上手（安装后三步闭环）
+
+| 你的角色 | 1. 首次确认与最小操作 | 2. 停止、撤销与恢复 | 3. 进阶编排与常用目录 |
+| --- | --- | --- | --- |
+| **普通玩家** | 按 <kbd>Num Lock</kbd> 打开控制台查看概览健康状态与隐私遮罩；在「组件设置」调节客户端渲染和音频上限。 | 遇到持续弹幕或音效时，可用 `/epiphy surface2d clear`、`/epiphy audio stopall` 停止本地表现。 | 客户端本地音频缓存位于 `<gameDir>/epiphy-data/client-asset-cache/`（256 MB LRU 自动清理）。 |
+| **整合包作者** | 执行 `/epiphy surface2d studio` 打开创作台调整参数并现场试播，复制导出的 V7 JSON 或 KubeJS 片段。 | 草稿箱支持同名覆盖确认、另存为与最近一次误删恢复；关闭窗口若有未保存修改会先弹出确认框。 | 草稿目录：`epiphy-data/studio-drafts/`；本地音频别名：`epiphy-data/local-audio-aliases.json`；数据包清单：`data/<ns>/epiphy_v7/*.json`。 |
+| **服务器管理员** | 执行 `/epiphy debug` 与 `/epiphy worldops status` 核对子系统自检及活动作业；用 `/epiphy auth` 分配细粒度作用域。 | 单项停止用 `/epiphy worldops cancel <jobId>`，全部取消需执行 `cancel all confirm` 二次确认（`cancel abort` 放弃）；回滚用 `/epiphy worldops undo <jobId>`。 | 世界权限与撤销墓碑：`epiphy-data/worlds/<slug>/`；服务端下放音源放入 `epiphy-data/shared-assets/`。 |
+| **模组开发者** | 阅读 [V7 声明式 API](#v7-声明式-api) 与 [最小受管 Mixin 示例](#最小示例受管-mixin)，用 `./gradlew check build` 跑通本地门禁。 | 注入点异常达阈值后由方法级熔断器自动旁路，可在控制台「注入拓扑」检视决策树或二次确认复位槽位。 | 详阅 [EOM 使用手册](docs/eom-guide-and-examples.md) 与 [控制总线架构规范](docs/control-bus-architecture-proposal.md)。 |
 
 > [!IMPORTANT]
 > **升级前请同时备份世界存档和游戏目录下的 `epiphy-data/`。** 权限、授权撤销记录和世界关联信息保存在存档目录之外。只复制世界目录无法保留完整的运行环境。
@@ -89,10 +100,10 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| `/epiphy help` | 查看命令帮助与参数。部分可点击条目会直接执行命令。 |
+| `/epiphy help` | 查看命令帮助与参数。只读状态查询条目点击后直接执行；涉及停止、清空或批量取消的写操作仅预填到聊天框待确认。 |
 | <kbd>Num Lock</kbd> 或 `/epiphy surface2d panel` | 打开控制台，查看模块配置、注入拓扑和诊断信息。快捷键可在游戏设置中修改。 |
 | `/epiphy surface2d studio [targetId]` | 打开独立编辑器。例如 `/epiphy surface2d studio surface2d.hud` 直接进入 HUD 编辑页。 |
-| `/epiphy worldops list`、`/epiphy worldops status` | 查询活动作业及调度器状态。 |
+| `/epiphy worldops list`、`/epiphy worldops status` | 查询活动作业及调度器状态（远程多人服无本地内置服务端实例，控制台面板会标注为远端未知，请以此指令查询服务端真实计数）。 |
 
 <details>
 <summary>子命令与拓扑检视</summary>
@@ -108,23 +119,31 @@
 </details>
 
 > [!WARNING]
-> **世界作业会直接修改方块。** 取消仅停止后续处理，已写入的内容会保留。撤销依赖有容量上限的内存日志，重启后日志清空。日志只记录方块状态，不包含完整的方块实体 NBT。作业中途取消或区块未加载时，可能无法完整恢复。执行批量修改前应另行备份世界。
+> **世界作业会直接修改服务端方块。** `WorldOpsUndoJournal` 驻留在服务端内存中，受单任务记录条数与归档队列数量双重硬上限约束（超出条数上限后标记截断并停止继续追加，进程重启或世界卸载后内存日志全部清空）。日志仅记录并恢复方块状态（`BlockState`），不包含完整的方块实体（`BlockEntity`）NBT（默认保护策略会跳过容器方块）。分帧作业中途取消时，已写入部分会归档到撤销队列；遇到未加载区块的回滚项会紧缩保留待区块加载后重试，但截断或区块长期未加载仍会导致部分恢复（`PARTIAL`）。执行大范围批量作业前请先备份世界存档。
 
 ### Studio 编辑与导出
 
-独立编辑器 `EpiphyStudioScreen` 提供参数编辑、二维画布、三维示意预览和音频试听。预览精度因目标而异。导出文本供指令、数据包或脚本使用，复制文本本身不会执行其中的操作。
+独立编辑器 `EpiphyStudioScreen` 提供参数编辑（含单行光标/选区/撤销与滑块数值直输、窄屏 320/454 响应式折叠与溢出菜单）、二维画布、三维示意预览和三源音频试听（原版/模组注册音效、客户端本地音频及别名、OP 门控服务端 `shared-assets/` 共享音频，支持 `falloff=custom` 非单调自定义衰减曲线拖拽）。复制导出文本本身不会在世界中执行操作。
 
-| 编辑目标 | 格式与限制 |
-| --- | --- |
-| `surface2d.hud`、`surface2d.block` | HUD 支持画布定位。方块绑定没有对应的扁平指令。 |
-| `fx3d.world`、`fx3d.item`、`fx3d.point_instance` | 点实例以预设形式声明，微缩视图可能简化显示数量。 |
-| `audio.field` | 位置音频在不同导出格式中使用不同的坐标基准，使用前需核对维度和位置。 |
-| `world.ops` | 导入后应复核操作类型、范围和目标。部分参数无法完整回填。 |
-| `object_model` | 支持导出 V7 步骤与 KubeJS 片段。 |
+#### 八大目标导出、回填与保真范围矩阵
 
-**保存与恢复**　可用的导出格式取决于目标和操作。V7 JSON、`define` 预设、扁平指令和 KubeJS 片段未必能完整导回。若需继续编辑，请将草稿保存在 `epiphy-data/studio-drafts/`。同名保存会覆盖旧稿。
+不支持的格式在界面中返回空内容、自动切至首个可用格式页，并在预览框给出具体原因；剪贴板导入支持 **`REPLACE`（未提及字段重置回默认值）** 与 **`MERGE`（保留未提及的当前值）** 两种模式及差异统计，对只读查询指令（如 `status`、`list`、`presets`）、`cancel all` 或越界/未知操作显式拒绝且保留原表单不变。
 
-故障隔离期间，Studio 禁止保存草稿和启动运行期预览。
+| 编辑目标 | 操作 (`op`) | 可导出格式 | 可剪贴板导回格式 | 保真范围与示意限制 |
+| --- | --- | --- | --- | --- |
+| `surface2d.hud` | `push` / `patch` / `close` | `push`：V7、`define`、扁平指令、KubeJS<br>`patch` / `close`：V7、扁平指令、KubeJS | 同左全部已导出格式 | 保留画布位置、锚点、缩放、旋转角、模板、轨道与淡出样式 |
+| `surface2d.block` | `bind` / `unbind` | V7、KubeJS (`upsertV7Program`) | V7、KubeJS | 静态方块绑定无聊天栏扁平指令与 `define` 预设 |
+| `fx3d.world` | `push` / `patch` / `stop` | `push`：4 种格式全支持<br>`patch`：V7、KubeJS (`patchNear`)<br>`stop`：V7、扁平指令、KubeJS (`stopNear`) | 同左全部已导出格式 | 保留图元、半径、高度、角速度、混合模式与透视标记 |
+| `fx3d.point_instance` | 预设声明 | `define` 预设、KubeJS (`upsertV7Program`) | `define` 预设、KubeJS | 导出上限 64 实例；3D 微缩视口超过 24 实例时按 24 采样渲染并显式标注 `24/N` 简化比例 |
+| `fx3d.item` | `bind` / `unbind` | V7、KubeJS (`upsertV7Program`) | V7、KubeJS | 保留目标物品、流派、像素归一化几何参数（`px@16`）、颜色与自发光 |
+| `audio.field` | `play`（固定坐标 / 相对 `~ ~ ~` / 全局 2D）、`bind`、`unbind`、`stop` | `play` 固定坐标：V7、`/epiphy audio pos`、`EpiphyAudio.at`（共享同一维度与坐标）<br>`play` 相对 `~ ~ ~`：扁平指令与 KubeJS（静态 V7 禁用并提示原因）<br>`play` 全局 2D / `stop`：V7、扁平指令、KubeJS<br>`bind` / `unbind`：V7、KubeJS | 同左全部已导出格式 | 非默认维度与精确坐标、自定义衰减曲线 `curvePoints` 三向无损往返；带偏移相对坐标（如 `~5`）或隐式维度 `at <x y z>` 导入时显式拒绝 |
+| `world.ops` | `purge_fluid`、`sweep_fluid`、`replace_blocks`、`surface_contour`、`carve`、`place_structure`、`cancel`、`undo` | V7、`/epiphy worldops` 扁平指令、`EpiphyWorldOps.*` KubeJS（无 `define`） | V7、扁平指令、KubeJS | 完整保留轮廓 `width` / `thickness`、结构 `rotation`（0/90/180/270°）与 `snap`、64 位 `Long` `jobId`；3D 视口标注示意范围、结构原点/朝向及取消/撤销任务摘要 |
+| `object_model` | `register` / `revoke` | V7、KubeJS (`upsertV7Program`) | V7、KubeJS | 保留 `target` 单元 ID、`targetPoint`、`scope`、`intrusiveness`、仲裁优先级与 `presetRedirects` |
+
+**草稿箱、部分保存与故障隔离恢复**：
+- **草稿管理**：草稿保存在 `<gameDir>/epiphy-data/studio-drafts/`，内部安全 ASCII 文件名与中文/Unicode 显示标题分离；交互保存遇到同名草稿时要求二次确认（亦可一键「另存为」副本），删除后支持立即恢复最近一次删除项。
+- **配置保存诊断**：控制台保存多模块配置时逐模块跟踪落盘状态；若个别 `.toml` 写入失败，界面会保留未保存草稿标记，区分已同步的内存态与失败的磁盘文件并支持直接重试。
+- **故障隔离（`FAULT_QUARANTINED`）与恢复**：当底座握手异常或核心存储检出 `.corrupt.lock` 进入故障只读隔离态时，服务端指令仅放行控制台/管理员的只读诊断查询（`help`、`debug status/checks`、`auth list/scopes/where`、`*.status`），拦截一切写操作、命令方块与自动化代调；Studio 同步锁定全部临时参数修改、重置、剪贴板导入、草稿载入/保存/删除与实时预览，仅保留目标切换浏览与现有导出文本查看复制。排查日志并修复底层文件冲突（备份后移除已核验的 `.corrupt.lock` 或恢复有效 `.bak`）后重启即可退出隔离态。
 
 ---
 

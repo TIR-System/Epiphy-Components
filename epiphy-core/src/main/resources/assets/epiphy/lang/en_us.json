@@ -45,6 +45,7 @@
   "epiphy.panel.eom.inspectorMeta": "Owner: %s  |  Mode: %s  |  Scope: %s  |  Slot #%s (Faults %s/%s)",
   "epiphy.panel.eom.toggleSlotLabel": "Gate Active",
   "epiphy.panel.eom.resetFaultBtn": "Reset Faults",
+  "epiphy.panel.eom.confirmResetFault": "Confirm clearing faults and reactivating FastGate slot #%s? (Affects managed hooks bound to this slot)",
   "epiphy.panel.eom.exportBtn": "Export JSON",
   "epiphy.panel.eom.exportBtn.tooltip": "Writes an IDE-compatible eom.inspect@1 JSON snapshot to epiphy-data/diagnostics/eom-inspection-snapshot.json.",
   "epiphy.panel.eom.toastExported": "Exported to epiphy-data/diagnostics/eom-inspection-snapshot.json",
@@ -124,5 +125,8 @@
   "epiphy.studio.eom.intrusiveness.rewire": "REWIRE",
   "epiphy.studio.eom.param.priority": "Arbitration Priority",
   "epiphy.studio.eom.param.presetRedirects": "Preset Redirects",
-  "epiphy.studio.eom.param.presetRedirects.tooltip": "Comma-separated domain redirects (domain:from->to)."
+  "epiphy.studio.eom.param.presetRedirects.tooltip": "Comma-separated domain redirects (domain:from->to).",
+  "epiphy.studio.eom.export.noCmdOrDefineReason": "object_model declares cold-path managed weaving units and has no flat chat command or static define preset format; use V7 JSON or KubeJS.",
+  "epiphy.studio.eom.import.unknownOp": "Import rejected: object_model only supports 'register' and 'revoke', got '%s'.",
+  "epiphy.studio.eom.import.invalidParam": "Import rejected: object_model parameter '%s' is out of range or invalid."
 }

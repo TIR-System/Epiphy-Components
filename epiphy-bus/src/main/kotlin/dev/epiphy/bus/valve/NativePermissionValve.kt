@@ -33,12 +33,59 @@ import java.util.concurrent.CopyOnWriteArrayList
  * 3. **已知边界**：
  *    - 声明调用栈基于当前执行线程的 `ThreadLocal` 维护；跨线程调度回调须通过 [bindDeclaration] 包装传递令牌帧。
  */
-class NativePermissionValve(
-    val store: PermissionValveStore
+class NativePermissionValve internal constructor(
+    val store: PermissionValveStore,
+    internal val inspector: SourceRuntimeInspector
 ) {
+    constructor(store: PermissionValveStore) : this(store, DefaultSourceRuntimeInspector)
+    internal interface SourceRuntimeInspector {
+        fun rawSourceOf(stack: CommandSourceStack): Any? = stack.source
+        fun playerOf(stack: CommandSourceStack): ServerPlayer? = if (stack.isPlayer) stack.player else null
+        fun serverOf(stack: CommandSourceStack): MinecraftServer? = stack.server
+        fun stackHasPermission(stack: CommandSourceStack, level: Int): Boolean = stack.hasPermission(level)
+        fun playerUuidOf(player: ServerPlayer): String = player.stringUUID
+        fun playerUuidObjOf(player: ServerPlayer): java.util.UUID = player.uuid
+        fun playerNameOf(player: ServerPlayer): String = player.gameProfile.name ?: ""
+        fun playerHasPermissions(player: ServerPlayer, level: Int): Boolean = player.hasPermissions(level)
+        fun serverOfPlayer(player: ServerPlayer): MinecraftServer? = player.server
+        fun isDedicatedServer(server: MinecraftServer): Boolean = server.isDedicatedServer
+        fun isAllowCheatsForAllPlayers(server: MinecraftServer): Boolean = server.playerList.isAllowCheatsForAllPlayers
+        fun isWorldAllowCommands(server: MinecraftServer): Boolean = server.worldData.allowCommands
+        fun isPlayerListOp(server: MinecraftServer, player: ServerPlayer): Boolean = server.playerList.isOp(player.gameProfile)
+        fun isSingleplayerOwner(server: MinecraftServer, player: ServerPlayer): Boolean = server.isSingleplayerOwner(player.gameProfile)
+    }
+
+    internal object DefaultSourceRuntimeInspector : SourceRuntimeInspector
+
     companion object {
         const val VERSION: String = "5.4.0"
         const val ROOT_LITERAL: String = "epiphy"
+
+        private val SAFE_DIRECT_SUB_VERBS = setOf("status", "list", "info", "presets", "help", "checks", "scopes", "where")
+
+        internal fun isReadOnlyQuarantineScope(subKey: String, effectiveScope: String): Boolean {
+            if (subKey == "help" || effectiveScope == "help") return true
+            if (effectiveScope in setOf("debug.status", "debug.checks", "auth.read", "surface2d.panel")) return true
+            return effectiveScope.endsWith(".status")
+        }
+
+        internal fun isDirectHelpExecutionSafe(item: dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem): Boolean {
+            if (!item.runDirectly) return false
+            val clean = item.clickCommand.trim().trimStart('/').trim()
+            if (clean.isEmpty()) return false
+            val tokens = clean.split(Regex("\\s+"))
+            if (PermissionValveStore.normalizeKey(tokens[0]) != ROOT_LITERAL) return false
+            if (tokens.size == 1) return true
+            val module = PermissionValveStore.normalizeKey(tokens[1])
+            if (module == "help") return true
+            val verb = tokens.getOrNull(2)?.let(PermissionValveStore::normalizeKey)
+            return when (module) {
+                "auth" -> verb in setOf("list", "scopes", "where", "help") ||
+                    (verb == "namegrant" && tokens.getOrNull(3)?.let(PermissionValveStore::normalizeKey) == "status")
+                "debug" -> verb == null || verb in setOf("status", "checks", "help")
+                else -> verb != null && verb in SAFE_DIRECT_SUB_VERBS
+            }
+        }
 
         init {
             BusMessages.registerModuleBundle("epiphy_bus", "epiphy_bus", NativePermissionValve::class.java.classLoader)
@@ -207,16 +254,27 @@ class NativePermissionValve(
         return id
     }
 
+    @JvmOverloads
     fun <R> withDeclaration(
         token: CallerToken,
         targetScopes: Collection<String>? = null,
+        pinnedRunner: Any? = null,
+        maxDispatches: Int = 0,
         block: () -> R
     ): R? {
         val id = verifyCallerToken(token) ?: return null
+        if (pinnedRunner != null && isUnsafeDeclarationRunner(pinnedRunner)) return null
         val allowed = registeredCallers[id] ?: return null
         val frameScopes = resolveFrameScopes(allowed, targetScopes) ?: return null
         val stack = declarationStack.get()
-        stack.add(DeclarationFrame(callerId = id, effectiveScopes = frameScopes, pinnedRunner = null, maxDispatches = 0))
+        stack.add(
+            DeclarationFrame(
+                callerId = id,
+                effectiveScopes = frameScopes,
+                pinnedRunner = pinnedRunner,
+                maxDispatches = maxDispatches.coerceAtLeast(0)
+            )
+        )
         return try {
             block()
         } finally {
@@ -231,16 +289,16 @@ class NativePermissionValve(
         fn: () -> R
     ): () -> R? {
         if (verifyCallerToken(token) == null) return { null }
-        return { withDeclaration(token, targetScopes, fn) }
+        return { withDeclaration(token, targetScopes, block = fn) }
     }
 
     fun isUnsafeDeclarationRunner(runnerObj: Any?): Boolean {
         if (runnerObj == null) return true
         if (runnerObj is ServerPlayer || runnerObj is BaseCommandBlock) return true
         if (runnerObj is CommandSourceStack) {
-            val raw = extractRawSource(runnerObj)
+            val raw = inspector.rawSourceOf(runnerObj)
             if (raw is ServerPlayer || raw is BaseCommandBlock) return true
-            if (runnerObj.isPlayer) return true
+            if (inspector.playerOf(runnerObj) != null) return true
         }
         return false
     }
@@ -251,6 +309,9 @@ class NativePermissionValve(
         commandStr: String,
         silent: Boolean = true
     ): Int {
+        if (dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.mode == dev.epiphy.api.bus.BusOperatingMode.FAULT_QUARANTINED) {
+            return 0
+        }
         val id = verifyCallerToken(token) ?: return 0
         if (commandStr.any { it == '\r' || it == '\n' || it == '\u0000' }) return 0
         val cleanCmd = commandStr.trim().trimStart('/')
@@ -323,7 +384,7 @@ class NativePermissionValve(
         if (playerCandidate != null) {
             val samePlayer = when (rawSource) {
                 null -> true
-                is ServerPlayer -> rawSource === playerCandidate || rawSource.uuid == playerCandidate.uuid
+                is ServerPlayer -> rawSource === playerCandidate || inspector.playerUuidObjOf(rawSource) == inspector.playerUuidObjOf(playerCandidate)
                 else -> false
             }
             if (samePlayer) {
@@ -378,17 +439,17 @@ class NativePermissionValve(
 
     fun classifyCommandSource(source: CommandSourceStack?): SourceClassification {
         if (source == null) return SourceClassification(SourceKind.UNTRUSTED_OTHER)
-        val raw = extractRawSource(source)
-        val player = if (source.isPlayer) source.player else null
+        val raw = inspector.rawSourceOf(source)
+        val player = inspector.playerOf(source)
         return classifyRawCarrier(raw, player, source)
     }
 
     fun isWorldCheatsEnabled(server: MinecraftServer?, player: ServerPlayer?): Boolean {
-        if (server == null) return player?.hasPermissions(2) == true
-        if (server.isDedicatedServer) return true
-        if (server.playerList.isAllowCheatsForAllPlayers) return true
-        if (server.worldData.allowCommands) return true
-        return player?.hasPermissions(2) == true
+        if (server == null) return player != null && inspector.playerHasPermissions(player, 2)
+        if (inspector.isDedicatedServer(server)) return true
+        if (inspector.isAllowCheatsForAllPlayers(server)) return true
+        if (inspector.isWorldAllowCommands(server)) return true
+        return player != null && inspector.playerHasPermissions(player, 2)
     }
 
     /**
@@ -398,11 +459,10 @@ class NativePermissionValve(
     fun isPlayerRealAdmin(server: MinecraftServer?, player: ServerPlayer?, minOpLevel: Int = 2): Boolean {
         if (player == null) return false
         val reqLv = minOpLevel.coerceAtLeast(1)
-        if (player.hasPermissions(reqLv)) return true
-        val srv = server ?: player.server
-        val profile = player.gameProfile
-        if (srv.playerList.isOp(profile)) return true
-        if (srv.isSingleplayerOwner(profile)) {
+        if (inspector.playerHasPermissions(player, reqLv)) return true
+        val srv = server ?: inspector.serverOfPlayer(player) ?: return false
+        if (inspector.isPlayerListOp(srv, player)) return true
+        if (inspector.isSingleplayerOwner(srv, player)) {
             return isWorldCheatsEnabled(srv, player)
         }
         return false
@@ -415,13 +475,13 @@ class NativePermissionValve(
         val cls = classifyCommandSource(source)
         val p = cls.player
         if (cls.kind == SourceKind.PLAYER && p != null) {
-            val op = isPlayerRealAdmin(source.server, p, 2)
+            val op = isPlayerRealAdmin(inspector.serverOf(source), p, 2)
             return ActorTierInfo(
                 tier = if (op) "system" else "player",
                 isPlayer = true,
                 isOp = op,
-                uuid = PermissionValveStore.normalizeKey(p.stringUUID),
-                name = p.gameProfile.name ?: "",
+                uuid = PermissionValveStore.normalizeKey(inspector.playerUuidOf(p)),
+                name = inspector.playerNameOf(p),
                 player = p
             )
         }
@@ -440,6 +500,24 @@ class NativePermissionValve(
         val subKey = PermissionValveStore.normalizeKey(subCommandName)
         val policy = policyOverride ?: registeredSubcommands[subKey]?.policy ?: PermissionPolicy.ADMIN
         val srcInfo = classifyCommandSource(source)
+        val effectiveScope = PermissionValveStore.normalizeScope(policy.scope.ifBlank { subKey })
+        val isQuarantined = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.mode == dev.epiphy.api.bus.BusOperatingMode.FAULT_QUARANTINED
+        if (isQuarantined) {
+            val isVisibilityProbeWithReadOnlyChild = !consumeDispatch && policy.allowSubScopes &&
+                (registeredSubcommands[subKey]?.scopes?.any { isReadOnlyQuarantineScope(subKey, PermissionValveStore.normalizeScope(it.first)) } == true)
+            val allowInQuarantine = (srcInfo.kind == SourceKind.CONSOLE || srcInfo.kind == SourceKind.PLAYER) &&
+                (isReadOnlyQuarantineScope(subKey, effectiveScope) || isVisibilityProbeWithReadOnlyChild)
+            if (!allowInQuarantine) {
+                return AccessDecision(
+                    allowed = false,
+                    sourceKind = srcInfo.kind,
+                    reasonKey = "epiphy_bus.valve.deny.fault_quarantined",
+                    reasonArgs = listOf(ROOT_LITERAL, subKey.ifEmpty { effectiveScope }),
+                    callerId = srcInfo.callerId,
+                    player = srcInfo.player
+                )
+            }
+        }
 
         return when (srcInfo.kind) {
             SourceKind.COMMAND_BLOCK -> {
@@ -529,7 +607,7 @@ class NativePermissionValve(
                     )
                 } else {
                     val reqLv = if (policy.requireOp && policy.opLevel > 0) policy.opLevel else 0
-                    if (reqLv > 0 && !source.hasPermission(reqLv)) {
+                    if (reqLv > 0 && !inspector.stackHasPermission(source, reqLv)) {
                         AccessDecision(
                             allowed = false,
                             sourceKind = SourceKind.CONSOLE,
@@ -545,7 +623,7 @@ class NativePermissionValve(
             SourceKind.PLAYER -> {
                 val player = srcInfo.player
                     ?: return AccessDecision(false, SourceKind.PLAYER, reasonKey = "epiphy_bus.valve.deny.missing_player")
-                val srv = source.server
+                val srv = inspector.serverOf(source)
                 val playerScope = PermissionValveStore.normalizeScope(policy.scope.ifBlank { subKey })
                 val custom = policy.customCheck
                 if (custom != null) {
@@ -569,13 +647,13 @@ class NativePermissionValve(
                         player = player
                     )
                 }
-                val enforceDedicatedServerAuth = policy.requireCheats && !policy.requireOp && srv?.isDedicatedServer == true
+                val enforceDedicatedServerAuth = policy.requireCheats && !policy.requireOp && srv != null && inspector.isDedicatedServer(srv)
                 if (policy.requireOp || enforceDedicatedServerAuth) {
                     val reqOpLevel = if (policy.requireOp) policy.opLevel else 2
                     val isAdmin = isPlayerRealAdmin(srv, player, reqOpLevel)
                     val isAuth = policy.allowAuthorized && store.checkPlayerAuthorized(
-                        uuid = player.stringUUID,
-                        playerName = player.gameProfile.name,
+                        uuid = inspector.playerUuidOf(player),
+                        playerName = inspector.playerNameOf(player),
                         rawScope = playerScope,
                         exactScopeOnly = policy.exactScopeOnly,
                         allowSubScopes = policy.allowSubScopes
@@ -652,10 +730,12 @@ class NativePermissionValve(
 
         if (headWord == "auth") {
             val subSub = if (tokens.size >= 3) PermissionValveStore.normalizeKey(tokens[2]) else ""
-            val readOnly = subSub.isEmpty() || subSub in setOf("list", "scopes", "where", "help")
-            val pol = if (readOnly) PermissionPolicy.ADMIN else PermissionPolicy.STRICT_OP
-            if (!canSeeSubcommand(source, "auth", pol)) {
-                checkSourceOrReject(source, "auth", pol)
+            val readOnly = subSub.isEmpty() || subSub in setOf("list", "scopes", "where", "help") ||
+                (subSub == "namegrant" && tokens.getOrNull(3)?.let(PermissionValveStore::normalizeKey) == "status")
+            val authScope = if (readOnly) "auth.read" else "auth"
+            val pol = if (readOnly && subSub != "namegrant") PermissionPolicy.ADMIN else PermissionPolicy.STRICT_OP
+            if (!canSeeSubcommand(source, authScope, pol)) {
+                checkSourceOrReject(source, authScope, pol)
                 return true
             }
             return false
@@ -719,9 +799,10 @@ class NativePermissionValve(
         item: dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem
     ): Component {
         val descText = resolveLocalizedOrRaw(source, item.descKey)
+        val allowDirectRun = isDirectHelpExecutionSafe(item)
         val actionHint = BusMessages.textForSource(
             source,
-            if (item.runDirectly) "epiphy_bus.help.hover.cmd_run" else "epiphy_bus.help.hover.cmd_suggest"
+            if (allowDirectRun) "epiphy_bus.help.hover.cmd_run" else "epiphy_bus.help.hover.cmd_suggest"
         )
         val hoverText = buildString {
             append("§f").append(item.syntax)
@@ -733,7 +814,7 @@ class NativePermissionValve(
             }
             append('\n').append(actionHint)
         }
-        val clickAction = if (item.runDirectly) {
+        val clickAction = if (allowDirectRun) {
             net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND
         } else {
             net.minecraft.network.chat.ClickEvent.Action.SUGGEST_COMMAND
@@ -748,7 +829,7 @@ class NativePermissionValve(
             )
         val badge = BusMessages.textForSource(
             source,
-            if (item.runDirectly) "epiphy_bus.help.click_run_badge" else "epiphy_bus.help.click_suggest_badge"
+            if (allowDirectRun) "epiphy_bus.help.click_run_badge" else "epiphy_bus.help.click_suggest_badge"
         )
         val suffix = if (descText.isNotEmpty()) " §7- $descText" else ""
         return Component.literal("§7  ▸ §f${item.syntax} ")
@@ -860,7 +941,7 @@ class NativePermissionValve(
             return 1
         }
 
-        val authOk = evaluateSourceAccess(source, "auth", PermissionPolicy.ADMIN, consumeDispatch = false).allowed
+        val authOk = evaluateSourceAccess(source, "auth.read", PermissionPolicy.ADMIN, consumeDispatch = false).allowed
         val authStatus = BusMessages.textForSource(
             source,
             if (authOk) "epiphy_bus.help.root.badge_exec" else "epiphy_bus.help.root.badge_admin"
@@ -1070,7 +1151,7 @@ class NativePermissionValve(
 
     private fun buildNativeDebugNode(): LiteralArgumentBuilder<CommandSourceStack> {
         fun sendStatus(source: CommandSourceStack): Int {
-            if (!checkSourceOrReject(source, "debug", PermissionPolicy.ADMIN)) return 0
+            if (!checkSourceOrReject(source, "debug.status", PermissionPolicy.ADMIN)) return 0
             val rt = dev.epiphy.core.EpiphyRuntime
             rt.ensureInitialized()
             val busMode = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.mode?.name ?: "UNINITIALIZED"
@@ -1097,14 +1178,14 @@ class NativePermissionValve(
         }
 
         return Commands.literal("debug")
-            .requires { canSeeSubcommand(it, "debug", PermissionPolicy.ADMIN) }
+            .requires { canSeeSubcommand(it, "debug.status", PermissionPolicy.ADMIN) }
             .executes { ctx -> sendStatus(ctx.source) }
             .then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, "debug") })
             .then(Commands.literal("status").executes { ctx -> sendStatus(ctx.source) })
             .then(
                 Commands.literal("checks")
                     .executes { ctx ->
-                        if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
+                        if (!checkSourceOrReject(ctx.source, "debug.checks", PermissionPolicy.ADMIN)) return@executes 0
                         val checks = dev.epiphy.core.EpiphyRuntime.debugHub.collectAllHealthChecks()
                         sendHealthChecks(ctx.source, checks)
                     }
@@ -1120,7 +1201,7 @@ class NativePermissionValve(
                                 )
                             }
                             .executes { ctx ->
-                                if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
+                                if (!checkSourceOrReject(ctx.source, "debug.status", PermissionPolicy.ADMIN)) return@executes 0
                                 val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
                                 val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
                                 if (p == null) {
@@ -1154,7 +1235,7 @@ class NativePermissionValve(
                                         net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("on", "off"), builder)
                                     }
                                     .executes { ctx ->
-                                        if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
+                                        if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
                                         val target = StringArgumentType.getString(ctx, "target").trim()
                                         val on = StringArgumentType.getString(ctx, "state").equals("on", ignoreCase = true)
                                         dev.epiphy.core.EpiphyRuntime.logEngine.setModuleDebug(target, on)
@@ -1185,7 +1266,7 @@ class NativePermissionValve(
                                         net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("clear", "reset", "dump"), builder)
                                     }
                                     .executes { ctx ->
-                                        if (!checkSourceOrReject(ctx.source, "debug", PermissionPolicy.ADMIN)) return@executes 0
+                                        if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
                                         val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
                                         val act = StringArgumentType.getString(ctx, "actionName").trim().lowercase(Locale.ROOT)
                                         val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
@@ -1275,13 +1356,13 @@ class NativePermissionValve(
         }
 
         return Commands.literal("auth")
-            .requires { canSeeSubcommand(it, "auth", PermissionPolicy.ADMIN) }
+            .requires { canSeeSubcommand(it, "auth.read", PermissionPolicy.ADMIN) }
             .executes { ctx -> sendAggregatedHelp(ctx.source, "auth") }
             .then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, "auth") })
             .then(
                 Commands.literal("list")
                     .executes { ctx ->
-                        if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.ADMIN)) return@executes 0
+                        if (!checkSourceOrReject(ctx.source, "auth.read", PermissionPolicy.ADMIN)) return@executes 0
                         val src = ctx.source
                         val entry = store.getOrLoadWorld()
                         val entries = store.listGrantedSummaries(locale = BusMessages.localeOf(src))
@@ -1310,13 +1391,13 @@ class NativePermissionValve(
             .then(
                 Commands.literal("scopes")
                     .executes { ctx ->
-                        if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.ADMIN)) return@executes 0
+                        if (!checkSourceOrReject(ctx.source, "auth.read", PermissionPolicy.ADMIN)) return@executes 0
                         sendScopesList(ctx.source, null)
                     }
                     .then(
                         Commands.argument("module", StringArgumentType.word())
                             .executes { ctx ->
-                                if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.ADMIN)) return@executes 0
+                                if (!checkSourceOrReject(ctx.source, "auth.read", PermissionPolicy.ADMIN)) return@executes 0
                                 sendScopesList(ctx.source, StringArgumentType.getString(ctx, "module"))
                             }
                     )
@@ -1324,7 +1405,7 @@ class NativePermissionValve(
             .then(
                 Commands.literal("where")
                     .executes { ctx ->
-                        if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.ADMIN)) return@executes 0
+                        if (!checkSourceOrReject(ctx.source, "auth.read", PermissionPolicy.ADMIN)) return@executes 0
                         val src = ctx.source
                         val entry = store.getOrLoadWorld()
                         BusMessages.send(src, "epiphy_bus.auth.where_header", entry.worldKey)
@@ -1432,11 +1513,11 @@ class NativePermissionValve(
             )
             .then(
                 Commands.literal("namegrant")
-                    .requires { canSeeSubcommand(it, "auth", PermissionPolicy.STRICT_OP) }
+                    .requires { canSeeSubcommand(it, "auth.read", PermissionPolicy.STRICT_OP) }
                     .then(
                         Commands.literal("status")
                             .executes { ctx ->
-                                if (!checkSourceOrReject(ctx.source, "auth", PermissionPolicy.STRICT_OP)) return@executes 0
+                                if (!checkSourceOrReject(ctx.source, "auth.read", PermissionPolicy.STRICT_OP)) return@executes 0
                                 val src = ctx.source
                                 val entry = store.getOrLoadWorld()
                                 val status = BusMessages.textForSource(
@@ -1608,8 +1689,6 @@ class NativePermissionValve(
         out.putAll(base)
         return out
     }
-
-    private fun extractRawSource(stack: CommandSourceStack): CommandSource = stack.source
 
     private fun resolveFrameScopes(allowed: Set<String>, targetScopes: Collection<String>?): Set<String>? {
         if (targetScopes == null) {

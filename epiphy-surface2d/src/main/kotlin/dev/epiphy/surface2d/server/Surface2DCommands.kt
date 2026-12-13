@@ -192,15 +192,15 @@ object Surface2DCommands {
                 EpiphySubcommandRegistry.CommandHelpItem(
                     syntax = "/epiphy surface2d stop [groupOrKey] [fadeOut] [maxPriority]",
                     descKey = "epiphy_surface2d.cmd.help.stop",
-                    clickCommand = "/epiphy surface2d stop * 500ms 10",
-                    runDirectly = true,
+                    clickCommand = "/epiphy surface2d stop ",
+                    runDirectly = false,
                     scope = "surface2d.clear"
                 ),
                 EpiphySubcommandRegistry.CommandHelpItem(
                     syntax = "/epiphy surface2d clear [namespace]",
                     descKey = "epiphy_surface2d.cmd.help.clear",
-                    clickCommand = "/epiphy surface2d clear",
-                    runDirectly = true,
+                    clickCommand = "/epiphy surface2d clear ",
+                    runDirectly = false,
                     scope = "surface2d.clear"
                 ),
                 EpiphySubcommandRegistry.CommandHelpItem(

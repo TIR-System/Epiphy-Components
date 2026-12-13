@@ -302,6 +302,27 @@ object EpiphyFx3DClientBootstrap {
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        override fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean {
+            val id = spec.paramId
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "emit"
+            return when (op) {
+                "stop" -> id == "op" || id == "slotId"
+                "patch" -> id in setOf("op", "slotId", "radius", "color")
+                else -> true
+            }
+        }
+
+        override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "emit"
+            return when {
+                formatId == "define" && (op == "stop" || op == "patch") ->
+                    "epiphy_fx3d.studio.export.noDefineForLifecycle" to listOf(op)
+                formatId == "cmd" && op == "patch" ->
+                    "epiphy_fx3d.studio.export.noCmdForPatch" to emptyList()
+                else -> null
+            }
+        }
+
         private fun sanitizeSlotId(raw: String?): String =
             raw.orEmpty().trim().replace(Regex("[^A-Za-z0-9_.:-]"), "").ifEmpty { "studio_fx" }.take(64)
 
@@ -443,48 +464,95 @@ object EpiphyFx3DClientBootstrap {
             Fx3DClientBridgeHooks.clearLocalByNamespace?.invoke(STUDIO_PREVIEW_NAMESPACE)
         }
 
-        override fun importFromText(rawText: String): Map<String, Any>? {
+        override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
             val trimmed = rawText.trim()
-            if (trimmed.isEmpty()) return null
+            if (trimmed.isEmpty()) return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             val out = LinkedHashMap<String, Any>()
             val obj = parseStudioJsonOrNull(trimmed)
             if (obj != null) {
-                val p = extractStepParamsOrPreset(obj, "fx3d.world") ?: return null
-                obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let {
-                    if (it in setOf("emit", "push", "patch", "stop")) out["op"] = it
+                val stepNode = resolveStepNodeForCap(obj, "fx3d.world")
+                val p = extractStepParamsOrPreset(obj, "fx3d.world") ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+                if (stepNode != null) {
+                    val rawOp = stepNode.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    if (rawOp !in setOf("emit", "push", "patch", "stop")) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(rawOp.ifEmpty { "<missing>" }))
+                    }
+                    out["op"] = rawOp
+                    stepNode.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
+                } else {
+                    out["op"] = "emit"
                 }
-                obj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
                 p["lifeMode"]?.toString()?.trim()?.lowercase(Locale.ROOT)?.let {
                     if (it in setOf("timed", "active", "persistent")) out["lifeMode"] = it
                 }
-                (p["kind"] ?: p["shape"])?.toString()?.let { out["shape"] = it }
+                (p["kind"] ?: p["shape"])?.toString()?.trim()?.lowercase(Locale.ROOT)?.let { sh ->
+                    if (sh !in setOf("ring", "beam", "helix", "sphere", "shockwave", "poly_ring")) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.invalidShape", listOf(sh))
+                    }
+                    out["shape"] = sh
+                }
                 p["color"]?.toString()?.let { out["color"] = it }
-                parseNum(p["radius"])?.let { out["radius"] = it.coerceIn(0.5, 16.0) }
-                parseNum(p["height"])?.let { out["height"] = it.coerceIn(0.5, 24.0) }
-                parseDurSec(p["duration"] ?: p["stay"])?.let { out["stay"] = it.coerceIn(1.0, 30.0) }
-                parseNum(p["speed"])?.let { out["speed"] = it.coerceIn(-8.0, 8.0) }
+                parseNum(p["radius"])?.let {
+                    if (it !in 0.5..16.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.outOfRange", listOf("radius", "0.5..16"))
+                    out["radius"] = it
+                }
+                parseNum(p["height"])?.let {
+                    if (it !in 0.5..24.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.outOfRange", listOf("height", "0.5..24"))
+                    out["height"] = it
+                }
+                parseDurSec(p["duration"] ?: p["stay"])?.let {
+                    if (it !in 1.0..30.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.outOfRange", listOf("stay", "1..30s"))
+                    out["stay"] = it
+                }
+                parseNum(p["speed"])?.let {
+                    if (it !in -8.0..8.0) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.outOfRange", listOf("speed", "-8..8"))
+                    out["speed"] = it
+                }
                 p["blend"]?.toString()?.let { out["blend"] = it }
                 (p["seeThrough"] as? Boolean)?.let { out["seeThrough"] = it }
-                return out.ifEmpty { null }
+                return if (out.isEmpty()) dev.epiphy.api.panel.StudioImportOutcome.Unmatched else dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
-            if (trimmed.startsWith("/epiphy", ignoreCase = true) && trimmed.contains("fx3d", ignoreCase = true)) {
-                val tokens = trimmed.removePrefix("/").split(Regex("""\s+""")).toMutableList()
-                if (tokens.firstOrNull()?.equals("epiphy", ignoreCase = true) == true) tokens.removeAt(0)
-                if (tokens.firstOrNull()?.equals("fx3d", ignoreCase = true) == true) tokens.removeAt(0)
-                if (tokens.firstOrNull()?.lowercase(Locale.ROOT) == "stop") {
+
+            val cmdMatch = Regex("""^/?epiphy\s+fx3d(?:\s+(.*))?$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+            if (cmdMatch != null) {
+                val after = cmdMatch.groupValues[1].trim()
+                if (after.isEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf("<empty>"))
+                }
+                val tokens = after.split(Regex("""\s+""")).toMutableList()
+                val verb = tokens.first().lowercase(Locale.ROOT)
+                if (verb in setOf("status", "presets", "help")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.queryNotEditable", listOf(verb))
+                }
+                if (verb in setOf("clear", "preset")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(verb))
+                }
+                if (verb == "stop") {
+                    if (tokens.getOrNull(1) == "*") {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf("stop *"))
+                    }
                     out["op"] = "stop"
                     if (tokens.size >= 2) out["slotId"] = sanitizeSlotId(tokens[1])
-                    return out
+                    return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
                 }
-                if (tokens.firstOrNull()?.lowercase(Locale.ROOT) in setOf("here", "emit", "pos")) {
-                    val verb = tokens.removeAt(0).lowercase(Locale.ROOT)
-                    if (verb == "pos") repeat(4) { if (tokens.isNotEmpty()) tokens.removeAt(0) }
+                if (verb !in setOf("here", "emit", "pos")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(verb))
+                }
+                tokens.removeAt(0)
+                if (verb == "pos") {
+                    if (tokens.size < 6) return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf("pos"))
+                    repeat(5) { tokens.removeAt(0) }
                 }
                 val parsed = V7FlatSpecParser.parse(tokens.joinToString(" "), Fx3DCommands.SPEC_SCHEMA)
-                val freeShape = parsed.freeText().trim().split(Regex("""\s+""")).firstOrNull { it.isNotEmpty() }
-                if (freeShape != null && freeShape in setOf("ring", "beam", "helix", "sphere", "shockwave", "poly_ring")) {
-                    out["shape"] = freeShape
+                if (parsed.unknownKeys().isNotEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(parsed.unknownKeys().first()))
                 }
+                val freeShape = parsed.freeText().trim().split(Regex("""\s+""")).firstOrNull { it.isNotEmpty() }
+                if (freeShape == null || freeShape !in setOf("ring", "beam", "helix", "sphere", "shockwave", "poly_ring")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.invalidShape", listOf(freeShape ?: "<missing>"))
+                }
+                out["op"] = "emit"
+                out["shape"] = freeShape
                 if (parsed.has("color")) out["color"] = String.format(Locale.ROOT, "#%06X", parsed.getColorRgb("color", 0x4BA8D8) and 0xFFFFFF)
                 if (parsed.has("radius")) out["radius"] = parsed.getRangeOrDouble("radius", 2.5).coerceIn(0.5, 16.0)
                 if (parsed.has("height")) out["height"] = parsed.getDouble("height", 4.0).coerceIn(0.5, 24.0)
@@ -494,10 +562,55 @@ object EpiphyFx3DClientBootstrap {
                 if (parsed.has("lifeMode")) out["lifeMode"] = parsed.getString("lifeMode", "timed")
                 if (parsed.has("key")) out["slotId"] = sanitizeSlotId(parsed.getString("key", "studio_fx"))
                 if (parsed.has("seeThrough")) out["seeThrough"] = parsed.getBoolean("seeThrough", false)
-                return out.ifEmpty { null }
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
-            return null
+
+            if (trimmed.startsWith("EpiphyFX3D.")) {
+                val callMatch = Regex("""^EpiphyFX3D\.([A-Za-z0-9_]+)\(([\s\S]*)\)\s*;?$""").matchEntire(trimmed)
+                    ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf("EpiphyFX3D"))
+                val fn = callMatch.groupValues[1]
+                val args = splitTopLevelJsArgs(callMatch.groupValues[2].trim())
+                when (fn) {
+                    "patchNear" -> {
+                        val slot = args.getOrNull(6)?.trim()?.removeSurrounding("\"").orEmpty()
+                        val opts = args.getOrNull(7)?.let(::parseStudioJsonOrNull)
+                            ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(fn))
+                        out["op"] = "patch"
+                        if (slot.isNotEmpty()) out["slotId"] = sanitizeSlotId(slot)
+                        opts.get("radius")?.asDouble?.let { out["radius"] = it.coerceIn(0.5, 16.0) }
+                        opts.get("color")?.asString?.let { out["color"] = it }
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    "sendNear" -> {
+                        val opts = args.getOrNull(5)?.let(::parseStudioJsonOrNull)
+                            ?: return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(fn))
+                        val action = opts.get("action")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)
+                        if (action == "deactivate") {
+                            out["op"] = "stop"
+                            opts.get("slotId")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
+                            return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                        }
+                        out["op"] = "emit"
+                        opts.get("kind")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["shape"] = it }
+                        opts.get("slotId")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
+                        opts.get("lifeMode")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["lifeMode"] = it }
+                        opts.get("radius")?.takeIf { it.isJsonPrimitive }?.asDouble?.let { out["radius"] = it.coerceIn(0.5, 16.0) }
+                        opts.get("height")?.takeIf { it.isJsonPrimitive }?.asDouble?.let { out["height"] = it.coerceIn(0.5, 24.0) }
+                        opts.get("duration")?.takeIf { it.isJsonPrimitive }?.asString?.let { d -> parseDurSec(d)?.let { out["stay"] = it.coerceIn(1.0, 30.0) } }
+                        opts.get("speed")?.takeIf { it.isJsonPrimitive }?.asDouble?.let { out["speed"] = it.coerceIn(-8.0, 8.0) }
+                        opts.get("blend")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["blend"] = it }
+                        opts.get("color")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["color"] = it }
+                        opts.get("seeThrough")?.takeIf { it.isJsonPrimitive }?.asBoolean?.let { out["seeThrough"] = it }
+                        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                    }
+                    else -> return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(fn))
+                }
+            }
+            return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? =
+            (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
     }
 
     internal object Fx3DPointPresetStudioTarget : StudioTargetDescriptor {
@@ -540,6 +653,13 @@ object EpiphyFx3DClientBootstrap {
         )
 
         override fun buildParams(): List<StudioParamSpec> = params
+
+        override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+            if (formatId == "v7" || formatId == "cmd") {
+                return "epiphy_fx3d.studio.export.pointPresetOnlyReason" to emptyList()
+            }
+            return null
+        }
 
         override fun onParamMutated(paramId: String, newValue: Any, currentValues: Map<String, Any>): Map<String, Any> {
             if (paramId != "pointPreset") return emptyMap()
@@ -585,10 +705,10 @@ object EpiphyFx3DClientBootstrap {
             return StudioExportBundle("", "", "EpiphyNative.upsertV7Program($manifest);", manifest)
         }
 
-        override fun importFromText(rawText: String): Map<String, Any>? {
-            val root = parseStudioJsonOrNull(rawText.trim()) ?: return null
+        override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
+            val root = parseStudioJsonOrNull(rawText.trim()) ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             val presets = root.get("define")?.takeIf { it.isJsonObject }?.asJsonObject
-                ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+                ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             for ((k, el) in presets.entrySet()) {
                 val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
                 val cap = pObj.get("capability")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
@@ -596,18 +716,34 @@ object EpiphyFx3DClientBootstrap {
                 val out = LinkedHashMap<String, Any>()
                 out["name"] = sanitizePresetName(k.substringAfter(':'))
                 pObj.get("extends")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["pointPreset"] = it }
-                pObj.get("shape")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["shape"] = it }
+                pObj.get("shape")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let { sh ->
+                    if (sh !in setOf("cross3", "octa", "cross2", "quad")) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.invalidShape", listOf(sh))
+                    }
+                    out["shape"] = sh
+                }
                 pObj.get("count")?.takeIf { it.isJsonPrimitive }?.let { ce ->
-                    runCatching { ce.asDouble }.getOrNull()?.let { out["count"] = it.coerceIn(1.0, 64.0) }
+                    val c = runCatching { ce.asDouble }.getOrNull()
+                    if (c == null || !c.isFinite() || c !in 1.0..64.0) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.outOfRange", listOf("count", "1..64"))
+                    }
+                    out["count"] = c
                 }
                 pObj.get("radius")?.takeIf { it.isJsonPrimitive }?.let { re ->
-                    runCatching { re.asDouble }.getOrNull()?.let { out["radius"] = it.coerceIn(0.5, 16.0) }
+                    val r = runCatching { re.asDouble }.getOrNull()
+                    if (r == null || !r.isFinite() || r !in 0.5..16.0) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.outOfRange", listOf("radius", "0.5..16"))
+                    }
+                    out["radius"] = r
                 }
                 pObj.get("color")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["color"] = it }
-                return out
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
-            return null
+            return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? =
+            (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
     }
 
     internal object Fx3DItemStudioTarget : StudioTargetDescriptor {
@@ -652,9 +788,30 @@ object EpiphyFx3DClientBootstrap {
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        override fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean {
+            val id = spec.paramId
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "bind"
+            if (op == "unbind") return id == "op" || id == "target"
+            val style = (values["style"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "ribbon_ring"
+            return when (id) {
+                "spreadRadius", "count" -> style == "sprite_cluster"
+                "thicknessOffset" -> style == "surface_overlay"
+                else -> true
+            }
+        }
+
+        override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+            if (formatId == "cmd" || formatId == "define") {
+                return "epiphy_fx3d.studio.export.itemBindOnlyReason" to emptyList()
+            }
+            return null
+        }
+
         private fun sanitizeItemId(raw: String?): String {
             val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
-            return net.minecraft.resources.ResourceLocation.tryParse(clean)?.toString() ?: "minecraft:diamond_sword"
+            if (clean.isEmpty()) return "minecraft:diamond_sword"
+            val rl = net.minecraft.resources.ResourceLocation.tryParse(clean) ?: return "minecraft:diamond_sword"
+            return if (rl.namespace.isNotEmpty() && rl.path.isNotEmpty()) rl.toString() else "minecraft:diamond_sword"
         }
 
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
@@ -740,30 +897,40 @@ object EpiphyFx3DClientBootstrap {
             return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
         }
 
-        override fun importFromText(rawText: String): Map<String, Any>? {
-            val root = parseStudioJsonOrNull(rawText.trim()) ?: return null
+        override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
+            val root = parseStudioJsonOrNull(rawText.trim()) ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             val out = LinkedHashMap<String, Any>()
-            val on = root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
-            if (on == v7OnTarget) {
-                root.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["target"] = sanitizeItemId(it) }
-                val op = root.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT) ?: "bind"
-                out["op"] = if (op == "unbind") "unbind" else "bind"
-                val paramsObj = root.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+            val stepNode = resolveStepNodeForCap(root, v7OnTarget)
+            if (stepNode != null) {
+                stepNode.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["target"] = sanitizeItemId(it) }
+                val op = stepNode.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                if (op !in setOf("bind", "unbind")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_fx3d.studio.import.unknownOp", listOf(op.ifEmpty { "<missing>" }))
+                }
+                out["op"] = op
+                val paramsObj = stepNode.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
                 val layers = paramsObj?.get("layers")?.takeIf { it.isJsonArray }?.asJsonArray
                 val firstLayer = if (layers != null && layers.size() > 0 && layers[0].isJsonObject) layers[0].asJsonObject else null
                 val geom = firstLayer?.get("geometry")?.takeIf { it.isJsonObject }?.asJsonObject ?: firstLayer
-                firstLayer?.get("proceduralType")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["style"] = it }
+                val style = firstLayer?.get("proceduralType")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)
+                if (style != null) out["style"] = style
                 (geom?.get("color") ?: firstLayer?.get("color"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["color"] = it }
                 firstLayer?.get("blend")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["glow"] = it.equals("additive", ignoreCase = true) }
                 paramsObj?.get("motion")?.takeIf { it.isJsonObject }?.asJsonObject?.get("speed")
                     ?.takeIf { it.isJsonPrimitive }?.let { spEl ->
                         runCatching { spEl.asDouble }.getOrNull()?.let { out["speed"] = it.coerceIn(0.0, 4.0) }
                     }
-                geom?.get("radius")?.takeIf { it.isJsonPrimitive }?.asString?.let { rawRad ->
-                    parseNum(rawRad)?.let { rPx -> out["scale"] = (rPx / 3.0).coerceIn(0.5, 3.0) }
-                }
+                val resolvedScale = paramsObj?.get("lod")?.takeIf { it.isJsonObject }?.asJsonObject?.get("guiScale")
+                    ?.takeIf { it.isJsonPrimitive }?.let { runCatching { (it.asDouble / 0.86).coerceIn(0.5, 3.0) }.getOrNull() }
+                    ?: geom?.get("radius")?.takeIf { it.isJsonPrimitive }?.asString?.let { rawRad ->
+                        parseNum(rawRad)?.let { rPx -> (rPx / 3.0).coerceIn(0.5, 3.0) }
+                    }
+                if (resolvedScale != null) out["scale"] = kotlin.math.round(resolvedScale * 10.0) / 10.0
                 geom?.get("spreadRadius")?.takeIf { it.isJsonPrimitive }?.asString?.let { rawSp ->
-                    parseNum(rawSp)?.let { sp -> out["spreadRadius"] = sp.coerceIn(1.0, 8.0) }
+                    parseNum(rawSp)?.let { sp ->
+                        val baseSp = if (resolvedScale != null && resolvedScale > 0.0) sp / resolvedScale else sp
+                        out["spreadRadius"] = (kotlin.math.round(baseSp * 4.0) / 4.0).coerceIn(1.0, 8.0)
+                    }
                 }
                 geom?.get("count")?.takeIf { it.isJsonPrimitive }?.let { cntEl ->
                     runCatching { cntEl.asDouble }.getOrNull()?.let { out["count"] = it.coerceIn(2.0, 24.0) }
@@ -771,10 +938,10 @@ object EpiphyFx3DClientBootstrap {
                 geom?.get("thicknessOffset")?.takeIf { it.isJsonPrimitive }?.let { thEl ->
                     runCatching { thEl.asDouble }.getOrNull()?.let { out["thicknessOffset"] = it.coerceIn(0.01, 0.20) }
                 }
-                return out
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
             val presets = root.get("define")?.takeIf { it.isJsonObject }?.asJsonObject
-                ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+                ?.get("presets")?.takeIf { it.isJsonObject }?.asJsonObject ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             for ((_, el) in presets.entrySet()) {
                 val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
                 if (pObj.get("capability")?.takeIf { it.isJsonPrimitive }?.asString?.trim() != v7OnTarget) continue
@@ -791,16 +958,70 @@ object EpiphyFx3DClientBootstrap {
                 pObj.get("glow")?.takeIf { it.isJsonPrimitive }?.let { ge ->
                     runCatching { ge.asBoolean }.getOrNull()?.let { out["glow"] = it }
                 }
-                return out
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
-            return null
+            return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? =
+            (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
     }
 
     private fun parseStudioJsonOrNull(text: String): com.google.gson.JsonObject? = runCatching {
-        if (!text.startsWith("{")) return null
-        com.google.gson.JsonParser.parseString(text).asJsonObject
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{")) {
+            return@runCatching com.google.gson.JsonParser.parseString(trimmed).asJsonObject
+        }
+        val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
+            .matchEntire(trimmed)
+        if (match != null) {
+            return@runCatching com.google.gson.JsonParser.parseString(match.groupValues[1]).asJsonObject
+        }
+        null
     }.getOrNull()
+
+    private fun resolveStepNodeForCap(root: com.google.gson.JsonObject, capability: String): com.google.gson.JsonObject? {
+        if (root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == capability) return root
+        val runArr = root.get("run")?.takeIf { it.isJsonArray }?.asJsonArray
+        if (runArr != null && runArr.size() > 0) {
+            val first = runArr[0]?.takeIf { it.isJsonObject }?.asJsonObject
+            if (first?.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == capability) return first
+        }
+        return null
+    }
+
+    private fun splitTopLevelJsArgs(argBody: String): List<String> {
+        if (argBody.isBlank()) return emptyList()
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        var brace = 0
+        var paren = 0
+        var inQuote = false
+        var escaped = false
+        for (ch in argBody) {
+            if (escaped) {
+                cur.append(ch); escaped = false; continue
+            }
+            if (inQuote) {
+                cur.append(ch)
+                if (ch == '\\') escaped = true else if (ch == '"') inQuote = false
+                continue
+            }
+            when (ch) {
+                '"' -> { inQuote = true; cur.append(ch) }
+                '{' -> { brace++; cur.append(ch) }
+                '}' -> { brace--; cur.append(ch) }
+                '(' -> { paren++; cur.append(ch) }
+                ')' -> { paren--; cur.append(ch) }
+                ',' -> if (brace == 0 && paren == 0) {
+                    out.add(cur.toString().trim()); cur.setLength(0)
+                } else cur.append(ch)
+                else -> cur.append(ch)
+            }
+        }
+        out.add(cur.toString().trim())
+        return out
+    }
 
     private fun extractStepParamsOrPreset(root: com.google.gson.JsonObject, capability: String): Map<String, Any>? {
         val out = LinkedHashMap<String, Any>()
@@ -816,8 +1037,9 @@ object EpiphyFx3DClientBootstrap {
                 }
             }
         }
-        if (root.get("on")?.asString?.trim() == capability) {
-            root.getAsJsonObject("params")?.let(::absorb)
+        val stepNode = resolveStepNodeForCap(root, capability)
+        if (stepNode != null) {
+            stepNode.getAsJsonObject("params")?.let(::absorb)
             return out
         }
         val presets = root.getAsJsonObject("define")?.getAsJsonObject("presets")

@@ -124,5 +124,13 @@
   "epiphy_fx3d.cmd.param.stay": "驻留持续时长（如 5s、100t）",
   "epiphy_fx3d.cmd.param.tilt": "三维倾角（单位：度）",
   "epiphy_fx3d.cmd.param.turns": "螺旋缠绕圈数",
-  "epiphy_fx3d.cmd.param.width": "光束或丝带轮廓宽度（单位：格）"
+  "epiphy_fx3d.cmd.param.width": "光束或丝带轮廓宽度（单位：格）",
+  "epiphy_fx3d.studio.export.noDefineForLifecycle": "fx3d.world 的 '%s' 槽位控制操作无静态 define 预设；请使用 V7 JSON、扁平指令或 KubeJS。",
+  "epiphy_fx3d.studio.export.noCmdForPatch": "fx3d.world 的 'patch' 增量补丁不提供聊天栏扁平命令；请使用 V7 JSON 或 KubeJS。",
+  "epiphy_fx3d.studio.export.pointPresetOnlyReason": "fx3d.point_instance 为供 fx3d.world 引用的点实例预设定义，仅导出 define 预设与 KubeJS 程序。",
+  "epiphy_fx3d.studio.export.itemBindOnlyReason": "fx3d.item 为声明式物品三维图层绑定，不提供聊天栏扁平命令或独立 define 预设；请使用 V7 JSON 或 KubeJS。",
+  "epiphy_fx3d.studio.import.unknownOp": "拒绝导入：不支持或无法识别的 3DFX 操作 '%s'。",
+  "epiphy_fx3d.studio.import.queryNotEditable": "拒绝导入：'%s' 为只读诊断查询指令，无可编辑 3DFX 参数。",
+  "epiphy_fx3d.studio.import.invalidShape": "拒绝导入：未知的 3DFX 几何形状 '%s'。",
+  "epiphy_fx3d.studio.import.outOfRange": "拒绝导入：3DFX 参数 '%s' 超出允许范围（%s）。"
 }

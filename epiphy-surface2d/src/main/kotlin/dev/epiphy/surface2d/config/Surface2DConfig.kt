@@ -114,10 +114,10 @@ object Surface2DConfig {
     }
 
     fun saveAndSync() {
-        runCatching {
-            if (CLIENT_SPEC.isLoaded) CLIENT_SPEC.save()
-        }
         syncFromSpec()
+        if (CLIENT_SPEC.isLoaded) {
+            CLIENT_SPEC.save()
+        }
     }
 
     fun snapshotMap(): Map<String, Any> = linkedMapOf(

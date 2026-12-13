@@ -172,6 +172,7 @@ sealed interface PanelControlItem {
         val buttonLabelKey: String,
         override val domain: PanelExecutionDomain = PanelExecutionDomain.CLIENT_LOCAL,
         val dangerous: Boolean = false,
+        val confirmPromptSupplier: (() -> PanelActionFeedback)? = null,
         val onInvoke: () -> PanelActionFeedback
     ) : PanelControlItem
 
@@ -300,6 +301,7 @@ data class PanelTopologyActionControl(
     val labelKey: String,
     val tooltipKey: String? = null,
     val dangerous: Boolean = false,
+    val confirmPromptSupplier: (() -> PanelActionFeedback)? = null,
     val onInvoke: () -> PanelActionFeedback
 )
 
@@ -630,6 +632,24 @@ data class StudioExportBundle(
 )
 
 /**
+ * Studio 文本导入解析结果：区分「不属于当前目标（继续尝试其他目标）」「合法命中并回填」与「明确命中当前目标但存在非法操作/参数越界（立即中止并报告原因）」。
+ */
+sealed interface StudioImportOutcome {
+    data object Unmatched : StudioImportOutcome
+
+    data class Accepted(
+        val values: Map<String, Any>,
+        val warningKey: String? = null,
+        val warningArgs: List<Any> = emptyList()
+    ) : StudioImportOutcome
+
+    data class Rejected(
+        val reasonKey: String,
+        val reasonArgs: List<Any> = emptyList()
+    ) : StudioImportOutcome
+}
+
+/**
  * 跨模块声明式能力导出描述符（Stage S3.5-C / S5 标准扩展点）。
  *
  * 职责边界与已知边界：
@@ -650,7 +670,11 @@ interface StudioTargetDescriptor {
 
     fun buildParams(): List<StudioParamSpec>
 
+    fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean = true
+
     fun exportAll(values: Map<String, Any>): StudioExportBundle
+
+    fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? = null
 
     fun triggerPreview(values: Map<String, Any>): PanelActionFeedback =
         PanelActionFeedback(false, "epiphy_surface2d.studio.preview.unsupported")
@@ -660,4 +684,13 @@ interface StudioTargetDescriptor {
     fun onParamMutated(paramId: String, newValue: Any, currentValues: Map<String, Any>): Map<String, Any> = emptyMap()
 
     fun importFromText(rawText: String): Map<String, Any>? = null
+
+    fun parseImport(rawText: String): StudioImportOutcome {
+        val legacy = importFromText(rawText)
+        return if (legacy != null && legacy.isNotEmpty()) {
+            StudioImportOutcome.Accepted(legacy)
+        } else {
+            StudioImportOutcome.Unmatched
+        }
+    }
 }

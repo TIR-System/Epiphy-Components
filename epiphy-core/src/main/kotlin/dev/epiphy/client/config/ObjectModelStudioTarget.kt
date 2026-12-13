@@ -79,6 +79,18 @@ internal object ObjectModelStudioTarget : StudioTargetDescriptor {
 
     override fun buildParams(): List<StudioParamSpec> = params
 
+    override fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean {
+        val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "register"
+        return if (op == "revoke") spec.paramId == "op" || spec.paramId == "target" else true
+    }
+
+    override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+        if (formatId == "define" || formatId == "cmd") {
+            return "epiphy.studio.eom.export.noCmdOrDefineReason" to emptyList()
+        }
+        return null
+    }
+
     private fun sanitizeUnitId(raw: String?): String {
         val cleaned = raw.orEmpty()
             .trim()
@@ -138,32 +150,76 @@ internal object ObjectModelStudioTarget : StudioTargetDescriptor {
         return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
     }
 
-    override fun importFromText(rawText: String): Map<String, Any>? {
+    private fun unwrapJsonCandidate(trimmed: String): JsonObject? {
+        if (trimmed.startsWith("{")) {
+            return runCatching { JsonParser.parseString(trimmed).asJsonObject }.getOrNull()
+        }
+        val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
+            .matchEntire(trimmed)
+        if (match != null) {
+            return runCatching { JsonParser.parseString(match.groupValues[1]).asJsonObject }.getOrNull()
+        }
+        return null
+    }
+
+    override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
         val trimmed = rawText.trim()
-        if (!trimmed.startsWith("{")) return null
-        val root = runCatching { JsonParser.parseString(trimmed).asJsonObject }.getOrNull() ?: return null
-        val onStr = root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() ?: return null
-        if (onStr != v7OnTarget) return null
+        if (trimmed.isEmpty()) return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+        val root = unwrapJsonCandidate(trimmed) ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+        val stepObj = when {
+            root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == v7OnTarget -> root
+            root.get("run")?.takeIf { it.isJsonArray && root.getAsJsonArray("run").size() > 0 } != null -> {
+                val first = root.getAsJsonArray("run")[0]?.takeIf { it.isJsonObject }?.asJsonObject
+                if (first?.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == v7OnTarget) first else null
+            }
+            else -> null
+        } ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+
+        val rawOp = stepObj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (rawOp !in setOf("register", "revoke")) {
+            return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy.studio.eom.import.unknownOp", listOf(rawOp.ifEmpty { "<missing>" }))
+        }
         val out = LinkedHashMap<String, Any>()
-        val op = root.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT) ?: "register"
-        out["op"] = if (op == "revoke") "revoke" else "register"
-        root.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["target"] = sanitizeUnitId(it) }
-        val p = root.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+        out["op"] = rawOp
+        stepObj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["target"] = sanitizeUnitId(it) }
+        val p = stepObj.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
         if (p != null) {
             p.get("targetPoint")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["targetPoint"] = it }
-            p.get("scope")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.ROOT)?.let { out["scope"] = it }
-            p.get("intrusiveness")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.ROOT)?.let { out["intrusiveness"] = it }
-            p.get("arbitrationPriority")?.takeIf { it.isJsonPrimitive }?.let { el ->
-                runCatching { el.asDouble }.getOrNull()?.let { out["arbitrationPriority"] = it.coerceIn(0.0, 1000.0) }
+            if (p.has("scope")) {
+                val sc = p.get("scope")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                if (sc !in setOf("ISOLATED", "COMPOSABLE", "SCOPED", "GLOBAL")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy.studio.eom.import.invalidParam", listOf("scope=$sc"))
+                }
+                out["scope"] = sc
+            }
+            if (p.has("intrusiveness")) {
+                val intru = p.get("intrusiveness")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                if (intru !in setOf("OBSERVE", "APPEND", "WRAP", "REPLACE", "REWIRE")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy.studio.eom.import.invalidParam", listOf("intrusiveness=$intru"))
+                }
+                out["intrusiveness"] = intru
+            }
+            if (p.has("arbitrationPriority")) {
+                val prio = runCatching { p.get("arbitrationPriority").asDouble }.getOrNull()
+                if (prio == null || !prio.isFinite() || prio !in 0.0..1000.0) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy.studio.eom.import.invalidParam", listOf("arbitrationPriority"))
+                }
+                out["arbitrationPriority"] = prio
             }
             val redirectsEl = p.get("presetRedirects")
-            if (redirectsEl != null && redirectsEl.isJsonArray) {
+            if (redirectsEl != null) {
+                if (!redirectsEl.isJsonArray) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy.studio.eom.import.invalidParam", listOf("presetRedirects"))
+                }
                 val joined = redirectsEl.asJsonArray.mapNotNull { e ->
                     if (e.isJsonPrimitive) e.asString else null
                 }.joinToString(", ")
-                if (joined.isNotEmpty()) out["presetRedirects"] = joined
+                out["presetRedirects"] = joined
             }
         }
-        return out
+        return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
     }
+
+    override fun importFromText(rawText: String): Map<String, Any>? =
+        (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
 }

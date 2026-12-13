@@ -113,13 +113,25 @@ object EpiphyConfig {
     }
 
     fun saveClientAndSync() {
-        runCatching {
-            if (CLIENT_SPEC.isLoaded) CLIENT_SPEC.save()
-        }
-        runCatching {
-            if (COMMON_SPEC.isLoaded) COMMON_SPEC.save()
-        }
         syncFromSpecs()
+        var firstError: Throwable? = null
+        if (CLIENT_SPEC.isLoaded) {
+            try {
+                CLIENT_SPEC.save()
+            } catch (t: Throwable) {
+                firstError = t
+            }
+        }
+        if (COMMON_SPEC.isLoaded) {
+            try {
+                COMMON_SPEC.save()
+            } catch (t: Throwable) {
+                if (firstError == null) firstError = t else firstError.addSuppressed(t)
+            }
+        }
+        if (firstError != null) {
+            throw firstError
+        }
     }
 
     fun snapshotMap(): Map<String, Any> {

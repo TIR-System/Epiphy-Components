@@ -149,8 +149,8 @@ object AudioCommands {
                 EpiphySubcommandRegistry.CommandHelpItem(
                     syntax = "/epiphy audio stop <idOrKey> [fadeOut] | stoptag | stopall | stopsound | stopfor",
                     descKey = "epiphy_audio.cmd.help.stop",
-                    clickCommand = "/epiphy audio stopall 500ms",
-                    runDirectly = true,
+                    clickCommand = "/epiphy audio stop ",
+                    runDirectly = false,
                     scope = "audio.stop"
                 ),
                 EpiphySubcommandRegistry.CommandHelpItem(

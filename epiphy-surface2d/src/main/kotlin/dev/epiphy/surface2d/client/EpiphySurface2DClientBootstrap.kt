@@ -677,6 +677,24 @@ object EpiphySurface2DClientBootstrap {
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        override fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean {
+            val id = spec.paramId
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "push"
+            return when (op) {
+                "close" -> id == "op" || id == "slotId"
+                "patch" -> id in setOf("op", "slotId", "title", "color", "transform", "layout", "content")
+                else -> true
+            }
+        }
+
+        override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "push"
+            if (formatId == "define" && (op == "close" || op == "patch")) {
+                return "epiphy_surface2d.studio.export.noDefineForLifecycle" to listOf(op)
+            }
+            return null
+        }
+
         private fun sanitizeSlotId(raw: String?): String =
             raw.orEmpty().trim().replace(Regex("[^A-Za-z0-9_.:-]"), "").ifEmpty { "studio_hud" }.take(64)
 
@@ -944,17 +962,24 @@ object EpiphySurface2DClientBootstrap {
             Surface2DClientEngine.clearByOwnerNamespace(STUDIO_PREVIEW_NAMESPACE)
         }
 
-        override fun importFromText(rawText: String): Map<String, Any>? {
+        override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
             val trimmed = rawText.trim()
-            if (trimmed.isEmpty()) return null
+            if (trimmed.isEmpty()) return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             val out = LinkedHashMap<String, Any>()
             val obj = parseStudioJsonOrNull(trimmed)
             if (obj != null) {
-                val stepOrPreset = extractStepParamsOrPreset(obj, "surface2d.hud") ?: return null
-                obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let {
-                    if (it in setOf("open", "push", "patch", "close")) out["op"] = it
+                val stepNode = resolveStepNodeForCap(obj, "surface2d.hud")
+                val stepOrPreset = extractStepParamsOrPreset(obj, "surface2d.hud") ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+                if (stepNode != null) {
+                    val rawOp = stepNode.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    if (rawOp !in setOf("open", "push", "patch", "close")) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf(rawOp.ifEmpty { "<missing>" }))
+                    }
+                    out["op"] = rawOp
+                    stepNode.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
+                } else {
+                    out["op"] = "push"
                 }
-                obj.get("target")?.takeIf { it.isJsonPrimitive }?.asString?.let { out["slotId"] = sanitizeSlotId(it) }
                 stepOrPreset["preset"]?.toString()?.let { out["preset"] = it }
                 var tf = StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
                 stepOrPreset["pos"]?.toString()?.let { tf = tf.copy(anchor = it) }
@@ -973,7 +998,8 @@ object EpiphySurface2DClientBootstrap {
                 stepOrPreset["outlineMode"]?.toString()?.let { out["outlineMode"] = it }
                 (stepOrPreset["typewriter"] as? Boolean)?.let { out["typewriter"] = it }
                 stepOrPreset["lifeMode"]?.toString()?.let { out["lifeMode"] = it }
-                val rawParamsObj = obj.get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+                val rawParamsObj = (stepNode ?: obj).get("params")?.takeIf { it.isJsonObject }?.asJsonObject
+                    ?: extractPresetNodeForCap(obj, "surface2d.hud")
                 val nodesArr = rawParamsObj?.get("nodes")?.takeIf { it.isJsonArray }?.asJsonArray
                 if (nodesArr != null && nodesArr.size() > 0) {
                     val hasBar = nodesArr.any { el ->
@@ -991,14 +1017,55 @@ object EpiphySurface2DClientBootstrap {
                         else -> "smooth_lerp"
                     }
                 }
-                return out
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
 
-            if (trimmed.startsWith("/epiphy", ignoreCase = true) &&
-                (trimmed.contains("surface2d", ignoreCase = true) || trimmed.contains("danmaku", ignoreCase = true))
-            ) {
-                val tail = stripCommandRoutingTokens(trimmed, setOf("surface2d", "danmaku"), setOf("self", "here", "all", "players", "pos"))
+            val cmdMatch = Regex("""^/?epiphy\s+(?:surface2d|danmaku)(?:\s+(.*))?$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+            if (cmdMatch != null) {
+                val after = cmdMatch.groupValues[1].trim()
+                if (after.isEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf("<empty>"))
+                }
+                val verb = after.substringBefore(' ').lowercase(Locale.ROOT)
+                if (verb in setOf("status", "panel", "studio", "help")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.queryNotEditable", listOf(verb))
+                }
+                if (verb == "clear") {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf("clear"))
+                }
+                if (verb == "stop") {
+                    val slotToken = after.removePrefix(after.substringBefore(' ')).trim().substringBefore(' ').trim()
+                    if (slotToken.isEmpty() || slotToken == "*") {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf("stop *"))
+                    }
+                    out["op"] = "close"
+                    out["slotId"] = sanitizeSlotId(slotToken)
+                    return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                }
+                if (verb == "patch") {
+                    val parts = after.removePrefix(after.substringBefore(' ')).trim().split(Regex("""\s+"""), limit = 3)
+                    if (parts.size < 3) {
+                        return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf("patch"))
+                    }
+                    out["op"] = "patch"
+                    out["slotId"] = sanitizeSlotId(parts[1])
+                    val parsedPatch = V7FlatSpecParser.parse(parts[2], Surface2DCommands.SPEC_SCHEMA)
+                    var tf = StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
+                    if (parsedPatch.has("angle")) tf = tf.copy(angle = parsedPatch.getRangeOrDouble("angle", tf.angle).coerceIn(-45.0, 45.0))
+                    out["transform"] = tf
+                    if (parsedPatch.has("title")) out["title"] = parsedPatch.getString("title", "")
+                    if (parsedPatch.has("color")) out["color"] = String.format(Locale.ROOT, "#%06X", parsedPatch.getColorRgb("color", 0xFFFFFF) and 0xFFFFFF)
+                    return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
+                }
+                if (verb !in setOf("self", "push", "player", "here", "pos")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf(verb))
+                }
+                out["op"] = "push"
+                val tail = stripCommandRoutingTokens(trimmed, setOf("surface2d", "danmaku"), setOf("self", "push", "here", "all", "player", "players", "pos"))
                 val parsed = V7FlatSpecParser.parse(tail, Surface2DCommands.SPEC_SCHEMA)
+                if (parsed.unknownKeys().isNotEmpty()) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf(parsed.unknownKeys().first()))
+                }
                 var tf = StudioTransform2D(0.5, 0.35, "center", 1.0, 0.0)
                 if (parsed.has("pos")) tf = tf.copy(anchor = parsed.getString("pos", tf.anchor))
                 if (parsed.has("rx")) tf = tf.copy(x = parsed.getDouble("rx", tf.x).coerceIn(0.0, 1.0))
@@ -1020,10 +1087,13 @@ object EpiphySurface2DClientBootstrap {
                 if (parsed.has("outlineMode")) out["outlineMode"] = parsed.getString("outlineMode", "none")
                 if (parsed.has("typewriter")) out["typewriter"] = parsed.getBoolean("typewriter", false)
                 if (parsed.has("lifeMode")) out["lifeMode"] = parsed.getString("lifeMode", "timed")
-                return out.ifEmpty { null }
+                return dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
             }
-            return null
+            return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? =
+            (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
     }
 
     internal object Surface2DBlockStudioTarget : StudioTargetDescriptor {
@@ -1082,9 +1152,23 @@ object EpiphySurface2DClientBootstrap {
 
         override fun buildParams(): List<StudioParamSpec> = params
 
+        override fun isParamVisible(spec: StudioParamSpec, values: Map<String, Any>): Boolean {
+            val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT) ?: "bind"
+            return if (op == "unbind") spec.paramId == "op" || spec.paramId == "target" else true
+        }
+
+        override fun unsupportedExportReason(formatId: String, values: Map<String, Any>): Pair<String, List<Any>>? {
+            if (formatId == "cmd" || formatId == "define") {
+                return "epiphy_surface2d.studio.export.blockBindOnlyReason" to emptyList()
+            }
+            return null
+        }
+
         private fun sanitizeBlockId(raw: String?): String {
             val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
-            return net.minecraft.resources.ResourceLocation.tryParse(clean)?.toString() ?: "minecraft:stone"
+            if (clean.isEmpty()) return "minecraft:stone"
+            val rl = net.minecraft.resources.ResourceLocation.tryParse(clean) ?: return "minecraft:stone"
+            return if (rl.namespace.isNotEmpty() && rl.path.isNotEmpty()) rl.toString() else "minecraft:stone"
         }
 
         override fun exportAll(values: Map<String, Any>): StudioExportBundle {
@@ -1170,12 +1254,19 @@ object EpiphySurface2DClientBootstrap {
             Surface2DClientEngine.clearByOwnerNamespace(STUDIO_PREVIEW_NAMESPACE)
         }
 
-        override fun importFromText(rawText: String): Map<String, Any>? {
-            val obj = parseStudioJsonOrNull(rawText.trim()) ?: return null
-            val stepOrPreset = extractStepParamsOrPreset(obj, "surface2d.block") ?: return null
+        override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
+            val obj = parseStudioJsonOrNull(rawText.trim()) ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
+            val stepNode = resolveStepNodeForCap(obj, "surface2d.block")
+            val stepOrPreset = extractStepParamsOrPreset(obj, "surface2d.block") ?: return dev.epiphy.api.panel.StudioImportOutcome.Unmatched
             val out = LinkedHashMap<String, Any>()
-            obj.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT)?.let {
-                out["op"] = if (it == "unbind") "unbind" else "bind"
+            if (stepNode != null) {
+                val rawOp = stepNode.get("op")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                if (rawOp !in setOf("bind", "unbind")) {
+                    return dev.epiphy.api.panel.StudioImportOutcome.Rejected("epiphy_surface2d.studio.import.unknownOp", listOf(rawOp.ifEmpty { "<missing>" }))
+                }
+                out["op"] = rawOp
+            } else {
+                out["op"] = "bind"
             }
             (stepOrPreset["_target"] ?: stepOrPreset["target"])?.toString()?.let { out["target"] = sanitizeBlockId(it) }
             stepOrPreset["title"]?.toString()?.let { out["title"] = it }
@@ -1187,14 +1278,44 @@ object EpiphySurface2DClientBootstrap {
             stepOrPreset["color"]?.toString()?.let { out["color"] = it }
             (stepOrPreset["seeThrough"] as? Boolean)?.let { out["seeThrough"] = it }
             (stepOrPreset["clearOnBreak"] as? Boolean)?.let { out["clearOnBreak"] = it }
-            return out.ifEmpty { null }
+            return if (out.isEmpty()) dev.epiphy.api.panel.StudioImportOutcome.Unmatched else dev.epiphy.api.panel.StudioImportOutcome.Accepted(out)
         }
+
+        override fun importFromText(rawText: String): Map<String, Any>? =
+            (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
     }
 
     private fun parseStudioJsonOrNull(text: String): com.google.gson.JsonObject? = runCatching {
-        if (!text.startsWith("{")) return null
-        com.google.gson.JsonParser.parseString(text).asJsonObject
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{")) {
+            return@runCatching com.google.gson.JsonParser.parseString(trimmed).asJsonObject
+        }
+        val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
+            .matchEntire(trimmed)
+        if (match != null) {
+            return@runCatching com.google.gson.JsonParser.parseString(match.groupValues[1]).asJsonObject
+        }
+        null
     }.getOrNull()
+
+    private fun resolveStepNodeForCap(root: com.google.gson.JsonObject, capability: String): com.google.gson.JsonObject? {
+        if (root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == capability) return root
+        val runArr = root.get("run")?.takeIf { it.isJsonArray }?.asJsonArray
+        if (runArr != null && runArr.size() > 0) {
+            val first = runArr[0]?.takeIf { it.isJsonObject }?.asJsonObject
+            if (first?.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == capability) return first
+        }
+        return null
+    }
+
+    private fun extractPresetNodeForCap(root: com.google.gson.JsonObject, capability: String): com.google.gson.JsonObject? {
+        val presets = root.getAsJsonObject("define")?.getAsJsonObject("presets") ?: return null
+        for ((_, el) in presets.entrySet()) {
+            val pObj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+            if (pObj.get("capability")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == capability) return pObj
+        }
+        return null
+    }
 
     private fun extractStepParamsOrPreset(root: com.google.gson.JsonObject, capability: String): Map<String, Any>? {
         val out = LinkedHashMap<String, Any>()

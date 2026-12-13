@@ -64,6 +64,33 @@ class ControlPanelViewModel(
     var hasUnsavedDrafts: Boolean = false
         private set
 
+    data class SaveSummary(
+        val allPersisted: Boolean,
+        val totalSections: Int,
+        val persistedSections: Int,
+        val failedSectionIds: List<String>,
+        val failureReasons: Map<String, String>
+    )
+
+    var failedSaveSectionIds: List<String> = emptyList()
+        private set
+
+    var lastSavedSectionCount: Int = 0
+        private set
+
+    var lastSaveSummary: SaveSummary? = null
+        private set
+
+    data class PendingDangerousAction(
+        val actionId: String,
+        val promptKey: String,
+        val promptArgs: List<Any>,
+        val createdAtMs: Long
+    )
+
+    var pendingDangerousAction: PendingDangerousAction? = null
+        private set
+
     var activeTopologyProviders: List<PanelTopologyContributor> = emptyList()
         private set
 
@@ -129,6 +156,10 @@ class ControlPanelViewModel(
             runCatching { sec.loadDrafts() }
         }
         hasUnsavedDrafts = false
+        failedSaveSectionIds = emptyList()
+        lastSavedSectionCount = 0
+        lastSaveSummary = null
+        pendingDangerousAction = null
 
         val matchedFocus = initialFocusSectionId?.trim()?.takeIf { id ->
             id.isNotEmpty() && activeSections.any { it.sectionId.equals(id, ignoreCase = true) }
@@ -195,6 +226,7 @@ class ControlPanelViewModel(
     }
 
     fun switchTab(tab: PanelWorkspaceTab) {
+        pendingDangerousAction = null
         activeTab = tab
         if (tab == PanelWorkspaceTab.EOM_TOPOLOGY) {
             refreshTopologyProviders()
@@ -205,6 +237,7 @@ class ControlPanelViewModel(
 
     fun selectSection(sectionId: String) {
         if (activeSections.any { it.sectionId.equals(sectionId, ignoreCase = true) }) {
+            pendingDangerousAction = null
             selectedSectionId = sectionId
             activeTab = PanelWorkspaceTab.MODULE_CONTROLS
         }
@@ -241,19 +274,116 @@ class ControlPanelViewModel(
             postToast(false, "epiphy_surface2d.panel.toast.quarantineLocked")
             return false
         }
-        var saved = true
+        val wasRetryingFailure = failedSaveSectionIds.isNotEmpty()
+        var persistedCount = 0
+        val failedIds = ArrayList<String>()
+        val reasons = LinkedHashMap<String, String>()
         for (sec in activeSections) {
-            if (runCatching { sec.commitAndSave() }.isFailure) {
-                saved = false
+            val res = runCatching { sec.commitAndSave() }
+            val err = res.exceptionOrNull()
+            if (err != null) {
+                failedIds.add(sec.sectionId)
+                reasons[sec.sectionId] = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+            } else {
+                persistedCount++
             }
         }
-        if (!saved) {
+        val total = activeSections.size
+        failedSaveSectionIds = failedIds
+        lastSavedSectionCount = persistedCount
+        lastSaveSummary = SaveSummary(
+            allPersisted = failedIds.isEmpty(),
+            totalSections = total,
+            persistedSections = persistedCount,
+            failedSectionIds = failedIds.toList(),
+            failureReasons = reasons
+        )
+        if (failedIds.isNotEmpty()) {
             hasUnsavedDrafts = true
-            postToast(false, "epiphy_surface2d.panel.toast.saveFailed")
+            val failedJoined = failedIds.joinToString(", ")
+            if (persistedCount > 0) {
+                postToast(
+                    false,
+                    "epiphy_surface2d.panel.toast.savePartialFailed",
+                    listOf(persistedCount, total, failedJoined)
+                )
+            } else {
+                postToast(
+                    false,
+                    "epiphy_surface2d.panel.toast.saveFailed",
+                    if (failedJoined.isNotEmpty()) listOf(failedJoined) else emptyList()
+                )
+            }
             return false
         }
         hasUnsavedDrafts = false
-        postToast(true, "epiphy_surface2d.panel.toast.savedAndApplied")
+        if (wasRetryingFailure) {
+            postToast(true, "epiphy_surface2d.panel.toast.saveRetrySucceeded", listOf(total))
+        } else {
+            postToast(true, "epiphy_surface2d.panel.toast.savedAndApplied")
+        }
+        return true
+    }
+
+    /**
+     * 统一危险操作二次确认状态机：
+     * - 非危险操作（`dangerous == false`）直接执行并返回 `true`；
+     * - 危险操作首次触发时先求值 [confirmPromptSupplier]（若返回 `ok == false` 则直接报前置不可用原因而不挂起确认），
+     *   否则挂起 [pendingDangerousAction] 并在提示横幅显示影响作用域与受影响数量，返回 `false`（零副作用）；
+     * - 在 15 秒确认窗口内对同一 `actionId` 二次确认时真正执行 [onExecute] 并清空待确认状态，返回 `true`。
+     */
+    fun triggerOrConfirmAction(
+        actionId: String,
+        dangerous: Boolean,
+        confirmPromptSupplier: (() -> PanelActionFeedback)? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        onExecute: () -> PanelActionFeedback
+    ): Boolean {
+        if (isReadOnlyLocked) {
+            pendingDangerousAction = null
+            postToast(false, "epiphy_surface2d.panel.toast.quarantineLocked", nowMs = nowMs)
+            return false
+        }
+        if (!dangerous) {
+            pendingDangerousAction = null
+            val fb = runCatching { onExecute() }.getOrElse {
+                PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed")
+            }
+            postToast(fb.ok, fb.messageKey, fb.args, nowMs)
+            return true
+        }
+        val curPending = pendingDangerousAction
+        if (curPending != null && curPending.actionId == actionId && nowMs - curPending.createdAtMs <= 15_000L) {
+            pendingDangerousAction = null
+            val fb = runCatching { onExecute() }.getOrElse {
+                PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed")
+            }
+            postToast(fb.ok, fb.messageKey, fb.args, nowMs)
+            return true
+        }
+        val promptFb = confirmPromptSupplier?.let { sup ->
+            runCatching { sup() }.getOrElse {
+                PanelActionFeedback(false, "epiphy_surface2d.panel.toast.actionFailed")
+            }
+        }
+        if (promptFb != null && !promptFb.ok) {
+            pendingDangerousAction = null
+            postToast(false, promptFb.messageKey, promptFb.args, nowMs)
+            return false
+        }
+        val promptKey = promptFb?.messageKey?.takeIf { it.isNotBlank() } ?: "epiphy_surface2d.panel.confirm.defaultDangerPrompt"
+        val promptArgs = promptFb?.args ?: listOf(actionId)
+        pendingDangerousAction = PendingDangerousAction(actionId, promptKey, promptArgs, nowMs)
+        postToast(true, promptKey, promptArgs, nowMs)
+        return false
+    }
+
+    fun cancelDangerousConfirmation(postAbortedToast: Boolean = true, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (pendingDangerousAction == null) return false
+        pendingDangerousAction = null
+        if (postAbortedToast) {
+            postToast(true, "epiphy_surface2d.panel.toast.confirmCancelled", nowMs = nowMs)
+        }
         return true
     }
 

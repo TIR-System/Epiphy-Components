@@ -914,6 +914,9 @@ object CoreEomPanelContributors {
                         actionId = "eom.rst.$sid",
                         labelKey = "epiphy.panel.eom.resetFaultBtn",
                         dangerous = true,
+                        confirmPromptSupplier = {
+                            PanelActionFeedback(true, "epiphy.panel.eom.confirmResetFault", listOf(sid))
+                        },
                         onInvoke = {
                             val ok = EomFastGate.resetSlotFaultAndSetActive(sid, true)
                             refreshSnapshot()
