@@ -2,7 +2,9 @@
 
 > 接手本仓库任何任务前，请先完整阅读本文件及 [`.agent/rules/epiphy-engineering-charter.md`](.agent/rules/epiphy-engineering-charter.md)。更详细的跨模块契约见 [`README-LLM.md`](README-LLM.md) 与 [`docs/control-bus-architecture-proposal.md`](docs/control-bus-architecture-proposal.md)。
 
-## 1. 五条硬性工作流准则（违反将直接触发 `./gradlew check` 失败）
+处理变更、复核或用户纠偏时，先读 [Epiphy 工程决策与验收 Skill](.agents/skills/epiphy-engineering/SKILL.md)。按工程宪章 §1 确认目标、应保留的行为与验证方法，交付前按 §8 复核。构建只检查已编码的约束。
+
+## 1. 五条硬性工作流准则
 
 1. **先拆解底层机制，再动代码（严禁针对具体结果/特定道具打表层补丁）**
    - 严格遵循 **「底层机制 ➔ 通用能力 ➔ 下游案例」** 的单向分层。

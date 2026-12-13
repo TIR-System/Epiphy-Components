@@ -1,0 +1,4 @@
+interface:
+  display_name: "Epiphy 工程决策与验收"
+  short_description: "从用户目标和保留条件出发，定位问题机制并验证改动后的实际行为"
+  default_prompt: "用 $epiphy-engineering 分析本次改动的原因、边界和验收证据。"
