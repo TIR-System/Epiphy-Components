@@ -1,8 +1,5 @@
 # 贡献与发布生命周期指南 (`CONTRIBUTING.md`)
 
-> 首次提交前请阅读[本地留档与门禁规程](.agents/skills/epiphy-engineering/references/commit.md)。需要 Python 3.10+，当前克隆须启用 .githooks。留档保存在本机 Git 目录，不要提交私人记录。
-> Before committing, follow the [local evidence procedure](.agents/skills/epiphy-engineering/references/commit.md). Use Python 3.10+ and enable .githooks in this clone. Keep records local.
-
 > **许可证声明 (License)**：  
 > ```text
 > Licensed under RAL v1.6.

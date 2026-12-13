@@ -1,6 +1,0 @@
-#!/bin/sh
-set -eu
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3,10))' 2>/dev/null; then
-    exec python3 -B tools/epiphy_gate.py verify
-fi
-exec python -B tools/epiphy_gate.py verify

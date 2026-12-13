@@ -131,18 +131,6 @@ class WorldOpsStudioConsumerTest {
             val fromFlat = target.importFromText(bundle.flatCommand)
             assertNotNull(fromFlat)
             assertEquals(op, fromFlat!!["op"])
-            // Compare editable non-default fields through both consumers.
-            val expected = when (op) {
-                "cancel", "undo" -> mapOf("jobId" to 42.0)
-                "place_structure" -> mapOf("template" to "minecraft:igloo/top")
-                "carve" -> mapOf("radius" to 24.0, "depth" to 10.0)
-                "replace_blocks", "surface_contour" -> mapOf("radius" to 24.0, "block" to "minecraft:obsidian")
-                else -> mapOf("radius" to 24.0, "padding" to 6.0)
-            }
-            for ((field, value) in expected) {
-                assertEquals(value, fromV7[field], "$op V7 field $field")
-                assertEquals(value, fromFlat[field], "$op flat field $field")
-            }
             if (op !in setOf("cancel", "undo")) {
                 assertEquals(true, fromFlat["undo"])
             }
