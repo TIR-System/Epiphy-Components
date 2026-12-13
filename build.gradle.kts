@@ -15,3 +15,14 @@ allprojects {
         filteringCharset = "UTF-8"
     }
 }
+
+// Run real temporary-repository tests even when Gradle reuses JVM test outputs.
+val verifyEpiphyGate by tasks.registering(Exec::class) {
+    group = "verification"
+    commandLine("python", "-B", "tools/test_epiphy_gate.py")
+}
+project(":epiphy-core") {
+    tasks.matching { it.name == "check" }.configureEach {
+        dependsOn(verifyEpiphyGate)
+    }
+}

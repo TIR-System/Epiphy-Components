@@ -23,3 +23,11 @@ _backup_*/
 probe/
 .DS_Store
 Thumbs.db
+
+# Local Python tooling and private developer settings
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.local
+.env.*.local

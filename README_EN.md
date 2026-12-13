@@ -1,59 +1,75 @@
-# Epiphy (`epiphy`)
+# Epiphy
 
-**Modular audiovisual & server infrastructure mod suite for Minecraft 1.20.1**
+**Minecraft 1.20.1 · Forge**　[中文](README.md)　·　[Downloads and release notes](https://github.com/TIR-System/Epiphy-Components/releases)
 
-Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Sinytra MixinBooster** (Kotlin 2.2.21 + Java 17). Install it as one bundled JAR, or pick individual modules.
+Welcome players with a town name as they arrive, draw a ring of light around a portal, or let a bell fade into the distance. Epiphy adds these effects to modpacks and gives server operators tools to replace blocks and place structures in batches.
 
-| I want to… | Start here |
-| :--- | :--- |
-| Drop into a modpack or server | [Installation](#installation) · [Compatibility & lifecycle](#compatibility--lifecycle) · [Modpack & server quick reference](#license-quick-reference-modpack-makers-server-operators--mod-developers) |
-| Call features from KubeJS, DataPacks or Kotlin/Java | [V7 declarative API](#v7-declarative-api) · [KubeJS gateway](#example-2-kubejs-script-long-term-supported) |
-| Write managed Mixins in a feature module | [EOM managed object model](#eom-managed-object-model--mixin-governance) · [EOM guide](docs/eom-guide-and-examples.md) |
-| Understand architecture & roadmaps | [Architecture at a glance](#architecture-at-a-glance) · [Control-bus spec](docs/control-bus-architecture-proposal.md) · [Next-stage roadmap](docs/next-stage-evolution-roadmap.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) |
-| Contribute | [Contributing & release lifecycle](CONTRIBUTING.md) · [Build & gates](#build--automated-gates) · [AI collaboration charter](AGENTS.md) · [Engineering charter](.agent/rules/epiphy-engineering-charter.md) |
+![Four feature diagrams showing a HUD banner, particle orbit, block sound source and structure placement](docs/epiphy-overview.svg)
 
-[中文](README.md) · [Contributing & releases](CONTRIBUTING.md) · [Next-stage roadmap](docs/next-stage-evolution-roadmap.md) · [2D GUI takeover roadmap](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md) · [LLM handover guide](README-LLM.md) · [License (RAL 1.6)](LICENSE.md) · [Ecosystem Addendum (RAL-ECO-MC)](LICENSE-ECO-MC.md)
-
----
-
-## Feature Overview
-
-| Area | What it provides | Module |
-| :--- | :--- | :--- |
-| **2D surfaces & UI** | Screen danmaku and custom panels, per-character rich-text animation (optional ModernUI SDF outlines), physical-resolution offscreen FBO compositing, container slot overlays, in-world floating panels, plus the `Num Lock` console and Studio exporter | `epiphy-surface2d` |
-| **3D items & world effects** | 3D item layers without `CodeChickenLib` (custom materials, shaders & procedural meshes) and batched world-space rings / spheres / helices aligned to vanilla and common shader pipelines | `epiphy-fx3d` |
-| **Spatial audio** | Server sound-field scheduling, block/entity anchors & cluster merging, streaming WAV/OGG/MP3/FLAC decode & 3D OpenAL channel control, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` | `epiphy-audio` |
-| **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge, weighted block replacement, surface contours, crater carving, `.nbt` structure placement & undo rollback), `world.ops@1` executor & `/epiphy worldops` | `epiphy-worldops` |
-| **Storage, assets & diagnostics** | External atomic JSON storage with copied-save forking, `shared-assets/` content-addressed asset distribution, server-wide block tracker, rate-limited async logging, DataPack V7 auto-loading & performance reports | `epiphy-core` |
-| **Governance & extension** | Control bus with tri-state permission valve (`/epiphy` command hub), V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
-| **KubeJS integration (long-term supported)** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed; calling native mod features from KubeJS is long-term supported and contributions / feedback are welcome | `compat` source sets of `epiphy-core` · `epiphy-bus` |
-
----
+[Install](#installation) · [Make a banner](#make-your-first-banner) · [Commands](#common-commands) · [Extend Epiphy](#extend-epiphy) · [Contribute](#contribute-and-give-feedback) · [License](#authors--license)
 
 ## Installation
 
-**Required**: `Minecraft 1.20.1` · `Forge 47.2.20+` · `Kotlin for Forge 4.12.0+` · `Sinytra MixinBooster 0.1.3+` (`MixinExtras` is bundled)  
-**Optional soft dependencies** (enabled automatically when present): `KubeJS 2001.6.5+` · `ModernUI` · `Curios API`
+For your first installation, choose the file ending in **`-bundle.jar`**. It includes all feature modules and the Studio editor used below.
 
-| Mode | Files in `mods/` | When to use |
-| :--- | :--- | :--- |
-| **Bundle** | `epiphy-<version>-bundle.jar` | Install everything at once (`core-bus` + Surface2D + 3DFX + Audio + WorldOps) |
-| **Per module** | One base: `epiphy-<version>-core-bus.jar` (with control bus and permission governance) or `epiphy-<version>-core-lite.jar` (minimal base without governance); then add `epiphy-surface2d` / `epiphy-fx3d` / `epiphy-audio` / `epiphy-worldops` as needed (plus standalone pure-Java `epiphy-<version>-object-model.jar`) | Dedicated servers, partial setups |
+1. Use **Minecraft 1.20.1** with **Forge 47.2.20+**. Only Forge is supported.
+2. Put **Kotlin for Forge 4.x (4.12.0 or later)**, **Sinytra MixinBooster 0.1.3+** and the **Epiphy bundle** in the same instance’s `mods/` folder. MixinExtras is included.
+3. Join a world and press <kbd>Num Lock</kbd> to open the Epiphy console.
 
-> [!NOTE]
-> `core-bus` and `core-lite` share `modId = "epiphy"`, so install only one. Feature modules run on either base without separate builds.
+No number pad? Search for Epiphy in the game’s key bindings or run `/epiphy surface2d panel` if you have permission. If you use a modpack, check whether it already includes Epiphy before adding files.
 
----
+<details>
+<summary><b>Modular installation</b> · Which files do I need for just a few features?</summary>
+
+Choose one base and add the modules you need. Keep the bundle separate from modular installations. The two bases share a mod ID and cannot be installed together.
+
+| Base | When to use it |
+| --- | --- |
+| `epiphy-<version>-core-bus.jar` | Servers and packs that need permission management, the control bus and auditing |
+| `epiphy-<version>-core-lite.jar` | Minimal installations that do not need bus governance |
+
+Both bases include the object model runtime. The standalone `object-model.jar` is for developers using that library separately. KubeJS 2001.6.5+, ModernUI and Curios API are optional. The banner tutorial needs none of them.
+
+</details>
+
+## Feature Overview
+
+| What you can do | Module |
+| --- | --- |
+| Show quest prompts, animated captions, inventory markers or floating panels. Open the console and Studio. | `epiphy-surface2d` |
+| Add 3D layers to items and draw rings, shells or spirals in the world. | `epiphy-fx3d` |
+| Attach sounds to blocks or entities, tune distance falloff and play WAV, OGG, MP3 or FLAC files. | `epiphy-audio` |
+| Clear fluids, replace blocks, trace terrain or place structures in batches on the server. | `epiphy-worldops` |
+
+## Make your first banner
+
+Put **Welcome to Starport** at the top of your screen. You can stop after step 3 to keep it as a preview.
+
+1. Open **Studio** from the console’s **Overview** page or run `/epiphy surface2d studio`.
+2. Choose **2D HUD & Danmaku Overlay**, select **Push Banner (push)** and set the title to “Welcome to Starport”.
+3. Drag the banner on the right canvas. Use **1:1 Preview** to check the position, then press <kbd>Esc</kbd> to return to the editor.
+4. To try it in the world, choose **Flat Command → Copy Active Export**. Check that the command starts with `/epiphy surface2d self` before pasting it into chat and running it. This requires permission.
+
+Save a draft under a new name such as `starport_01` before leaving. Drafts live in `epiphy-data/studio-drafts/` under your game directory. Reusing a name overwrites the previous draft.
+
+## Common commands
+
+| Task | Command |
+| --- | --- |
+| Look up commands and parameters | `/epiphy help` |
+| Open the console | `/epiphy surface2d panel` |
+| Go straight to the banner editor | `/epiphy surface2d studio surface2d.hud` |
+| List active terrain jobs | `/epiphy worldops list` |
+
+> [!WARNING]
+> **Back up your world before editing terrain.** Cancelling stops future work and leaves existing changes in place. Undo journals have limited capacity and disappear on restart. Cancellation or unloaded chunks can prevent full recovery. Clicking the “cancel all” example in help may run it immediately.
 
 ## Compatibility & Lifecycle
 
-> [!IMPORTANT]
-> 1. **Forge only**: no Fabric version is planned.
-> 2. **V7 as sole native protocol**: `dev.epiphy.api.v7.*` is the single declarative protocol SSOT across the codebase; historical `PROTO v6` documentation is archived under `docs/archive/proto_v6_schema.json` without legacy script-era adapters in native modules.
-> 3. **Per-component localization merged via Control Bus**: all command outputs, error notices, and UI labels live in each component's own `assets/<modid>/lang/{en_us,zh_cn}.json` and merge into `ControlBusSpi.textCatalog` (`BusTextCatalog`) with zero hardcoded single-language strings in source code.
-> 4. **The KubeJS-script feature edition is formally EOL, while calling this native mod from KubeJS is long-term supported**:
->    - **EOL (unmaintained)**: The legacy pure-KubeJS script edition that implemented Epiphy components in `.js` scripts is archived on the `legacy-kubejs` branch (tag `v6.3.0-kubejs-eol`) with no coexistence period or maintenance. **Downgrading data back to the script edition is not guaranteed** — back up saves and `epiphy-data/` before upgrading.
->    - **Long-term supported (contributions & feedback welcome)**: With this native mod installed, **calling Epiphy's native mod APIs from KubeJS scripts (`EpiphyNative` / `EpiphyControlBus` / V7) is an officially supported long-term workflow and welcomes contributions and feedback** — unless KubeJS itself ceases to be a mainstream scripting tool for newer Minecraft versions.
+**Calling native Epiphy from KubeJS remains supported long term.** The old script-only edition reached EOL on the `legacy-kubejs` branch at tag `v6.3.0-kubejs-eol`. The two editions cannot coexist. Older versions may not read newer data. Back up your worlds and `epiphy-data/` before upgrading or trying Alpha or Nightly builds.
+
+<details>
+<summary>Which release channel should I choose?</summary>
 
 ### Release Channels (see [`CONTRIBUTING.md`](CONTRIBUTING.md))
 
@@ -65,7 +81,34 @@ Built for **Minecraft 1.20.1 · Forge 47.2.20+ · Kotlin for Forge 4.12.0+ · Si
 | **Early Alpha (`Alpha`)** | `X.Y.Z-alpha.N` | Developers & early testers; curated checkpoint with basic smoke checks (**slightly safer than `Nightly Build`**), no compatibility guarantee — back up first |
 | **Nightly Build** | `X.Y.Z-nightly.<date>.<sha>` | Core developers & advanced testers; automated snapshots from `main` with **no stability, compatibility, or save-readability guarantee** — back up saves and `epiphy-data/` first |
 
+</details>
+
 ---
+
+## Extend Epiphy
+
+Want the banner to appear when a player enters town? Design it in Studio, then use KubeJS or a mod to decide when it appears. Data packs can also describe effects in V7 JSON.
+
+[Module details](#module-details) · [V7 API](#v7-declarative-api) · [KubeJS example](#example-2-kubejs-script-long-term-supported) · [EOM guide](docs/eom-guide-and-examples.md) · [Architecture](#architecture-at-a-glance) · [Build](#build--automated-gates)
+
+### Module details
+
+<details>
+<summary>Rendering, audio, storage, permissions and script gateways</summary>
+
+| Area | What it provides | Module |
+| :--- | :--- | :--- |
+| **2D surfaces & UI** | Screen danmaku and custom panels, per-character rich-text animation (optional ModernUI SDF outlines), physical-resolution offscreen FBO compositing, container slot overlays, in-world floating panels, plus the `Num Lock` console and Studio exporter | `epiphy-surface2d` |
+| **3D items & world effects** | 3D item layers without `CodeChickenLib` (custom materials, shaders & procedural meshes) and batched world-space rings / spheres / helices aligned to vanilla and common shader pipelines | `epiphy-fx3d` |
+| **Spatial audio** | Server sound-field scheduling, block/entity anchors & cluster merging, streaming WAV/OGG/MP3/FLAC decode & 3D OpenAL channel control, vanilla music ducking, `audio.field@1` executor & `/epiphy audio` | `epiphy-audio` |
+| **Server spatial operations** | Server-only, zero-Mixin, zero-reflection budgeted spatial batching (fluid purge, weighted block replacement, surface contours, crater carving, `.nbt` structure placement & undo rollback), `world.ops@1` executor & `/epiphy worldops` | `epiphy-worldops` |
+| **Storage, assets & diagnostics** | External atomic JSON storage with copied-save forking, `shared-assets/` content-addressed asset distribution, server-wide block tracker, rate-limited async logging, DataPack V7 auto-loading & performance reports | `epiphy-core` |
+| **Governance & extension** | Control bus with tri-state permission valve (`/epiphy` command hub), V7 declarative protocol, pure Java 17 zero-dependency EOM managed object model, 5-tier Mod-attributed zero-classload Mixin coexistence graph | `epiphy-bus` · `epiphy-object-model` · `epiphy-api` |
+| **KubeJS integration (long-term supported)** | Governed facades `EpiphyNative`, `EpiphyMath`, `EpiphyControlBus` and pure-data module facades exposed automatically when KubeJS is installed; calling native mod features from KubeJS is long-term supported and contributions / feedback are welcome | `compat` source sets of `epiphy-core` · `epiphy-bus` |
+
+The native mod uses Kotlin 2.2.21 and Java 17. Each module maintains `assets/<modid>/lang/{en_us,zh_cn}.json`, combined by `BusTextCatalog`. Use `dev.epiphy.api.v7.*` for declarations. The [PROTO v6 archive](docs/archive/proto_v6_schema.json) is for reference only. There is no built-in converter.
+
+</details>
 
 ## V7 Declarative API
 
@@ -88,7 +131,7 @@ V7 manifests share one validation and dispatch pipeline across three long-term s
 
 ### Capability executors
 
-All native module capabilities have registered executors. When running a partial per-module setup without a required module, manifest loading returns `EXECUTOR_NOT_REGISTERED` instead of silently dropping steps.
+The table separates executable operations from presets used by other operations. With a modular installation, check that the required modules are loaded. A missing executor causes manifest loading to return `EXECUTOR_NOT_REGISTERED`.
 
 | Capability | Executor |
 | :--- | :--- |
@@ -100,6 +143,9 @@ All native module capabilities have registered executors. When running a partial
 | `world.ops` | Registered (`epiphy-worldops`) |
 
 ### Example 1: Strongly-typed Kotlin / Java API
+
+<details>
+<summary>Kotlin example · create, load, trigger and revoke</summary>
 
 ```kotlin
 // A V7 manifest owned by "example_pack"; programId lets you trigger runtime templates or revoke as a unit
@@ -176,7 +222,12 @@ runtime.triggerRuntimeSteps("demo_prog", mapOf("source" to "player_interact")) /
 runtime.revokeProgram("demo_prog")                                             // revoke as a unit
 ```
 
+</details>
+
 ### Example 2: KubeJS Script (Long-Term Supported)
+
+<details>
+<summary>KubeJS example · check capabilities and validate a manifest</summary>
 
 ```js
 // 1. Check capability availability (module & executor presence)
@@ -211,6 +262,8 @@ if (!checkRes.valid) {
 }
 ```
 
+</details>
+
 > Equivalent JSON manifests can also be dropped directly into vanilla DataPacks at `data/<namespace>/epiphy_v7/<file>.json` for automatic `/reload` updates.
 
 > [!TIP]
@@ -222,7 +275,20 @@ if (!checkRes.valid) {
 
 - **Unified commands**: parsed and suggested via `V7FlatSpecParser`, covering `/epiphy help`, `auth` (tri-state permissions & fine-grained `AUTHORIZED` grants), `debug` (`log` & `renderperf`), `surface2d` (alias `danmaku`), `fx3d`, `audio`, and `worldops` (`purge` / `sweep` / `replace` / `contour` / `carve` / `structure` / `undo` / `cancel` / `list` / `status`).
 - **Interactive console & topology graphs**: press `Num Lock` (default) or run `/epiphy surface2d panel` to open `EpiphyControlPanelScreen` (all module config buttons upgrade automatically). Built-in views inspect EOM managed injection chains and the Mixin host coexistence graph with 5-tier Mod attribution, zero-classload ASM method details, node dragging, hide/restore, and an expandable inspector.
-- **Standalone Visual Studio Workbench**: open `EpiphyStudioScreen` from the Overview page or `/epiphy surface2d studio` (automatically read-only under quarantine mode). Covers all 8 capability targets (`surface2d.hud`, `surface2d.block`, `fx3d.world`, `fx3d.point_instance`, `fx3d.item`, `audio.field`, `world.ops`, `object_model`) with built-in HSVA color picker, block/item picker, 3-source audio browser, world-passthrough 2D drag canvas, 3D mini previews, external draft storage, and round-trip V7 JSON / `define` preset / flat command / KubeJS snippet import/export.
+
+**Which formats does Studio support?**
+
+With all modules installed, the standalone editor (`EpiphyStudioScreen`) offers eight targets. Adjust values with a color picker, block and item pickers, an audio browser and a draggable canvas. Some 3D previews simplify the output, so check your result in the game.
+
+| Target | What to check |
+| --- | --- |
+| `surface2d.hud`, `surface2d.block` | Available formats depend on the operation. Block binding has no flat command. |
+| `fx3d.world`, `fx3d.point_instance`, `fx3d.item` | Define point instances as presets and reference them from world effects. |
+| `audio.field` | Check the dimension and coordinates after exporting positional audio. Formats use different reference points. |
+| `world.ops` | Check the operation and range before running it. Import may omit parameters. |
+| `object_model` | Export V7 steps and KubeJS snippets. |
+
+Depending on the operation, you can export V7 JSON, `define` presets, flat commands or KubeJS snippets. **Some exports cannot be imported back intact.** Keep a draft for editing. Quarantine mode prevents saving drafts and starting live previews.
 
 ---
 
@@ -251,6 +317,9 @@ if (!checkRes.valid) {
 
 ### Minimal example: a managed Mixin
 
+<details>
+<summary>Java example · declare a managed injection point</summary>
+
 ```java
 @V7Envelope(owner = "example_mod", programId = "item_overlay", side = EomMixinSide.CLIENT)
 public final class ItemOverlayV7 {
@@ -272,6 +341,8 @@ public final class ItemOverlayV7 {
 }
 ```
 
+</details>
+
 Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each inner `static @Mixin` picks a target class, and each `@EomNode` declares that method's slots, topology and fault policy. `.mixins.json` keeps empty class lists; inner Mixins are discovered by the plugin. Full rules, per-annotation fallbacks and known limits are in the **[EOM guide](docs/eom-guide-and-examples.md)**.
 
 > [!NOTE]
@@ -280,6 +351,8 @@ Three layers, three jobs: `@V7Envelope` declares ownership and defaults, each in
 ---
 
 ## Architecture at a Glance
+
+This diagram shows the governed installation. Solid lines trace requests. Dotted lines show dependencies and coordination.
 
 ```mermaid
 flowchart TB
@@ -358,7 +431,7 @@ Runtime requests flow top-down through the control bus; peer feature modules hav
 
 ## Build & Automated Gates
 
-Requires **JDK 17** (Gradle detects it under `~/.jdks`):
+Install **JDK 17, Git and Python 3.10+**. Run the command below at the repository root, or use `.\gradlew.bat check build` in Windows PowerShell. Follow the [local evidence procedure](.agents/skills/epiphy-engineering/references/commit.md) before committing.
 
 ```bash
 ./gradlew check build
@@ -379,11 +452,24 @@ Read the [AI collaboration charter](AGENTS.md) and [engineering charter](.agent/
 
 ---
 
+## Contribute and give feedback
+
+**You can help without writing code.** Flag a confusing instruction, reproduce a display issue or suggest clearer wording in either language.
+
+- **Report a bug.** [Search existing issues](https://github.com/TIR-System/Epiphy-Components/issues), then [open a bug report](https://github.com/TIR-System/Epiphy-Components/issues/new?template=bug_report.yml). Include versions, installation type, steps, expected and actual results, full logs and the managed console snapshot. For multiplayer, include both client and server logs. Redact personal information and credentials.
+- **Suggest a feature or workflow.** Check the [roadmap](docs/next-stage-evolution-roadmap.md) and [GUI plans](docs/surface2d-gui-takeover-and-v7-preset-roadmap.md), then [open a proposal](https://github.com/TIR-System/Epiphy-Components/issues/new?template=feature_proposal.yml). Describe what you tried, where you got stuck and what would help.
+- **Contribute changes.** For typos, translations and small fixes, [open a pull request](https://github.com/TIR-System/Epiphy-Components/compare). Discuss protocol, architecture and larger changes first. See the [contribution guide](CONTRIBUTING.md) for art credits and licensing.
+
+See also the [PR checklist](.github/PULL_REQUEST_TEMPLATE.md), [engineering skill](.agents/skills/epiphy-engineering/SKILL.md) and [LLM handover guide](README-LLM.md).
+
+---
+
 ## Authors & License
 
 - **Epiphy-iLLUMs**: project founder, gameplay design, core maintainer; responsible for core feature design and implementation, project structure, modularization, debugging and refactoring direction.
 - **Art Contributors**: *Dedicated attribution section; all art asset contributors are credited here (see [`CONTRIBUTING.md`](CONTRIBUTING.md) §6.2 for art contribution licensing).*
 - **Gemini 4 series** / **Claude 5.5 series**: architecture assistance, component development, debugging and optimization suggestions.
+- **ChatGPT 6.3 series** (project credit) · OpenAI Codex assisted with usability and defensive security reviews, engineering guidance, automated checks and bilingual documentation.
 - **DeepSeek**: mascot.
 
 ```text
