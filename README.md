@@ -501,10 +501,9 @@ flowchart TB
 
 - **Epiphy-iLLUMs**：项目发起人、玩法设计、核心维护者；负责核心功能设计与实现、工程结构制定、模块化构思、纠错与重构方向。
 - **美术贡献者（Art Contributors）**：*单列署名栏，向本项目贡献美术资源的作者均独立署名于此（贡献授权见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §6.2）。*
-- **Gemini 4 系列**在框架设计确定后，主要负责各组件的首轮快速实现。
+- **Gemini 4 系列**（使用 Antigravity Agent）在框架设计确定后，主要负责各组件的首轮快速实现。随后参与 WorldOps 调度、音频准入、EOM 预绑定及提交门禁的修订，见[12 月 14 日复核](docs/audit-2026-12-14.md)。
 - **Claude 5.5 系列**参与部分代码审计与界面设计，并为后续演进提供建议。
-- **Antigravity Agent** 参与 WorldOps 调度、音频准入、EOM 预绑定及提交门禁的修订，见[12 月 14 日复核](docs/audit-2026-12-14.md)。
-- **OpenAI Codex（ChatGPT 6.3 系列）** 参与用户审计、工程流程设计、Studio 草稿版本管理与渲染时钟审查，见[后续复核](docs/audit-2026-12-15.md)。
+- **ChatGPT 6.3 系列**（使用 Codex）参与用户审计、工程流程设计、Studio 草稿版本管理与渲染时钟审查，见[12 月 15 日复核](docs/audit-2026-12-15.md)。
 - **DeepSeek**：吉祥物（Mascot）。
 
 ```text

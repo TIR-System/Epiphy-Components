@@ -501,10 +501,9 @@ Documentation corrections, translations and local fixes can be submitted as pull
 
 - **Epiphy-iLLUMs**: project founder, gameplay design, core maintainer; responsible for core feature design and implementation, project structure, modularization, debugging and refactoring direction.
 - **Art Contributors**: *Dedicated attribution section; all art asset contributors are credited here (see [`CONTRIBUTING.md`](CONTRIBUTING.md) §6.2 for art contribution licensing).*
-- **Gemini 4 series** implemented the first working versions of components once the framework design was in place.
+- **Gemini 4 series** (via Antigravity Agent) implemented the first working versions of components once the framework design was in place. It also contributed to WorldOps scheduling, audio admission, EOM prebinding and commit checks. See the [December 14 review](docs/audit-2026-12-14.md).
 - **Claude 5.5 series** reviewed parts of the codebase, worked on the UI and proposed improvements for future iterations.
-- **Antigravity Agent** worked on WorldOps scheduling, audio admission, EOM prebinding and commit checks. See the [December 14 review](docs/audit-2026-12-14.md).
-- **OpenAI Codex (ChatGPT 6.3 series)** contributed to the user audit, engineering workflow, Studio revision handling and renderer clock checks. See the [follow-up review](docs/audit-2026-12-15.md).
+- **ChatGPT 6.3 series** (via Codex) contributed to user audits, engineering workflow design, Studio draft revision handling and renderer clock checks. See the [December 15 review](docs/audit-2026-12-15.md).
 - **DeepSeek**: mascot.
 
 ```text
