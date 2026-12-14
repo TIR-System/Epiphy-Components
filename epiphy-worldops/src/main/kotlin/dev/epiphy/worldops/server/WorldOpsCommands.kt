@@ -78,7 +78,7 @@ object WorldOpsCommands {
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops contour [r=16 width=2 thickness=3 block=minecraft:obsidian undo=true]", "epiphy_worldops.cmd.help.contour", "/epiphy worldops contour r=16 width=2 thickness=3 block=minecraft:obsidian undo=true", runDirectly = false, scope = "worldops.place"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops carve [r=16 depth=10 undo=true]", "epiphy_worldops.cmd.help.carve", "/epiphy worldops carve r=16 depth=10 undo=true", runDirectly = false, scope = "worldops.place"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops structure <templateId> [rotation=0 snap=true undo=true]", "epiphy_worldops.cmd.help.structure", "/epiphy worldops structure \"minecraft:igloo/top\" snap=true undo=true", runDirectly = false, scope = "worldops.place"),
-                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops undo <jobId>", "epiphy_worldops.cmd.help.undo", "/epiphy worldops undo ", runDirectly = false, scope = "worldops.cancel"),
+                EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops undo <jobId> [force]", "epiphy_worldops.cmd.help.undo", "/epiphy worldops undo ", runDirectly = false, scope = "worldops.cancel"),
                 EpiphySubcommandRegistry.CommandHelpItem("/epiphy worldops cancel <jobId|all>", "epiphy_worldops.cmd.help.cancel", "/epiphy worldops cancel ", runDirectly = false, scope = "worldops.cancel")
             ),
             nodeBuilder = ::buildNode
@@ -121,9 +121,8 @@ object WorldOpsCommands {
                 return CancelCommandDecision.NoneMatched
             }
             val issuedAt = pendingCancelAllByActor[normActor]
-            val explicitlyConfirmed = cleanConfirm == "confirm" ||
-                (issuedAt != null && (nowMs - issuedAt) in 0..CANCEL_CONFIRM_TTL_MS && cleanConfirm == "confirm")
-            if (!explicitlyConfirmed) {
+            val hasValidPending = issuedAt != null && (nowMs - issuedAt) in 0..CANCEL_CONFIRM_TTL_MS
+            if (cleanConfirm != "confirm" || !hasValidPending) {
                 pendingCancelAllByActor[normActor] = nowMs
                 return CancelCommandDecision.RequireConfirm(activeNow)
             }
@@ -200,23 +199,17 @@ object WorldOpsCommands {
                     .then(
                         Commands.argument("jobId", LongArgumentType.longArg(1L))
                             .executes { ctx ->
-                                if (!auth(ctx.source, "worldops.cancel")) return@executes 0
-                                val targetId = LongArgumentType.getLong(ctx, "jobId")
-                                val summary = WorldOpsScheduler.getUndoJournalSummary(targetId)
-                                val res = WorldOpsScheduler.startUndoRollback(ctx.source.textName, targetId)
-                                if (res == null) {
-                                    replyErr(ctx.source, "epiphy_worldops.cmd.undo.missing", targetId)
-                                    0
-                                } else {
-                                    val key = if (summary?.second == true) {
-                                        "epiphy_worldops.cmd.undo.started_truncated"
-                                    } else {
-                                        "epiphy_worldops.cmd.undo.started"
-                                    }
-                                    replyInfo(ctx.source, key, res.first, targetId, res.second)
-                                    1
-                                }
+                                executeUndo(ctx.source, auth, LongArgumentType.getLong(ctx, "jobId"), forceOverwrite = false)
                             }
+                            .then(
+                                Commands.argument("mode", StringArgumentType.word())
+                                    .suggests { _, b -> SharedSuggestionProvider.suggest(listOf("force", "safe"), b) }
+                                    .executes { ctx ->
+                                        val mode = StringArgumentType.getString(ctx, "mode").trim().lowercase(Locale.ROOT)
+                                        val force = mode == "force" || mode == "force=true"
+                                        executeUndo(ctx.source, auth, LongArgumentType.getLong(ctx, "jobId"), forceOverwrite = force)
+                                    }
+                            )
                     )
             )
             .then(
@@ -281,6 +274,34 @@ object WorldOpsCommands {
                             )
                     )
             )
+    }
+
+    private fun executeUndo(
+        src: CommandSourceStack,
+        auth: (CommandSourceStack, String) -> Boolean,
+        targetId: Long,
+        forceOverwrite: Boolean
+    ): Int {
+        if (!auth(src, "worldops.cancel")) return 0
+        val summary = WorldOpsScheduler.getUndoJournalSummary(targetId)
+        val policy = if (forceOverwrite) {
+            dev.epiphy.worldops.kernel.WorldOpsUndoJournal.ConflictPolicy.FORCE_OVERWRITE
+        } else {
+            dev.epiphy.worldops.kernel.WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        }
+        val res = WorldOpsScheduler.startUndoRollback(src.textName, targetId, policy)
+        return if (res == null) {
+            replyErr(src, "epiphy_worldops.cmd.undo.missing", targetId)
+            0
+        } else {
+            val key = when {
+                forceOverwrite -> "epiphy_worldops.cmd.undo.started_force"
+                summary?.second == true -> "epiphy_worldops.cmd.undo.started_truncated"
+                else -> "epiphy_worldops.cmd.undo.started"
+            }
+            replyInfo(src, key, res.first, targetId, res.second)
+            1
+        }
     }
 
     private fun handleCancelDecision(src: CommandSourceStack, dec: CancelCommandDecision): Int = when (dec) {

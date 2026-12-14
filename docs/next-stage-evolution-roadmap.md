@@ -11,6 +11,14 @@
 
 ---
 
+### 轨道 B 与 GUI 接管的下一轮实验（计划）
+
+按[产品边界](engineering-lifecycle-proposal.md#产品边界与开发过程)审查[行为分叉提案](eom-behavior-forking.md)。游戏内替换绘制属于界面创作。Surface2D 负责选择与预览，EOM 验证执行版本的切换和撤销。通用 JVM 编辑器超出本项目职责，独立评估。先不扩大公共 API。
+
+1. 用一个此前未知的界面验证能否从公共入口取得可信实现、操作原实例并切换。没有可控入口时保留原路径并报告限制。不能以遮盖旧绘制证明接管。
+2. 比较未启用、替换和撤销三种状态。记录原绘制与新绘制调用次数，核对输入、提示和其他区域。替换后旧绘制仍执行或撤销后重复执行都应判失败。
+3. 反复编辑、切换界面、注入编译失败再卸载。测启动与帧开销、保留版本数和恢复结果。若失效版本持续累积，暂停扩大覆盖面。保留复验样本和结论后再决定是否继续。
+
 ## 1. 整体三条演进轨道与衔接关系
 
 ```mermaid
@@ -90,7 +98,7 @@ flowchart LR
 
 - [x] 模块能力：`surface2d.block`、`surface2d.hud`（含图元节点模板与轨道）、`fx3d.item`、`fx3d.world`、`fx3d.point_instance`、`audio.field`、`world.ops` 与 `object_model` 覆盖公开操作、320/454/宽屏响应式可达性与描述符显隐驱动。
 - [x] 音频资产：原版/模组注册音源（含本地化字幕/分类）、本地 `file:` 及别名和服务端 `server:`（OP 门控异步扫描与报价）支持可视化浏览、试听并往返保留；服务端 MP3 场景已验证 `transfer -> verify -> ExternalAudioDecoder` 链路。
-- [x] 导出消费者：V7 清单（经 `V7ProgramParser` 校验）、`define` 预设、扁平指令（经 `V7FlatSpecParser` 校验）和 KubeJS 片段（经真实 Facade 签名与回读校验）支持替换/合并差异预览、失败零污染保护与不可用原因提示。
+- [x] 导出消费者：V7 清单（经 `V7ProgramParser` 校验）、`define` 预设、扁平指令（经 `V7FlatSpecParser` 校验）和 KubeJS 片段（经真实 Facade 签名与回读校验）支持 GUI 应用前逐字段替换/合并差异预览模态窗、按目标隔离草稿会话与统一覆盖确认、失败零污染保护及不可用原因提示。
 - [x] 模块与权限：验证可选 `StudioMediaHostSpi` 缺席、`core-bus` / `core-lite` 两类底座及 `FAULT_QUARANTINED` 隔离只读锁定（拦截临时编辑、导入、草稿写入/删除与预览，保留只读浏览与文本导出）。
 
 ### 2.5 轨道 A 分阶段推进表（Stage C1 — C4）

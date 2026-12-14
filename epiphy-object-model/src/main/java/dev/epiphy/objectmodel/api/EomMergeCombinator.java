@@ -5,6 +5,11 @@ import java.util.Map;
 
 /**
  * 非线性 DAG 拓扑执行中用于归约同一 {@code mergeGroup} 多分支结果的函数式汇合器。
+ *
+ * <p>契约说明：{@code branchResults} 为当前汇合组各成员分支结果的只读不可变视图
+ * （{@link java.util.Collections#unmodifiableMap(Map)}），直接调用 {@code put}/{@code remove}/{@code clear}
+ * 会抛出 {@link UnsupportedOperationException}。若归约逻辑需要增删改键值，请先复制到可变映射
+ * （例如 {@code new LinkedHashMap<>(branchResults)}）再操作。
  */
 @FunctionalInterface
 public interface EomMergeCombinator {

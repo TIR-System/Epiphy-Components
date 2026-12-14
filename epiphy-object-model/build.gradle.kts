@@ -45,3 +45,14 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.test {
     useJUnitPlatform()
 }
+
+val auditTopologyPlan by tasks.registering(JavaExec::class) {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.objectmodel.TopologyPlanAudit")
+}
+
+tasks.named("check") {
+    dependsOn(auditTopologyPlan)
+}

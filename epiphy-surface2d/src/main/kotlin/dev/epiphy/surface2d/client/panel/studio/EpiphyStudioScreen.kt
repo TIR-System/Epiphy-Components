@@ -65,6 +65,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
     private val inspectorScrollbar = PanelIndustrialWidgets.PanelScrollbar()
     private val exportScrollbar = PanelIndustrialWidgets.PanelScrollbar()
     private val draftScrollbar = PanelIndustrialWidgets.PanelScrollbar()
+    private val importDiffScrollbar = PanelIndustrialWidgets.PanelScrollbar()
 
     private var activeColorPicker: ColorPickerWidget? = null
     private var activeBlockItemPicker: BlockItemPickerModal? = null
@@ -74,6 +75,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
     private var cachedDraftSummaries: List<StudioDraftStorage.DraftSummary> = emptyList()
     private var draftDrawerScrollRow: Int = 0
     private val draftDrawerVisibleRows: Int = 5
+    private var importDiffScrollRow: Int = 0
+    private val importDiffVisibleRows: Int = 5
     private var cachedExportTargetId: String? = null
     private var cachedExportRevision: Long = -1L
     private var cachedExportBundle: StudioExportBundle? = null
@@ -103,6 +106,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
     private var hoveredTooltipStartMs: Long = 0L
     private var lastDisplayedFeedback: StudioViewModel.FeedbackBanner? = null
     private var draftModalBounds = intArrayOf(0, 0, 0, 0)
+    private var importModalBounds = intArrayOf(0, 0, 0, 0)
     private var unsavedModalBounds = intArrayOf(0, 0, 0, 0)
 
     private data class HitBox(
@@ -284,6 +288,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                     is StudioViewModel.ModalState.BlockItemPicker -> activeBlockItemPicker?.render(g, this@EpiphyStudioScreen.font, this@EpiphyStudioScreen.width, this@EpiphyStudioScreen.height, mouseX, mouseY)
                     is StudioViewModel.ModalState.AudioBrowser -> activeAudioBrowser?.render(g, this@EpiphyStudioScreen.font, this@EpiphyStudioScreen.width, this@EpiphyStudioScreen.height, mouseX, mouseY)
                     StudioViewModel.ModalState.DraftDrawer -> renderDraftDrawerModal(g, mouseX, mouseY)
+                    StudioViewModel.ModalState.ImportDiffConfirm -> renderImportDiffConfirmModal(g, mouseX, mouseY)
                     StudioViewModel.ModalState.UnsavedCloseConfirm -> renderUnsavedCloseConfirmModal(g, mouseX, mouseY)
                     StudioViewModel.ModalState.None -> {}
                 }
@@ -337,6 +342,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                     focusedEditor = null
                     activeDropdown = null
                     viewModel.selectTarget(chosen)
+                    textEditor.reset(viewModel.currentDraftTitle, 64)
                     inspectorScrollY = 0
                 },
                 onDismiss = { activeDropdown = null }
@@ -485,10 +491,12 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         addAction("top.impmode", impModeLbl, viewModel.importApplyMode == StudioViewModel.ImportApplyMode.MERGE, !locked) {
             viewModel.toggleImportApplyMode()
         }
-        addAction("top.imp", impLbl, false, !locked) {
+        addAction("top.imp", impLbl, viewModel.activeModal is StudioViewModel.ModalState.ImportDiffConfirm, !locked) {
             commitPendingNumericEditIfAny()
+            focusedEditor = null
+            importDiffScrollRow = 0
             val clip = Minecraft.getInstance().keyboardHandler.clipboard
-            viewModel.importFromClipboardText(clip)
+            viewModel.beginClipboardImportInteractive(clip)
         }
         addAction("top.draft", draftLbl, viewModel.activeModal is StudioViewModel.ModalState.DraftDrawer, true) {
             commitPendingNumericEditIfAny()
@@ -624,7 +632,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                 )
                 val fg = if (sel) PanelTheme.TEXT_ON_DARK else PanelTheme.TEXT_INK
                 val subFg = if (sel) PanelTheme.ACCENT_ORANGE else PanelTheme.TEXT_CAPTION
-                g.drawString(this.font, ellipsize(tr(t.titleKey), innerW - 18 - shiftX), x + 10 + shiftX, cy + 3, fg, false)
+                val targetTitleTxt = if (viewModel.isTargetDirty(t.targetId)) "${tr(t.titleKey)} *" else tr(t.titleKey)
+                g.drawString(this.font, ellipsize(targetTitleTxt, innerW - 18 - shiftX), x + 10 + shiftX, cy + 3, fg, false)
                 g.drawString(this.font, ellipsize(t.targetId, innerW - 18 - shiftX), x + 10 + shiftX, cy + 12, subFg, false)
                 registerHit(x + 6, cy, innerW - 8, 22, enabled = true, tooltipKey = t.subtitleKey) {
                     commitPendingNumericEditIfAny()
@@ -634,6 +643,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                     focusedEditor = null
                     activeDropdown = null
                     viewModel.selectTarget(t.targetId)
+                    textEditor.reset(viewModel.currentDraftTitle, 64)
                     inspectorScrollY = 0
                 }
                 cy += 25
@@ -1260,9 +1270,8 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                     }
                 }
                 drawBtn(g, "drf.dl.$idx", tr("epiphy_surface2d.studio.drafts.deleteBtn"), ldX + btnLoadW + 3, ry + 1, btnDelW, 18, primary = false, active = false, enabled = !locked, mouseX = mouseX, mouseY = mouseY) {
-                    if (viewModel.deleteDraft(item.fileSlug)) {
-                        refreshDraftSummariesCache()
-                    }
+                    viewModel.deleteDraft(item.fileSlug, item.revisionToken)
+                    refreshDraftSummariesCache()
                 }
                 ry += 22
             }
@@ -1279,9 +1288,142 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         }
     }
 
+    private fun renderImportDiffConfirmModal(g: GuiGraphics, mouseX: Int, mouseY: Int) {
+        val pending = viewModel.pendingClipboardImport ?: run {
+            viewModel.closeModal()
+            return
+        }
+        val mw = min(max(264, this.width - 16), 396)
+        val mh = min(max(196, this.height - 16), 248)
+        val mx = (this.width - mw) / 2
+        val my = (this.height - mh) / 2
+        importModalBounds = intArrayOf(mx, my, mw, mh)
+        val locked = viewModel.isReadOnlyLocked
+
+        g.fill(0, 0, this.width, this.height, PanelTheme.BG_SCREEN_SCRIM)
+        PanelTheme.drawEditorialSheet(g, mx, my, mw, mh, anchorColor = PanelTheme.ACCENT_ORANGE)
+        g.drawString(
+            this.font,
+            ellipsize(tr("epiphy_surface2d.studio.importPreview.title"), mw - 36),
+            mx + 10,
+            my + 8,
+            PanelTheme.TEXT_INK,
+            false
+        )
+        drawBtn(g, "imp.x", "×", mx + mw - 24, my + 5, 16, 16, primary = false, active = false, enabled = true, mouseX = mouseX, mouseY = mouseY) {
+            viewModel.cancelPendingClipboardImport()
+        }
+
+        val modeLbl = tr(
+            if (viewModel.importApplyMode == StudioViewModel.ImportApplyMode.REPLACE)
+                "epiphy_surface2d.studio.importModeReplace"
+            else
+                "epiphy_surface2d.studio.importModeMerge"
+        )
+        val modeBtnW = max(58, this.font.width(modeLbl) + 12)
+        val modeBtnX = mx + mw - 10 - modeBtnW
+        drawBtn(
+            g,
+            "imp.mode",
+            modeLbl,
+            modeBtnX,
+            my + 23,
+            modeBtnW,
+            16,
+            primary = viewModel.importApplyMode == StudioViewModel.ImportApplyMode.MERGE,
+            active = viewModel.importApplyMode == StudioViewModel.ImportApplyMode.MERGE,
+            enabled = !locked,
+            mouseX = mouseX,
+            mouseY = mouseY
+        ) {
+            viewModel.toggleImportModeInPreview()
+            importDiffScrollRow = 0
+        }
+
+        val summaryStr = tr(
+            "epiphy_surface2d.studio.importPreview.targetSummary",
+            pending.targetId,
+            pending.diff.changedFields.size,
+            pending.diff.resetToDefaultFields.size
+        )
+        g.drawString(
+            this.font,
+            ellipsize(summaryStr, max(64, modeBtnX - (mx + 10) - 6)),
+            mx + 10,
+            my + 27,
+            PanelTheme.ACCENT_ORANGE,
+            false
+        )
+
+        val listTopY = my + 44
+        val changes = pending.fieldChanges
+        val availRows = max(2, min(importDiffVisibleRows, (my + mh - 28 - listTopY) / 22))
+        if (changes.isEmpty()) {
+            g.drawString(
+                this.font,
+                ellipsize(tr("epiphy_surface2d.studio.importPreview.noDiff"), mw - 20),
+                mx + 10,
+                listTopY + 8,
+                PanelTheme.TEXT_CAPTION,
+                false
+            )
+        } else {
+            val maxScr = max(0, changes.size - availRows)
+            importDiffScrollRow = importDiffScrollRow.coerceIn(0, maxScr)
+            val endIdx = min(changes.size, importDiffScrollRow + availRows)
+            var ry = listTopY
+            val rowW = mw - 26
+            for (idx in importDiffScrollRow until endIdx) {
+                val chg = changes[idx]
+                g.fill(mx + 10, ry, mx + 10 + rowW, ry + 20, PanelTheme.PAPER_CARD)
+                val borderCol = if (chg.isResetToDefault) PanelTheme.LINE_HAIRLINE else PanelTheme.ACCENT_ORANGE
+                PanelTheme.drawOutline(g, mx + 10, ry, rowW, 20, borderCol)
+                val headerTxt = if (chg.isResetToDefault) {
+                    "${tr("epiphy_surface2d.studio.importPreview.resetBadge")} ${tr(chg.labelKey)} (${chg.paramId})"
+                } else {
+                    "${tr(chg.labelKey)} (${chg.paramId})"
+                }
+                val diffLine = "${chg.beforeText}  ->  ${chg.afterText}"
+                g.drawString(this.font, ellipsize(headerTxt, rowW - 8), mx + 14, ry + 2, PanelTheme.TEXT_INK, false)
+                val valCol = if (chg.isResetToDefault) PanelTheme.TEXT_CAPTION else PanelTheme.ACCENT_ORANGE
+                g.drawString(this.font, ellipsize(diffLine, rowW - 8), mx + 14, ry + 11, valCol, false)
+                ry += 22
+            }
+            importDiffScrollbar.render(
+                g = g,
+                x = mx + mw - 12,
+                y = listTopY,
+                trackH = availRows * 22 - 2,
+                viewportH = availRows,
+                contentH = max(availRows, changes.size),
+                scrollY = importDiffScrollRow.toDouble(),
+                mouseX = mouseX,
+                mouseY = mouseY
+            )
+        }
+
+        val cancelLbl = tr("epiphy_surface2d.panel.footer.cancelBtn")
+        val applyLbl = tr("epiphy_surface2d.studio.importPreview.applyBtn")
+        val cancelW = max(56, this.font.width(cancelLbl) + 14)
+        val applyW = max(78, this.font.width(applyLbl) + 14)
+        val btnY = my + mh - 22
+        val cancelX = mx + mw - 10 - cancelW
+        val applyX = cancelX - 6 - applyW
+        drawBtn(g, "imp.apply", applyLbl, applyX, btnY, applyW, 16, primary = true, active = true, enabled = !locked, mouseX = mouseX, mouseY = mouseY) {
+            if (viewModel.confirmPendingClipboardImport()) {
+                focusedEditor = null
+                inspectorScrollY = 0
+                textEditor.reset(viewModel.currentDraftTitle, 64)
+            }
+        }
+        drawBtn(g, "imp.cancel", cancelLbl, cancelX, btnY, cancelW, 16, primary = false, active = false, enabled = true, mouseX = mouseX, mouseY = mouseY) {
+            viewModel.cancelPendingClipboardImport()
+        }
+    }
+
     private fun renderUnsavedCloseConfirmModal(g: GuiGraphics, mouseX: Int, mouseY: Int) {
-        val mw = min(max(248, this.width - 20), 344)
-        val mh = 104
+        val mw = min(max(248, this.width - 20), 356)
+        val mh = 112
         val mx = (this.width - mw) / 2
         val my = (this.height - mh) / 2
         unsavedModalBounds = intArrayOf(mx, my, mw, mh)
@@ -1290,25 +1432,38 @@ class EpiphyStudioScreen @JvmOverloads constructor(
         PanelTheme.drawEditorialSheet(g, mx, my, mw, mh, anchorColor = PanelTheme.ACCENT_ORANGE)
         g.drawString(this.font, ellipsize(tr("epiphy_surface2d.studio.unsaved.title"), mw - 20), mx + 10, my + 10, PanelTheme.ACCENT_ORANGE, false)
 
-        val desc = tr("epiphy_surface2d.studio.unsaved.desc", viewModel.currentDraftTitle)
+        val dirtyIds = viewModel.dirtyTargetIds()
+        val desc = if (dirtyIds.size > 1) {
+            val summary = dirtyIds.joinToString(", ") { "$it -> '${viewModel.draftTitleForTarget(it)}'" }
+            tr("epiphy_surface2d.studio.unsaved.multiDesc", dirtyIds.size, summary)
+        } else {
+            val singleTid = dirtyIds.firstOrNull() ?: viewModel.activeTargetId.orEmpty()
+            val title = if (singleTid.isNotEmpty()) viewModel.draftTitleForTarget(singleTid) else viewModel.currentDraftTitle
+            tr("epiphy_surface2d.studio.unsaved.desc", title)
+        }
         val lines = this.font.split(Component.literal(desc), mw - 20)
-        var ly = my + 26
-        for (ln in lines.take(3)) {
+        var ly = my + 25
+        for (ln in lines.take(4)) {
             g.drawString(this.font, ln, mx + 10, ly, PanelTheme.TEXT_BODY, false)
-            ly += 11
+            ly += 10
         }
 
         val btnY = my + mh - 24
         val gap = 4
         val btnW = max(56, (mw - 20 - gap * 2) / 3)
         drawBtn(g, "uns.save", tr("epiphy_surface2d.studio.unsaved.saveExitBtn"), mx + 10, btnY, btnW, 18, primary = true, active = true, enabled = true, mouseX = mouseX, mouseY = mouseY) {
-            if (viewModel.saveDraft(viewModel.currentDraftTitle, forceOverwrite = true)) {
-                viewModel.closeModal()
-                viewModel.stopActivePreview()
-                motion.triggerScreenExit()
-            } else {
-                refreshDraftSummariesCache()
-                viewModel.openModal(StudioViewModel.ModalState.DraftDrawer)
+            when (viewModel.requestSaveDirtySessionsForExit()) {
+                StudioViewModel.ExitSaveOutcome.AllSavedAndReadyToClose -> {
+                    viewModel.closeModal()
+                    viewModel.stopActivePreview()
+                    motion.triggerScreenExit()
+                }
+                is StudioViewModel.ExitSaveOutcome.ConflictRequiresResolution,
+                StudioViewModel.ExitSaveOutcome.Failed -> {
+                    focusedEditor = null
+                    refreshDraftSummariesCache()
+                    textEditor.reset(viewModel.currentDraftTitle, 64)
+                }
             }
         }
         drawBtn(g, "uns.discard", tr("epiphy_surface2d.studio.unsaved.discardExitBtn"), mx + 10 + btnW + gap, btnY, btnW, 18, primary = false, active = false, enabled = true, mouseX = mouseX, mouseY = mouseY) {
@@ -1436,6 +1591,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             hovered = hov, primary = primary, accentHighlight = active, enabled = enabled
         )
         if (viewModel.activeModal == StudioViewModel.ModalState.DraftDrawer ||
+            viewModel.activeModal == StudioViewModel.ModalState.ImportDiffConfirm ||
             viewModel.activeModal == StudioViewModel.ModalState.UnsavedCloseConfirm
         ) {
             hitBoxes.add(HitBox(x, y, w, h, enabled, tooltipKey, null, onClick))
@@ -1509,6 +1665,32 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                     val db = draftModalBounds
                     if (db[2] > 0 && (mouseX < db[0] - 6 || mouseX > db[0] + db[2] + 6 || mouseY < db[1] - 6 || mouseY > db[1] + db[3] + 6)) {
                         viewModel.closeModal()
+                    }
+                }
+                return true
+            }
+            StudioViewModel.ModalState.ImportDiffConfirm -> {
+                val totalChanges = viewModel.pendingClipboardImport?.fieldChanges?.size ?: 0
+                if (importDiffScrollbar.mouseClicked(mouseX, mouseY, importDiffScrollRow.toDouble()) { next ->
+                        val maxScr = max(0, totalChanges - importDiffVisibleRows)
+                        importDiffScrollRow = next.roundToInt().coerceIn(0, maxScr)
+                    }
+                ) {
+                    return true
+                }
+                if (button == 0) {
+                    val modalHit = hitBoxes.asReversed().firstOrNull {
+                        mouseX >= it.x && mouseX < it.x + it.w && mouseY >= it.y && mouseY < it.y + it.h
+                    }
+                    if (modalHit != null) {
+                        if (modalHit.enabled) modalHit.onClick() else if (viewModel.isReadOnlyLocked) {
+                            viewModel.postFeedback(false, "epiphy_surface2d.panel.toast.quarantineLocked")
+                        }
+                        return true
+                    }
+                    val ib = importModalBounds
+                    if (ib[2] > 0 && (mouseX < ib[0] - 6 || mouseX > ib[0] + ib[2] + 6 || mouseY < ib[1] - 6 || mouseY > ib[1] + ib[3] + 6)) {
+                        viewModel.cancelPendingClipboardImport()
                     }
                 }
                 return true
@@ -1610,6 +1792,16 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                 }
                 return true
             }
+            StudioViewModel.ModalState.ImportDiffConfirm -> {
+                if (button == 0 && importDiffScrollbar.dragging) {
+                    val totalChanges = viewModel.pendingClipboardImport?.fieldChanges?.size ?: 0
+                    importDiffScrollbar.mouseDragged(mouseY) { next ->
+                        val maxScr = max(0, totalChanges - importDiffVisibleRows)
+                        importDiffScrollRow = next.roundToInt().coerceIn(0, maxScr)
+                    }
+                }
+                return true
+            }
             StudioViewModel.ModalState.UnsavedCloseConfirm -> return true
             StudioViewModel.ModalState.None -> {}
         }
@@ -1673,6 +1865,9 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             StudioViewModel.ModalState.DraftDrawer -> {
                 draftScrollbar.mouseReleased(); return true
             }
+            StudioViewModel.ModalState.ImportDiffConfirm -> {
+                importDiffScrollbar.mouseReleased(); return true
+            }
             StudioViewModel.ModalState.UnsavedCloseConfirm -> return true
             StudioViewModel.ModalState.None -> {}
         }
@@ -1698,6 +1893,13 @@ class EpiphyStudioScreen @JvmOverloads constructor(
                 val maxScroll = max(0, cachedDraftSummaries.size - draftDrawerVisibleRows)
                 val step = if (delta > 0.0) -1 else 1
                 draftDrawerScrollRow = (draftDrawerScrollRow + step).coerceIn(0, maxScroll)
+                return true
+            }
+            StudioViewModel.ModalState.ImportDiffConfirm -> {
+                val totalChanges = viewModel.pendingClipboardImport?.fieldChanges?.size ?: 0
+                val maxScroll = max(0, totalChanges - importDiffVisibleRows)
+                val step = if (delta > 0.0) -1 else 1
+                importDiffScrollRow = (importDiffScrollRow + step).coerceIn(0, maxScroll)
                 return true
             }
             StudioViewModel.ModalState.UnsavedCloseConfirm -> return true
@@ -1740,6 +1942,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             is StudioViewModel.ModalState.ColorPicker -> return activeColorPicker?.charTyped(codePoint) ?: true
             is StudioViewModel.ModalState.BlockItemPicker -> return activeBlockItemPicker?.charTyped(codePoint) ?: true
             is StudioViewModel.ModalState.AudioBrowser -> return activeAudioBrowser?.charTyped(codePoint) ?: true
+            StudioViewModel.ModalState.ImportDiffConfirm,
             StudioViewModel.ModalState.UnsavedCloseConfirm -> return true
             StudioViewModel.ModalState.DraftDrawer, StudioViewModel.ModalState.None -> {}
         }
@@ -1762,6 +1965,21 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             is StudioViewModel.ModalState.ColorPicker -> return activeColorPicker?.keyPressed(keyCode) ?: true
             is StudioViewModel.ModalState.BlockItemPicker -> return activeBlockItemPicker?.keyPressed(keyCode) ?: true
             is StudioViewModel.ModalState.AudioBrowser -> return activeAudioBrowser?.keyPressed(keyCode) ?: true
+            StudioViewModel.ModalState.ImportDiffConfirm -> {
+                if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                    viewModel.cancelPendingClipboardImport()
+                    return true
+                }
+                if ((keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) && !viewModel.isReadOnlyLocked) {
+                    if (viewModel.confirmPendingClipboardImport()) {
+                        focusedEditor = null
+                        inspectorScrollY = 0
+                        textEditor.reset(viewModel.currentDraftTitle, 64)
+                    }
+                    return true
+                }
+                return true
+            }
             StudioViewModel.ModalState.UnsavedCloseConfirm -> {
                 if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                     viewModel.closeModal()

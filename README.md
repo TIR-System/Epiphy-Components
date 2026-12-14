@@ -87,8 +87,8 @@
 | 你的角色 | 1. 首次确认与最小操作 | 2. 停止、撤销与恢复 | 3. 进阶编排与常用目录 |
 | --- | --- | --- | --- |
 | **普通玩家** | 按 <kbd>Num Lock</kbd> 打开控制台查看概览健康状态与隐私遮罩；在「组件设置」调节客户端渲染和音频上限。 | 遇到持续弹幕或音效时，可用 `/epiphy surface2d clear`、`/epiphy audio stopall` 停止本地表现。 | 客户端本地音频缓存位于 `<gameDir>/epiphy-data/client-asset-cache/`（256 MB LRU 自动清理）。 |
-| **整合包作者** | 执行 `/epiphy surface2d studio` 打开创作台调整参数并现场试播，复制导出的 V7 JSON 或 KubeJS 片段。 | 草稿箱支持同名覆盖确认、另存为与最近一次误删恢复；关闭窗口若有未保存修改会先弹出确认框。 | 草稿目录：`epiphy-data/studio-drafts/`；本地音频别名：`epiphy-data/local-audio-aliases.json`；数据包清单：`data/<ns>/epiphy_v7/*.json`。 |
-| **服务器管理员** | 执行 `/epiphy debug` 与 `/epiphy worldops status` 核对子系统自检及活动作业；用 `/epiphy auth` 分配细粒度作用域。 | 单项停止用 `/epiphy worldops cancel <jobId>`，全部取消需执行 `cancel all confirm` 二次确认（`cancel abort` 放弃）；回滚用 `/epiphy worldops undo <jobId>`。 | 世界权限与撤销墓碑：`epiphy-data/worlds/<slug>/`；服务端下放音源放入 `epiphy-data/shared-assets/`。 |
+| **整合包作者** | 执行 `/epiphy surface2d studio` 打开创作台调整参数并现场试播，复制导出的 V7 JSON 或 KubeJS 片段。 | 按能力目标独立管理草稿会话；常规保存与「保存并退出」均执行同名/跨目标覆盖确认，导入剪贴板先展示逐字段差异预览再确认应用。 | 草稿目录：`epiphy-data/studio-drafts/`；本地音频别名：`epiphy-data/local-audio-aliases.json`；数据包清单：`data/<ns>/epiphy_v7/*.json`。 |
+| **服务器管理员** | 执行 `/epiphy debug` 与 `/epiphy worldops status` 核对子系统自检及活动作业；用 `/epiphy auth` 分配细粒度作用域。 | 单项停止用 `/epiphy worldops cancel <jobId>`，全部取消需先执行 `cancel all` 预热并在 60 秒内执行 `cancel all confirm`（`cancel abort` 清除待确认）；回滚默认保护后续改动（`/epiphy worldops undo <jobId> [safe\|force]`）。 | 世界权限与撤销墓碑：`epiphy-data/worlds/<slug>/`；服务端下放音源放入 `epiphy-data/shared-assets/`。 |
 | **模组开发者** | 阅读 [V7 声明式 API](#v7-声明式-api) 与 [最小受管 Mixin 示例](#最小示例受管-mixin)，用 `./gradlew check build` 跑通本地门禁。 | 注入点异常达阈值后由方法级熔断器自动旁路，可在控制台「注入拓扑」检视决策树或二次确认复位槽位。 | 详阅 [EOM 使用手册](docs/eom-guide-and-examples.md) 与 [控制总线架构规范](docs/control-bus-architecture-proposal.md)。 |
 
 > [!IMPORTANT]
@@ -119,15 +119,17 @@
 </details>
 
 > [!WARNING]
-> **世界作业会直接修改服务端方块。** `WorldOpsUndoJournal` 驻留在服务端内存中，受单任务记录条数与归档队列数量双重硬上限约束（超出条数上限后标记截断并停止继续追加，进程重启或世界卸载后内存日志全部清空）。日志仅记录并恢复方块状态（`BlockState`），不包含完整的方块实体（`BlockEntity`）NBT（默认保护策略会跳过容器方块）。分帧作业中途取消时，已写入部分会归档到撤销队列；遇到未加载区块的回滚项会紧缩保留待区块加载后重试，但截断或区块长期未加载仍会导致部分恢复（`PARTIAL`）。执行大范围批量作业前请先备份世界存档。
+> **世界作业会直接修改服务端方块。** `WorldOpsUndoJournal` 驻留在服务端内存中，受单任务记录条数与归档队列数量双重硬上限约束（超出条数上限后标记截断并停止继续追加，进程重启或世界卸载后内存日志全部清空）。生产写入内核统一记录 `oldState -> expectedNewState` 状态对（仅涵盖 `BlockState`，不含完整 `BlockEntity` NBT，默认保护策略跳过容器方块）：回滚默认采用 `SKIP_MODIFIED` 冲突保护策略——若某个方块在作业写入后又被玩家或外部逻辑修改，回滚会保留玩家的后续方块并将该冲突项留在紧缩日志中（状态报告为 `PARTIAL_CONFLICT`）；仅当管理员显式执行 `/epiphy worldops undo <jobId> force`（或 V7 `params.force=true`、`EpiphyWorldOps.undoJob(jobId, true)`）时，才按 `FORCE_OVERWRITE` 强制写回初始状态。分帧作业中途取消时，已写入部分会归档到撤销队列；未加载区块项会紧缩保留待区块加载后重试。执行大范围批量作业前请先备份世界存档。
 
 ### Studio 编辑与导出
+
+**草稿冲突**　如果确认覆盖前另一位编辑者再次保存，Studio 会重新提示。要保留双方修改，请另存为副本。删除时若列表中的版本已过期，Studio 会停止删除并刷新列表。
 
 独立编辑器 `EpiphyStudioScreen` 提供参数编辑（含单行光标/选区/撤销与滑块数值直输、窄屏 320/454 响应式折叠与溢出菜单）、二维画布、三维示意预览和三源音频试听（原版/模组注册音效、客户端本地音频及别名、OP 门控服务端 `shared-assets/` 共享音频，支持 `falloff=custom` 非单调自定义衰减曲线拖拽）。复制导出文本本身不会在世界中执行操作。
 
 #### 八大目标导出、回填与保真范围矩阵
 
-不支持的格式在界面中返回空内容、自动切至首个可用格式页，并在预览框给出具体原因；剪贴板导入支持 **`REPLACE`（未提及字段重置回默认值）** 与 **`MERGE`（保留未提及的当前值）** 两种模式及差异统计，对只读查询指令（如 `status`、`list`、`presets`）、`cancel all` 或越界/未知操作显式拒绝且保留原表单不变。
+不支持的格式在界面中返回空内容、自动切至首个可用格式页，并在预览框给出具体原因；点击顶栏「导入剪贴板」会先打开**导入前逐字段差异预览模态框**（展示匹配目标、每个变更字段的 `旧值 -> 新值` 与默认重置标记，支持在预览窗内实时切换 **`REPLACE`（未提及字段重置回默认值）** 与 **`MERGE`（保留未提及的当前值）** 对比，确认后才回填会话），对只读查询指令（如 `status`、`list`、`presets`）、`cancel all` 或越界/未知操作显式拒绝且保留原表单不变。
 
 | 编辑目标 | 操作 (`op`) | 可导出格式 | 可剪贴板导回格式 | 保真范围与示意限制 |
 | --- | --- | --- | --- | --- |
@@ -137,11 +139,11 @@
 | `fx3d.point_instance` | 预设声明 | `define` 预设、KubeJS (`upsertV7Program`) | `define` 预设、KubeJS | 导出上限 64 实例；3D 微缩视口超过 24 实例时按 24 采样渲染并显式标注 `24/N` 简化比例 |
 | `fx3d.item` | `bind` / `unbind` | V7、KubeJS (`upsertV7Program`) | V7、KubeJS | 保留目标物品、流派、像素归一化几何参数（`px@16`）、颜色与自发光 |
 | `audio.field` | `play`（固定坐标 / 相对 `~ ~ ~` / 全局 2D）、`bind`、`unbind`、`stop` | `play` 固定坐标：V7、`/epiphy audio pos`、`EpiphyAudio.at`（共享同一维度与坐标）<br>`play` 相对 `~ ~ ~`：扁平指令与 KubeJS（静态 V7 禁用并提示原因）<br>`play` 全局 2D / `stop`：V7、扁平指令、KubeJS<br>`bind` / `unbind`：V7、KubeJS | 同左全部已导出格式 | 非默认维度与精确坐标、自定义衰减曲线 `curvePoints` 三向无损往返；带偏移相对坐标（如 `~5`）或隐式维度 `at <x y z>` 导入时显式拒绝 |
-| `world.ops` | `purge_fluid`、`sweep_fluid`、`replace_blocks`、`surface_contour`、`carve`、`place_structure`、`cancel`、`undo` | V7、`/epiphy worldops` 扁平指令、`EpiphyWorldOps.*` KubeJS（无 `define`） | V7、扁平指令、KubeJS | 完整保留轮廓 `width` / `thickness`、结构 `rotation`（0/90/180/270°）与 `snap`、64 位 `Long` `jobId`；3D 视口标注示意范围、结构原点/朝向及取消/撤销任务摘要 |
+| `world.ops` | `purge_fluid`、`sweep_fluid`、`replace_blocks`、`surface_contour`、`carve`、`place_structure`、`cancel`、`undo` | V7、`/epiphy worldops` 扁平指令、`EpiphyWorldOps.*` KubeJS（无 `define`） | V7、扁平指令、KubeJS | 完整保留轮廓 `width` / `thickness`、结构 `rotation`（0/90/180/270°）与 `snap`、64 位 `Long` `jobId` 及 `undo` 冲突策略 `forceUndo`（默认 `SKIP_MODIFIED` vs `force` 强制覆盖）；3D 视口标注示意范围、结构原点/朝向及取消/撤销任务摘要 |
 | `object_model` | `register` / `revoke` | V7、KubeJS (`upsertV7Program`) | V7、KubeJS | 保留 `target` 单元 ID、`targetPoint`、`scope`、`intrusiveness`、仲裁优先级与 `presetRedirects` |
 
 **草稿箱、部分保存与故障隔离恢复**：
-- **草稿管理**：草稿保存在 `<gameDir>/epiphy-data/studio-drafts/`，内部安全 ASCII 文件名与中文/Unicode 显示标题分离；交互保存遇到同名草稿时要求二次确认（亦可一键「另存为」副本），删除后支持立即恢复最近一次删除项。
+- **草稿管理**：Studio 按每个 `targetId` 独立维护编辑会话（各自持有参数表、草稿标题、已载入草稿标识与未保存脏状态），草稿保存在 `<gameDir>/epiphy-data/studio-drafts/` 且内部安全 ASCII 文件名与中文/Unicode 显示标题分离；常规保存与退出时的「保存并退出」共享同一套同名及跨目标覆盖冲突保护（遇到未关联同名文件或跨目标草稿时定位至对应目标要求显式确认或「另存为」副本，不静默强制覆盖，也不会误清其他目标的未保存状态），删除后支持立即恢复最近一次删除项。
 - **配置保存诊断**：控制台保存多模块配置时逐模块跟踪落盘状态；若个别 `.toml` 写入失败，界面会保留未保存草稿标记，区分已同步的内存态与失败的磁盘文件并支持直接重试。
 - **故障隔离（`FAULT_QUARANTINED`）与恢复**：当底座握手异常或核心存储检出 `.corrupt.lock` 进入故障只读隔离态时，服务端指令仅放行控制台/管理员的只读诊断查询（`help`、`debug status/checks`、`auth list/scopes/where`、`*.status`），拦截一切写操作、命令方块与自动化代调；Studio 同步锁定全部临时参数修改、重置、剪贴板导入、草稿载入/保存/删除与实时预览，仅保留目标切换浏览与现有导出文本查看复制。排查日志并修复底层文件冲突（备份后移除已核验的 `.corrupt.lock` 或恢复有效 `.bak`）后重启即可退出隔离态。
 
@@ -473,6 +475,7 @@ flowchart TB
 | `epiphy-bus:test` | 权限阀、撤销墓碑、单次认领、外部 Mixin 反向审计、引擎唯一绑定 |
 | `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` · `epiphy-worldops:test` | 纯原生模块回归、二进制编解码、Dedicated Server / 零客户端类 / 零反射字节码隔离、`surface2d.*` / `fx3d.*` / `audio.field` / `world.ops` 执行器闭环 |
 | 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、全量内部 ABI 字节码链接守卫、UTF-8 编码、聚合包与独立 `object-model` 清单有效 |
+| 修改留档与提交门禁 (`.githooks/pre-commit`) | 经 `./gradlew installGitHooks` 挂载本地钩子调用 `tools/EpiphyCommitGate.java`（不静默覆盖既有自定义钩子）：支持修改工作树后零索引污染写入固定格式与双段身份留档（`record --worktree` / `verify --worktree`），并在 `git commit` 前强制拦截双语 `README` 契约失步、公开表面变更漏写文档、Markdown 断链/未闭合围栏/占位词及缺失或失配的 `.git/epiphy-audit/` 留档 |
 
 参与开发前请先阅读 [AI 协作宪章](AGENTS.md) 与 [工程宪章](.agent/rules/epiphy-engineering-charter.md)。
 
@@ -498,7 +501,10 @@ flowchart TB
 
 - **Epiphy-iLLUMs**：项目发起人、玩法设计、核心维护者；负责核心功能设计与实现、工程结构制定、模块化构思、纠错与重构方向。
 - **美术贡献者（Art Contributors）**：*单列署名栏，向本项目贡献美术资源的作者均独立署名于此（贡献授权见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §6.2）。*
-- **Gemini 4 系列** / **Claude 5.5 系列**：架构协助、组件开发、纠错与优化建议。
+- **Gemini 4 系列**在框架设计确定后，主要负责各组件的首轮快速实现。
+- **Claude 5.5 系列**参与部分代码审计与界面设计，并为后续演进提供建议。
+- **Antigravity Agent** 参与 WorldOps 调度、音频准入、EOM 预绑定及提交门禁的修订，见[12 月 14 日复核](docs/audit-2026-12-14.md)。
+- **OpenAI Codex（ChatGPT 6.3 系列）** 参与用户审计、工程流程设计、Studio 草稿版本管理与渲染时钟审查，见[后续复核](docs/audit-2026-12-15.md)。
 - **DeepSeek**：吉祥物（Mascot）。
 
 ```text

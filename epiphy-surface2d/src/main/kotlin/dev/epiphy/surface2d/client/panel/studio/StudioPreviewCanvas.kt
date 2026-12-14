@@ -119,12 +119,16 @@ class StudioPreviewCanvas(
                     headline = "CANCEL JOB #$jobIdStr",
                     detailLine = "Abort active job #$jobIdStr and archive recorded undo states"
                 )
-                "undo" -> WorldOpsSchematicSummary(
-                    op = op,
-                    isLifecycleSummaryOnly = true,
-                    headline = "UNDO JOURNAL #$jobIdStr",
-                    detailLine = "Budgeted BlockState rollback for #$jobIdStr (excludes full BlockEntity NBT)"
-                )
+                "undo" -> {
+                    val forceUndo = (values["forceUndo"] as? Boolean) ?: false
+                    val policyTag = if (forceUndo) "FORCE_OVERWRITE" else "SKIP_MODIFIED"
+                    WorldOpsSchematicSummary(
+                        op = op,
+                        isLifecycleSummaryOnly = true,
+                        headline = "UNDO JOURNAL #$jobIdStr ($policyTag)",
+                        detailLine = "Budgeted BlockState rollback · policy=$policyTag (excludes full BlockEntity NBT)"
+                    )
+                }
                 "place_structure" -> WorldOpsSchematicSummary(
                     op = op,
                     isLifecycleSummaryOnly = false,
@@ -1057,7 +1061,7 @@ class StudioPreviewCanvas(
             val localizedScope = tr(
                 if (op == "cancel") "epiphy_surface2d.studio.preview.worldOpsCancelCard"
                 else "epiphy_surface2d.studio.preview.worldOpsUndoCard",
-                summary.headline.substringAfter('#', "1")
+                summary.headline.substringAfter('#', "1").substringBefore(' ')
             )
             val wrapped = font.split(net.minecraft.network.chat.Component.literal(localizedScope), max(80, cardW - 18))
             var ly = cardY + 23

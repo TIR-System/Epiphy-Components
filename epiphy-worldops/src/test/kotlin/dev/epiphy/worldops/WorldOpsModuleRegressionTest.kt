@@ -132,27 +132,239 @@ class WorldOpsModuleRegressionTest {
 
         val firstPass = journal.rollbackBatchWithAdapter(adapter, journal.size(), 10, Long.MAX_VALUE)
         assertEquals(0, firstPass.nextCursor)
-        assertEquals(1, firstPass.restored)
+        assertEquals(0, firstPass.restored)
         assertEquals(1, firstPass.deferredUnloaded)
         assertEquals(1, firstPass.writeFailed)
         assertEquals(1, firstPass.postWriteConflicts)
-        assertEquals(stone, worldStates[Triple(0, 64, 0)])
+        assertEquals(1, firstPass.skippedConflicts)
+        // 默认 SKIP_MODIFIED 冲突保护策略：绝不覆盖玩家后续放置的 dirt
+        assertEquals(dirt, worldStates[Triple(0, 64, 0)])
 
-        // 紧缩后仅保留未加载 (20,64,0) 与写入失败 (40,64,0) 两项供重试
+        // 紧缩后保留冲突跳过项 (0,64,0)、未加载项 (20,64,0) 与写失败项 (40,64,0) 共 3 项
         val remaining = journal.compactPendingEntries()
-        assertEquals(2, remaining)
+        assertEquals(3, remaining)
 
-        // 区块加载且写入恢复正常后二次重试 -> 全部恢复并紧缩至 0
+        // 区块加载且写入恢复正常后，默认安全模式重试 -> 恢复无冲突的 (20,64,0) 与 (40,64,0)，仍保留玩家改过的 (0,64,0)
         loadedChunks.add(1 to 0)
         failWritePositions.clear()
-        val retryPass = journal.rollbackBatchWithAdapter(adapter, journal.size(), 10, Long.MAX_VALUE)
+        val retryPass = journal.rollbackBatchWithAdapter(
+            adapter,
+            journal.size(),
+            10,
+            Long.MAX_VALUE,
+            WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        )
         assertEquals(0, retryPass.nextCursor)
         assertEquals(2, retryPass.restored)
+        assertEquals(1, retryPass.skippedConflicts)
         assertEquals(0, retryPass.deferredUnloaded)
         assertEquals(0, retryPass.writeFailed)
-        assertEquals(0, journal.compactPendingEntries())
+        assertEquals(1, journal.compactPendingEntries())
+        assertEquals(dirt, worldStates[Triple(0, 64, 0)])
         assertEquals(stone, worldStates[Triple(20, 64, 0)])
         assertEquals(stone, worldStates[Triple(40, 64, 0)])
+
+        // 显式指定 FORCE_OVERWRITE 时，才将保留的冲突项 (0,64,0) 强制恢复回初始 stone 并清空日志
+        val forcePass = journal.rollbackBatchWithAdapter(
+            adapter,
+            journal.size(),
+            10,
+            Long.MAX_VALUE,
+            WorldOpsUndoJournal.ConflictPolicy.FORCE_OVERWRITE
+        )
+        assertEquals(1, forcePass.restored)
+        assertEquals(1, forcePass.postWriteConflicts)
+        assertEquals(0, forcePass.skippedConflicts)
+        assertEquals(0, journal.compactPendingEntries())
+        assertEquals(stone, worldStates[Triple(0, 64, 0)])
+    }
+
+    @Test
+    fun `real NativeWorldOpsKernels record expectedNewState across all 4 production write paths and protect post-job player edits`() {
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+
+        val blocks = net.minecraft.world.level.block.Blocks::class.java
+        assertTrue(blocks.name.isNotEmpty())
+        val air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
+        val stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()
+        val dirt = net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState()
+        val cobble = net.minecraft.world.level.block.Blocks.COBBLESTONE.defaultBlockState()
+        val glass = net.minecraft.world.level.block.Blocks.GLASS.defaultBlockState()
+        val blackstone = net.minecraft.world.level.block.Blocks.BLACKSTONE.defaultBlockState()
+        val grass = net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState()
+        val bricks = net.minecraft.world.level.block.Blocks.STONE_BRICKS.defaultBlockState()
+        val planks = net.minecraft.world.level.block.Blocks.OAK_PLANKS.defaultBlockState()
+        val water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState().also { it.initCache() }
+        val waterloggedStairs = net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true)
+            .also { it.initCache() }
+        val dryStairs = waterloggedStairs
+            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, false)
+            .also { it.initCache() }
+
+        val cells = HashMap<Triple<Int, Int, Int>, net.minecraft.world.level.block.state.BlockState>()
+        val scratch = net.minecraft.core.BlockPos.MutableBlockPos()
+        val surface = object : dev.epiphy.worldops.kernel.NativeWorldOpsKernels.WorldMutationSurface,
+            WorldOpsUndoJournal.BlockRestoreAdapter {
+            override fun getMinBuildHeight(): Int = 0
+            override fun getMaxBuildHeight(): Int = 128
+            override fun isChunkLoaded(chunkX: Int, chunkZ: Int): Boolean = true
+            override fun findLoadedSurfaceYOrMinValue(x: Int, z: Int, refY: Int, searchUp: Int, searchDown: Int): Int = 63
+            override fun getBlockState(
+                x: Int,
+                y: Int,
+                z: Int,
+                scratchPos: net.minecraft.core.BlockPos.MutableBlockPos?
+            ): net.minecraft.world.level.block.state.BlockState = cells[Triple(x, y, z)] ?: air
+            override fun isProtected(
+                protection: dev.epiphy.worldops.kernel.WorldOpsProtectionPolicy?,
+                x: Int,
+                y: Int,
+                z: Int,
+                cur: net.minecraft.world.level.block.state.BlockState?,
+                scratchPos: net.minecraft.core.BlockPos.MutableBlockPos?
+            ): Boolean = false
+            override fun setBlock(
+                x: Int,
+                y: Int,
+                z: Int,
+                nextState: net.minecraft.world.level.block.state.BlockState,
+                flags: Int,
+                scratchPos: net.minecraft.core.BlockPos.MutableBlockPos?
+            ): Boolean {
+                val prev = cells[Triple(x, y, z)] ?: air
+                if (prev == nextState) return false
+                cells[Triple(x, y, z)] = nextState
+                return true
+            }
+            override fun getCurrentState(x: Int, y: Int, z: Int): net.minecraft.world.level.block.state.BlockState =
+                cells[Triple(x, y, z)] ?: air
+            override fun applyOldState(x: Int, y: Int, z: Int, oldState: net.minecraft.world.level.block.state.BlockState): Boolean {
+                cells[Triple(x, y, z)] = oldState
+                return true
+            }
+        }
+
+        // 1. 生产路径 #1: replaceChunkColumnBlocks (石头 -> WorldOps 写空气 -> 玩家放泥土 -> 默认 undo 保留泥土 -> force 恢复石头)
+        cells[Triple(1, 64, 1)] = stone
+        cells[Triple(2, 64, 1)] = stone
+        val replaceJournal = WorldOpsUndoJournal(101L, "minecraft:overworld", "op", 64)
+        val airPalette = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.CompiledWeightedPalette(arrayOf(air), intArrayOf(1))
+        val replaceStatus = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.replaceChunkColumnBlocks(
+            surface,
+            0, 0,
+            0.0, 64.0, 0.0,
+            6.0, 0.0, 4.0,
+            64, 64,
+            dev.epiphy.api.world.WorldOpsGeometry.VolumeShape.SPHERE,
+            null, null,
+            true,
+            airPalette,
+            12345L,
+            null, null,
+            replaceJournal,
+            scratch
+        )
+        assertEquals(dev.epiphy.worldops.kernel.NativeWorldOpsKernels.STATUS_MODIFIED, replaceStatus)
+        assertEquals(air, cells[Triple(1, 64, 1)])
+        // 玩家在 (1,64,1) 放置泥土，(2,64,1) 保持空气
+        cells[Triple(1, 64, 1)] = dirt
+
+        val safeReplaceUndo = replaceJournal.rollbackBatchWithAdapter(
+            surface, replaceJournal.size(), 64, Long.MAX_VALUE, WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        )
+        assertEquals(1, safeReplaceUndo.skippedConflicts)
+        assertEquals(dirt, cells[Triple(1, 64, 1)], "Player dirt placed after WorldOps carve must be preserved under default undo")
+        assertEquals(stone, cells[Triple(2, 64, 1)], "Unmodified block must roll back to stone")
+        assertEquals(1, replaceJournal.compactPendingEntries())
+
+        val forceReplaceUndo = replaceJournal.rollbackBatchWithAdapter(
+            surface, replaceJournal.size(), 64, Long.MAX_VALUE, WorldOpsUndoJournal.ConflictPolicy.FORCE_OVERWRITE
+        )
+        assertEquals(1, forceReplaceUndo.restored)
+        assertEquals(0, replaceJournal.compactPendingEntries())
+        assertEquals(stone, cells[Triple(1, 64, 1)])
+
+        // 2. 生产路径 #2: purgeChunkColumnFluids (纯水 + 含水楼梯 WATERLOGGED=true -> false)
+        cells.clear()
+        cells[Triple(1, 64, 1)] = water
+        cells[Triple(2, 64, 1)] = waterloggedStairs
+        val purgeJournal = WorldOpsUndoJournal(102L, "minecraft:overworld", "op", 64)
+        val purgeStatus = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.purgeChunkColumnFluids(
+            surface,
+            0, 0,
+            0.0, 64.0, 0.0,
+            6.0, 36.0,
+            64, 64,
+            dev.epiphy.api.world.WorldOpsGeometry.VolumeShape.SPHERE,
+            64,
+            null,
+            purgeJournal,
+            scratch
+        )
+        assertEquals(dev.epiphy.worldops.kernel.NativeWorldOpsKernels.STATUS_MODIFIED, purgeStatus)
+        assertEquals(air, cells[Triple(1, 64, 1)])
+        assertEquals(dryStairs, cells[Triple(2, 64, 1)])
+        // 玩家在原纯水格填上圆石，含水楼梯保持除水态
+        cells[Triple(1, 64, 1)] = cobble
+        val safePurgeUndo = purgeJournal.rollbackBatchWithAdapter(
+            surface, purgeJournal.size(), 64, Long.MAX_VALUE, WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        )
+        assertEquals(1, safePurgeUndo.skippedConflicts)
+        assertEquals(1, safePurgeUndo.restored)
+        assertEquals(cobble, cells[Triple(1, 64, 1)])
+        assertEquals(waterloggedStairs, cells[Triple(2, 64, 1)])
+
+        // 3. 生产路径 #3: placeSurfaceContourColumn (地表轮廓写入黑石 -> 玩家替换其中一格为玻璃)
+        cells.clear()
+        val contourJournal = WorldOpsUndoJournal(103L, "minecraft:overworld", "op", 64)
+        val blackstonePalette = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.CompiledWeightedPalette(arrayOf(blackstone), intArrayOf(1))
+        val c1 = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.placeSurfaceContourColumn(
+            surface, 3, 0, 64, 16, 16, 1, 1, blackstonePalette, 99L, null, contourJournal, scratch
+        )
+        val c2 = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.placeSurfaceContourColumn(
+            surface, 0, 3, 64, 16, 16, 1, 1, blackstonePalette, 99L, null, contourJournal, scratch
+        )
+        assertEquals(dev.epiphy.worldops.kernel.NativeWorldOpsKernels.STATUS_MODIFIED, c1)
+        assertEquals(dev.epiphy.worldops.kernel.NativeWorldOpsKernels.STATUS_MODIFIED, c2)
+        assertEquals(blackstone, cells[Triple(3, 64, 0)])
+        assertEquals(blackstone, cells[Triple(0, 64, 3)])
+        cells[Triple(3, 64, 0)] = glass
+        val safeContourUndo = contourJournal.rollbackBatchWithAdapter(
+            surface, contourJournal.size(), 64, Long.MAX_VALUE, WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        )
+        assertEquals(1, safeContourUndo.skippedConflicts)
+        assertEquals(glass, cells[Triple(3, 64, 0)])
+        assertEquals(air, cells[Triple(0, 64, 3)])
+
+        // 4. 生产路径 #4: applyStructureBatch (结构模板批量写入石砖 -> 玩家替换为木板)
+        cells.clear()
+        cells[Triple(10, 65, 10)] = grass
+        cells[Triple(11, 65, 10)] = grass
+        val structBatch = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.PreparedStructureBatch(
+            longArrayOf(
+                net.minecraft.core.BlockPos.asLong(10, 65, 10),
+                net.minecraft.core.BlockPos.asLong(11, 65, 10)
+            ),
+            arrayOf(bricks, bricks),
+            arrayOfNulls<net.minecraft.nbt.CompoundTag>(2),
+            2
+        )
+        val structJournal = WorldOpsUndoJournal(104L, "minecraft:overworld", "op", 64)
+        val nextIdx = dev.epiphy.worldops.kernel.NativeWorldOpsKernels.applyStructureBatch(
+            surface, structBatch, 0, 16, Long.MAX_VALUE, false, null, structJournal, scratch
+        )
+        assertEquals(2, nextIdx)
+        assertEquals(bricks, cells[Triple(10, 65, 10)])
+        cells[Triple(10, 65, 10)] = planks
+        val safeStructUndo = structJournal.rollbackBatchWithAdapter(
+            surface, structJournal.size(), 64, Long.MAX_VALUE, WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        )
+        assertEquals(1, safeStructUndo.skippedConflicts)
+        assertEquals(1, safeStructUndo.restored)
+        assertEquals(planks, cells[Triple(10, 65, 10)])
+        assertEquals(grass, cells[Triple(11, 65, 10)])
     }
 
     @Test
@@ -207,22 +419,48 @@ class WorldOpsModuleRegressionTest {
             assertEquals(1, scheduler.cancelByOwner("bob_builder"))
             assertEquals(1, scheduler.getUndoJournalSummary(ownerJob)?.first)
 
-            // P1-04 + P1-01 联合验证：cancel all 需两步确认，abort 不改状态，confirm 取消并归档部分写入记录
+            // P1-04 + P1-01 联合状态机验证：
+            // (a) 未发起预热直接 cancel all confirm -> 必须拒绝并转为 RequireConfirm
+            // (b) 预热后超过 60s TTL 再 confirm -> 必须拒绝并刷新预热
+            // (c) abort 清除预热后再直接 confirm -> 必须拒绝（禁止旧意图绕过）
+            // (d) 预热后在 60s 窗口内且未 abort 时 confirm -> 真正执行取消并归档部分写入记录
             val allJob = scheduler.enqueueSyntheticJobForTest(owner = "charlie", totalSteps = 4) { step, journal ->
                 journal?.recordTransition(step, 80, 0, water, air)
                 true
             }
             scheduler.stepSyntheticJobsForTest(maxStepsThisTick = 2)
-            val firstReq = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "all", null, 1_000L)
-            assertTrue(firstReq is dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.RequireConfirm)
+
+            dev.epiphy.worldops.server.WorldOpsCommands.clearPendingConfirmationsForTest()
+            val unprimedConfirm = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "all", "confirm", 500L)
+            assertTrue(
+                unprimedConfirm is dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.RequireConfirm,
+                "Unprimed `cancel all confirm` must not execute without a prior pending request"
+            )
             assertEquals(1, scheduler.activeJobCount())
 
-            val aborted = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "abort", null, 1_100L)
+            // 上一步 RequireConfirm 已在 t=500L 记录预热；模拟超过 60_000ms (t=61_000L) 后才输入 confirm -> 必须过期拒绝
+            val expiredConfirm = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "all", "confirm", 61_000L)
+            assertTrue(
+                expiredConfirm is dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.RequireConfirm,
+                "Expired `cancel all confirm` (>60s TTL) must be rejected"
+            )
+            assertEquals(1, scheduler.activeJobCount())
+
+            // 执行 abort 放弃确认后，即使仍在 60s 内再次输入 confirm，也必须被拒绝
+            val aborted = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "abort", null, 61_500L)
             assertEquals(dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.ConfirmationAborted, aborted)
             assertEquals(1, scheduler.activeJobCount())
 
-            val confirmed = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "all", "confirm", 1_200L)
-            assertEquals(dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.Executed(1), confirmed)
+            val postAbortConfirm = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "all", "confirm", 61_600L)
+            assertTrue(
+                postAbortConfirm is dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.RequireConfirm,
+                "`cancel all confirm` immediately after `cancel abort` must be rejected"
+            )
+            assertEquals(1, scheduler.activeJobCount())
+
+            // 此时 t=61_600L 已重新建立有效预热；在 60s 窗口内 (t=65_000L) 确认 -> 正常执行并归档撤销日志
+            val validConfirmed = dev.epiphy.worldops.server.WorldOpsCommands.evaluateCancelCommand("op_user", "all", "confirm", 65_000L)
+            assertEquals(dev.epiphy.worldops.server.WorldOpsCommands.CancelCommandDecision.Executed(1), validConfirmed)
             assertEquals(0, scheduler.activeJobCount())
             assertEquals(2, scheduler.getUndoJournalSummary(allJob)?.first)
 

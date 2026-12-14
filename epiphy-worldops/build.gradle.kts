@@ -194,5 +194,40 @@ tasks.test {
 }
 
 tasks.named("check") {
-    dependsOn(verifyWorldOpsJar)
+    dependsOn(
+        verifyWorldOpsJar,
+        "auditStructureBudget",
+        "auditUndoAdmission",
+        "auditKernelWriteContract",
+        "auditSchedulerCompletion"
+    )
+}
+
+// Explicit diagnostic while the scan budget contract is under review. A failing case returns nonzero.
+tasks.register<JavaExec>("auditStructureBudget") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.worldops.StructureBudgetAudit")
+}
+
+tasks.register<JavaExec>("auditUndoAdmission") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.worldops.UndoAdmissionAudit")
+}
+
+tasks.register<JavaExec>("auditKernelWriteContract") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.worldops.KernelWriteContractAudit")
+}
+
+tasks.register<JavaExec>("auditSchedulerCompletion") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.worldops.SchedulerCompletionAudit")
 }

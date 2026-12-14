@@ -552,4 +552,60 @@ class EomPlanCompilerTest {
                 engine.registerUnit(EomUnitSpec.builder("pack_b:u1", "pack_b", "tp.other_target").build())
         );
     }
+
+    @Test
+    void mergeCombinatorReceivesReadOnlyBranchSnapshotAndSupportsBoundExecution() {
+        EomUnitSpec branchA = EomUnitSpec.builder("mig:branch_a", "mig", "tp.ro_merge")
+                .mergeGroup("g1")
+                .handler((ctx, proceed) -> 100)
+                .build();
+        EomUnitSpec branchB = EomUnitSpec.builder("mig:branch_b", "mig", "tp.ro_merge")
+                .mergeGroup("g1")
+                .handler((ctx, proceed) -> 122)
+                .build();
+        CompiledDispatchPlan plan = EomPlanCompiler.compile("tp.ro_merge", List.of(branchA, branchB));
+
+        // 1. 显式锁定 MIG-EOM-003 只读契约：直接修改 branchResults 必须抛出 UnsupportedOperationException
+        Map<String, EomMergeCombinator> mutatingCombinators = Map.of(
+                "g1", (group, branches) -> {
+                    branches.put("extra", 1);
+                    return 222;
+                }
+        );
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> plan.executeTopology(new Object[plan.stateLayout().slotCount()], Map.of(), mutatingCombinators, () -> 0),
+                "branchResults passed to EomMergeCombinator must be unmodifiable (MIG-EOM-003)"
+        );
+
+        // 2. 迁移对照：通过复制到局部 LinkedHashMap 再修改，应正常返回且不污染 ctx.branchResults()
+        CompiledDispatchPlan.BoundCombinators bound = plan.bindCombinators(Map.of(
+                "g1", (group, branches) -> {
+                    Map<String, Object> copy = new java.util.LinkedHashMap<>(branches);
+                    copy.put("extra", 1);
+                    return ((Integer) copy.get("mig:branch_a")) + ((Integer) copy.get("mig:branch_b")) + ((Integer) copy.get("extra"));
+                }
+        ));
+        EomExecutionContext boundCtx = plan.executeBoundTopology(
+                new Object[plan.stateLayout().slotCount()],
+                Map.of(),
+                bound,
+                () -> 0
+        );
+        assertEquals(223, boundCtx.readGroupResult("g1"));
+        assertFalse(boundCtx.branchResults().containsKey("extra"), "Mutating local copy must not leak into execution branchResults");
+
+        // 3. 保留 executeTopology(..., null, ...) 源码兼容，返回只读组映射
+        EomExecutionContext nullCombinatorCtx = plan.executeTopology(
+                new Object[plan.stateLayout().slotCount()],
+                Map.of(),
+                null,
+                () -> 0
+        );
+        @SuppressWarnings("unchecked")
+        Map<String, Object> defaultGroupMap = (Map<String, Object>) nullCombinatorCtx.readGroupResult("g1");
+        assertEquals(100, defaultGroupMap.get("mig:branch_a"));
+        assertEquals(122, defaultGroupMap.get("mig:branch_b"));
+        assertThrows(UnsupportedOperationException.class, () -> defaultGroupMap.put("extra", 9));
+    }
 }

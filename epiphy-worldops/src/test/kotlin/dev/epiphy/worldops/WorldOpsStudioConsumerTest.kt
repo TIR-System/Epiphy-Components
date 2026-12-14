@@ -197,10 +197,10 @@ class WorldOpsStudioConsumerTest {
             assertEquals(true, vals["undo"])
         }
 
-        // 3. 大于 10000 的 64-bit 递增 Long 作业编号在 cancel / undo 三格式下完整保留不截断
+        // 3. 大于 10000 的 64-bit 递增 Long 作业编号在 cancel / undo 三格式下完整保留不截断，且 forceUndo 冲突策略三向保真往返
         val bigJobId = "987654321123"
         for (lifeOp in listOf("cancel", "undo")) {
-            val lifeBundle = target.exportAll(mapOf("op" to lifeOp, "jobId" to bigJobId))
+            val lifeBundle = target.exportAll(mapOf("op" to lifeOp, "jobId" to bigJobId, "forceUndo" to false))
             assertTrue(lifeBundle.v7StepJson.contains(bigJobId))
             assertTrue(lifeBundle.flatCommand.contains(bigJobId))
             assertTrue(lifeBundle.kubeJsSnippet.contains(bigJobId))
@@ -210,7 +210,22 @@ class WorldOpsStudioConsumerTest {
                 val vals = (outcome as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
                 assertEquals(lifeOp, vals["op"])
                 assertEquals(bigJobId, vals["jobId"].toString())
+                if (lifeOp == "undo") {
+                    assertEquals(false, vals["forceUndo"])
+                }
             }
+        }
+
+        val forcedUndoBundle = target.exportAll(mapOf("op" to "undo", "jobId" to bigJobId, "forceUndo" to true))
+        assertTrue(forcedUndoBundle.flatCommand.endsWith(" force"))
+        assertTrue(forcedUndoBundle.kubeJsSnippet.contains(", true);"))
+        for (exported in listOf(forcedUndoBundle.v7StepJson, forcedUndoBundle.flatCommand, forcedUndoBundle.kubeJsSnippet)) {
+            val outcome = target.parseImport(exported)
+            assertTrue(outcome is dev.epiphy.api.panel.StudioImportOutcome.Accepted, "Expected Accepted for forced undo: $exported")
+            val vals = (outcome as dev.epiphy.api.panel.StudioImportOutcome.Accepted).values
+            assertEquals("undo", vals["op"])
+            assertEquals(bigJobId, vals["jobId"].toString())
+            assertEquals(true, vals["forceUndo"])
         }
 
         // 4. P1-05: 查询指令、批量取消、未知操作与越界参数一律返回 Rejected 且决不回退成 purge_fluid

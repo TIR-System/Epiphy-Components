@@ -328,6 +328,44 @@ val assembleBundleJar by tasks.registering {
     }
 }
 
+// Inspect inherited declarations even when there is no class reference in a built jar.
+val verifyModuleDependencies by tasks.registering {
+    group = "verification"
+    doLast {
+        val violations = sortedSetOf<String>()
+        val base = setOf(apiProject.path, coreProject.path)
+        val withEom = base + objectModelProject.path
+        for (owner in rootProject.subprojects.filter { it != project }) {
+            val sources = owner.extensions.findByType(org.gradle.api.tasks.SourceSetContainer::class.java) ?: continue
+            val allowed = when (owner) {
+                apiProject, objectModelProject -> emptySet()
+                coreProject -> setOf(apiProject.path, objectModelProject.path)
+                busProject, worldOpsProject -> base
+                else -> withEom
+            }
+            // Test suites can exercise multiple modules. A test configuration inherited
+            // by production is still inspected through the production classpath.
+            val tests = owner.extensions.findByType(org.gradle.testing.base.TestingExtension::class.java)
+                ?.suites?.withType(org.gradle.api.plugins.jvm.JvmTestSuite::class.java)
+                ?.map { it.sources.name }.orEmpty()
+            for (source in sources.filter { it.name !in tests && it.name != "testFixtures" }) {
+                val paths = listOf(source.compileClasspathConfigurationName,
+                    source.runtimeClasspathConfigurationName, source.annotationProcessorConfigurationName)
+                for (name in paths) {
+                    val cfg = owner.configurations.getByName(name)
+                    for (dep in cfg.allDependencies.withType(ProjectDependency::class.java)) {
+                        if (dep.path != owner.path && dep.path !in allowed) {
+                            violations.add("${owner.path}:$name -> ${dep.path}")
+                        }
+                    }
+                }
+            }
+        }
+        if (violations.isNotEmpty()) throw GradleException(
+            "Production module boundary violation:\n" + violations.joinToString("\n"))
+    }
+}
+
 /**
  * 跨模块架构隔离、编译依赖倒置与 `core-bus` / `core-lite` / `bundle` 门禁：
  * 1. Gradle 层依赖倒置检查：禁止使用 `api(...)` 传递泄漏内部项目依赖，强制 `epiphy-core` 不依赖 `epiphy-bus`/`surface2d`/`fx3d`；
@@ -336,6 +374,7 @@ val assembleBundleJar by tasks.registering {
  * 4. 产物完整性检查：确认 `core-lite` 不含任何 `dev/epiphy/bus/` 类，而 `core-bus` 与 `bundle` 完整包含嵌合总线与子模块。
  */
 val verifyModularArchitectureAndBundle by tasks.registering {
+    dependsOn(verifyModuleDependencies)
     group = "verification"
     dependsOn(
         assembleStandaloneEomJar,

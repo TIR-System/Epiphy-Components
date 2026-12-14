@@ -115,6 +115,8 @@ object Fx3DWorldClientEngine {
     private var telemetryWindow: DirectCoreWindow<CoreTelemetryWriteView>? = null
     private var moduleCredential: InternalModuleCredential? = null
     private val baseNanoOrigin: Long = System.nanoTime()
+    private val localClockSourceIdentity = Any()
+    private val timeline = dev.epiphy.core.time.AnimationTimeline(localClockSourceIdentity, baseNanoOrigin)
 
     val framesRendered = AtomicLong(0L)
     val shapesSubmitted = AtomicLong(0L)
@@ -133,8 +135,11 @@ object Fx3DWorldClientEngine {
     fun initClient(forgeBus: IEventBus) {
         bindControlBusWindows()
         EpiphyNetwork.registerS2CHandler(Fx3DWorldConstants.SUBCHANNEL_S2C_WORLD) { _, payload ->
-            runCatching { Fx3DWorldBinaryCodec.decodeFrame(payload) }
-                .onSuccess(::enqueueEnvelope)
+            try {
+                enqueueEnvelope(Fx3DWorldBinaryCodec.decodeFrame(payload))
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            }
         }
         forgeBus.addListener(::onRenderLevelStage)
         forgeBus.addListener(::onClientLoggingOut)
@@ -169,21 +174,40 @@ object Fx3DWorldClientEngine {
                     CoreTelemetryWriteView::class.java
                 )
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
         }
     }
 
     fun readMonotonicNowNano(): Long {
         val bus = ControlBusHolder.currentOrNull()
         val win = clockWindow
+        var source: Any = localClockSourceIdentity
+        val wallNow: Long
+        val rawSourceNano: Long
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
+            var winRead = 0L
+            var winOk = false
             try {
-                return bus.withDirectCore(win) { it.nowNano() }
-            } catch (_: Throwable) {
-                return System.nanoTime()
+                winRead = bus.withDirectCore(win) { it.nowNano() }
+                winOk = true
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+                if (!win.isActive) clockWindow = null
             }
+            wallNow = System.nanoTime()
+            if (winOk) {
+                source = win
+                rawSourceNano = winRead
+            } else {
+                rawSourceNano = wallNow
+            }
+        } else {
+            wallNow = System.nanoTime()
+            rawSourceNano = wallNow
         }
-        return System.nanoTime()
+
+        return timeline.map(source, rawSourceNano, wallNow)
     }
 
     fun readMonotonicNowMs(): Double = (readMonotonicNowNano() - baseNanoOrigin) / 1_000_000.0
@@ -198,7 +222,8 @@ object Fx3DWorldClientEngine {
                 target = "fx3d.world",
                 params = mapOf("channel" to "Fx3DWorldCompositor", "suspend" to false)
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
         }
     }
 
@@ -249,7 +274,12 @@ object Fx3DWorldClientEngine {
     }
 
     fun clearAll() {
-        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        val mc = try {
+            Minecraft.getInstance()
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            null
+        }
         if (mc != null && !mc.isSameThread) {
             mc.execute { clearAll() }
             return
@@ -264,7 +294,12 @@ object Fx3DWorldClientEngine {
     fun clearByOwnerNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean.isEmpty()) return
-        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        val mc = try {
+            Minecraft.getInstance()
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            null
+        }
         if (mc != null && !mc.isSameThread) {
             mc.execute { clearByOwnerNamespace(clean) }
             return
@@ -481,9 +516,9 @@ object Fx3DWorldClientEngine {
         val mc = Minecraft.getInstance() ?: return
         val level = mc.level ?: return
 
-        val t0Ns = readMonotonicNowNano()
-        val nowMs = (t0Ns - baseNanoOrigin) / 1_000_000.0
-        pumpQueueAndLifecycle(nowMs)
+        val animNowMs = readMonotonicNowMs()
+        val cpuPassStartNs = System.nanoTime()
+        pumpQueueAndLifecycle(animNowMs)
         if (activeEffects.isEmpty()) return
 
         val dimStr = level.dimension().location().toString()
@@ -532,12 +567,12 @@ object Fx3DWorldClientEngine {
                 continue
             }
 
-            val alphaAndProg = computeEnvelopeAlpha(inst, nowMs)
+            val alphaAndProg = computeEnvelopeAlpha(inst, animNowMs)
             val envAlpha = alphaAndProg.x
             val progress = alphaAndProg.y
             if (envAlpha <= 0.004f) continue
-            inst.tracks.step(nowMs)
-            val ageSec = (max(0.0, nowMs - inst.bornMs) * 0.001).toFloat()
+            inst.tracks.step(animNowMs)
+            val ageSec = (max(0.0, animNowMs - inst.bornMs) * 0.001).toFloat()
 
             for (sIdx in env.shapes.indices) {
                 val sh = env.shapes[sIdx]
@@ -625,7 +660,11 @@ object Fx3DWorldClientEngine {
 
         framesRendered.incrementAndGet()
         shapesSubmitted.addAndGet(queuedCount.toLong())
-        val dtNs = max(0L, System.nanoTime() - t0Ns)
+        finishWorldRenderCpuPass(cpuPassStartNs)
+    }
+
+    internal fun finishWorldRenderCpuPass(cpuPassStartNano: Long, cpuEndNano: Long = System.nanoTime()): Long {
+        val dtNs = max(0L, cpuEndNano - cpuPassStartNano)
         val dtUs = dtNs / 1_000L
         lastRenderUs = dtUs
         if (dtUs > maxRenderUs) maxRenderUs = dtUs
@@ -635,8 +674,11 @@ object Fx3DWorldClientEngine {
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
             try {
                 bus.withDirectCore(win) { it.recordSampleNanos("fx3d.world", dtNs) }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+                if (!win.isActive) telemetryWindow = null
             }
         }
+        return dtNs
     }
 }

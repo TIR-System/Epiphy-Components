@@ -8,8 +8,10 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 
 /**
  * 本地外部音频资产（WAV / FLAC / OGG Vorbis / MP3）轻量头部与尾部时长探测器。
@@ -40,7 +42,14 @@ public final class AudioDurationProbe {
         0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0
     };
 
-    private static final ConcurrentHashMap<String, String> DURATION_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, String> DURATION_CACHE = Collections.synchronizedMap(
+        new LinkedHashMap<String, String>(64, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > MAX_CACHE_ENTRIES;
+            }
+        }
+    );
 
     private AudioDurationProbe() {}
 
@@ -60,9 +69,6 @@ public final class AudioDurationProbe {
             }
             double seconds = probeDurationSeconds(file, size);
             String formatted = seconds > 0.0 ? formatMmSs(seconds) : "";
-            if (DURATION_CACHE.size() >= MAX_CACHE_ENTRIES) {
-                DURATION_CACHE.clear();
-            }
             DURATION_CACHE.put(cacheKey, formatted);
             return formatted;
         } catch (IOException | RuntimeException ignored) {

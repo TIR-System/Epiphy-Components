@@ -865,6 +865,131 @@ class StudioAndOverviewTest {
             mapOf("op" to "undo", "jobId" to "42")
         )
         assertTrue(undoPreview.isLifecycleSummaryOnly)
+        assertTrue(undoPreview.headline.contains("SKIP_MODIFIED"))
         assertTrue(undoPreview.detailLine.contains("BlockEntity NBT"))
+
+        val forceUndoPreview = StudioPreviewCanvas.describeWorldOpsPreview(
+            mapOf("op" to "undo", "jobId" to "42", "forceUndo" to true)
+        )
+        assertTrue(forceUndoPreview.headline.contains("FORCE_OVERWRITE"))
+    }
+
+    @Test
+    fun `per-target edit sessions isolate draft ownership on Save & Exit, and interactive import preview stages diffs before mutation`() {
+        val tempRoot = Files.createTempDirectory("epiphy_studio_sessions_import_modal_")
+        val mgr = EpiphyDataManager(tempRoot)
+        StudioDraftStorage.setDataManagerForTest(mgr)
+        try {
+            val hudTarget = EpiphySurface2DClientBootstrap.Surface2DHudStudioTarget
+            val blkTarget = EpiphySurface2DClientBootstrap.Surface2DBlockStudioTarget
+            val targets = listOf(hudTarget, blkTarget)
+            val vm = StudioViewModel(
+                modeProvider = { BusOperatingMode.GOVERNED_CORE_BUS },
+                targetsSupplier = { targets }
+            )
+            vm.initialize("surface2d.hud")
+
+            // 预置两份磁盘草稿：一份归属 surface2d.hud ("hud_draft_a")，另一份为未关联同名文件 ("shared_conflict")
+            assertTrue(StudioDraftStorage.saveDraft("hud_draft_a", "surface2d.hud", mapOf("title" to "HUD INITIAL")))
+            assertTrue(StudioDraftStorage.saveDraft("shared_conflict", "surface2d.block", mapOf("title" to "EXISTING DISK BLOCK")))
+
+            // 1. 复现跨目标切换与退出保存场景：
+            // 载入 surface2d.hud 草稿 A -> 修改参数 -> 切换至 surface2d.block -> 修改参数 -> 保存并退出
+            assertTrue(vm.loadDraft("hud_draft_a"))
+            assertEquals("hud_draft_a", vm.currentDraftTitle)
+            assertFalse(vm.hasUnsavedChanges)
+
+            assertTrue(vm.setParamValue("surface2d.hud", "title", "HUD UPDATED IN SESSION"))
+            assertTrue(vm.isTargetDirty("surface2d.hud"))
+            assertFalse(vm.isTargetDirty("surface2d.block"))
+
+            vm.selectTarget("surface2d.block")
+            // surface2d.block 必须拥有自己独立的默认草稿标题，绝不共享 "hud_draft_a"，且不得清除 surface2d.hud 的脏状态
+            org.junit.jupiter.api.Assertions.assertNotEquals("hud_draft_a", vm.currentDraftTitle)
+            assertNull(vm.loadedDraftSlug)
+            assertTrue(vm.isTargetDirty("surface2d.hud"))
+
+            assertTrue(vm.setParamValue("surface2d.block", "title", "BLOCK UPDATED IN SESSION"))
+            assertEquals(listOf("surface2d.hud", "surface2d.block"), vm.dirtyTargetIds())
+
+            // (a) 若 surface2d.block 的草稿名指向未关联的已有磁盘草稿 ("shared_conflict") 或跨目标草稿 ("hud_draft_a")，
+            //     退出保存必须拦截并转入草稿箱覆盖确认，绝不能静默 forceOverwrite！
+            vm.updateDraftTitleInput("hud_draft_a")
+            val crossTargetConflict = vm.requestSaveDirtySessionsForExit()
+            assertTrue(crossTargetConflict is StudioViewModel.ExitSaveOutcome.ConflictRequiresResolution)
+            assertEquals(
+                "surface2d.block",
+                (crossTargetConflict as StudioViewModel.ExitSaveOutcome.ConflictRequiresResolution).conflictTargetId
+            )
+            assertEquals(StudioViewModel.ModalState.DraftDrawer, vm.activeModal)
+            assertEquals("hud_draft_a", vm.pendingOverwriteDraftTitle)
+            // 磁盘上的 hud_draft_a 绝未被 surface2d.block 参数覆盖，两个目标的脏状态均完整保留
+            assertEquals("surface2d.hud", StudioDraftStorage.loadDraft("hud_draft_a")?.targetId)
+            assertEquals("HUD INITIAL", StudioDraftStorage.loadDraft("hud_draft_a")?.values?.get("title"))
+            assertEquals(listOf("surface2d.hud", "surface2d.block"), vm.dirtyTargetIds())
+
+            // (b) 为 surface2d.block 指定不冲突草稿名 "block_draft_b" 后再次执行退出保存 -> 两个目标各自落入对应草稿并清空全部脏标记
+            vm.cancelOverwriteDraft()
+            vm.closeModal()
+            vm.updateDraftTitleInput("block_draft_b")
+            val savedAll = vm.requestSaveDirtySessionsForExit()
+            assertEquals(StudioViewModel.ExitSaveOutcome.AllSavedAndReadyToClose, savedAll)
+            assertFalse(vm.hasUnsavedChanges)
+            assertTrue(vm.dirtyTargetIds().isEmpty())
+
+            val reloadedHud = StudioDraftStorage.loadDraft("hud_draft_a")
+            assertNotNull(reloadedHud)
+            assertEquals("surface2d.hud", reloadedHud!!.targetId)
+            assertEquals("HUD UPDATED IN SESSION", reloadedHud.values["title"])
+
+            val reloadedBlk = StudioDraftStorage.loadDraft("block_draft_b")
+            assertNotNull(reloadedBlk)
+            assertEquals("surface2d.block", reloadedBlk!!.targetId)
+            assertEquals("BLOCK UPDATED IN SESSION", reloadedBlk.values["title"])
+
+            // 2. 验证 GUI 两阶段交互式剪贴板导入预览（U04）：确认前零修改，弹窗内可实时切换 REPLACE / MERGE
+            vm.selectTarget("surface2d.hud")
+            assertTrue(vm.setParamValue("surface2d.hud", "title", "BEFORE IMPORT"))
+            assertTrue(vm.setParamValue("surface2d.hud", "sub", "KEEP_IN_MERGE"))
+            vm.setImportApplyMode(StudioViewModel.ImportApplyMode.REPLACE)
+
+            val clipCmd = "/epiphy surface2d self title=\"STAGED IMPORT\" stay=5s"
+            assertTrue(vm.beginClipboardImportInteractive(clipCmd))
+            assertEquals(StudioViewModel.ModalState.ImportDiffConfirm, vm.activeModal)
+            val replacePlan = vm.pendingClipboardImport
+            assertNotNull(replacePlan)
+            assertTrue(replacePlan!!.fieldChanges.any { it.paramId == "title" && !it.isResetToDefault && it.afterText == "STAGED IMPORT" })
+            assertTrue(replacePlan.fieldChanges.any { it.paramId == "sub" && it.isResetToDefault })
+            // 尚未确认应用前，表单当前值必须原封不动
+            assertEquals("BEFORE IMPORT", vm.snapshotValues(hudTarget)["title"])
+            assertEquals("KEEP_IN_MERGE", vm.snapshotValues(hudTarget)["sub"])
+
+            // 在预览弹窗内切换为 MERGE -> 实时重算差异，sub 不再被重置为默认
+            assertEquals(StudioViewModel.ImportApplyMode.MERGE, vm.toggleImportModeInPreview())
+            val mergePlan = vm.pendingClipboardImport
+            assertNotNull(mergePlan)
+            assertTrue(mergePlan!!.diff.resetToDefaultFields.isEmpty())
+            assertFalse(mergePlan.fieldChanges.any { it.paramId == "sub" })
+            assertEquals("BEFORE IMPORT", vm.snapshotValues(hudTarget)["title"])
+
+            // 点击取消 -> 弹窗关闭且表单零改动
+            vm.cancelPendingClipboardImport()
+            assertEquals(StudioViewModel.ModalState.None, vm.activeModal)
+            assertNull(vm.pendingClipboardImport)
+            assertEquals("BEFORE IMPORT", vm.snapshotValues(hudTarget)["title"])
+            assertEquals("KEEP_IN_MERGE", vm.snapshotValues(hudTarget)["sub"])
+
+            // 再次打开预览并确认应用 -> 正式写入表单
+            assertTrue(vm.beginClipboardImportInteractive(clipCmd))
+            assertTrue(vm.confirmPendingClipboardImport())
+            assertEquals(StudioViewModel.ModalState.None, vm.activeModal)
+            assertNull(vm.pendingClipboardImport)
+            assertEquals("STAGED IMPORT", vm.snapshotValues(hudTarget)["title"])
+            assertEquals("KEEP_IN_MERGE", vm.snapshotValues(hudTarget)["sub"])
+            assertTrue(vm.isTargetDirty("surface2d.hud"))
+        } finally {
+            StudioDraftStorage.setDataManagerForTest(null)
+            tempRoot.toFile().deleteRecursively()
+        }
     }
 }

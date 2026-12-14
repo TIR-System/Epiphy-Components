@@ -253,5 +253,19 @@ tasks.test {
 }
 
 tasks.named("check") {
-    dependsOn(verifyAudioJar)
+    dependsOn(verifyAudioJar, "auditAudioReplacement", "auditAudioIdentifiers")
+}
+
+tasks.register<JavaExec>("auditAudioReplacement") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.audio.AudioReplacementAudit")
+}
+
+tasks.register<JavaExec>("auditAudioIdentifiers") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.audio.AudioIdentifierAudit")
 }

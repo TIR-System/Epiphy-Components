@@ -166,20 +166,23 @@ object AudioServerScheduler {
         )
     }
 
-    fun play(req: AudioPlayRequest): Int {
-        val cleanSound = req.soundId.trim()
+    fun play(rawReq: AudioPlayRequest): Int {
+        val cleanSound = rawReq.soundId.trim()
         if (cleanSound.isEmpty()) return -1
 
-        val cleanKey = req.key.trim()
+        val req = rawReq.copy(
+            soundId = cleanSound,
+            key = rawReq.key.trim(),
+            tag = rawReq.tag.trim(),
+            group = rawReq.group.trim(),
+            ownerProgramId = rawReq.ownerProgramId.trim(),
+            customCurveSpec = rawReq.customCurveSpec.trim()
+        )
+        val cleanKey = req.key
         val replacedHandles = ArrayList<AudioHandle>(2)
         val handle: AudioHandle = synchronized(handleLock) {
-            if (cleanKey.isNotEmpty()) {
-                val prevId = keyIndex[cleanKey]
-                if (prevId != null) {
-                    removeHandleLocked(prevId)?.let { replacedHandles.add(it) }
-                }
-            }
-            if (!ensureCapacityLocked(req.isPlayerTier, req.priority, replacedHandles)) {
+            val existingSameKey = if (cleanKey.isNotEmpty()) keyIndex[cleanKey]?.let { handles[it] } else null
+            if (!planAndCommitCapacityLocked(req.isPlayerTier, req.priority, existingSameKey, replacedHandles)) {
                 return -1
             }
 
@@ -408,9 +411,17 @@ object AudioServerScheduler {
     }
 
     fun bindBlock(binding: BlockAudioBinding): Boolean {
+        val cleanSound = binding.soundId.trim()
+        if (cleanSound.isEmpty()) return false
         ensureBlockTrackerSubscribed()
         val normBlockId = NativeBlockTrackerService.bindBlock(SUBSCRIBER_ID, binding.blockId) ?: return false
-        val normalizedBinding = if (normBlockId == binding.blockId) binding else binding.copy(blockId = normBlockId)
+        val normalizedBinding = binding.copy(
+            blockId = normBlockId,
+            ownerProgramId = binding.ownerProgramId.trim(),
+            soundId = cleanSound,
+            group = binding.group.trim(),
+            customCurveSpec = binding.customCurveSpec.trim()
+        )
         blockBindings[normBlockId] = normalizedBinding
         rebuildBlockAudioClustersFor(normBlockId)
         return true
@@ -536,7 +547,7 @@ object AudioServerScheduler {
     internal fun ensureCapacityFor(incomingPlayerTier: Boolean, incomingPriority: Int): Boolean {
         val evicted = ArrayList<AudioHandle>(2)
         val ok = synchronized(handleLock) {
-            ensureCapacityLocked(incomingPlayerTier, incomingPriority, evicted)
+            planAndCommitCapacityLocked(incomingPlayerTier, incomingPriority, null, evicted)
         }
         for (h in evicted) {
             notifyStopToListeners(h, fadeOutMs = 200)
@@ -544,33 +555,66 @@ object AudioServerScheduler {
         return ok
     }
 
-    private fun ensureCapacityLocked(
+    /**
+     * 两阶段原子容量预判与提交：在确认玩家层与总句柄层均能腾出目标槽位之前绝不摘除同键旧句柄或其他在播句柄，
+     * 防止跨池升级或低优先级替换被拒（返回 -1）时丢失原本正常播放的同键句柄。
+     */
+    private fun planAndCommitCapacityLocked(
         incomingPlayerTier: Boolean,
         incomingPriority: Int,
+        replacingSameKey: AudioHandle?,
         evictedOut: MutableList<AudioHandle>
     ): Boolean {
+        val excludedIds = HashSet<Int>(4)
+        if (replacingSameKey != null) {
+            excludedIds.add(replacingSameKey.id)
+        }
+        var effPlayerCount = handles.values.count { it.request.isPlayerTier && it.id !in excludedIds }
+        var effTotalCount = handles.size - excludedIds.size
+        val plannedVictimIds = ArrayList<Int>(2)
+
         if (incomingPlayerTier) {
-            val playerCount = handles.values.count { it.request.isPlayerTier }
-            if (playerCount >= AudioConstants.MAX_PLAYER_HANDLES_SERVER) {
-                val victim = evictOneHandleLocked(onlyPlayerTier = true, maxPriority = incomingPriority)
-                    ?: return false
-                evictedOut.add(victim)
+            while (effPlayerCount >= AudioConstants.MAX_PLAYER_HANDLES_SERVER) {
+                val victim = selectEvictionVictimLocked(
+                    onlyPlayerTier = true,
+                    maxPriority = incomingPriority,
+                    excludedIds = excludedIds
+                ) ?: return false
+                excludedIds.add(victim.id)
+                plannedVictimIds.add(victim.id)
+                effPlayerCount--
+                effTotalCount--
             }
         }
-        while (handles.size >= AudioConstants.MAX_HANDLES_SERVER) {
-            val victim = evictOneHandleLocked(
+        while (effTotalCount >= AudioConstants.MAX_HANDLES_SERVER) {
+            val victim = selectEvictionVictimLocked(
                 onlyPlayerTier = incomingPlayerTier,
-                maxPriority = if (incomingPlayerTier) incomingPriority else 10
+                maxPriority = if (incomingPlayerTier) incomingPriority else 10,
+                excludedIds = excludedIds
             ) ?: return false
-            evictedOut.add(victim)
+            excludedIds.add(victim.id)
+            plannedVictimIds.add(victim.id)
+            effTotalCount--
+        }
+
+        if (replacingSameKey != null) {
+            removeHandleLocked(replacingSameKey.id)?.let { evictedOut.add(it) }
+        }
+        for (vid in plannedVictimIds) {
+            removeHandleLocked(vid)?.let { evictedOut.add(it) }
         }
         return true
     }
 
-    private fun evictOneHandleLocked(onlyPlayerTier: Boolean, maxPriority: Int): AudioHandle? {
+    private fun selectEvictionVictimLocked(
+        onlyPlayerTier: Boolean,
+        maxPriority: Int,
+        excludedIds: Set<Int>
+    ): AudioHandle? {
         var victim: AudioHandle? = null
         var minScore = Long.MAX_VALUE
         for (h in handles.values) {
+            if (h.id in excludedIds) continue
             if (onlyPlayerTier && !h.request.isPlayerTier) continue
             if (h.request.priority > maxPriority) continue
             val tierWeight = if (h.request.isPlayerTier) 0L else 1_000_000_000L
@@ -580,8 +624,7 @@ object AudioServerScheduler {
                 victim = h
             }
         }
-        if (victim == null) return null
-        return removeHandleLocked(victim.id)
+        return victim
     }
 
     private fun syncHandleAudience(server: MinecraftServer, h: AudioHandle) {

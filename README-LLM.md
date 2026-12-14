@@ -1,5 +1,7 @@
 # README-LLM — AI 协作者工程准则与跨上下文交接指南
 
+新会话先从[生命周期模型与交接检查](docs/engineering-lifecycle-proposal.md#engineering-handoff)恢复项目背景。接手时核对当前分支、未提交差异、任务边界和最近的验证证据。无法从仓库确认的推断须标注为待验证。
+
 > 涉及 EOM 行为编译或 GUI 热接管时，参阅[设计推演与验收计划](docs/eom-behavior-forking.md)。分叉执行仍待验证，现状以源码、[手册](docs/eom-guide-and-examples.md)和[总纲](docs/next-stage-evolution-roadmap.md)为准。
 
 > **最高优先级必读**：动笔前必须先阅读根目录 [`AGENTS.md`](AGENTS.md) 与 [`.agent/rules/epiphy-engineering-charter.md`](.agent/rules/epiphy-engineering-charter.md)。  

@@ -14,9 +14,11 @@
 
 ## 1. 开发生命周期与协作模型
 
-1. **风险驱动的演进式迭代（轻量螺旋 + 主干开发）**：
-   - 本项目不采用僵化的瀑布排期或固定 Sprint；需求与架构会随实机体验、性能实测与生态反馈持续演进。
-   - 每一轮推进按 **「明确意图与边界 ➔ 识别技术风险 ➔ 小步可编译增量 + 自动化门禁 ➔ 复盘归档」** 滚动前进，并依托自动化单测与字节码门禁保证架构不失控。
+首次参与或接手已有工作，请先读[生命周期模型与交接检查](docs/engineering-lifecycle-proposal.md#engineering-handoff)。判断新功能归属时参阅[设计哲学](docs/design-philosophy.md)。提交前从仓库复核其他人能否继续，尤其注意只在讨论中说明的限制和否决理由。
+
+1. **提出需求与确定归属**
+   - [提出建议](.github/ISSUE_TEMPLATE/feature_proposal.yml)时说明你在做什么、哪里受阻、怎样算解决。无需设计 API。维护者负责判断产品归属，超出 Epiphy 定位的功能按独立产品处理。
+   - 新能力先从任务倒推最小支撑，再评估其他使用者和长期成本。探索脚本可以丢弃，保留可复验的结论。按风险分轮交付低耦合增量，通过调试、审计和压力测试决定下一轮。详见[产品边界与开发过程](docs/engineering-lifecycle-proposal.md#产品边界与开发过程)。
 2. **主干与分支策略**：
    - **`main`**：唯一活跃开发主干（Trunk-Based），所有常规开发、Bug 修复与功能演进均合入 `main`，发版通过 Git Tag 标记；不维护长期 `develop` 分支。
    - **跨 Minecraft 大版本分支（未来按需）**：后续适配如 1.21+ 等跨代 MC 版本时，再按版本切出独立维护分支（如 `mc-1.20.1`）。
@@ -108,8 +110,9 @@
 4. **Mixin 与注释纪律**：
    - 功能模块新增行为 Mixin 须经 `@V7Envelope` + `@EomNode` 纳入 EOM 托管（优先评估 Forge 原生事件）；
    - 核心实现注释如实说明前提与 `已知边界`，文档不使用夸张吹捧词或脱离五元组环境的裸耗时数字。
-5. **变更留档与 Commit 风格**：
+5. **变更留档、提交前硬门禁与 Commit 风格**：
    - 若替换、调整或移除既有公开行为，请在 [`docs/migration-ledger.md`](docs/migration-ledger.md) 追加一行记录；
+   - 可通过 `./gradlew installGitHooks` 显式挂载 `.githooks/pre-commit`（不静默覆盖既有钩子配置；执行 `tools/EpiphyCommitGate.java`）：AI 协作者在每次修改工作树后均须按固定格式与双段身份写入 `.git/epiphy-audit/` 留档（`record --worktree` / `verify --worktree`），且在 `git commit` 前若检测到双语 `README` 契约失步、公开指令/配置/V7 能力/Studio 参数变更漏写文档、Markdown 断链/未闭合代码块/未完成占位词，或缺少匹配当前 `(HEAD, 暂存树)` 的固定格式留档记录，提交会被直接阻断；
    - Commit 信息建议采用双语格式：`<type> (<scope>) <中文说明> | <English description>`（如 `fix (surface2d) 修复世界平面遮挡判定 | Fix world-plane occlusion check`）。
 
 ---

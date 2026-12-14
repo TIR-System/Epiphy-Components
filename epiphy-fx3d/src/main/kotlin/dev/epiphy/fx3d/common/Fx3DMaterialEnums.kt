@@ -46,7 +46,7 @@ enum class Fx3DBlendMode(val code: Byte, val wireName: String) {
                             "unknown_blend:$norm",
                             "Unknown fx3d blend mode '$raw' in '$contextId'; falling back to 'translucent'."
                         )
-                    } catch (_: Throwable) {
+                    } catch (_: Exception) {
                     }
                     TRANSLUCENT
                 }

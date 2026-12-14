@@ -1,0 +1,55 @@
+# 验证优先与自动审查
+
+## 先确认旧实现为什么失败
+
+微小排版改动只复核差异、链接和保留信息。局部修复先复现再回归。涉及状态、时间、并发、跨模块或数据时，先找出丢失的上下文，沿同一契约抽查不同输入、失败分支及相邻消费者。遇到独立根因另行记录。研究用可证伪假设，重构用行为基线，性能优化用同环境对照。
+
+- **Red** 在原实现上运行，确认到达目标行为并由预期断言失败。新符号不存在或环境启动失败不计入。只有验证旧消费者编译兼容时，相关编译错误才是目标证据。
+- **Control** 使用正常路径、错误变体、合理等价实现和无关场景，并故意破坏关键行为（如用固定常量或换一种数据结构写法重现同类退化）确认审查能够识别错误、不会假阳性放行。预期独立于被测算法。检查不应依赖示例类名、特定 API 方法名、文案或固定实现形式。
+- **Green** 保留相同契约再修生产实现，复测邻近边界。若缺少可自动化的观察点，记录人工步骤、旧结果及未验证项。审查工具本身也遵循这个顺序。
+
+## 运行
+
+在仓库根目录用 JDK 17。命令以 Gradle Wrapper 为例。
+
+```text
+java -Dfile.encoding=UTF-8 tools/EpiphyCommitGate.java scan
+./gradlew gateControls
+./gradlew check build
+./gradlew auditBehavior --continue
+```
+
+- `scan` 读取 Git 暂存树，未暂存修改不参与。检查 Markdown、相对链接、章节、语言键和常用格式参数。源码数只表示清单数量。全量扫描遇到历史问题也返回非零。提交检查对未改文件的原有同一问题去重，仍检查未改页面指向被改目标的新断链。链接检查支持普通行内链接、常用 ATX 标题和显式锚点，不模拟完整 GitHub 渲染。入口被整体删掉时仍需以用户任务复核。
+- `gateControls` 在一次性 Git 仓库运行，接入 Core 的 check。初次对照旧门禁，未入库文件、跨页和页内失效章节、既有测试改写和替换删除共五个反例被错误放行。保留暂存独有文件、合法改名、围栏、重复标题及翻译参数换序的放行对照。
+- `auditBehavior --continue` 单独运行真实调度器、存储、执行计划与渲染窗口回退，发现问题时任务失败。可分别运行 `:epiphy-object-model:auditTopologyPlan`、`:epiphy-fx3d:auditWindowFallback`、`:epiphy-surface2d:auditSurfaceWindowFallback`、`:epiphy-surface2d:auditDraftCopySafety`、`:epiphy-audio:auditAudioReplacement`、`:epiphy-audio:auditAudioIdentifiers`、`:epiphy-worldops:auditStructureBudget`、`:epiphy-worldops:auditUndoAdmission`、`:epiphy-worldops:auditKernelWriteContract` 和 `:epiphy-worldops:auditSchedulerCompletion`。上述十项已保持原断言不变完成修复，并挂入对应子模块的 `check` 常规回归。
+
+## 修改既有测试
+
+运行已有的 `record` 命令时，修改或删除 src/test 下原有 Java、Kotlin 文件须增加以下参数。单纯新增测试无需此声明。
+
+- 保持契约时，增加 `--test-contract preserved --reason "说明等价性及保留的场景"`。
+- 改变预期、阈值、断言、替身边界或删除场景时，增加 `--test-contract changed --previous "原契约及依据" --reason "修改原因、影响范围和决策依据" --replacement "新契约及保留能力" --evidence "替代验证与实际结果"`。
+
+提交钩子对同一基线与暂存树复核本地记录，每次修改工作树后亦须通过 `record --worktree` 与 `verify --worktree` 按固定格式和明确身份留档。字段存在不能证明声明属实，审查者应对照真实差异。现有 Git 集成测试只为正例补充 preserved 参数，DemoTest 仅增加辅助函数，原有断言和负例不变。历次问题与修复证据见[审计归档索引](audits.md)。
+
+## 可选模块的生产依赖
+
+运行 `./gradlew :epiphy-bundle:verifyModuleDependencies` 可单独检查生产源集的编译、运行和注解处理配置，常规 `check build` 也会执行。检查包含继承而来的 Gradle 项目依赖。文件形式的类目录、反射和运行期动态加载不在此检查范围内。保留原有字节码与装配验证。是否符合产品定位仍由维护者依据[开发原则](engineering-lifecycle-proposal.md#产品边界与开发过程)判断。
+
+复验时在仓库根目录执行以下命令。脚本仅为本次 Gradle 调用添加一条经自定义配置继承的依赖，不修改项目文件。
+
+```sh
+./gradlew -I tools/module-boundary-control.gradle -Dprobe=runtimeOnly :epiphy-bundle:verifyModuleDependencies
+```
+
+旧装配门禁在该场景通过。新检查应报告 `:epiphy-audio:runtimeClasspath -> :epiphy-worldops`。改用 `-Dprobe=compileOnly` 应报告相同方向的 compileClasspath。改用 `-Dprobe=testImplementation` 应通过。无关构建错误不能充当负例。
+
+## 交接入口验证
+
+提交门禁和全树扫描从 CONTRIBUTING.md、AGENTS.md、README-LLM.md 检查能否经仓库内 Markdown 正文链接到达唯一带有 `engineering-handoff` 标记的[交接页](engineering-lifecycle-proposal.md#engineering-handoff)。移动页面时保留标记并更新引用。支持中间索引。图片、代码块和外部网址不提供导航证据。对照见 [GateControls](../tools/GateControls.java)。
+
+链接可达只验证导航。保留标记却删掉依据仍需人工或 AI 根据交接页逐项复核。修改门禁的对照仅增加新情形，原有断链、测试契约与翻译断言保持不变。
+
+## 复发问题的二次验证
+
+按[宪章 §9](../.agent/rules/epiphy-engineering-charter.md#9-缺陷驱动的验证优先原则)记录失败条件和对照。运行 `./gradlew auditBehavior --continue`，随后运行 `./gradlew check build`。Studio 使用可控发布间隙插入另一笔写入。两套渲染审查使用[共享字节码分析器](../tools/clock-tests/dev/epiphy/verification/ClockDomains.java)检查时钟来源，并分别测量各自引擎。实际覆盖范围见[复核记录](audit-2026-12-15.md)。

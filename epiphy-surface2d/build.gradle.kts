@@ -140,6 +140,7 @@ dependencies {
     testImplementation(coreMainOutput)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")
+    testImplementation("org.ow2.asm:asm-analysis:9.6")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -290,5 +291,21 @@ tasks.test {
 }
 
 tasks.named("check") {
-    dependsOn(verifySurface2DJar)
+    dependsOn(verifySurface2DJar, "auditDraftCopySafety", "auditSurfaceWindowFallback")
 }
+
+tasks.register<JavaExec>("auditDraftCopySafety") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.surface2d.DraftCopySafetyAudit")
+}
+
+tasks.register<JavaExec>("auditSurfaceWindowFallback") {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.surface2d.SurfaceWindowFallbackAudit")
+}
+
+sourceSets["test"].java.srcDir(rootProject.file("tools/clock-tests"))

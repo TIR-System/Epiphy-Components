@@ -12,13 +12,23 @@
 - [ ] 本地化 / 文档更新 (`docs` / `i18n`)
 - [ ] 重构 / 工程门禁 (`refactor` / `chore`)
 
+## 新增职责或扩展契约时填写 / Scope review
+
+其余变更可删本节。已有讨论可直接链接。[判断依据](https://github.com/TIR-System/Epiphy-Components/blob/main/docs/engineering-lifecycle-proposal.md#产品边界与开发过程)
+
+- 谁通过什么入口完成任务？为什么归 Epiphy？本次明确排除什么？
+- 现有支撑缺什么？新增哪些依赖和维护责任？不安装该模块会怎样？
+- 什么结果会推翻方案？说明原型结论、真实入口验证和未测风险。涉及资源上限时附压力与恢复结果。
+
 ## 提交前自检 / Checklist
 
-- [ ] 已阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)，确认大改动已提前通过 Issue 对齐
+- [ ] 若改变设计决定、验证结论或后续计划，已核对接手者仅凭仓库就能找到依据、限制和下一步。
+
+- [ ] 已阅读 [`CONTRIBUTING.md`](https://github.com/TIR-System/Epiphy-Components/blob/main/CONTRIBUTING.md)，确认大改动已提前通过 Issue 对齐
 - [ ] 本地已通过 `./gradlew check build`（含宪章守卫、双端字节码隔离与模块耦合门禁）
 - [ ] 面向玩家的文案已同步更新对应模块的 `zh_cn.json` 与 `en_us.json`（如适用）
-- [ ] 若调整或替换了既有公开行为，已在 [`docs/migration-ledger.md`](docs/migration-ledger.md) 登记（如适用）
-- [ ] 本次提交的源代码与文档遵循仓库 [`LICENSE.md`](LICENSE.md) 与 [`LICENSE-ECO-MC.md`](LICENSE-ECO-MC.md)（`RAL-1.6 WITH RAL-ECO-MC-1.0`）协议
+- [ ] 若调整或替换了既有公开行为，已在 [`docs/migration-ledger.md`](https://github.com/TIR-System/Epiphy-Components/blob/main/docs/migration-ledger.md) 登记（如适用）
+- [ ] 本次提交的源代码与文档遵循仓库 [`LICENSE.md`](https://github.com/TIR-System/Epiphy-Components/blob/main/LICENSE.md) 与 [`LICENSE-ECO-MC.md`](https://github.com/TIR-System/Epiphy-Components/blob/main/LICENSE-ECO-MC.md)（`RAL-1.6 WITH RAL-ECO-MC-1.0`）协议
 
 ## 美术资源授权声明 / Art Asset Licensing (如本次 PR 包含贴图、图标、模型、音频等美术资源请勾选其一；合并后署名将单列于「美术贡献者」栏)
 

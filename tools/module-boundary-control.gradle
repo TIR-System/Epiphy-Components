@@ -1,0 +1,7 @@
+gradle.beforeProject { p ->
+ if(p.path==':epiphy-audio') p.pluginManager.withPlugin('java') {
+   def cfg = p.configurations.create("isolatedProbe")
+   p.configurations.getByName(System.getProperty("probe","runtimeOnly")).extendsFrom(cfg)
+   p.dependencies.add(cfg.name,p.project(':epiphy-worldops'))
+ }
+}

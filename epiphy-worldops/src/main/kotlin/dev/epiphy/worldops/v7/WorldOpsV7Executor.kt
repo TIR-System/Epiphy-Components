@@ -55,7 +55,13 @@ object WorldOpsV7Executor : V7CapabilityExecutor {
             }
             "undo" -> {
                 val jobId = asLong(merged["jobId"]) ?: return
-                WorldOpsScheduler.startUndoRollback(owner, jobId)
+                val force = asBool(merged["force"] ?: merged["forceOverwrite"], false)
+                val policy = if (force) {
+                    dev.epiphy.worldops.kernel.WorldOpsUndoJournal.ConflictPolicy.FORCE_OVERWRITE
+                } else {
+                    dev.epiphy.worldops.kernel.WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+                }
+                WorldOpsScheduler.startUndoRollback(owner, jobId, policy)
                 return
             }
         }

@@ -468,7 +468,25 @@ EpiphyControlBus.submitV7({
 1. **预设重定向**会自动同步到 `PresetRegistry.globalRedirectResolver`，调用 `PresetRegistry.domain(...).resolve(...)` 时无需业务代码感知即按有界（最多 8 跳防环）链路跳转到新预设；撤销对应单元或所有者时自动恢复原预设；
 2. **跨目标冷多继承**会跨 `targetPoint` 在 `globalCatalog` 中解析父类字段并线性化祖先链；若引用了未注册或已被淘汰的父节点，会在编译结果记录明确 `[EOM][WARN]`（或当子单元设置 `onMissingDep = FAIL` 时直接拒绝编译）；
 3. **类间关系改写与对象图**：通过 `engine.getObjectGraph()` 查询任意节点改写后的直接父节点、祖先链、展平字段与分类有向连接边；
-4. **非线性 DAG 拓扑调用**：使用 `plan.executeTopology(stateArray, arguments, mergeCombinators) { ... }` 可按 Kahn 拓扑序执行多分支，并在同一 `mergeGroup` 全部分支完成后调用自定义归约器汇总 `ctx.groupResults[group]`。
+4. **非线性 DAG 拓扑调用与归约器预绑定**：
+   - 常规调用：`plan.executeTopology(stateArray, arguments, mergeCombinators, baselineCall)` 按 Kahn 拓扑序执行多分支，在执行任意处理器之前一次性以 $O(K)$ 完成 `mergeCombinators` 键去空白规范化与重复键冲突校验（存在冲突时立即抛出 `IllegalArgumentException`，不产生部分副作用），并保留 `mergeCombinators = null` 时的直接源码兼容；
+   - 高频热路径预绑定：在冷路径或初始化阶段调用 `CompiledDispatchPlan.BoundCombinators bound = plan.bindCombinators(mergeCombinators)`，随后热路径直接调用 `plan.executeBoundTopology(stateArray, arguments, bound, baselineCall)`，按预编译序号数组直接索引归约器（不同 `CompiledDispatchPlan` 间误用 `BoundCombinators` 会抛出 `IllegalArgumentException`）；
+   - **`EomMergeCombinator` 只读快照契约（迁移说明见 [`docs/migration-ledger.md`](migration-ledger.md) `MIG-EOM-003`）**：传入 `EomMergeCombinator.merge(groupName, branchResults)` 的 `branchResults` 为只读不可变视图（`Collections.unmodifiableMap`），对其调用 `put` / `remove` / `clear` 会抛出 `UnsupportedOperationException`。若自定义归约器需要增删改字段，应先复制为可变映射再处理：
+
+```java
+// 冷路径预绑定（每个 CompiledDispatchPlan 编译发布后绑定一次）
+CompiledDispatchPlan.BoundCombinators bound = plan.bindCombinators(Map.of(
+    "sum_group", (group, branches) -> {
+        // branchResults 为只读视图；需要修改时先复制到局部可变映射
+        Map<String, Object> copy = new LinkedHashMap<>(branches);
+        copy.put("_mergedBy", group);
+        return copy;
+    }
+));
+
+// 热路径复用
+EomExecutionContext ctx = plan.executeBoundTopology(stateArray, arguments, bound, baselineCall);
+```
 
 ---
 
@@ -501,7 +519,7 @@ EpiphyControlBus.submitV7({
 - **已知边界（Limitations）**：
   1. **`@WrapMethod` / `@WrapOperation` 的异常归属边界**：包装方法内部会调用 `original.call(...)` 执行原版或下游逻辑，织入器不会对其笼统包裹全方法范围的 `catch (Throwable)`，防止被包裹的原版方法自身正常抛出的异常被误计入当前 `@EomNode` 的故障次数。
   2. **Sponge Mixin `getMixins()` 与 `shouldApplyMixin` 边界**：Sponge Mixin 0.8.5 在 `MixinConfig.prepare` 阶段对通过插件 `getMixins()` 返回的类传入 `ignorePlugin = true`，不会调用 `shouldApplyMixin`。阶段 A 落选节点的失效机制是通过 `EomFastGate` 初始将对应 `slotId` 设为 `false`，由 `postApply` 织入的方法首部开关即时旁路（也支持运行期动态热恢复，且熔断复位不会清除治理层撤销记录）。
-  3. **两条路径的 DAG 拓扑与 Stage B 承载接口边界**：`@EomNode` 上的 `before / after / around / mergeGroup / sharedStateKeys / injectionRedirects` 会参与冷路径阶段 B 拓扑编译与依赖缺失检查（`SKIP / DEGRADE / FAIL`），并在编译发布时同步写入 `EomFastGate` 的阶段 B 运行期承载接口（`getUnitOrderRank`、`resolveActiveInjectionRedirect` 及线程局部 `putSharedState` / `getSharedState` / `clearSharedState`）；同时引擎在全目标维度强制 `unitId` 全局唯一，并拒绝外部不可信 Map 伪造 `isHostBaseline = true`。针对原版目标类同一注入点的 Java Mixin 物理织入相对次序仍由 Mixin 自身目标位置与优先级决定，非线性多分支 `mergeGroup` 归约通过 `CompiledDispatchPlan.executeTopology(...)` 执行。
+  3. **两条路径的 DAG 拓扑与 Stage B 承载接口边界**：`@EomNode` 上的 `before / after / around / mergeGroup / sharedStateKeys / injectionRedirects` 会参与冷路径阶段 B 拓扑编译与依赖缺失检查（`SKIP / DEGRADE / FAIL`），并在编译发布时同步写入 `EomFastGate` 的阶段 B 运行期承载接口（`getUnitOrderRank`、`resolveActiveInjectionRedirect` 及线程局部 `putSharedState` / `getSharedState` / `clearSharedState`）；同时引擎在全目标维度强制 `unitId` 全局唯一，并拒绝外部不可信 Map 伪造 `isHostBaseline = true`。针对原版目标类同一注入点的 Java Mixin 物理织入相对次序仍由 Mixin 自身目标位置与优先级决定，非线性多分支 `mergeGroup` 归约通过 `CompiledDispatchPlan.executeTopology(...)` 或预绑定入口 `CompiledDispatchPlan.bindCombinators(...)` + `CompiledDispatchPlan.executeBoundTopology(...)` 执行（传给 `EomMergeCombinator` 的 `branchResults` 为只读快照，变更记录见 [`migration-ledger.md`](migration-ledger.md) `MIG-EOM-003`）。
   4. **字节码栈帧处理边界**：Sponge Mixin 0.8.5 `TreeTransformer` 读取目标类时展开帧（`EXPAND_FRAMES`）并在写出时重算栈帧（`COMPUTE_MAXS | COMPUTE_FRAMES`），离线单测与运行期织入行为均以此为准。
   5. **纯 Java 零前置边界与构建配置缺失症状**：`epiphy-object-model` 全模块采用纯 Java 17 编写，不依赖 Kotlin 标准库，也不依赖 `epiphy-api`、`epiphy-core` 或 `epiphy-bus`（与 `core` / `bus` 保持可选软联动，不会产生“前置依赖前置”）。使用 `@V7Envelope` + `@EomNode` 的子模块只需在 `build.gradle.kts` 中配置 `annotationProcessor(project(":epiphy-object-model"))`；`epiphy-core` 运行期 Jar 不打包处理器 SPI，防止污染未显式启用的下游工程。若漏配该注解处理器，编译期不会生成 `META-INF/epiphy/eom-nodes.index`，启动时 `EomMixinPluginBase.getMixins()` 会因未发现任何受管节点而返回 `null`（零 Mixin 加载）并输出 `[Epiphy/EOM][WARN]` 告警，请优先核对 Jar 内是否包含 `META-INF/epiphy/eom-nodes.index`。
   6. **语义分层（物理织入与槽位激活独立）**：通过 `EomMixinPluginBase` 自动发现的内部 Mixin 即使在阶段 A 仲裁落选，仍会完成物理字节码织入，但方法入口由 `EomFastGate` 整数槽（初始 `false`）即时旁路；判断节点是否真正生效以决策树或 `EomFastGate.isSlotActive(slotId)` 为准，Mixin 类出现在加载列表仅代表物理织入已完成。

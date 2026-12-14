@@ -124,6 +124,7 @@ dependencies {
     testImplementation(coreMainOutput)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")
+    testImplementation("org.ow2.asm:asm-analysis:9.6")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -261,6 +262,15 @@ tasks.test {
     )
 }
 
-tasks.named("check") {
-    dependsOn(verifyFx3DJar)
+val auditWindowFallback by tasks.registering(JavaExec::class) {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.fx3d.Fx3DWindowFallbackAudit")
 }
+
+tasks.named("check") {
+    dependsOn(verifyFx3DJar, auditWindowFallback)
+}
+
+sourceSets["test"].java.srcDir(rootProject.file("tools/clock-tests"))

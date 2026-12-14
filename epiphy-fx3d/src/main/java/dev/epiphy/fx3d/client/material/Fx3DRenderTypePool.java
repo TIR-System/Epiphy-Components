@@ -195,7 +195,7 @@ public final class Fx3DRenderTypePool extends RenderStateShard {
                     "material_registry_full",
                     "Declarative material registry reached cap (" + MAX_REGISTERED_MATERIALS + "); rejecting '" + cleanId + "'."
                 );
-            } catch (Throwable ignored) {
+            } catch (Exception ignored) {
             }
             return false;
         }

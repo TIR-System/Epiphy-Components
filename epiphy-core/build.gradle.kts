@@ -360,6 +360,7 @@ tasks.test {
     dependsOn(tasks.named("classes"), compatSourceSet.classesTaskName)
     // EngineeringCharterGuardTest also reads files outside this module's test classpath.
     inputs.files(rootProject.fileTree(rootProject.projectDir) {
+        include(".githooks/pre-commit", "tools/*.java", ".agents/skills/**/*.md")
         include("AGENTS.md", "README*.md", ".agent/rules/**/*.md", "docs/**/*.md", "docs/**/*.json")
         include("gradle.properties", "settings.gradle.kts", "build.gradle.kts", "epiphy-*/build.gradle.kts")
         include("epiphy-*/src/**/*.java", "epiphy-*/src/**/*.kt", "epiphy-*/src/main/resources/**/*.json")

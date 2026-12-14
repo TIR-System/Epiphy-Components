@@ -304,6 +304,7 @@ internal object WorldOpsPanelContributions {
             ),
             StudioParamSpec.Toggle("snap", "epiphy_worldops.studio.param.snap", true),
             StudioParamSpec.Text("jobId", "epiphy_worldops.studio.param.jobId", "1", 20),
+            StudioParamSpec.Toggle("forceUndo", "epiphy_worldops.studio.param.forceUndo", false),
             StudioParamSpec.Toggle("undo", "epiphy_worldops.studio.param.undo", true)
         )
 
@@ -313,13 +314,14 @@ internal object WorldOpsPanelContributions {
             val id = spec.paramId
             val op = (values["op"] as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return when (op) {
-                "cancel", "undo" -> id == "op" || id == "jobId"
+                "cancel" -> id == "op" || id == "jobId"
+                "undo" -> id in setOf("op", "jobId", "forceUndo")
                 "place_structure" -> id in setOf("op", "template", "rotation", "snap", "undo")
                 "carve" -> id in setOf("op", "radius", "depth", "undo")
                 "purge_fluid", "sweep_fluid" -> id in setOf("op", "radius", "padding", "undo")
                 "replace_blocks" -> id in setOf("op", "radius", "block", "undo")
                 "surface_contour" -> id in setOf("op", "radius", "width", "thickness", "block", "undo")
-                else -> id != "jobId"
+                else -> id !in setOf("jobId", "forceUndo")
             }
         }
 
@@ -365,6 +367,7 @@ internal object WorldOpsPanelContributions {
             val rotation = if (rotRaw in VALID_ROTATIONS) rotRaw else "0"
             val snap = (values["snap"] as? Boolean) ?: true
             val jobId = parsePositiveJobId(values["jobId"]) ?: 1L
+            val forceUndo = (values["forceUndo"] as? Boolean) ?: false
             val undo = (values["undo"] as? Boolean) ?: true
             val rStr = String.format(Locale.ROOT, "%.0f", radius)
             val pStr = String.format(Locale.ROOT, "%.0f", padding)
@@ -454,12 +457,15 @@ internal object WorldOpsPanelContributions {
                     StudioExportBundle(v7, flat, kjs)
                 }
                 "undo" -> {
-                    val v7 = V7CanonicalExporter.exportStepJson(
-                        v7OnTarget, "undo",
-                        mapOf("jobId" to V7TypedValue.Text(jobId.toString()))
+                    val v7Params = linkedMapOf<String, V7TypedValue>(
+                        "jobId" to V7TypedValue.Text(jobId.toString())
                     )
-                    val flat = "/epiphy worldops undo $jobId"
-                    val kjs = """EpiphyWorldOps.undoJob($jobId);"""
+                    if (forceUndo) {
+                        v7Params["force"] = V7TypedValue.Flag(true)
+                    }
+                    val v7 = V7CanonicalExporter.exportStepJson(v7OnTarget, "undo", v7Params)
+                    val flat = if (forceUndo) "/epiphy worldops undo $jobId force" else "/epiphy worldops undo $jobId"
+                    val kjs = if (forceUndo) """EpiphyWorldOps.undoJob($jobId, true);""" else """EpiphyWorldOps.undoJob($jobId);"""
                     StudioExportBundle(v7, flat, kjs)
                 }
                 else -> {
@@ -579,6 +585,14 @@ internal object WorldOpsPanelContributions {
                             ?: return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf("snapToSurface"))
                         out["snap"] = b
                     }
+                    val forceEl = p.get("force") ?: p.get("forceOverwrite")
+                    if (forceEl != null) {
+                        val b = runCatching { forceEl.asJsonPrimitive.asBoolean }.getOrNull()
+                            ?: return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf("force"))
+                        out["forceUndo"] = b
+                    } else if (rawOp == "undo") {
+                        out["forceUndo"] = false
+                    }
                     if (p.has("undo")) {
                         val b = runCatching { p.get("undo").asJsonPrimitive.asBoolean }.getOrNull()
                             ?: return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf("undo"))
@@ -618,10 +632,26 @@ internal object WorldOpsPanelContributions {
                     out["template"] = validTpl
                     tail = rest
                 } else if (verb == "cancel" || verb == "undo") {
-                    val token = tail.substringBefore(' ').trim()
+                    val tokens = tail.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+                    val token = tokens.firstOrNull().orEmpty()
                     val jid = token.toLongOrNull()?.takeIf { it > 0L }
                         ?: return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidJobId")
                     out["jobId"] = jid.toString()
+                    if (verb == "cancel") {
+                        if (tokens.size > 1) {
+                            return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf(tokens[1]))
+                        }
+                    } else if (tokens.size > 1) {
+                        val extraTok = tokens[1].lowercase(Locale.ROOT)
+                        when {
+                            tokens.size > 2 -> return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf(tokens[2]))
+                            extraTok == "force" || extraTok == "force=true" -> out["forceUndo"] = true
+                            extraTok == "safe" || extraTok == "force=false" -> out["forceUndo"] = false
+                            else -> return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf(tokens[1]))
+                        }
+                    } else {
+                        out["forceUndo"] = false
+                    }
                     return StudioImportOutcome.Accepted(out)
                 }
                 val parsed = V7FlatSpecParser.parse(tail, WorldOpsCommands.SPEC_SCHEMA)
@@ -670,6 +700,23 @@ internal object WorldOpsPanelContributions {
                         val jid = args.firstOrNull()?.trim()?.toLongOrNull()?.takeIf { it > 0L }
                             ?: return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidJobId")
                         out["jobId"] = jid.toString()
+                        if (fn == "undoJob") {
+                            if (args.size > 2) {
+                                return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf("force"))
+                            }
+                            if (args.size == 2) {
+                                val rawForce = args[1].trim().lowercase(Locale.ROOT)
+                                when (rawForce) {
+                                    "true" -> out["forceUndo"] = true
+                                    "false" -> out["forceUndo"] = false
+                                    else -> return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf("force"))
+                                }
+                            } else {
+                                out["forceUndo"] = false
+                            }
+                        } else if (args.size > 1) {
+                            return StudioImportOutcome.Rejected("epiphy_worldops.studio.import.invalidParam", listOf("cancelJob"))
+                        }
                         return StudioImportOutcome.Accepted(out)
                     }
                     "startSphereFluidPurge", "triggerIncrementalFluidSweep" -> {

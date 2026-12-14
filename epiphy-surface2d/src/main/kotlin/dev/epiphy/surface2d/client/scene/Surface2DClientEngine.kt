@@ -147,6 +147,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     private var telemetryWindow: DirectCoreWindow<CoreTelemetryWriteView>? = null
     private var moduleCredential: InternalModuleCredential? = null
     private val baseNanoOrigin: Long = System.nanoTime()
+    private val localClockSourceIdentity = Any()
+    private val timeline = dev.epiphy.core.time.AnimationTimeline(localClockSourceIdentity, baseNanoOrigin)
 
     val circuitBreaker = RenderFaultCircuitBreaker(
         "EpiphySurface2D",
@@ -161,7 +163,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         EpiphyNetwork.registerS2CHandler(Surface2DConstants.SUBCHANNEL_S2C_FRAME) { _, payload ->
             try {
                 enqueueEnvelope(Surface2DBinaryCodec.decodeFrame(payload))
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
                 // 非法或版本不匹配网络帧直接丢弃
             }
         }
@@ -192,7 +195,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val key = inst.fboCacheKey ?: return
         inst.fboCacheKey = null
         if (com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) {
-            runCatching { EpiphySurface2DClientBootstrap.sharedFboPool.release(key) }
+            try {
+                EpiphySurface2DClientBootstrap.sharedFboPool.release(key)
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            }
         }
     }
 
@@ -272,7 +279,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     CoreTelemetryWriteView::class.java
                 )
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
             // 总线尚未初始化或处于受限态时保持本地回退
         }
     }
@@ -280,17 +288,48 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun readMonotonicNowNano(): Long {
         val bus = ControlBusHolder.currentOrNull()
         val win = clockWindow
+        var source: Any = localClockSourceIdentity
+        val wallNow: Long
+        val rawSourceNano: Long
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            return try {
-                bus.withDirectCore(win) { it.nowNano() }
-            } catch (_: Throwable) {
-                System.nanoTime()
+            var winRead = 0L
+            var winOk = false
+            try {
+                winRead = bus.withDirectCore(win) { it.nowNano() }
+                winOk = true
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+                if (!win.isActive) clockWindow = null
             }
+            wallNow = System.nanoTime()
+            if (winOk) {
+                source = win
+                rawSourceNano = winRead
+            } else {
+                rawSourceNano = wallNow
+            }
+        } else {
+            wallNow = System.nanoTime()
+            rawSourceNano = wallNow
         }
-        return System.nanoTime()
+
+        return timeline.map(source, rawSourceNano, wallNow)
     }
 
     fun readMonotonicNowMs(): Double = (readMonotonicNowNano() - baseNanoOrigin) / 1_000_000.0
+
+    internal fun isOverFrameCpuBudget(
+        cpuPassStartNano: Long,
+        budgetNano: Long,
+        instancePriority: Int,
+        cpuNowNano: Long = System.nanoTime()
+    ): Boolean = instancePriority <= 2 && (cpuNowNano - cpuPassStartNano) > budgetNano
+
+    internal fun finishCompositorCpuPass(cpuPassStartNano: Long, cpuEndNano: Long = System.nanoTime()): Long {
+        val elapsedNs = max(0L, cpuEndNano - cpuPassStartNano)
+        recordCompositorNanos(elapsedNs)
+        return elapsedNs
+    }
 
     private fun recordCompositorNanos(durationNs: Long) {
         val bus = ControlBusHolder.currentOrNull()
@@ -298,7 +337,9 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
             try {
                 bus.withDirectCore(win) { it.recordSampleNanos("surface2d.compositor", durationNs) }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+                if (!win.isActive) telemetryWindow = null
                 // 遥测窗口撤销时不中断渲染主流程
             }
         }
@@ -314,7 +355,8 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 target = "surface2d.hud",
                 params = mapOf("channel" to "Surface2DCompositor", "suspend" to false)
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
         }
     }
 
@@ -354,7 +396,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     }
 
     fun clearAll() {
-        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        val mc = try {
+            Minecraft.getInstance()
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            null
+        }
         if (mc != null && !mc.isSameThread) {
             mc.execute { clearAll() }
             return
@@ -377,7 +424,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     fun clearByOwnerNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean.isEmpty()) return
-        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
+        val mc = try {
+            Minecraft.getInstance()
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            null
+        }
         if (mc != null && !mc.isSameThread) {
             mc.execute { clearByOwnerNamespace(clean) }
             return
@@ -861,7 +913,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     private fun pruneExpiredInstances(nowMs: Double) {
         if (activeInstances.isEmpty()) return
-        val activeScreen = try { Minecraft.getInstance()?.screen } catch (_: Throwable) { null }
+        val activeScreen = try {
+            Minecraft.getInstance()?.screen
+        } catch (t: Throwable) {
+            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+            null
+        }
         var removedAny = false
         val iter = activeInstances.iterator()
         while (iter.hasNext()) {
@@ -914,11 +971,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val screenW = graphics.guiWidth()
         val screenH = graphics.guiHeight()
         val font = mc.font
-        val nowNs0 = readMonotonicNowNano()
-        val nowMs = (nowNs0 - baseNanoOrigin) / 1_000_000.0
+        val animNowMs = readMonotonicNowMs()
+        val cpuPassStartNs = System.nanoTime()
 
         if (!isPostPass) {
-            pumpQueueAndLifecycle(nowMs, screenW, font, screenH)
+            pumpQueueAndLifecycle(animNowMs, screenW, font, screenH)
         }
         ensureCarrierBucketsFresh()
         if (screenInstances.isEmpty()) return
@@ -940,8 +997,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                 inst.compiledForScreenW = screenW
             }
 
-            val elapsedNs = System.nanoTime() - nowNs0
-            if (elapsedNs > budgetNs && env.priority <= 2) {
+            if (isOverFrameCpuBudget(cpuPassStartNs, budgetNs, env.priority)) {
                 continue
             }
 
@@ -953,14 +1009,14 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
             renderedAny = true
 
             PoseStackWatermark.runGuarded(graphics.pose(), circuitBreaker, "screen:${inst.resolvedKey}") {
-                renderSingleInstance2D(graphics, font, inst, nowMs, screenW.toFloat(), screenH.toFloat(), inWorldPlane = false)
+                renderSingleInstance2D(graphics, font, inst, animNowMs, screenW.toFloat(), screenH.toFloat(), inWorldPlane = false)
             }
         }
         // 阶段尾刷写延迟缓冲，确保 Pre 阶段的 Surface2D 文本在原版 HUD / 顶部方块提示绘制前全部落地
         if (renderedAny) {
             graphics.flush()
         }
-        recordCompositorNanos(max(0L, System.nanoTime() - nowNs0))
+        finishCompositorCpuPass(cpuPassStartNs)
     }
 
     /**
@@ -972,7 +1028,7 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         val screenW = graphics.guiWidth()
         val screenH = graphics.guiHeight()
         val font = mc.font
-        val nowMs = (readMonotonicNowNano() - baseNanoOrigin) / 1_000_000.0
+        val nowMs = readMonotonicNowMs()
         pumpQueueAndLifecycle(nowMs, screenW, font, screenH)
         ensureCarrierBucketsFresh()
         if (screenInstances.isEmpty()) return
@@ -1095,7 +1151,12 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
                     val drawY = b.minY - pad
                     val fboW = (b.width + pad * 2f).roundToInt().coerceIn(32, 1024)
                     val fboH = (b.height + pad * 2f).roundToInt().coerceIn(32, 1024)
-                    val guiScale = runCatching { Minecraft.getInstance().window.guiScale.toFloat() }.getOrDefault(1f).coerceIn(1f, 4f)
+                    val guiScale = (try {
+                        Minecraft.getInstance()?.window?.guiScale?.toFloat() ?: 1f
+                    } catch (t: Throwable) {
+                        RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
+                        1f
+                    }).coerceIn(1f, 4f)
                     val backingW = (fboW * guiScale).roundToInt().coerceIn(32, 2048)
                     val backingH = (fboH * guiScale).roundToInt().coerceIn(32, 2048)
                     val fboEvalCtx = Surface2DPrimitiveRenderer.EvalContext(

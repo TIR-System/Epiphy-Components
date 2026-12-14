@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+# 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/java" ]; then
+    JAVA_BIN="${JAVA_HOME}/bin/java"
+elif [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/java.exe" ]; then
+    JAVA_BIN="${JAVA_HOME}/bin/java.exe"
+elif command -v java >/dev/null 2>&1; then
+    JAVA_BIN="java"
+else
+    echo "[EpiphyCommitGate] ERROR: JDK 17+ 'java' executable not found in JAVA_HOME or PATH." >&2
+    exit 1
+fi
+
+exec "$JAVA_BIN" -Dfile.encoding=UTF-8 "${REPO_ROOT}/tools/EpiphyCommitGate.java" verify --repo "$REPO_ROOT"

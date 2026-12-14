@@ -16,3 +16,68 @@ allprojects {
         filteringCharset = "UTF-8"
     }
 }
+
+// 显式安装本地 Git 提交前门禁钩子（与常规构建解耦，委托 tools/EpiphyCommitGate.java install-hooks 检查全作用域生效 core.hooksPath，防止静默覆盖本地或全局继承配置）。
+val installGitHooks by tasks.registering {
+    group = "build setup"
+    description = "Configure local core.hooksPath=.githooks without silently overwriting existing local/global/system hook managers."
+    doLast {
+        val forceOverride = providers.gradleProperty("forceHooksPath").orNull?.toBooleanStrictOrNull() == true
+        val cmd = mutableListOf(
+            File(System.getProperty("java.home"), "bin/java").absolutePath,
+            "-Dfile.encoding=UTF-8",
+            rootDir.resolve("tools/EpiphyCommitGate.java").absolutePath,
+            "install-hooks",
+            "--repo",
+            rootDir.absolutePath
+        )
+        if (forceOverride) {
+            cmd.add("--force")
+        }
+        val proc = ProcessBuilder(cmd)
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+        val exit = proc.waitFor()
+        if (out.isNotEmpty()) {
+            println(out)
+        }
+        if (exit != 0) {
+            throw GradleException(out.ifEmpty { "EpiphyCommitGate install-hooks failed with exit code $exit" })
+        }
+    }
+}
+
+val gateControls by tasks.registering(Exec::class) {
+    group = "verification"
+    workingDir(rootDir)
+    inputs.files("tools/GateControls.java", "tools/EpiphyCommitGate.java")
+    val stamp = layout.buildDirectory.file("verification/gate-controls.ok")
+    outputs.file(stamp)
+    commandLine(File(System.getProperty("java.home"), "bin/java"), "-Dfile.encoding=UTF-8", "tools/GateControls.java")
+    doLast {
+        stamp.get().asFile.apply { parentFile.mkdirs(); writeText("passed") }
+    }
+}
+
+project(":epiphy-core") {
+    tasks.matching { it.name == "check" }.configureEach { dependsOn(gateControls) }
+}
+
+tasks.register("auditBehavior") {
+    group = "verification"
+    description = "Run open behavioral contracts with --continue to see independent failures."
+    dependsOn(
+        ":epiphy-object-model:auditTopologyPlan",
+        ":epiphy-fx3d:auditWindowFallback",
+        ":epiphy-surface2d:auditSurfaceWindowFallback",
+        ":epiphy-audio:auditAudioReplacement",
+        ":epiphy-audio:auditAudioIdentifiers",
+        ":epiphy-surface2d:auditDraftCopySafety",
+        ":epiphy-worldops:auditStructureBudget",
+        ":epiphy-worldops:auditUndoAdmission",
+        ":epiphy-worldops:auditKernelWriteContract",
+        ":epiphy-worldops:auditSchedulerCompletion"
+    )
+}

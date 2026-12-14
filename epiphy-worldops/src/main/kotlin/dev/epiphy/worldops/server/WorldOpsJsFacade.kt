@@ -295,7 +295,15 @@ object WorldOpsJsFacade {
 
     fun cancelByOwner(owner: String): Int = WorldOpsScheduler.cancelByOwner(owner)
 
-    fun undoJob(jobId: Long): Long = WorldOpsScheduler.startUndoRollback("kubejs", jobId)?.first ?: -1L
+    @JvmOverloads
+    fun undoJob(jobId: Long, force: Boolean = false): Long {
+        val policy = if (force) {
+            dev.epiphy.worldops.kernel.WorldOpsUndoJournal.ConflictPolicy.FORCE_OVERWRITE
+        } else {
+            dev.epiphy.worldops.kernel.WorldOpsUndoJournal.ConflictPolicy.SKIP_MODIFIED
+        }
+        return WorldOpsScheduler.startUndoRollback("kubejs", jobId, policy)?.first ?: -1L
+    }
 
     private fun resolveLevel(levelOrDim: Any?): ServerLevel? =
         ServerWorldQueries.resolveServerLevel(null, levelOrDim)

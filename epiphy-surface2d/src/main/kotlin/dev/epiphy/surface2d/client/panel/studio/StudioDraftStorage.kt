@@ -7,11 +7,20 @@ import com.google.gson.JsonParser
 import dev.epiphy.api.panel.StudioTransform2D
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.storage.EpiphyDataManager
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
 import java.nio.charset.StandardCharsets
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 
 /**
@@ -29,7 +38,8 @@ object StudioDraftStorage {
         val fileSlug: String,
         val displayTitle: String,
         val targetId: String,
-        val updatedAtMs: Long
+        val updatedAtMs: Long,
+        val revisionToken: String
     )
 
     data class LoadedDraft(
@@ -37,11 +47,18 @@ object StudioDraftStorage {
         val displayTitle: String,
         val targetId: String,
         val values: Map<String, Any>,
-        val updatedAtMs: Long
+        val updatedAtMs: Long,
+        val revisionToken: String = ""
     ) {
         /** 兼容旧调用方的内部文件名别名。 */
         val name: String
             get() = fileSlug
+    }
+
+    sealed interface ConditionalSaveResult {
+        data class Saved(val revisionToken: String) : ConditionalSaveResult
+        data object RevisionConflict : ConditionalSaveResult
+        data object Failed : ConditionalSaveResult
     }
 
     private val SAFE_NAME_REGEX = Regex("""^[a-zA-Z0-9_.-]{1,64}$""")
@@ -164,16 +181,32 @@ object StudioDraftStorage {
     }
 
     /**
-     * 为「另存为」派生一个当前磁盘上尚不存在的不冲突显示标题。
+     * 为「另存为」派生一个当前磁盘上尚不存在的不冲突显示标题；若候选空间耗尽且无法确认不冲突，返回 `null`（Fail-Closed，绝不返回已存在草稿名）。
      */
     fun suggestNonConflictingTitle(rawBaseTitle: String): String? {
-        val base = sanitizeDisplayTitle(rawBaseTitle)?.replace(Regex("""\s*\(\d+\)$"""), "")?.take(54) ?: return null
-        if (!draftExists(base)) return base
-        for (idx in 2..999) {
-            val candidate = if (SAFE_NAME_REGEX.matches(base)) "${base}_$idx" else "$base ($idx)"
-            if (!draftExists(candidate)) return candidate
+        val cleaned = sanitizeDisplayTitle(rawBaseTitle) ?: return null
+        val stripped = cleaned
+            .replace(Regex("""(?:\s*\(\d+\)|_\d+)$"""), "")
+            .trim()
+        val base = (stripped.ifEmpty { cleaned }).take(52)
+        if (sanitizeDraftName(base) != null && !draftExists(base)) return base
+        val isAsciiSafe = SAFE_NAME_REGEX.matches(base)
+        for (idx in 2..9999) {
+            val candidate = if (isAsciiSafe) "${base}_$idx" else "$base ($idx)"
+            if (sanitizeDraftName(candidate) != null && !draftExists(candidate)) {
+                return candidate
+            }
         }
-        return "${base}_${System.currentTimeMillis() % 10000}"
+        var salt = System.nanoTime()
+        for (attempt in 0 until 64) {
+            salt = salt * 0x9E3779B97F4A7C15uL.toLong() + attempt + 1L
+            val hex = java.lang.Long.toUnsignedString(salt and 0xFFFFFFFFL, 16).padStart(8, '0')
+            val candidate = if (isAsciiSafe) "${base}_$hex" else "$base ($hex)"
+            if (sanitizeDraftName(candidate) != null && !draftExists(candidate)) {
+                return candidate
+            }
+        }
+        return null
     }
 
     fun listDraftSummaries(): List<DraftSummary> {
@@ -193,12 +226,13 @@ object StudioDraftStorage {
                     val slug = fn.dropLast(5)
                     if (!SAFE_NAME_REGEX.matches(slug)) return@forEach
                     val parsed = runCatching {
-                        val root = JsonParser.parseString(Files.readString(p, StandardCharsets.UTF_8)).asJsonObject
+                        val bytes = Files.readAllBytes(p)
+                        val root = JsonParser.parseString(String(bytes, StandardCharsets.UTF_8)).asJsonObject
                         val title = root.get("displayTitle")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
                             ?.takeIf { it.isNotEmpty() } ?: slug
                         val targetId = root.get("targetId")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
                         val updatedAt = root.get("updatedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-                        DraftSummary(slug, title, targetId, updatedAt)
+                        DraftSummary(slug, title, targetId, updatedAt, computeFileBytesRevisionToken(bytes))
                     }.getOrNull()
                     if (parsed != null) {
                         out.add(parsed)
@@ -211,19 +245,53 @@ object StudioDraftStorage {
 
     fun listDraftNames(): List<String> = listDraftSummaries().map { it.fileSlug }.sorted()
 
-    fun saveDraft(rawNameOrTitle: String, targetId: String, values: Map<String, Any>): Boolean {
-        val displayTitle = sanitizeDisplayTitle(rawNameOrTitle) ?: return false
-        val slug = sanitizeDraftName(displayTitle) ?: return false
-        val mgr = dataManager()
-        val dir = draftsDir()
-        val dest = validateDraftPath(dir.resolve("$slug.json"), mgr) ?: return false
+    enum class ExclusiveCreateStatus {
+        CREATED,
+        ALREADY_EXISTS,
+        INVALID_OR_IO_ERROR
+    }
 
+    private fun generateRevisionToken(): String = UUID.randomUUID().toString()
+
+    /**
+     * 修订指纹严格由磁盘完整原始字节的 SHA-256 决定，绝不信任 JSON 内可被外部保留或伪造的 `revision` 字段。
+     */
+    private fun computeFileBytesRevisionToken(rawBytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(rawBytes)
+        return "sha256:" + digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 进程内互斥 + 操作系统内核级跨进程排他文件锁（`.studio-drafts.lock`），
+     * 串行化读取-校验-替换临界区，防止多进程并发修改或覆盖。
+     */
+    internal fun <T> withCrossProcessDraftLock(dir: Path, action: () -> T): T {
+        synchronized(exclusivePublishLock) {
+            Files.createDirectories(dir)
+            val lockFile = dir.resolve(".studio-drafts.lock")
+            FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { ch ->
+                ch.lock().use {
+                    return action()
+                }
+            }
+        }
+    }
+
+    private fun serializeDraftJson(
+        slug: String,
+        displayTitle: String,
+        targetId: String,
+        values: Map<String, Any>,
+        updatedAtMs: Long,
+        revisionToken: String
+    ): String {
         val payload = linkedMapOf<String, Any?>(
             "format" to 2,
             "name" to slug,
             "displayTitle" to displayTitle,
             "targetId" to targetId,
-            "updatedAtMs" to System.currentTimeMillis(),
+            "updatedAtMs" to updatedAtMs,
+            "revision" to revisionToken,
             "values" to values.mapValues { (_, v) ->
                 when (v) {
                     is StudioTransform2D -> mapOf(
@@ -238,20 +306,249 @@ object StudioDraftStorage {
                 }
             }
         )
-        val jsonStr = GSON.toJson(payload)
-        val tmp = dir.resolve("$slug.json.${System.nanoTime()}.tmp")
+        return GSON.toJson(payload)
+    }
+
+    /**
+     * 允许无条件替换的内部工具入口。交互式保存与确认必须走独占发布或版本校验。
+     */
+    fun saveDraft(rawNameOrTitle: String, targetId: String, values: Map<String, Any>): Boolean =
+        saveDraftReturningRevision(rawNameOrTitle, targetId, values) != null
+
+    fun saveDraftReturningRevision(rawNameOrTitle: String, targetId: String, values: Map<String, Any>): String? {
+        val displayTitle = sanitizeDisplayTitle(rawNameOrTitle) ?: return null
+        val slug = sanitizeDraftName(displayTitle) ?: return null
+        val mgr = dataManager()
+        val dir = draftsDir()
+        val dest = validateDraftPath(dir.resolve("$slug.json"), mgr) ?: return null
+
+        val newRevision = generateRevisionToken()
+        val jsonStr = serializeDraftJson(slug, displayTitle, targetId, values, System.currentTimeMillis(), newRevision)
+        val rawBytes = jsonStr.toByteArray(StandardCharsets.UTF_8)
+        val contentToken = computeFileBytesRevisionToken(rawBytes)
+        val tmp = dir.resolve(".$slug.${System.nanoTime()}.${Thread.currentThread().id}.${exclusiveTempSeq.incrementAndGet()}.tmp")
         return runCatching {
-            Files.writeString(tmp, jsonStr, StandardCharsets.UTF_8)
-            runCatching {
-                Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            }.getOrElse {
-                Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING)
+            Files.write(tmp, rawBytes)
+            withCrossProcessDraftLock(dir) {
+                runCatching {
+                    Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                }.getOrElse {
+                    Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING)
+                }
             }
-            true
+            contentToken
         }.getOrElse {
             runCatching { Files.deleteIfExists(tmp) }
-            false
+            null
         }
+    }
+
+    /**
+     * 读取指定草稿当前的完整字节 SHA-256 修订指纹（若不存在返回 `null`）。
+     */
+    fun readDraftRevisionToken(rawNameOrSlug: String): String? {
+        val slug = sanitizeDraftName(rawNameOrSlug) ?: return null
+        val mgr = dataManager()
+        val dir = runCatching { draftsDir() }.getOrNull() ?: return null
+        val file = validateDraftPath(dir.resolve("$slug.json"), mgr) ?: return null
+        if (!Files.isRegularFile(file)) return null
+        return runCatching {
+            computeFileBytesRevisionToken(Files.readAllBytes(file))
+        }.getOrNull()
+    }
+
+    /**
+     * 跨进程乐观锁条件保存：在 OS 排他文件锁内读取磁盘当前原始字节 SHA-256 并与 `expectedRevisionToken` 比对；
+     * 若草稿已被外部删除、重建或原位修改（即使保留了原 JSON `revision` 字段），立即返回 [ConditionalSaveResult.RevisionConflict]，对遵循同一锁协议的写入者生效。
+     */
+    fun saveDraftIfRevisionMatches(
+        rawNameOrTitle: String,
+        targetId: String,
+        values: Map<String, Any>,
+        expectedRevisionToken: String?
+    ): ConditionalSaveResult {
+        if (expectedRevisionToken.isNullOrBlank()) return ConditionalSaveResult.RevisionConflict
+        val displayTitle = sanitizeDisplayTitle(rawNameOrTitle) ?: return ConditionalSaveResult.Failed
+        val slug = sanitizeDraftName(displayTitle) ?: return ConditionalSaveResult.Failed
+        val mgr = dataManager()
+        val dir = runCatching { draftsDir() }.getOrNull() ?: return ConditionalSaveResult.Failed
+        val dest = validateDraftPath(dir.resolve("$slug.json"), mgr) ?: return ConditionalSaveResult.Failed
+
+        val newRevision = generateRevisionToken()
+        val rawBytes = serializeDraftJson(slug, displayTitle, targetId, values, System.currentTimeMillis(), newRevision)
+            .toByteArray(StandardCharsets.UTF_8)
+        val contentToken = computeFileBytesRevisionToken(rawBytes)
+        val tmp = dir.resolve(".$slug.${System.nanoTime()}.${Thread.currentThread().id}.${exclusiveTempSeq.incrementAndGet()}.tmp")
+        return try {
+            Files.write(tmp, rawBytes)
+            withCrossProcessDraftLock(dir) {
+                val diskRev = if (Files.isRegularFile(dest)) computeFileBytesRevisionToken(Files.readAllBytes(dest)) else null
+                if (diskRev == null || diskRev != expectedRevisionToken) {
+                    return@withCrossProcessDraftLock ConditionalSaveResult.RevisionConflict
+                }
+                runCatching {
+                    Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                }.getOrElse {
+                    Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING)
+                }
+                ConditionalSaveResult.Saved(contentToken)
+            }
+        } catch (_: Exception) {
+            ConditionalSaveResult.Failed
+        } finally {
+            runCatching { Files.deleteIfExists(tmp) }
+        }
+    }
+
+    private val exclusiveTempSeq = AtomicLong(0L)
+    private val exclusivePublishLock = Any()
+
+    @Volatile
+    private var exclusiveChannelOpener: (Path) -> SeekableByteChannel = ::defaultExclusiveChannelOpener
+
+    @Volatile
+    private var exclusiveLinkCreator: (Path, Path) -> Unit = { dest, stagedTemp -> Files.createLink(dest, stagedTemp) }
+
+    @Volatile
+    private var exclusivePublisher: (Path, Path) -> Unit = ::defaultExclusivePublisher
+
+    @Volatile
+    private var exclusiveCleanupDeleter: (Path) -> Unit = { path -> Files.deleteIfExists(path) }
+
+    private fun defaultExclusiveChannelOpener(path: Path): SeekableByteChannel =
+        Files.newByteChannel(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+
+    private fun defaultExclusivePublisher(stagedTemp: Path, dest: Path) {
+        try {
+            exclusiveLinkCreator(dest, stagedTemp)
+        } catch (already: FileAlreadyExistsException) {
+            throw already
+        } catch (unsupportedOrFsErr: Exception) {
+            if (unsupportedOrFsErr !is UnsupportedOperationException && unsupportedOrFsErr !is IOException) {
+                throw unsupportedOrFsErr
+            }
+            // 不支持硬链接的文件系统（如 FAT32/exFAT/SMB/部分 FUSE）可能抛出 UnsupportedOperationException 或 FileSystemException/IOException：
+            // 回退至进程内+跨进程 OS 排他文件锁 + 无 REPLACE_EXISTING 的移动，避免误覆盖既有目标文件。
+            withCrossProcessDraftLock(dest.parent) {
+                if (Files.exists(dest)) {
+                    throw FileAlreadyExistsException(dest.toString())
+                }
+                Files.move(stagedTemp, dest)
+            }
+        }
+    }
+
+    internal fun setExclusiveIoHooksForTest(
+        opener: ((Path) -> SeekableByteChannel)? = null,
+        linkCreator: ((Path, Path) -> Unit)? = null,
+        publisher: ((Path, Path) -> Unit)? = null,
+        cleanupDeleter: ((Path) -> Unit)? = null
+    ) {
+        exclusiveChannelOpener = opener ?: ::defaultExclusiveChannelOpener
+        exclusiveLinkCreator = linkCreator ?: { dest, stagedTemp -> Files.createLink(dest, stagedTemp) }
+        exclusivePublisher = publisher ?: ::defaultExclusivePublisher
+        exclusiveCleanupDeleter = cleanupDeleter ?: { path -> Files.deleteIfExists(path) }
+    }
+
+    /**
+     * 独占新建契约（严禁覆盖、绝不向目标路径暴露半成品、绝不在错误路径删除目标路径）：
+     * 1. 先以调用者私有的唯一临时文件 `tmp` 写入完整字节并关闭；
+     * 2. 再以操作系统原子硬链接 `Files.createLink(dest, tmp)`（不支持硬链接时回退至串行化无 `REPLACE_EXISTING` 的 `Files.move`）发布至 `dest`；
+     * 3. 若 `dest` 已存在（含并发写入者刚刚提交的同名草稿），内核原子抛出 [FileAlreadyExistsException] 并返回
+     *    [ExclusiveCreateStatus.ALREADY_EXISTS]；
+     * 4. 无论成功或失败，`finally` 仅清理调用者私有的 `tmp`，绝不对共享目标 `dest` 执行删除操作。
+     */
+    fun createNewDraftExclusive(
+        rawNameOrTitle: String,
+        targetId: String,
+        values: Map<String, Any>
+    ): ExclusiveCreateStatus = publishDraft(rawNameOrTitle, targetId, values).status
+
+    internal data class Publication(val status: ExclusiveCreateStatus, val receipt: LoadedDraft? = null)
+
+    internal fun publishDraft(rawNameOrTitle: String, targetId: String, values: Map<String, Any>): Publication {
+        val failed = Publication(ExclusiveCreateStatus.INVALID_OR_IO_ERROR)
+        val displayTitle = sanitizeDisplayTitle(rawNameOrTitle) ?: return failed
+        val slug = sanitizeDraftName(displayTitle) ?: return failed
+        val mgr = dataManager()
+        val dir = runCatching { draftsDir() }.getOrNull() ?: return failed
+        val dest = validateDraftPath(dir.resolve("$slug.json"), mgr) ?: return failed
+        val newRevision = generateRevisionToken()
+        val time = System.currentTimeMillis()
+        val bytes = serializeDraftJson(slug, displayTitle, targetId, values, time, newRevision)
+            .toByteArray(StandardCharsets.UTF_8)
+        val tmp = dir.resolve(".$slug.${System.nanoTime()}.${Thread.currentThread().id}.${exclusiveTempSeq.incrementAndGet()}.tmp")
+
+        // Bind the receipt to this writer before publishing, even if another process immediately replaces the file.
+        val receipt = LoadedDraft(slug, displayTitle, targetId, values.toMap(), time, computeFileBytesRevisionToken(bytes))
+        var createdOwnedTemp = false
+        return try {
+            val channel = exclusiveChannelOpener(tmp)
+            createdOwnedTemp = true
+            channel.use { ch ->
+                val buf = ByteBuffer.wrap(bytes)
+                while (buf.hasRemaining()) {
+                    ch.write(buf)
+                }
+            }
+            exclusivePublisher(tmp, dest)
+            Publication(ExclusiveCreateStatus.CREATED, receipt)
+        } catch (_: FileAlreadyExistsException) {
+            Publication(ExclusiveCreateStatus.ALREADY_EXISTS)
+        } catch (_: Exception) {
+            failed
+        } finally {
+            if (createdOwnedTemp) {
+                try {
+                    exclusiveCleanupDeleter(tmp)
+                } catch (_: Exception) {
+                    // 临时文件清理失败不掩盖结果，且绝不触碰共享目标路径 dest
+                }
+            }
+        }
+    }
+
+    /**
+     * 原子独占「另存为副本」：直接在候选标题序列上循环调用 [createNewDraftExclusive]，
+     * 仅在遇到并发创建的同名冲突（[ExclusiveCreateStatus.ALREADY_EXISTS]）时推进至下一候选；
+     * 遇到非冲突错误（[ExclusiveCreateStatus.INVALID_OR_IO_ERROR]）时立即停止重试并返回 `null`。
+     */
+    fun saveDraftAsCopyExclusive(
+        rawBaseTitle: String,
+        targetId: String,
+        values: Map<String, Any>
+    ): LoadedDraft? {
+        val cleaned = sanitizeDisplayTitle(rawBaseTitle) ?: return null
+        val stripped = cleaned
+            .replace(Regex("""(?:\s*\(\d+\)|_\d+)$"""), "")
+            .trim()
+        val base = (stripped.ifEmpty { cleaned }).take(52)
+        val isAsciiSafe = SAFE_NAME_REGEX.matches(base)
+
+        val candidates = sequence {
+            yield(base)
+            for (idx in 2..9999) {
+                yield(if (isAsciiSafe) "${base}_$idx" else "$base ($idx)")
+            }
+            var salt = System.nanoTime() xor Thread.currentThread().id
+            for (attempt in 0 until 64) {
+                salt = salt * 0x9E3779B97F4A7C15uL.toLong() + attempt + 1L
+                val hex = java.lang.Long.toUnsignedString(salt and 0xFFFFFFFFL, 16).padStart(8, '0')
+                yield(if (isAsciiSafe) "${base}_$hex" else "$base ($hex)")
+            }
+        }
+
+        for (candidate in candidates) {
+            // Advisory only. Publication must still reject a concurrent winner.
+            if (sanitizeDraftName(candidate) == null || draftExists(candidate)) continue
+            val result = publishDraft(candidate, targetId, values)
+            when (result.status) {
+                ExclusiveCreateStatus.CREATED -> return result.receipt
+                ExclusiveCreateStatus.ALREADY_EXISTS -> continue
+                ExclusiveCreateStatus.INVALID_OR_IO_ERROR -> return null
+            }
+        }
+        return null
     }
 
     fun loadDraft(rawNameOrSlug: String): LoadedDraft? {
@@ -262,12 +559,15 @@ object StudioDraftStorage {
         if (!Files.isRegularFile(file)) return null
 
         return runCatching {
-            val root = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8)).asJsonObject
+            val rawBytes = Files.readAllBytes(file)
+            val raw = String(rawBytes, StandardCharsets.UTF_8)
+            val root = JsonParser.parseString(raw).asJsonObject
             val targetId = root.get("targetId")?.asString?.trim().orEmpty()
             if (targetId.isEmpty()) return@runCatching null
             val displayTitle = root.get("displayTitle")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: slug
             val updatedAt = root.get("updatedAtMs")?.asLong ?: 0L
+            val revisionToken = computeFileBytesRevisionToken(rawBytes)
             val valsObj = root.getAsJsonObject("values") ?: JsonObject()
             val out = LinkedHashMap<String, Any>()
             for ((k, el) in valsObj.entrySet()) {
@@ -294,38 +594,45 @@ object StudioDraftStorage {
                     }
                 }
             }
-            LoadedDraft(slug, displayTitle, targetId, out, updatedAt)
+            LoadedDraft(slug, displayTitle, targetId, out, updatedAt, revisionToken)
         }.getOrNull()
     }
 
-    fun deleteDraft(rawNameOrSlug: String): Boolean {
+    fun deleteDraft(rawNameOrSlug: String): Boolean =
+        deleteDraft(rawNameOrSlug, readDraftRevisionToken(rawNameOrSlug))
+
+    internal fun deleteDraft(rawNameOrSlug: String, expected: String?): Boolean {
+        if (expected == null) return false
         val slug = sanitizeDraftName(rawNameOrSlug) ?: return false
-        val snapshotBeforeDelete = loadDraft(slug)
-        val mgr = dataManager()
         val dir = runCatching { draftsDir() }.getOrNull() ?: return false
-        val file = validateDraftPath(dir.resolve("$slug.json"), mgr) ?: return false
-        val deleted = runCatching { Files.deleteIfExists(file) }.getOrDefault(false)
-        if (deleted && snapshotBeforeDelete != null) {
-            lastDeletedDraft = snapshotBeforeDelete
+        val file = validateDraftPath(dir.resolve("$slug.json"), dataManager()) ?: return false
+        return try {
+            withCrossProcessDraftLock(dir) {
+                val saved = loadDraft(slug) ?: return@withCrossProcessDraftLock false
+                if (saved.revisionToken != expected || !Files.deleteIfExists(file)) return@withCrossProcessDraftLock false
+                lastDeletedDraft = saved
+                true
+            }
+        } catch (_: IOException) {
+            false
         }
-        return deleted
     }
 
     fun canRestoreLastDeleted(): Boolean = lastDeletedDraft != null
 
     fun lastDeletedDisplayTitle(): String? = lastDeletedDraft?.displayTitle
 
-    fun restoreLastDeletedDraft(): LoadedDraft? {
+    fun restoreLastDeletedDraft(): LoadedDraft? = synchronized(exclusivePublishLock) {
         val backup = lastDeletedDraft ?: return null
-        val targetTitle = if (draftExists(backup.displayTitle)) {
-            suggestNonConflictingTitle(backup.displayTitle) ?: return null
-        } else {
-            backup.displayTitle
+        val publication = publishDraft(backup.displayTitle, backup.targetId, backup.values)
+        val restored = when (publication.status) {
+            ExclusiveCreateStatus.CREATED -> publication.receipt
+            ExclusiveCreateStatus.ALREADY_EXISTS -> saveDraftAsCopyExclusive(backup.displayTitle, backup.targetId, backup.values)
+            ExclusiveCreateStatus.INVALID_OR_IO_ERROR -> null
         }
-        if (!saveDraft(targetTitle, backup.targetId, backup.values)) {
-            return null
+        if (restored != null) {
+            lastDeletedDraft = null
         }
-        lastDeletedDraft = null
-        return loadDraft(targetTitle)
+        return restored
     }
 }
