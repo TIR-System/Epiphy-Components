@@ -37,7 +37,8 @@ import java.util.Set;
  *   <li>编译复杂度与同一 {@code targetPoint} 上的候选单元数及边数呈线性至平方级关系，仅限在加载、重载、权限变更或异常熔断摘除等冷路径调用；</li>
  *   <li>阶段 A 主权由真实宿主归属（{@code isEffectiveHost}）及协同等级（{@code HOST_BASELINE > OPT_IN > TARGETED > PEER > GLOBAL}）决定，
  *       非宿主模块默认 {@code COMPOSABLE} 不会越权升格为宿主，亦无法靠注册顺序抢注覆盖宿主或更高主权的槽位；</li>
- *   <li>冷路径字段多继承（支持跨 {@code targetPoint} 查找 {@code globalCatalog}）、类关系改写（{@code relationPatches}）、预设重定向与非线性 DAG 拓扑（{@code mergeGroup}）在冷路径求值编译；
+ *   <li>冷路径字段多继承（支持跨 {@code targetPoint} 查找 {@code globalCatalog}）、类关系改写（{@code relationPatches}）与预设重定向在本类冷路径求值编译；
+ *       {@code mergeGroup} 分组、末尾触发点预编译与非线性 DAG 汇合归约由编译产物 {@link CompiledDispatchPlan}（构造期预编译 + {@code executeTopology}/{@code executeBoundTopology}）承担；
  *       引用缺失父节点且 {@code onMissingDep != FAIL} 时显式记录 {@code [EOM][WARN]}。</li>
  * </ul>
  */

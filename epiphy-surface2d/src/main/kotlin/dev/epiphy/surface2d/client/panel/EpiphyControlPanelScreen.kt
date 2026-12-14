@@ -45,7 +45,7 @@ import kotlin.math.sin
  *    配置分区、纯数据拓扑图节点/边及诊断健康行），**不直接耦合任何上游或兄弟模块的内部探针、EOM 织入器或 Mixin 类**；
  * 2. **精密裁剪与抗锯齿材质**：嵌套视口统一经 [ScissorStack.pushRect]（基于精确 `(x, y, width, height)` 矩形交集）配对保护；
  *    全部斜切几何块、卡片高光切面、状态圆点、天体测绘仪背景环与拓扑箭头委托 [SmoothVectorRenderer] 做屏幕亚像素羽化抗锯齿绘制；
- * 3. **已知边界**：`render()` 循环严格维持纯读取幂等；关闭界面或再次按下绑定呼出键（默认小键盘 `Num Lock`）时自动清理本地预览图层并还原父界面。
+ * 3. **已知边界**：`render()` 每帧会推进界面动效插值、刷新羽化缓存、采样帧耗时并重建当前帧命中/滚动区域状态，但对业务配置、持久化草稿及 EOM 治理状态保持只读；关闭界面或再次按下绑定呼出键（默认小键盘 `Num Lock`）时自动清理本地预览图层并还原父界面。
  */
 class EpiphyControlPanelScreen @JvmOverloads constructor(
     private val parent: Screen?,

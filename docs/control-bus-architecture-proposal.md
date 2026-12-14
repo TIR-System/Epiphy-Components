@@ -198,7 +198,7 @@ sequenceDiagram
 
 ### 4.1 服务端总线 vs 客户端总线分权
 - **服务端控制总线（仅限 Epiphy 自身接口的权威安全主权）**：
-  - 接管原 `EpiphyPermissionValve` 对 **Epiphy 自身服务端能力** 的治理职责：三态权限判定（`ALLOW / DENY / PENDING`）、真实 `ServerPlayer` 与 OP 列表核验（不信任可被命令修饰符伪造的 `CommandSourceStack.hasPermission`）、外置 `<gameDir>/epiphy-data/` 下的 `permissions.json` 与抗存档回滚 `revocations.json` 墓碑校验；
+  - 接管原 `EpiphyPermissionValve` 对 **Epiphy 自身服务端能力** 的治理职责：权限阀布尔放行/拒绝裁决（`AccessDecision.allowed: Boolean`）配合按名授权两步确认令牌（`namegrant` pending token）、真实 `ServerPlayer` 与 OP 列表核验（不信任可被命令修饰符伪造的 `CommandSourceStack.hasPermission`）、外置 `<gameDir>/epiphy-data/` 下的 `permissions.json` 与抗存档回滚 `revocations.json` 墓碑校验；
   - 仅审批调用 Epiphy 自身接口的请求（例如 Epiphy 自己的 `EpiphyWorldOps` 批处理接口、Epiphy 跨客户端广播与配置操作），未获批请求直接拦截并写入审计记录；**不触碰、不拦截 KubeJS 原生 API 或其他 Mod 自带的方块、实体与命令功能**。
 - **客户端控制总线（本地沙箱与预算门卫）**：
   - 不在客户端存储任何安全权限文件；
@@ -208,7 +208,7 @@ sequenceDiagram
 1. **本地脚本与数据包「合规即适用」原则**：
    - 本地 KubeJS 脚本与 DataPack 清单均随整合包以源码可见形态存在，风险边界透明可控；
    - 只要**不执行裸调用**（即通过控制总线的受控协议/API 提交，不反射或类加载刺穿内部实现类），且满足命名空间隔离与 `cost` 配额限制，**安装即自动放行适用**，无需人工逐项点选审批；
-   - 三态拦截（`ALLOW / DENY / PENDING`）与抗回滚撤销墓碑聚焦于：运行期玩家/实体的高权限敏感操作、管理员显式配置的 `owner` / 能力封禁名单，以及异常越界行为。
+   - 权限阀拦截（显式授权/默认拒绝 + `namegrant` 待确认令牌）与抗回滚撤销墓碑聚焦于：运行期玩家/实体的高权限敏感操作、管理员显式配置的 `owner` / 能力封禁名单，以及异常越界行为。
 2. **遗留 `EpiphyNative.get* / require*` 直通引用的 JVM 启动参数门控**：
    - 直接获取底层加速器/引擎实例引用的旧版直通接口在标准受控发行包中**默认关闭**；
    - **唯一开启方式为显式传入 JVM 启动参数（如 `-Depiphy.devMode=true`）**，不写入随整合包分发的 `config/*.toml`，避免作者调试后打包发布时误将直通口带入玩家环境；启用时在启动日志输出明确提示。

@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  * 控制台主页面（概览控制中心）低频运行态采样器。
  *
  * 工作机制与已知边界：
- * 1. 每帧仅向定长 60 槽环形缓冲写入一笔帧间隔耗时（零堆分配），每隔 330ms（约 3 Hz）刷新一次不可变快照 [OverviewRuntimeSnapshot]；
+ * 1. 每帧仅向定长 360 槽帧耗时环形缓冲与 320 槽 100ms 聚合桶写入采样（零堆分配），每隔 500ms（2 Hz）刷新一次不可变快照 [OverviewRuntimeSnapshot]；
  * 2. 账号认证类型识别仅基于客户端本地会话 `User.Type`、离线 UUID v3 规则及启动 JVM 参数中是否挂载 `authlib-injector` / `yggdrasil`，
  *    绝不读取、保存或传递任何认证 Token，亦不发起任何外网请求；
  * 3. 光影运行态活跃探测仅在已安装 `oculus` 或 `iris` 时惰性缓存一次 `IrisApi.getInstance().isShaderPackInUse()` 方法句柄并随快照周期查询。

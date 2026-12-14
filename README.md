@@ -110,7 +110,7 @@
 
 指令使用 `V7FlatSpecParser` 解析扁平参数，支持 Tab 补全。
 
-- **授权与诊断**　`auth` 管理三态权限和 `AUTHORIZED` 细粒度授权。`debug` 提供 `log` 和 `renderperf`。
+- **授权与诊断**　`auth` 管理权限阀授权、撤销墓碑、按名授权待确认令牌及 `AUTHORIZED` 细粒度授权（运行期裁决 `AccessDecision` 返回布尔 `allowed`）。`debug` 提供 `log` 和 `renderperf`。
 - **视听效果**　`surface2d`（别名 `danmaku`）、`fx3d` 和 `audio` 分别管理二维界面、三维特效和音频。
 - **世界作业**　`purge`、`sweep`、`replace`、`contour`、`carve` 和 `structure` 用于修改世界。`cancel` 停止作业，`undo` 请求回滚。
 
@@ -414,7 +414,7 @@ flowchart TB
 │   ├── src/main/          #   原子存储、数据管理、异步日志、配置中心、CoreEomPanelContributors、遥测、着色器、全服唯一 NativeBlockTrackerService、内核认领与握手隔离
 │   └── src/compat/        #   KubeJS 调用网关 EpiphyNative 与 EpiphyMath（含 ScriptDataNormalizer）
 ├── epiphy-bus/            # 控制总线；打包期与 core + object-model 合并为 core-bus 底座
-│   ├── src/main/          #   GovernedControlBus、三态权限阀与撤销墓碑、IMixinConfig 外部 Mixin 反向审计与 BusMixinPanelContributor
+│   ├── src/main/          #   GovernedControlBus、权限阀（放行/拒绝裁决 + 撤销墓碑 + 按名授权确认令牌）、IMixinConfig 外部 Mixin 反向审计与 BusMixinPanelContributor
 │   └── src/compat/        #   KubeJS 调用网关 EpiphyControlBus
 ├── epiphy-surface2d/      # 2D 功能模块（modId: epiphy_surface2d）：文字合批、FBO 合成、受管界面 Mixin、纯基座控制面板 (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) 与世界平面交互
 ├── epiphy-fx3d/           # 3D 功能模块（modId: epiphy_fx3d）：物品 3D 引擎、fx3d.item / fx3d.world 执行器、程序化网格、世界批量图元
@@ -422,7 +422,7 @@ flowchart TB
 ├── epiphy-worldops/       # 纯服务端空间改造模块（modId: epiphy_worldops，零 Mixin / 零客户端类 / 零反射）：分帧流体剥离、加权替换、贴地轮廓、开坑、.nbt 分帧结构放置、写前撤销回滚、world.ops@1 执行器与 /epiphy worldops
 ├── epiphy-bundle/         # 聚合构建：产出 bundle（含 core-bus + surface2d + fx3d + audio + worldops）、core-bus、core-lite 与独立 object-model Jar
 ├── kubejs/                # 留存 KubeJS 脚本（基础 bug 修复、创造模式栏、纯数据配方与下游示例）
-└── docs/                  # 架构规范、EOM 手册、下一阶段演进总纲、2D GUI 接管规划与历史归档 (archive/)
+└── docs/                  # 架构规范、EOM 手册、下一阶段演进总纲、2D GUI 接管演进规划（尚未实施全局原版屏接管）与历史归档 (archive/)
 ```
 
 </details>
@@ -465,7 +465,7 @@ flowchart TB
 ./gradlew check build
 ```
 
-`check` 覆盖 9 个子项目的测试与产物检查。
+`check` 覆盖 8 个独立模块的单元测试与全部 9 个子项目（含聚合包 `epiphy-bundle`）的产物门禁检查。
 
 | 门禁 | 主要检查内容 |
 | :--- | :--- |

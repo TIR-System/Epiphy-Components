@@ -74,6 +74,9 @@ public final class EpiphyCommitGate {
     private static final Pattern PUBLIC_STUDIO_TARGET = Pattern.compile(
         "override\\s+val\\s+targetId\\s*(?::\\s*String)?\\s*=\\s*\"([^\"]+)\""
     );
+    private static final Pattern INTERNAL_JVM_TYPE_REF = Pattern.compile(
+        "\"(L?dev/epiphy/(?:[a-z0-9_]+/)+[A-Z][A-Za-z0-9_$]*;?)\""
+    );
     private static final Set<String> IGNORED_API_BOILERPLATE_NAMES = Set.of(
         "equals", "hashCode", "toString", "compareTo", "main", "copy", "builder", "toBuilder", "build"
     );
@@ -1150,6 +1153,92 @@ public final class EpiphyCommitGate {
                 errors.add("Deleted test file '" + deleted + "' without any active staged test update in the same module.");
             }
         }
+
+        verifyInternalJvmTypeReferences(repoRoot, snap, errors);
+    }
+
+    private static void verifyInternalJvmTypeReferences(
+        Path repoRoot,
+        StagedSnapshot snap,
+        List<String> errors
+    ) throws IOException, InterruptedException {
+        List<String> prodToInspect = new ArrayList<>();
+        for (String relPath : snap.activeStagedFiles) {
+            if (isProductionCodeFile(relPath)) {
+                prodToInspect.add(relPath);
+            }
+        }
+        if (prodToInspect.isEmpty()) {
+            return;
+        }
+        Set<String> allTreeProdPaths = new LinkedHashSet<>();
+        for (String row : runGit(repoRoot, "ls-tree", "-rz", snap.tree).stdout.split("\\x00")) {
+            int sep = row.indexOf('\t');
+            if (sep < 0) continue;
+            String p = row.substring(sep + 1);
+            if (isProductionCodeFile(p)) {
+                allTreeProdPaths.add(p);
+            }
+        }
+        for (String relPath : prodToInspect) {
+            String content = readTreeBlobOrNull(repoRoot, snap.tree, relPath);
+            if (content == null || content.isEmpty()) continue;
+            int lineNo = 0;
+            for (String rawLine : content.split("\r?\n", -1)) {
+                lineNo++;
+                String trimmed = rawLine.trim();
+                if (isCommentLine(trimmed)) continue;
+                Matcher m = INTERNAL_JVM_TYPE_REF.matcher(rawLine);
+                while (m.find()) {
+                    String ref = m.group(1);
+                    boolean startsL = ref.startsWith("L");
+                    boolean endsSemi = ref.endsWith(";");
+                    if (startsL != endsSemi) continue;
+                    String internalName = startsL ? ref.substring(1, ref.length() - 1) : ref;
+                    int dollar = internalName.indexOf('$');
+                    String topInternal = dollar > 0 ? internalName.substring(0, dollar) : internalName;
+                    if (!internalJvmTypeExistsInTree(repoRoot, snap.tree, allTreeProdPaths, topInternal)) {
+                        errors.add(
+                            relPath + ":" + lineNo + " contains dangling internal JVM type reference '" + ref +
+                                "' (target class '" + topInternal + "' not found in commit tree)."
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean internalJvmTypeExistsInTree(
+        Path repoRoot,
+        String tree,
+        Set<String> allTreeProdPaths,
+        String topInternalName
+    ) throws IOException, InterruptedException {
+        String javaSuffix = "/" + topInternalName + ".java";
+        String ktSuffix = "/" + topInternalName + ".kt";
+        String javaRoot = "src/main/java/" + topInternalName + ".java";
+        String ktRoot = "src/main/kotlin/" + topInternalName + ".kt";
+        for (String p : allTreeProdPaths) {
+            if (p.endsWith(javaSuffix) || p.endsWith(ktSuffix) || p.equals(javaRoot) || p.equals(ktRoot)) {
+                return true;
+            }
+        }
+        // Fallback for Kotlin multi-declaration files in the same package directory
+        int lastSlash = topInternalName.lastIndexOf('/');
+        if (lastSlash > 0) {
+            String pkgDir = "/" + topInternalName.substring(0, lastSlash + 1);
+            String simpleName = topInternalName.substring(lastSlash + 1);
+            Pattern ktDecl = Pattern.compile("\\b(?:class|interface|object)\\s+" + Pattern.quote(simpleName) + "\\b");
+            for (String p : allTreeProdPaths) {
+                if (p.endsWith(".kt") && p.contains(pkgDir)) {
+                    String ktSrc = readTreeBlobOrNull(repoRoot, tree, p);
+                    if (ktSrc != null && ktDecl.matcher(ktSrc).find()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private record MatchedAuditEntry(Path path, Map<String, Object> record) {

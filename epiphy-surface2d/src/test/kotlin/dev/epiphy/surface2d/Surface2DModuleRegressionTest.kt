@@ -1009,4 +1009,49 @@ class Surface2DModuleRegressionTest {
             }
         }
     }
+
+    @Test
+    fun `matchesScreenPattern avoids broad substring false positives on unrelated third-party screens`() {
+        assertTrue(
+            Surface2DClientEngine.matchesScreenPattern(
+                "net.minecraft.client.gui.screens.inventory.InventoryScreen",
+                "InventoryScreen",
+                "Inventory",
+                "InventoryScreen"
+            )
+        )
+        assertTrue(
+            Surface2DClientEngine.matchesScreenPattern(
+                "net.minecraft.client.gui.screens.inventory.InventoryScreen",
+                "InventoryScreen",
+                "Inventory",
+                "class:net.minecraft.client.gui.screens.inventory.InventoryScreen"
+            )
+        )
+        assertTrue(
+            Surface2DClientEngine.matchesScreenPattern(
+                "net.minecraft.client.gui.screens.inventory.InventoryScreen",
+                "InventoryScreen",
+                "Inventory",
+                "title:Inventory"
+            )
+        )
+        // Unrelated third-party screen whose package/class/title merely contains "inv" or "chest" as substring must NOT match
+        assertFalse(
+            Surface2DClientEngine.matchesScreenPattern(
+                "com.example.mod.CustomInvManagerScreen",
+                "CustomInvManagerScreen",
+                "My Custom Inventory Settings",
+                "inv"
+            )
+        )
+        assertFalse(
+            Surface2DClientEngine.matchesScreenPattern(
+                "com.example.mod.ChestNutConfigScreen",
+                "ChestNutConfigScreen",
+                "ChestNut Settings",
+                "chest"
+            )
+        )
+    }
 }

@@ -28,7 +28,7 @@ import java.util.Set;
  *   <li>本类仅依赖 JDK 17 标准库与 {@code epiphy-object-model} 自身模型，零外部子模块依赖、零游戏或渲染库依赖；</li>
  *   <li>支持两种确定性采集入口：{@link #captureLive()} 汇总当前进程内已加载的 {@code @V7Envelope}/{@code @EomNode} 字节码槽状态与绑定引擎的动态 {@link CompiledDispatchPlan}；
  *       {@link #captureOffline(ClassLoader)} 在不修改全局 {@link EomFastGate} 状态的隔离上下文中静态扫描给定 {@link ClassLoader} 的 {@code META-INF/epiphy/eom-nodes.index} 并模拟执行阶段 A/B 仲裁拓扑；</li>
- *   <li>已知边界：静态 Mixin 物理织入发生在类加载阶段，快照中的 {@code bytecodeWoven = true} 节点在运行期仅能通过 {@code fastGateSlotId} 控制整数槽开关或复位异常计数，不能对已加载 JVM 类执行字节码重转换。</li>
+ *   <li>已知边界：静态 Mixin 物理织入发生在类加载阶段，快照中的 {@code bytecodeWoven} 字段仅依据受管索引（{@code META-INF/epiphy/eom-nodes.index}）是否存在对应节点描述符做静态/索引期推断（{@code desc != null}），并不代表已通过 JVM Instrumentation 实测目标类字节码完成织入；受管节点在运行期仅能通过 {@code fastGateSlotId} 控制整数槽开关或复位异常计数，不能对已加载 JVM 类执行字节码重转换或动态行为链分叉。</li>
  * </ul>
  */
 public record EomInspectionSnapshot(

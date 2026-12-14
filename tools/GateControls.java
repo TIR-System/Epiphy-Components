@@ -643,6 +643,40 @@ public class GateControls {
             record("Kotlin public property var -> val rejected without migration ledger", "migration-ledger.md");
             git("reset", "--hard", "HEAD");
 
+            // 10. Internal JVM descriptor / ASM internal class reference integrity checks
+            // 10a. Dangling JVM annotation descriptor Ldev/epiphy/...; pointing to nonexistent class -> rejected
+            write("demo/src/main/java/dev/epiphy/demo/DemoWeaver.java",
+                "package dev.epiphy.demo;\n\npublic final class DemoWeaver {\n" +
+                "    public static final String MARKER = \"Ldev/epiphy/demo/GhostMarker;\";\n" +
+                "}\n");
+            git("add", "demo/src/main/java/dev/epiphy/demo/DemoWeaver.java");
+            record("Dangling internal JVM descriptor Ldev/epiphy/...; rejected", "dangling internal JVM type reference");
+
+            // 10b. Dangling ASM internal name dev/epiphy/... pointing to nonexistent class -> rejected
+            write("demo/src/main/java/dev/epiphy/demo/DemoWeaver.java",
+                "package dev.epiphy.demo;\n\npublic final class DemoWeaver {\n" +
+                "    public static final String GATE = \"dev/epiphy/demo/MissingGate\";\n" +
+                "}\n");
+            git("add", "demo/src/main/java/dev/epiphy/demo/DemoWeaver.java");
+            record("Dangling internal ASM class name dev/epiphy/... rejected", "dangling internal JVM type reference");
+
+            // 10c. Control: when both referenced target classes exist in commit tree -> accepted
+            write("demo/src/main/java/dev/epiphy/demo/GhostMarker.java",
+                "package dev.epiphy.demo;\n\npublic @interface GhostMarker {}\n");
+            write("demo/src/main/java/dev/epiphy/demo/MissingGate.java",
+                "package dev.epiphy.demo;\n\npublic final class MissingGate {}\n");
+            write("demo/src/main/java/dev/epiphy/demo/DemoWeaver.java",
+                "package dev.epiphy.demo;\n\npublic final class DemoWeaver {\n" +
+                "    public static final String MARKER = \"Ldev/epiphy/demo/GhostMarker;\";\n" +
+                "    public static final String GATE = \"dev/epiphy/demo/MissingGate\";\n" +
+                "}\n");
+            git("add",
+                "demo/src/main/java/dev/epiphy/demo/GhostMarker.java",
+                "demo/src/main/java/dev/epiphy/demo/MissingGate.java",
+                "demo/src/main/java/dev/epiphy/demo/DemoWeaver.java");
+            record("Valid internal JVM descriptor and ASM class name accepted", "");
+            git("reset", "--hard", "HEAD");
+
             if(failures>0) throw new AssertionError(failures+" gate controls failed");
         } finally {
             try(var paths=Files.walk(root)){

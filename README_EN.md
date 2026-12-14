@@ -110,7 +110,7 @@ Commands share the `/epiphy` root. Available subcommands depend on installed mod
 
 Commands use `V7FlatSpecParser` for flat arguments and support Tab completion.
 
-- **Permissions and diagnostics.** `auth` manages the three permission modes and fine-grained `AUTHORIZED` grants. `debug` provides `log` and `renderperf`.
+- **Permissions and diagnostics.** `auth` manages permission-valve grants, revocation tombstones, two-step `namegrant` confirmation tokens, and fine-grained `AUTHORIZED` scopes (runtime `AccessDecision` evaluates to a boolean `allowed`). `debug` provides `log` and `renderperf`.
 - **Audiovisual effects.** `surface2d` (alias `danmaku`), `fx3d` and `audio` control 2D interfaces, 3D effects and sound respectively.
 - **World operations.** `purge`, `sweep`, `replace`, `contour`, `carve` and `structure` modify the world. `cancel` stops a job. `undo` requests a rollback.
 
@@ -414,7 +414,7 @@ Feature modules have no compile-time dependencies on each other or on `epiphy-bu
 │   ├── src/main/          #   atomic storage, data manager, async logging, config, CoreEomPanelContributors, telemetry, shaders, shared NativeBlockTrackerService, kernel claim & handshake isolation
 │   └── src/compat/        #   KubeJS gateway EpiphyNative & EpiphyMath (with ScriptDataNormalizer)
 ├── epiphy-bus/            # Control bus; merged with core + object-model at packaging time into the core-bus base
-│   ├── src/main/          #   GovernedControlBus, tri-state permission valve & revocation tombstones, IMixinConfig foreign Mixin audit & BusMixinPanelContributor
+│   ├── src/main/          #   GovernedControlBus, permission valve (boolean allow/deny + revocation tombstones + namegrant confirmation tokens), IMixinConfig foreign Mixin audit & BusMixinPanelContributor
 │   └── src/compat/        #   KubeJS gateway EpiphyControlBus
 ├── epiphy-surface2d/      # 2D feature module (modId: epiphy_surface2d): text batching, FBO compositing, managed UI Mixins, pure-host control panel (EpiphyControlPanelScreen / SmoothVectorRenderer / ScissorStack) & world-plane interaction
 ├── epiphy-fx3d/           # 3D feature module (modId: epiphy_fx3d): item 3D engine, fx3d.item / fx3d.world executors, procedural meshes, world batch primitives
@@ -422,7 +422,7 @@ Feature modules have no compile-time dependencies on each other or on `epiphy-bu
 ├── epiphy-worldops/       # Server-only spatial module (modId: epiphy_worldops, zero Mixin / zero client classes / zero reflection): budgeted fluid purge, block replace, surface contour, carve, .nbt structure placement, undo rollback, world.ops@1 executor & /epiphy worldops
 ├── epiphy-bundle/         # Aggregate build: bundle (core-bus + surface2d + fx3d + audio + worldops), core-bus, core-lite & standalone object-model JAR
 ├── kubejs/                # Retained KubeJS scripts (bugfix, creative tab, pure-data recipes & examples)
-└── docs/                  # Architecture spec, EOM guide, next-stage roadmap, 2D GUI takeover roadmap & historical archive/
+└── docs/                  # Architecture spec, EOM guide, next-stage roadmap, 2D GUI takeover roadmap (planned, not yet active on vanilla screens) & historical archive/
 ```
 
 </details>
@@ -465,7 +465,7 @@ Build from the repository root with **JDK 17**. Gradle can detect the JDK under 
 ./gradlew check build
 ```
 
-`check` runs tests and artifact checks across all nine subprojects.
+`check` runs unit tests across the 8 independent modules and artifact gates across all 9 subprojects (including the aggregate `epiphy-bundle`).
 
 | Gate | Main checks |
 | :--- | :--- |

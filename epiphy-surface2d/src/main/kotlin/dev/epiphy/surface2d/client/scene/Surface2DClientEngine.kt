@@ -1384,13 +1384,41 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     // ==================== GUI & Slot 四相位夹心回调 ====================
 
-    private fun screenMatches(screen: Screen, pattern: String): Boolean {
-        if (pattern.isEmpty() || pattern == "*") return true
-        val clsName = screen.javaClass.name.lowercase(Locale.ROOT)
-        val titleStr = screen.title.string.lowercase(Locale.ROOT)
-        val p = pattern.lowercase(Locale.ROOT)
-        return clsName.contains(p) || titleStr.contains(p)
+    internal fun matchesScreenPattern(
+        fullClassName: String,
+        simpleClassName: String,
+        titleText: String,
+        pattern: String
+    ): Boolean {
+        val raw = pattern.trim()
+        if (raw.isEmpty() || raw == "*") return true
+        val clsLower = fullClassName.lowercase(Locale.ROOT)
+        val simpleLower = simpleClassName.lowercase(Locale.ROOT)
+        val titleLower = titleText.trim().lowercase(Locale.ROOT)
+        val p = raw.lowercase(Locale.ROOT)
+        if (p.startsWith("class:")) {
+            val target = p.removePrefix("class:").trim()
+            if (target.isEmpty()) return false
+            return clsLower == target || (!target.contains('.') && simpleLower == target)
+        }
+        if (p.startsWith("title:")) {
+            val target = p.removePrefix("title:").trim()
+            if (target.isEmpty()) return false
+            return titleLower == target
+        }
+        if (p.contains('.')) {
+            return clsLower == p || clsLower.endsWith(".$p")
+        }
+        return simpleLower == p || titleLower == p
     }
+
+    private fun screenMatches(screen: Screen, pattern: String): Boolean =
+        matchesScreenPattern(
+            fullClassName = screen.javaClass.name,
+            simpleClassName = screen.javaClass.simpleName,
+            titleText = screen.title.string,
+            pattern = pattern
+        )
 
     private fun clearManagedSessionRemaps() {
         if (appliedSessionRemapKeys.isEmpty()) return

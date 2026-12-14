@@ -6,7 +6,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Studio 创作台响应式布局与顶栏溢出菜单计算器（纯无头几何计算，支持 320 / 454 / 宽屏多语言可达性验证）。
+ * Studio 创作台响应式布局与顶栏溢出菜单计算器（纯无头几何计算，硬下限 `MIN_SHELL_WIDTH = 304`，支持 304 / 320 / 454 / 宽屏多语言可达性验证）。
  */
 object StudioResponsiveLayout {
 

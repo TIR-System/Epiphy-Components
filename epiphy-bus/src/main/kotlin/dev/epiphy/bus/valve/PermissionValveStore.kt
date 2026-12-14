@@ -21,7 +21,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 原生化三态权限阀外置持久化、分层作用域、防回滚撤销墓碑与按名授权二次确认存储引擎（对齐 `EpiphyPermissionValve v5.4.0`）。
+ * 原生化权限阀外置持久化、分层作用域、防回滚撤销墓碑与按名授权两步确认令牌存储引擎（对齐 `EpiphyPermissionValve v5.4.0`；运行期由 [NativePermissionValve.AccessDecision] 返回布尔 `allowed` 裁决）。
  *
  * 安全红线与已知边界：
  * - 所有权限授权（`permissions.json`）、撤销墓碑（`revocations.json`）与认证模式（`auth_mode.json`）均强制落盘于
