@@ -53,6 +53,13 @@ val auditTopologyPlan by tasks.registering(JavaExec::class) {
     mainClass.set("dev.epiphy.objectmodel.TopologyPlanAudit")
 }
 
+val auditStageAArbitration by tasks.registering(JavaExec::class) {
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("dev.epiphy.objectmodel.StageAArbitrationAudit")
+}
+
 tasks.named("check") {
-    dependsOn(auditTopologyPlan)
+    dependsOn(auditTopologyPlan, auditStageAArbitration)
 }

@@ -20,4 +20,29 @@ YYYY-MM-DD · <branch> · <base-commit> · <mod_version> · <工具宿主 / 模�
 | :--- | :--- | :--- | :--- |
 | `2026-12-13` | [audit-2026-12-13.md](audit-2026-12-13.md) | `main` · `a49c593` / `5523f5d` / `b72b43e` · `OpenAI Codex（GPT-6）` | 初始用户体验与防御性安全静态审计（`P1-01..06`、`F01..05`、`U01..04`、`S01..04`、`D01..09`、`E01..03`）及生命周期/验证优先初始复核（`LC01..11`、`R01..05`） |
 | `2026-12-14` | [audit-2026-12-14.md](audit-2026-12-14.md) | `main` · `b72b43e` (+ worktree) · `Google Antigravity / Antigravity Agent` | 门禁去字面化、只追加多角色留档、`WORKTREE`/`STAGED` 隔离、`stdio` 锁步防并发篡改、全作用域与默认 `.git/hooks` 保护及归档索引可达性核验；`R01..R03`/`R06..R12`（含动画与物理时钟域隔离、EOM `bindCombinators` 线性/零查找绑定与突变判别）审查及修复 |
-| `2026-12-15` | [audit-2026-12-15.md](audit-2026-12-15.md) | `main` · `b72b43e` (+ worktree) · `OpenAI Codex / GPT-6` | R13–R20 草稿版本、时钟来源、分配测量与快照复用 |
+| `2026-12-15` | [audit-2026-12-15.md](audit-2026-12-15.md) | `main` · `b72b43e` / `0462b1d` · `OpenAI Codex / GPT-6` · `Google Antigravity / Antigravity Agent` | `R13–R20` 草稿版本、时钟来源、分配测量与快照复用；通用内部 JVM 描述符门禁与注释/双语文档对齐 |
+| `2026-12-16` | [audit-2026-12-16.md](audit-2026-12-16.md) | `main` · `0a8f12f` · `Google Antigravity / Antigravity Agent` | `EngineeringCharterGuardTest` 按功能域 5 拆分、4 组历史字面量门禁退役留档、Bus 仲裁边界与组件自洽门禁、`EOM-STAGEA-01` 支配图/SCC/唯一核重构与白盒 `arbitrationTrace()`、文档权威链与 `NonFatalCatching` 字节码守卫 |
+
+## 开放与部分闭环项（显式置顶）
+
+遵循工程宪章“未实现不得宣称完成”，以下为当前尚未完全闭环或仍待实机验证的审计/迁移项：
+
+| 编号 | 状态 | 当前缺口与关闭条件 | 关联记录 |
+| :--- | :--- | :--- | :--- |
+| `MIG-GUI-004` | `OPEN` (`IN_PROGRESS`) | `epiphy-bus` CoreMod 脚本声明在拓扑视图中的独立呈现与取证方式，归属 `Stage C4` 收尾。 | [migration-ledger.md](migration-ledger.md) · [roadmap](next-stage-evolution-roadmap.md#25-轨道-a-分阶段推进表stage-c1--c4) |
+| `HOST-VERIFY-01` | `PARTIAL` | 客户端实机五元组性能基线、Oculus/Iris 与 ModernUI 共存压测、大目录滚动体感及多人服真实区块异步加载/卸载并发压测（无头 JVM 测试无法替代实机核验）。 | [audit-2026-12-14.md](audit-2026-12-14.md) · [audit-2026-12-15.md](audit-2026-12-15.md) |
+
+<details>
+<summary><b>已闭环审计项索引（点击展开）</b></summary>
+
+| 编号段 | 状态 | 关闭方式与自动化验证证据 | 关联记录 / 台账 |
+| :--- | :--- | :--- | :--- |
+| `P1-01..04` · `P2-01..02` · `LC04` | `RESOLVED` | WorldOps 扫描/写入/撤销状态机统一、`EpiphyCommitGate` Git 快照断链/锚点/公开契约/全作用域钩子保护与 `GateControls` 69 项对照通过。 | [audit-2026-12-13.md](audit-2026-12-13.md) · [audit-2026-12-14.md](audit-2026-12-14.md) · `MIG-WOPS-001` |
+| `R01..R03` · `R06..R09` | `RESOLVED` | WorldOps 四内核 `setBlock` 布尔闭环、撤销日志独占准入状态机、分帧预算与 `PARTIAL_UNLOADED` 终态；Audio 标识符规范化与容量原子预判（`:epiphy-worldops:audit*`、`:epiphy-audio:auditAudioIdentifiers` 通过）。 | [audit-2026-12-14.md](audit-2026-12-14.md) · `MIG-WOPS-001` · `MIG-AUD-002` |
+| `R10` · `R13` · `R14` · `R16` · `R19` | `RESOLVED` | Studio 私有临时文件 + 原子硬链接/跨进程 `FileLock` 独占发布、整文件字节 `SHA-256` 修订绑定、乐观锁条件保存与退出覆盖确认状态保留（`:epiphy-surface2d:auditDraftCopySafety` 通过）。 | [audit-2026-12-14.md](audit-2026-12-14.md) · [audit-2026-12-15.md](audit-2026-12-15.md) · `MIG-GUI-005` |
+| `R11` | `RESOLVED` | EOM 冷路径预编译分组、`bindCombinators` / `executeBoundTopology`、前置 $O(K)$ 冲突校验与只读 `branchResults` 契约迁移（`:epiphy-object-model:auditTopologyPlan`、`EomPlanCompilerTest` 通过）。 | [audit-2026-12-14.md](audit-2026-12-14.md) · `MIG-EOM-003` |
+| `R12` · `R15` · `R17` · `R18` | `RESOLVED` | Surface2D / FX3D 动画时钟与物理 CPU 计时域分离（ASM 控制流跨时钟域检查）、同步屏障并发切源压测、稳态 20,000 次采样 `0 B/call` 与致命 JVM `Error` 放行（`:epiphy-surface2d:auditSurfaceWindowFallback`、`:epiphy-fx3d:auditWindowFallback` 通过）。 | [audit-2026-12-14.md](audit-2026-12-14.md) · [audit-2026-12-15.md](audit-2026-12-15.md) |
+| `R20` · `DOC-DRIFT-2026-12-15` | `RESOLVED` | 工作树校验单次快照与只追加多角色留档；通用内部 JVM 描述符门禁（`verifyInternalJvmTypeReferences`）、`EomWovenMarker`、`matchesScreenPattern` 收紧与双语文档对齐（commit `dcd373e`）。 | [audit-2026-12-15.md](audit-2026-12-15.md) · `dcd373e` |
+| `EOM-STAGEA-01` · `GATE-SPLIT-2026-12-16` | `RESOLVED` | `EomPlanCompiler` 阶段 A 重构为统一支配图 + Tarjan SCC + 优先队列缩点 DAG 唯一核并输出 `arbitrationTrace()`（`:epiphy-object-model:auditStageAArbitration` 5/5 通过）；巨型门禁按 5 域拆分并退役 4 组历史字面量补偿检查；补齐 Bus 仲裁边界、组件自洽、ASM Fatal-Error/C2S 与 `.class` 公开契约守卫。 | [audit-2026-12-16.md](audit-2026-12-16.md) · [next-stage-evolution-roadmap.md](next-stage-evolution-roadmap.md) |
+
+</details>

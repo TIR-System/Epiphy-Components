@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | 已有受管 Mixin | [织入器](../epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinBytecodeWeaver.java)在 `postApply` 为受管方法织入槽位判断。[FastGate](../epiphy-object-model/src/main/java/dev/epiphy/objectmodel/runtime/EomFastGate.java)管理激活、手动旁路及故障状态 | 关闭槽位后跳过受管方法体，仍有物理织入。复位故障不能撤销治理决定。共用 `faultGroup` 的成员需共同满足激活条件 |
 | 已有计划与对象模型 | [引擎](../epiphy-object-model/src/main/java/dev/epiphy/objectmodel/DefaultEomEngine.java)支持按单元或所有者撤销。[计划编译器](../epiphy-object-model/src/main/java/dev/epiphy/objectmodel/EomPlanCompiler.java)执行准入仲裁和拓扑排序。[分派计划](../epiphy-object-model/src/main/java/dev/epiphy/objectmodel/api/CompiledDispatchPlan.java)提供 `executeTopology` 与分组归约 | 冷路径字段继承、关系补丁及重定向表已有基础。普通 Mixin 的物理次序仍取决于实际织入点和 Mixin 规则，不能从 DAG 排名推断执行顺序 |
-| 已规划 | [EOM 手册 §7](eom-guide-and-examples.md)的有序分发与注入点重定向，[总纲轨道 B](next-stage-evolution-roadmap.md)的 Java 17 前端、`EomBehaviorIR`、Trait、C3 线性化及 Mixin / 受管 ASM 双后端 | 相互衔接的工作项，仍须按里程碑验证。手写受管 Mixin 继续保留 |
+| 已规划 | [EOM 手册 §7](eom-guide-and-examples.md)的有序分发与注入点重定向，[总纲轨道 B](next-stage-evolution-roadmap.md)的 Java 17 前端、`EomBehaviorIR`、支配图仲裁、Traits/DAG 组合及 Mixin / 受管 ASM 双后端 | 相互衔接的工作项，仍须按里程碑验证。手写受管 Mixin 继续保留 |
 | 本文提出 | 按需分叉、方法特化、运行期重组、可视化编辑与真短路 | 尚未证明未知 Mod 覆盖率、跨加载器可行性或性能收益。下文均为候选设计和验收条件 |
 
 **部署约束**　普通用户只需安装 Mod。不得要求专用启动器、额外 JVM 参数、Agent、动态 Attach、JDK 内部接口或特殊模块开放。后续平台面向 NeoForge 与 Fabric，不为新版 LexForge 增设适配。EOM 核心维持纯 Java 17 和独立使用边界，平台映射、游戏类型及渲染细节留在对应适配层。
@@ -109,7 +109,7 @@ flowchart TD
 
 1. **确定基线。** 以加载器、目标类、方法描述符、有效字节码指纹和变换环境区分来源。磁盘 Jar 可能缺少 Mixin 和其他转换器的改动。若无法确认来源，禁止以原 Jar 无声覆盖已有变换。游戏内代码生成也不应触发全包扫描。
 2. **确定修改范围。** 在需要的方法内建立控制流图，沿定义与使用关系追踪绘制参数、局部变量、异常边和共享结果。优先利用现有调用边界。只有确认必要时才向内部方法扩展。处理多态和递归时限制分析范围，不可静态判定的分支保留原分派。
-3. **合并行为。** 沿用阶段 A 的主权、侵入度、互斥及替换规则，再做阶段 B 的依赖排序。Trait 的 C3 线性化用于解析继承，DAG 用于安排已准入的行为。两者出现无法消解的写冲突时给出冲突来源，不能依赖注册顺序。观察、值变换、包裹、覆盖和归约分别定义调用次数、返回值及异常归属。
+3. **合并行为。** 沿用[总纲轨道 B](next-stage-evolution-roadmap.md)定义的阶段 A 支配图仲裁与阶段 B 依赖排序，按 Traits/DAG 显式组合规则消解多继承冲突，禁止依赖注册顺序。观察、值变换、包裹、覆盖和归约分别定义调用次数、返回值及异常归属。
 4. **生成代码。** 能自然表达的静态钩子使用 Mixin 后端。受管 ASM 后端承担方法内部插入、替换与控制流重建。尽量在生成期绑定调用关系，保留精确参数类型和源码位置映射。验证操作数栈、栈帧、异常表、监视器释放及访问权限，验证失败不发布。
 5. **发布并诊断。** 新版本关联原方法、修改来源、仲裁结果、被短路的操作和仍须执行的部分。供检视快照解释实际生效路径。编译成功但调用方未指向新版本时，不得报告已接管。
 

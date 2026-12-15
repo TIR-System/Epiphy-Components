@@ -71,6 +71,7 @@ public final class CompiledDispatchPlan {
     private final String[] orderedLowerUnitIds;
     private final PrecompiledMergeGroup[] terminalGroupAtStep;
     private final Map<String, Integer> mergeGroupOrdinals;
+    private final List<EomArbitrationRecord> arbitrationTrace;
 
     public CompiledDispatchPlan(
             String targetPoint,
@@ -85,6 +86,38 @@ public final class CompiledDispatchPlan {
             CompiledObjectGraph objectGraph,
             Map<String, Map<String, String>> presetRedirects,
             Map<String, String> injectionRedirects
+    ) {
+        this(
+                targetPoint,
+                epoch,
+                orderedUnits,
+                rejectedUnits,
+                warnings,
+                flattenedColdFields,
+                stateLayout,
+                dagPredecessors,
+                dagSuccessors,
+                objectGraph,
+                presetRedirects,
+                injectionRedirects,
+                List.of()
+        );
+    }
+
+    public CompiledDispatchPlan(
+            String targetPoint,
+            int epoch,
+            List<EomUnitSpec> orderedUnits,
+            List<EomRejectionRecord> rejectedUnits,
+            List<String> warnings,
+            Map<String, Map<String, Object>> flattenedColdFields,
+            EomStateSlotLayout stateLayout,
+            Map<String, Set<String>> dagPredecessors,
+            Map<String, Set<String>> dagSuccessors,
+            CompiledObjectGraph objectGraph,
+            Map<String, Map<String, String>> presetRedirects,
+            Map<String, String> injectionRedirects,
+            List<EomArbitrationRecord> arbitrationTrace
     ) {
         this.targetPoint = Objects.requireNonNull(targetPoint, "targetPoint");
         this.epoch = epoch;
@@ -146,6 +179,7 @@ public final class CompiledDispatchPlan {
         }
         this.terminalGroupAtStep = triggers;
         this.mergeGroupOrdinals = ordinals.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(ordinals);
+        this.arbitrationTrace = arbitrationTrace == null ? List.of() : List.copyOf(arbitrationTrace);
     }
 
     public String targetPoint() { return targetPoint; }
@@ -153,6 +187,7 @@ public final class CompiledDispatchPlan {
     public List<EomUnitSpec> orderedUnits() { return orderedUnits; }
     public List<EomRejectionRecord> rejectedUnits() { return rejectedUnits; }
     public List<String> warnings() { return warnings; }
+    public List<EomArbitrationRecord> arbitrationTrace() { return arbitrationTrace; }
     public Map<String, Map<String, Object>> flattenedColdFields() { return flattenedColdFields; }
     public EomStateSlotLayout stateLayout() { return stateLayout; }
     public Map<String, Set<String>> dagPredecessors() { return dagPredecessors; }

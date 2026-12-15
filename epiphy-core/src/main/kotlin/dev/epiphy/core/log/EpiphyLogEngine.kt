@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.log
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import org.slf4j.LoggerFactory
 import java.io.BufferedWriter
@@ -252,15 +253,15 @@ class EpiphyLogEngine(
         var writer: BufferedWriter? = null
 
         fun closeWriterQuietly() {
-            runCatching { writer?.flush() }
-            runCatching { writer?.close() }
+            runCatchingNonFatal { writer?.flush() }
+            runCatchingNonFatal { writer?.close() }
             writer = null
         }
 
         fun ensureWriterFor(date: LocalDate): BufferedWriter? {
             if (writer != null && activeDate == date) return writer
             closeWriterQuietly()
-            return runCatching {
+            return runCatchingNonFatal {
                 if (!Files.isDirectory(activeDir)) {
                     Files.createDirectories(activeDir)
                 }
@@ -282,7 +283,7 @@ class EpiphyLogEngine(
             while (true) {
                 val cmd = if (closed.get()) queue.poll() else queue.poll(500L, TimeUnit.MILLISECONDS)
                 if (cmd == null) {
-                    runCatching { writer?.flush() }
+                    runCatchingNonFatal { writer?.flush() }
                     if (closed.get() && queue.isEmpty()) break
                     continue
                 }
@@ -297,7 +298,7 @@ class EpiphyLogEngine(
                         val date = LocalDate.ofInstant(instant, zone)
                         val w = ensureWriterFor(date)
                         if (w != null) {
-                            runCatching {
+                            runCatchingNonFatal {
                                 val dropped = pendingDroppedNotices.getAndSet(0L)
                                 if (dropped > 0L) {
                                     w.write("${TIME_FMT.format(instant.atZone(zone))} [WARN] [EpiphyLog/Backpressure] Dropped $dropped log entries due to full queue")
@@ -320,7 +321,7 @@ class EpiphyLogEngine(
                     }
 
                     is QueueCommand.FlushBarrier -> {
-                        runCatching { writer?.flush() }
+                        runCatchingNonFatal { writer?.flush() }
                         cmd.done.countDown()
                     }
 
@@ -340,7 +341,7 @@ class EpiphyLogEngine(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         queue.offer(QueueCommand.Shutdown)
-        runCatching { writerThread.join(1_500L) }
+        runCatchingNonFatal { writerThread.join(1_500L) }
     }
 
     class ModuleLogger internal constructor(

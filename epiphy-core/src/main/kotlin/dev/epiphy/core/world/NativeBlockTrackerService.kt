@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.world
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.debug.EpiphyDebugProvider
@@ -183,7 +184,7 @@ object NativeBlockTrackerService {
                 val srv = serverRef
                 for (pos in existing) {
                     val lv = srv?.let { LevelLookup.resolveServerLevel(it, pos.dimensionKey) }
-                    runCatching { entry.callbacks.onBlockFound(lv, pos) }
+                    runCatchingNonFatal { entry.callbacks.onBlockFound(lv, pos) }
                 }
             }
         }
@@ -323,7 +324,12 @@ object NativeBlockTrackerService {
             if (!ForgeRegistries.BLOCKS.containsKey(rl)) return null
             val blk = ForgeRegistries.BLOCKS.getValue(rl) ?: return null
             if (blk === Blocks.AIR && blockId != "minecraft:air") null else blk
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            null
+        } catch (_: ExceptionInInitializerError) {
+            // 无头单测环境未执行 Minecraft Bootstrap 时 ForgeRegistries 静态初始化不可用
+            null
+        } catch (_: NoClassDefFoundError) {
             null
         }
     }
@@ -350,14 +356,14 @@ object NativeBlockTrackerService {
         totalPositionsFound.incrementAndGet()
 
         if (persist && level != null) {
-            runCatching { NativeBlockTrackerSavedData.getOrCreate(level).addPosition(pos.blockId, pos.posLong) }
+            runCatchingNonFatal { NativeBlockTrackerSavedData.getOrCreate(level).addPosition(pos.blockId, pos.posLong) }
         }
 
         val subIds = subscribersByBlockId[pos.blockId]
         if (subIds != null) {
             for (sid in subIds) {
                 val entry = subscribers[sid] ?: continue
-                runCatching { entry.callbacks.onBlockFound(level, pos) }
+                runCatchingNonFatal { entry.callbacks.onBlockFound(level, pos) }
             }
         }
         return true
@@ -375,14 +381,14 @@ object NativeBlockTrackerService {
         }
 
         if (persist && level != null) {
-            runCatching { NativeBlockTrackerSavedData.getOrCreate(level).removePosition(pos.blockId, pos.posLong) }
+            runCatchingNonFatal { NativeBlockTrackerSavedData.getOrCreate(level).removePosition(pos.blockId, pos.posLong) }
         }
 
         val subIds = subscribersByBlockId[pos.blockId]
         if (subIds != null) {
             for (sid in subIds) {
                 val entry = subscribers[sid] ?: continue
-                runCatching { entry.callbacks.onBlockRemoved(level, pos) }
+                runCatchingNonFatal { entry.callbacks.onBlockRemoved(level, pos) }
             }
         }
         return true
@@ -391,7 +397,7 @@ object NativeBlockTrackerService {
     private fun hydrateLevelFromSavedData(level: ServerLevel) {
         if (subscribersByBlockId.isEmpty()) return
         val dimKey = level.dimension().location().toString()
-        val data = runCatching { NativeBlockTrackerSavedData.getOrCreate(level) }.getOrNull() ?: return
+        val data = runCatchingNonFatal { NativeBlockTrackerSavedData.getOrCreate(level) }.getOrNull() ?: return
         for ((bid, positions) in data.snapshotAll()) {
             if (!subscribersByBlockId.containsKey(bid)) continue
             for (posLong in positions) {
@@ -403,7 +409,7 @@ object NativeBlockTrackerService {
     private fun hydrateBlockFromSavedData(server: MinecraftServer, blockId: String) {
         for (level in server.allLevels) {
             val dimKey = level.dimension().location().toString()
-            val data = runCatching { NativeBlockTrackerSavedData.getOrCreate(level) }.getOrNull() ?: continue
+            val data = runCatchingNonFatal { NativeBlockTrackerSavedData.getOrCreate(level) }.getOrNull() ?: continue
             val positions = data.snapshotAll()[blockId] ?: continue
             for (posLong in positions) {
                 addTrackedInternal(level, TrackedBlockPos(dimKey, posLong, blockId), persist = false)
@@ -486,7 +492,7 @@ object NativeBlockTrackerService {
                 if (subIds != null) {
                     for (sid in subIds) {
                         val entry = subscribers[sid] ?: continue
-                        runCatching { entry.callbacks.onBlockRemoved(level, pos) }
+                        runCatchingNonFatal { entry.callbacks.onBlockRemoved(level, pos) }
                     }
                 }
             }

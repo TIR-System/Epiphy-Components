@@ -21,7 +21,7 @@ java -Dfile.encoding=UTF-8 tools/EpiphyCommitGate.java scan
 
 - `scan` 读取 Git 暂存树，未暂存修改不参与。检查 Markdown、相对链接、章节、语言键和常用格式参数。源码数只表示清单数量。全量扫描遇到历史问题也返回非零。提交检查对未改文件的原有同一问题去重，仍检查未改页面指向被改目标的新断链。链接检查支持普通行内链接、常用 ATX 标题和显式锚点，不模拟完整 GitHub 渲染。入口被整体删掉时仍需以用户任务复核。
 - `gateControls` 在一次性 Git 仓库运行，接入 Core 的 check。初次对照旧门禁，未入库文件、跨页和页内失效章节、既有测试改写和替换删除共五个反例被错误放行。保留暂存独有文件、合法改名、围栏、重复标题及翻译参数换序的放行对照。
-- `auditBehavior --continue` 单独运行真实调度器、存储、执行计划与渲染窗口回退，发现问题时任务失败。可分别运行 `:epiphy-object-model:auditTopologyPlan`、`:epiphy-fx3d:auditWindowFallback`、`:epiphy-surface2d:auditSurfaceWindowFallback`、`:epiphy-surface2d:auditDraftCopySafety`、`:epiphy-audio:auditAudioReplacement`、`:epiphy-audio:auditAudioIdentifiers`、`:epiphy-worldops:auditStructureBudget`、`:epiphy-worldops:auditUndoAdmission`、`:epiphy-worldops:auditKernelWriteContract` 和 `:epiphy-worldops:auditSchedulerCompletion`。上述十项已保持原断言不变完成修复，并挂入对应子模块的 `check` 常规回归。
+- `auditBehavior --continue` 单独运行真实调度器、存储、执行计划与渲染窗口回退，发现问题时任务失败。可分别运行 `:epiphy-object-model:auditTopologyPlan`、`:epiphy-object-model:auditStageAArbitration`、`:epiphy-fx3d:auditWindowFallback`、`:epiphy-surface2d:auditSurfaceWindowFallback`、`:epiphy-surface2d:auditDraftCopySafety`、`:epiphy-audio:auditAudioReplacement`、`:epiphy-audio:auditAudioIdentifiers`、`:epiphy-worldops:auditStructureBudget`、`:epiphy-worldops:auditUndoAdmission`、`:epiphy-worldops:auditKernelWriteContract` 和 `:epiphy-worldops:auditSchedulerCompletion`。上述十一项已保持原断言不变完成修复，并挂入对应子模块的 `check` 常规回归。
 
 ## 修改既有测试
 

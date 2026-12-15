@@ -5,9 +5,20 @@
 > 2. **EOM 面向行为类编译器**（Java 17 独立行为前端 · Mixin 能力零方言 + 高级受管 ASM 双路后端 · EOM 完整多继承 · 默认受管与专属 GUI 检视界面）；
 > 3. **与 2D 全域 GUI 安全接管规划的协同推进节奏**（详见 [`surface2d-gui-takeover-and-v7-preset-roadmap.md`](surface2d-gui-takeover-and-v7-preset-roadmap.md)）。
 >
-> **状态**：`ACTIVE_ROADMAP`（现行唯一主推进文档；已完成的历史迁移与阶段规划已统一归档至 `docs/archive/`）。  
+> **状态**：`ACTIVE_ROADMAP`（现行唯一主推进文档与迭代排期权威源；已完成的历史迁移与阶段规划已统一归档至 `docs/archive/`）。  
 > **关联现行规范**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) · [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) · [`docs/eom-guide-and-examples.md`](eom-guide-and-examples.md) · [`docs/surface2d-gui-takeover-and-v7-preset-roadmap.md`](surface2d-gui-takeover-and-v7-preset-roadmap.md) · [`docs/migration-ledger.md`](migration-ledger.md)  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。
+
+### 文档权威链（Document Authority Hierarchy）
+
+| 文档 | 权威角色 | 管辖范围与冲突裁决规则 |
+| :--- | :--- | :--- |
+| [`docs/next-stage-evolution-roadmap.md`](next-stage-evolution-roadmap.md) *(本文)* | **唯一执行排期源 (`ACTIVE_ROADMAP`)** | 决定各轨道（A / B / C）的下一步实施顺序、阶段切分与验收状态；其他文档中的历史排序均服从本文。 |
+| [`docs/eom-guide-and-examples.md`](eom-guide-and-examples.md) | **现状能力与边界手册 (`CURRENT_SPEC`)** | 仅描述当前已实现的 EOM 语法、API 与运行期已知边界；原 §7.2 独立排期已收编至本文轨道 B。 |
+| [`docs/control-bus-architecture-proposal.md`](control-bus-architecture-proposal.md) | **架构裁决基准 (`ARCH_BASELINE`)** | 约束五层受控架构不变量、安全红线与分层职责；不决定当前迭代排期。 |
+| [`docs/eom-behavior-forking.md`](eom-behavior-forking.md) | **前瞻设计提案 (`PROPOSAL · UNIMPLEMENTED`)** | 讨论按需运行期行为分叉与热编辑的候选方案与实验方法；不改变本文既有里程碑状态。 |
+
+> **阶段收官规则（自动化验收 vs 实机核验）**：下表将「自动化验收」与「实机核验」拆为两列。涉及渲染、GUI、音频、热重载或多人同步的阶段，仅通过无头单测与 `check build` 时最高记为 `CODE_VERIFIED`，须补齐带五元组环境摘要（MC / Forge / GPU / 光影 / 整合包规模）的实机核验方可视为完全收官；纯 JVM / 编译器核心 / 门禁阶段实机项记为 `N/A (pure-JVM)`。
 
 ---
 
@@ -24,7 +35,7 @@
 ```mermaid
 flowchart LR
     A["轨道 A · 控制台主页面 & 独立 Studio<br/>概览实用监控 · 独立 EpiphyStudioScreen · 全模块可视化编辑器<br/>（同步清零原 S3 / S3.5-C / S4 / S5 收尾项）"]
-    B["轨道 B · EOM 面向行为类编译器<br/>Java 17 独立行为前端（Mixin 零方言 · 默认受管）<br/>EOM 完整多继承（C3） · Mixin + 受管 ASM 双路后端 · 专属 GUI 检视界面"]
+    B["轨道 B · EOM 面向行为类编译器<br/>Java 17 独立行为前端（Mixin 零方言 · 默认受管）<br/>支配图仲裁 & 确定性多继承（Traits/DAG） · Mixin + 受管 ASM 双路后端 · 专属 GUI 检视"]
     C["轨道 C · Surface2D 全域 GUI 安全接管<br/>非破坏式控件采集 · 性能敏感真短路 · V7 预设快捷流通<br/>（详见 surface2d-gui-takeover-and-v7-preset-roadmap.md）"]
 
     A -- "复用拾色器 / 2D 拖拽画布 / 双向导入导出基建" --> C
@@ -103,12 +114,12 @@ flowchart LR
 
 ### 2.5 轨道 A 分阶段推进表（Stage C1 — C4）
 
-| 阶段 | 核心目标与交付物 | 退出门禁（Exit Criteria） | 状态 |
-| :--- | :--- | :--- | :--- |
-| **C1** | **主页面概览控制中心升级与接入补齐**：仅主页面应用控制中心/圆盘/等高线主视觉；补齐性能监控卡、账号认证类型识别（含隐私遮罩）、光影包运行态活跃检测（`IrisApi.isShaderPackInUse()` 可选软探针）、环境摘要与「打开 Studio」入口；为 `:epiphy-worldops` 补齐 `PanelDomainStatus` / `PanelSectionContributor` 注册；从 `调试遥测` 移除旧静态 Studio 卡片。 | 现有 `组件设置` / `注入拓扑` / `调试遥测` 布局无回归；账号检测零 Token 读取与零外网请求；低频采样无每帧分配；概览模块计数与已注册模块域完全一致。 | `COMPLETED` |
-| **C2** | **Studio 契约升级与独立 `EpiphyStudioScreen` 骨架 + 核心可视化控件**：扩展 `StudioParamSpec`（含 `GroupHeader`）与 `triggerPreview` / `stopPreview`；独立成窗；实现 `ColorPickerWidget`（HSVA 光谱/灰度/透明度）、`BlockItemPickerModal`（图标/翻译搜索/准星与主手拾取）与 `AudioBrowserModal`（三源浏览/原版字幕翻译/本地试听）。 | 窗口开关与草稿状态管理单测全绿；`epiphy-api` 零 MC/GL 依赖；音频试听遵循 `SoundEngineLoadEvent` 清理契约。 | `COMPLETED` |
-| **C3** | **全模块可视化编辑器、冲突仲裁与实时预览落地**：重做 `surface2d.hud` 透明拖拽画布、`surface2d.block` 准星实时预览（并补齐 `Surface2DBlockTracker` 的 `nearest / latest / stagger` 多发射源冲突仲裁）、`fx3d.world` 脚下/准星循环试播、`fx3d.point_instance` 3D 旋转预览与通俗预设管理、`audio.field` 衰减曲线图与 3D 现场试播及外部音频定义；补齐 `fx3d.item`、`world.ops` 与 `object_model` 接入、双向导入回填与磁盘草稿箱。 | S3.5-C 四项验收条件全部打勾；`MIG-GUI-005` 结项为 `VERIFIED`；画布正逆投影与往返导入导出精度单测通过；草稿箱拒绝 `saves/` 路径。 | `COMPLETED` |
-| **C4** | **治理 UI 收尾、可见性收紧与基线归档**：接入服务端受控玩家权限树 C2S/S2C 协议与 UI、`owner` 封禁、`PresetRegistry` 切换与 `MIG-GUI-004` CoreMod 脚本声明独立呈现；实装光影活跃态分层降级保护；收紧控制总线阶段三与 `epiphy-surface2d` 内部可见性；记录实机五元组性能基线。 | 伪造非 OP 越权 C2S 报文无头安全单测全拦截；`MIG-GUI-004` 结项为 `VERIFIED`；全仓 `clean check build` 与双语零死键门禁通过。 | `PENDING` |
+| 阶段 | 核心目标与交付物 | 退出门禁（Exit Criteria） | 自动化验收 | 实机核验 |
+| :--- | :--- | :--- | :--- | :--- |
+| **C1** | **主页面概览控制中心升级与接入补齐**：仅主页面应用控制中心/圆盘/等高线主视觉；补齐性能监控卡、账号认证类型识别（含隐私遮罩）、光影包运行态活跃检测（`IrisApi.isShaderPackInUse()` 可选软探针）、环境摘要与「打开 Studio」入口；为 `:epiphy-worldops` 补齐 `PanelDomainStatus` / `PanelSectionContributor` 注册；从 `调试遥测` 移除旧静态 Studio 卡片。 | 现有 `组件设置` / `注入拓扑` / `调试遥测` 布局无回归；账号检测零 Token 读取与零外网请求；低频采样无每帧分配；概览模块计数与已注册模块域完全一致。 | `CODE_VERIFIED` | `VERIFIED_ON_HOST` *(1.20.1 Forge 客户端截图与交互复核)* |
+| **C2** | **Studio 契约升级与独立 `EpiphyStudioScreen` 骨架 + 核心可视化控件**：扩展 `StudioParamSpec`（含 `GroupHeader`）与 `triggerPreview` / `stopPreview`；独立成窗；实现 `ColorPickerWidget`（HSVA 光谱/灰度/透明度）、`BlockItemPickerModal`（图标/翻译搜索/准星与主手拾取）与 `AudioBrowserModal`（三源浏览/原版字幕翻译/本地试听）。 | 窗口开关与草稿状态管理单测全绿；`epiphy-api` 零 MC/GL 依赖；音频试听遵循 `SoundEngineLoadEvent` 清理契约。 | `CODE_VERIFIED` | `VERIFIED_ON_HOST` *(1.20.1 Forge 客户端控件交互复核)* |
+| **C3** | **全模块可视化编辑器、冲突仲裁与实时预览落地**：重做 `surface2d.hud` 透明拖拽画布、`surface2d.block` 准星实时预览（并补齐 `Surface2DBlockTracker` 的 `nearest / latest / stagger` 多发射源冲突仲裁）、`fx3d.world` 脚下/准星循环试播、`fx3d.point_instance` 3D 旋转预览与通俗预设管理、`audio.field` 衰减曲线图与 3D 现场试播及外部音频定义；补齐 `fx3d.item`、`world.ops` 与 `object_model` 接入、双向导入回填与磁盘草稿箱。 | S3.5-C 四项验收条件全部打勾；`MIG-GUI-005` 结项为 `VERIFIED`；画布正逆投影与往返导入导出精度单测通过；草稿箱拒绝 `saves/` 路径。 | `CODE_VERIFIED` | `PARTIAL_HOST_VERIFY` *(已完成单机预览复核；大目录滚动与光影并发压测归入 C4)* |
+| **C4** | **治理 UI 收尾、可见性收紧与基线归档**：接入服务端受控玩家权限树 C2S/S2C 协议与 UI、`owner` 封禁、`PresetRegistry` 切换与 `MIG-GUI-004` CoreMod 脚本声明独立呈现；实装光影活跃态分层降级保护；收紧控制总线阶段三与 `epiphy-surface2d` 内部可见性；记录实机五元组性能基线。 | 伪造非 OP 越权 C2S 报文无头安全单测全拦截；`MIG-GUI-004` 结项为 `VERIFIED`；全仓 `clean check build` 与双语零死键门禁通过；补齐客户端五元组实机性能与 Oculus/Iris、ModernUI 共存核验。 | `PENDING` | `NOT_RUN` *(C4 收官必选项)* |
 
 ---
 
@@ -128,13 +139,13 @@ flowchart LR
    - **默认受 EOM 接管与统一运行期治理**：行为语法下的织入方法默认自动纳入 EOM 管理（自动分配 `EomFastGate` 整数槽、推导物理宿主锚点指纹与默认故障策略），`@EomNode` 仅在需要显式覆写排序依赖、封存槽位、指定业务语义 `targetPoint` 或绑定 `faultGroup` 时按需附加；Mixin 路、受管 ASM 路与手写受管 Mixin 共享同一套五档主权仲裁、Kahn DAG 排序、双锁存器熔断复位与控制总线运行期撤销。
 2. **在 EOM 中完整实现多继承（脱离 Java 单继承与 `interface` 语法限制）**：
    - 多继承作为 EOM 对象模型的一等公民完整实现，不退化为受限于无实例字段与 `public default` 方法的 Java `interface` 拼装；
-   - 可继承的 EOM 行为基类与特质均支持以真实 Java `class` / `abstract class` 承载实例状态字段、`@Shadow` 宿主映射、`private` / `protected` 方法及各类织入钩子，通过标准 C3 超类线性化（MRO）统一驱动字节码静态展平与冷路径 `CompiledObjectGraph` 求值，并完整支持菱形虚拟基类状态唯一化、协作式/定向双模式 `super` 调用与跨模块（Cross-Jar）二进制继承。
+   - 可继承的 EOM 行为基类与特质均支持以真实 Java `class` / `abstract class` 承载实例状态槽、`@Shadow` 宿主映射、`private` / `protected` 方法及各类织入钩子，采用**显式 Traits / DAG 组合模型（放弃隐式 `nextSuper` 接力）**统一驱动字节码静态展平与冷路径 `CompiledObjectGraph` 求值，并完整支持槽位环境单态化、`alias / rebind` 自调用显式分离与跨模块（Cross-Jar）二进制继承。
 3. **词义与 V7 保持一致，行为体保持强类型命令式 Java 17**：
    - 治理元数据词义（`owner`、`programId`、`targetPoint`、`sovereignty`、`intrusiveness`、`faultPolicy`、`faultGroup`、`before` / `after`、`sealedSlots`）与 V7 协议体系保持一致；
    - 行为方法体维持直观、强类型、可断点调试的命令式 Java 17 代码；自定义源文件的独立 DSL（如 `.eom` 文件）暂不立项，仅在 `EomBehaviorIR` 层保留远期解析器接入契约。
 4. **独立 GUI 行为检视界面与现有受管 Mixin 长期并行**：
    - **手写受管 Mixin 并行保留**：`@V7Envelope` + `@EomNode` 继续作为精细指令级插桩补充与存量标准 Mixin 零改写接入通道，不废弃；
-   - **新开专属 GUI 检视界面**：在控制台体系内新增面向行为语法的专属检视界面，完整展示每个行为单元的 C3 多继承链、字段与覆写溯源、跨宿主织入落点及 `MIXIN / ASM` 后端通道状态，同时与现有「EOM 受管注入链」「Mixin 宿主共存图」共享底层槽位计数并支持双向枢轴跳转。
+   - **新开专属 GUI 检视界面**：在控制台体系内新增面向行为语法的专属检视界面，完整展示每个行为单元的继承拓扑图、槽位单态化与覆写/自调用溯源（`ModificationChain`）、阶段 A 支配图白盒决策链（`ArbitrationTrace`）、跨宿主织入落点及 `MIXIN / ASM` 后端通道状态，同时与现有「EOM 受管注入链」「Mixin 宿主共存图」共享底层槽位计数并支持双向枢轴跳转。
 
 ### 3.2 编译管线架构
 
@@ -144,13 +155,13 @@ flowchart TB
     FUT["独立源文件语法前端（远期预留 · 现阶段不做）"]
     RAW["现有手写受管 Mixin（长期并行保留）<br/>@V7Envelope + @EomNode + @Mixin（底层精细补充 & 存量无损接入）"]
 
-    IR["统一中间层 EomBehaviorIR（纯 Java 17 · :epiphy-object-model）<br/>宿主签名校验 · 统一 C3 多继承线性化与跨 Jar 字节码搬运 · 菱形冲突拦截 · named/mapped 双键映射固化"]
+    IR["统一中间层 EomBehaviorIR（纯 Java 17 · :epiphy-object-model）<br/>宿主签名校验 · Traits/DAG 显式组合与槽位单态化 · alias/rebind 绑定 · 跨 Jar 字节码搬运 · named/mapped 双键固化"]
 
     B_MIXIN["Mixin Lowering 后端（MixinLoweringEmitter）<br/>向 mixinPackage.generated 生成受管 @V7Envelope/@Mixin 桥接类与纯 ASM 空壳载体<br/>经 Mixin AP 自动生成 refmap"]
     B_ASM["受管 ASM 字节码后端（AsmBehaviorWeaver）<br/>preApply 类结构扩展 + postApply 局部块变换/@Parent 静态重写/原版异常剥离"]
 
-    RT["统一 EOM 运行期与跨环境检视底座<br/>EomPlanCompiler 五档仲裁 & 统一 C3 对象图 · EomFastGate 双锁存器整数槽 · ControlBus 撤销"]
-    GUI["控制台专属 GUI 行为检视界面（经 CoreEomPanelContributors 纯数据接入）<br/>C3 多继承树与字段/覆写溯源 · 跨宿主 MIXIN/ASM 落点 · 与既有拓扑视图双向枢轴联动"]
+    RT["统一 EOM 运行期与跨环境检视底座<br/>EomPlanCompiler 支配图/SCC/核仲裁 & ArbitrationTrace · EomFastGate 双锁存器整数槽 · ControlBus 撤销"]
+    GUI["控制台专属 GUI 行为检视界面（经 CoreEomPanelContributors 纯数据接入）<br/>继承 DAG 与槽位/覆写/自调用溯源（ModificationChain） · 白盒决策链（ArbitrationTrace） · 双向枢轴联动"]
 
     J17 --> IR
     FUT -. "远期预留 SPI" .-> IR
@@ -176,21 +187,34 @@ flowchart TB
 | **受验局部多指令块条件跳过** | **`@SkipRegion`** / **`@CatchGuard`** | 在静态校验起止锚点操作数栈高度平衡、无跨界未初始化 `NEW` 引用且不破坏后续局部变量定值支配关系的前提下，织入受 `EomFastGate.isSlotActive(slotId)` 门控的条件跳转（校验不通过则拒绝编译/织入并报错），为后续行为分叉的局部短路奠定静态验证基础。 | **受管 ASM 后端** |
 | **具名逻辑锚点与有序分发桩** | **`@AnchorPoint`** | 在高竞争汇合点织入紧凑有序分发桩，按 `EomPlanCompiler` 阶段 B 的 `before / after` Kahn DAG 拓扑序生成扁平静态调用序列，同步在真实字节码层打通 `injectionRedirects`。 | **受管 ASM 后端** |
 
-#### 2. EOM 完整多继承机制（一等公民实现）
+#### 2. EOM 完整多继承机制（确定性 Traits / DAG 模型）
 
 1. **真实 `class` / `abstract class` 成员承载与 `@Parent` 静态重写**：
-   - 可被继承的 EOM 基类直接编写为标准 Java `class` / `abstract class`，完整支持实例状态字段（含初始值表达式）、原生 `@Shadow` 字段、`private` / `protected` 辅助方法、抽象契约方法与织入钩子；
+   - 可被继承的 EOM 基类直接编写为标准 Java `class` / `abstract class`，完整支持实例状态槽（含初始值表达式）、原生 `@Shadow` 字段、`private` / `protected` 辅助方法、抽象契约方法与织入钩子；
    - 子类除可直接 `extends` 主父类外，对其余父类通过 `@Parent ParentB b;` 声明强类型成员引用，在不借助 `--add-opens` 侵入 `javac` 内部 AST 的前提下原生通过标准 Java 17 类型检查并获得完整 IDE 补全与重构支持；
    - 在编译与 ASM 织入阶段，`@Parent` 字段不产生运行期包装实例，字节码中所有经由 `this.b.*` 的字段读写与方法调用均被静态重写为对当前同一目标实例（`ALOAD 0`）上展平成员的直接指令访问，运行期无动态代理与反射。
-2. **全局统一的 C3 超类线性化（MRO）与冲突硬拦截**：
-   - 在 `:epiphy-object-model` 内实现标准 C3 线性化核，同时统一驱动**字节码行为多继承展平**与**冷路径 `CompiledObjectGraph` 求值**（升级替换现有 `EomPlanCompiler.resolveColdNode` 的朴素深度优先字段合并），严格保证局部优先序、单调性与菱形共同祖先唯一化；
-   - 当继承图违反单调性（如父分支声明了互相矛盾的基类先后顺序），或两个无继承关系的并列父类同时覆写了同一独占方法/槽位且子类未显式覆写消歧时，编译期直接报错并输出完整冲突来源链，禁止静默依赖声明顺序吞没分支实现；
-   - 子类使用 `@Override` 覆写父级钩子且未重贴注入注解时，显式沿用被覆写父钩子的目标点位与治理元数据；若重贴了不一致的目标点位则编译期报错。
-3. **菱形虚拟基类状态布局与确定性构造/清理次序**：
-   - 在菱形继承 `Child -> (ParentA, ParentB) -> Base` 中，共同基类 `Base` 的 `protected` / 共享状态字段在展平后映射至唯一字段槽位，各分支的 `private` 同名字段则按 `<DeclaringClass>$<field>` 命名空间隔离；
-   - 状态初始化按 C3 MRO **逆序（基类优先：`Base -> ParentB -> ParentA -> Child`）**合成且共同基类严格只初始化一次；销毁/释放逻辑按 MRO **正序（派生类优先）**执行。
-4. **双模式父级调用（协作式 `nextSuper` + 定向 `superOf`）**：
-   - 支持沿当前具体子类 C3 MRO 链推进至下一顺位实现的协作式调用 `nextSuper(...)`（确保菱形继承中各节点按 MRO 各执行一次，共同基类不重复执行），以及在显式消歧覆写时指定调用特定父类实现的 `superOf(ParentB.class, ...)`；两者在具体行为单元编译期均静态绑定为生成的 `private` 展平方法调用。
+2. **显式冲突消歧与放弃 `nextSuper` 后的三层确定性去重**：
+   - 放弃将菱形继承隐式压平为单链的 `nextSuper`（不再让 `A` 的 `super` 静默指向兄弟 `B`），统一驱动**字节码行为多继承展平**与**冷路径 `CompiledObjectGraph` 求值**；
+   - 当两个无继承关系的并列父类同时覆写了同一独占方法/槽位且子类未显式声明 `use` / 覆写消歧时，编译期直接报错并输出完整冲突来源链，禁止依赖声明顺序静默吞没分支实现；
+   - 子类使用 `@Override` 覆写父级钩子且未重贴注入注解时，显式沿用被覆写父钩子的目标点位与治理元数据；若重贴了不一致的目标点位则编译期报错；
+   - **菱形基类去重按调用性质拆分为三层机制**：
+     1. *生命周期、事件与增量钩子（如 `onInit`、`onTick`、`collectStats`）*：以声明式 DAG + 阶段拓扑排序组合，`Base` 节点在图中唯一存在且排在 `A`、`B` 之前，静态保证只执行一次（释放/销毁按逆拓扑序执行）；
+     2. *需要共享 `Base` 返回值的命令式方法（`Combinator` 可变性分层约束）*：沿用 EOM 汇合归约语义，先单次求值 `Base::m()` 得到 `baseValue`，再喂给 `A` 与 `B` 并由 `Combinator` 归约合并；为防止 JVM 可变引用对象的原地污染与别名失效，编译期按类型分层拦截：
+        - **不可变白名单**（原始类型、装箱基本类型、`String`、`Enum`、全不可变字段 `record` 与显式 `@ImmutableValue`）直接共享引用；
+        - **可变对象**（如 `List`、`Map`、`CompoundTag`、`ItemStack`）须显式提供分支隔离拷贝器（`fork`）以执行副本三路合并，或限定分支只读 `baseValue` 并返回增量 `Delta` 交由归约器统一应用；
+        - **未声明隔离策略的普通可变引用**编译期直接拒绝走并列 `Combinator`，引导改用阶段 B 的线性管道（`before / after` 串行就地修改）；调试与测试态附带同址引用（`==`）污染校验；
+     3. *普通显式 `superOf(Parent.class, ...)` 调用与静态逃逸边界*：编译器在 IR 调用图上执行静态菱形汇聚检查，精确覆盖直接调用链、`@Parent` / `superOf` / 私有辅助链与未逃逸出当前栈帧的局部 Lambda，若两条分支同时汇聚到同一 `Base::m` 默认报错（或要求显式标注 `@AllowRedundantBaseCall`）；若 `Base` 调用被打包进逃逸 Lambda、接口回调或反射路径，则输出 `UNVERIFIABLE_DIAMOND_ESCAPE` 保守诊断（默认警告，严格模式阻断），并在开发/测试态（或 `@SingleBaseInvocation` 标注点）提供轻量帧重入探针，生产热路径不引入全局重入锁表。
+3. **状态归槽与统一环境特化（`[σ, ρ]` Monomorphization）**：
+   - 共同基类 `Base` 的共享状态归入具名状态槽，各分支的 `private` 字段按 `<DeclaringClass>$<field>` 命名空间隔离；
+   - 编译器将 `Base` 的辅助方法视为关于**统一绑定环境 `[σ, ρ]`**（槽位绑定表 $\sigma$ + 自调用重绑定表 $\rho$）的参数化模板 `Base::helper[σ, ρ]`：
+     - 当 `A`、`B` 环境一致（$\sigma_A = \sigma_B$ 且 $\rho_A = \rho_B$）时仅生成一份方法体，无代码膨胀；
+     - 当 `Child` 对 `B` 的槽位执行重映射隔离（$\sigma_A \neq \sigma_B$，如 `cooldown -> cooldown_b`）或对 `B` 执行 `rebind`（$\rho_A \neq \rho_B$）时，在字节码生成期分别为 `A`、`B` 单态化为 `Base::helper[σ_A, ρ_A]` 与 `Base::helper[σ_B, ρ_B]`（ASM 直接重写槽位访问与自调用目标指令，无运行期查表开销）；
+     - 此时外部直接调用 `Child.helper()` 触发**编译期歧义错误**，强制 `Child` 显式表态（`use A::helper` / `use B::helper`、手动组合重写，或将 `B` 收敛为具名子组件）。
+4. **`alias` 与 `rebind` 显式分离（Open Recursion vs 封闭自调用及传播边界）**：
+   - 当 `B` 覆写了 `m()` 且 `B` 内部存在 `this.m()` 自调用，而 `Child` 通过 `use A::m` 解决冲突时，显式提供两种操作符，拒绝隐式猜测：
+     - **`alias B::m as b_m`（浅别名 · 开放递归）**：严格遵循 Traits 语义，仅暴露 `b_m` 调用入口，不改写 `B` 内部的 `this.m()`，`Child.baz()` 动态分派到 `Child` 最终解析出的 `m()`（即 `A::m`），保留模板方法多态能力；
+     - **`rebind B::m as b_m`（深重绑定 · 封闭自调用）**：按统一环境 `[σ_B, ρ_B]` 静态改写 `this.m()` 至 `this.b_m()`，保护跨 Mod 独立作者的内部不变量不被静默劫持。其**词法传播边界**明确为：覆盖 `B` 自身声明的全部方法体（含间接链 `B::baz -> B::qux -> this.m()` 及 `B` 内部合成 Lambda / 桥接方法）与 `B` 继承链上涉及 `this.m()` 的祖先方法体（按 `Base::helper[σ_B, ρ_B]` 特化）；硬边界止于此，**不越界传播**至 `A` 的方法体、`Child` 自身新写的方法体或外部类调用 `child.m()` 的调用点。
+   - **安全默认与白盒记录**：`B` 内部非开放的私有/包内辅助方法默认按词法静态绑定，不参与开放递归；对公开可覆写方法，凡扫描到被替代分支内部存在 `this.m()` 自调用点，编译器要求显式指定 `alias` 或 `rebind`，并在 `ModificationChain` 中固化记录 `SELF_CALL_RESOLUTION`（标明 `OPEN_RECURSION` 或 `CLOSED_REBIND`、环境特化签名 `[σ, ρ]` 及最终目标）。
 5. **抽象行为基类与具体生效单元隔离 + 宿主类型协变**：
    - 严格区分**抽象行为基类（`abstract`，仅提供可继承状态、方法与钩子模板，自身不独立注册织入）**与**具体行为单元（实际参与注册与织入的终点）**，防止基类与子类同时织入父子宿主（如 `Screen` 与 `AbstractContainerScreen`）造成同一逻辑重复触发两次；
    - 支持宿主类型窄化协变（父类面向 `Screen`，子类面向派生宿主 `AbstractContainerScreen` 时在编译期验证子类型关系并安全窄化绑定），亦支持单个子类聚合面向多个不同宿主类的父级行为模块并按目标宿主分组展平。
@@ -199,30 +223,46 @@ flowchart TB
 7. **运行期分支旁路保护**：
    - 展平节点保留祖先来源归属；运行期旁路某条中间分支钩子时不影响另一存活分支共享的菱形基类状态与基类钩子。
 
-#### 3. 构建编译衔接、双键映射固化与织入阶段分工
+#### 3. 阶段 A 仲裁数学完备性与白盒决策链（`ArbitrationTrace` + `ModificationChain`）
+
+针对现行 `EomPlanCompiler` 阶段 A 在多方互斥下存在的四类数学缺陷——`replacesUnits` 越级与温和度组合构成的 Condorcet 三角环（$A \succ B \succ C \succ A$）、`exclusiveSlot` 线性扫描受注册顺序影响、两阶段串行淘汰遗留“败者幽灵”（被更强节点淘汰的节点此前已杀掉无关第三节点）、以及 `ISOLATED / SEALED` 同主权互杀与未入围节点幽灵护盾——阶段 A 统一重构为**有向支配图核求值模型**：
+
+1. **保留 `replacesUnits` 越级语义，建立统一有向支配图 $G=(V,E)$**：
+   - 保留 `replacesUnits` 在 `REWIRE` 场景下跳过温和度比较的必要越级能力；
+   - 将 `exclusiveSlot`、`conflictsWith`、`replacesUnits` 与 `isolatedSlots / sealedSlots` 四类互斥关系在单张有向支配图 $G=(V,E)$ 中统一建模（边 $u \to v$ 表示 $u$ 严格支配 $v$），不再拆分为先后串行的多轮淘汰。
+2. **Tarjan SCC 缩点 + 环内确定性破环 + 唯一核（Kernel）求值**：
+   - 对 $G$ 运行 Tarjan 强连通分量（SCC）分解，将其压缩为严格无环的缩点 DAG；
+   - 若某非平凡 SCC（$|C| > 1$）内部存在真实环（如 Condorcet 三角环或对称护盾互杀），按严格全序（主权等级 > 仲裁权重 > 温和度 > `unitId` 字典序，或在 `FAIL_ON_CYCLE` 模式下显式报错）执行与注册顺序无关的确定性破环，并记录破环事件；
+   - 在无环支配图上按逆拓扑序计算 von Neumann–Morgenstern **唯一核（Kernel）**：只有最终入围核中的胜出节点才行使淘汰权与护盾生效权，已被更强节点淘汰的败者不产生“败者幽灵”或“幽灵护盾”，保证任意注册排列下输出同构。
+3. **完整白盒决策链与修改链（`ArbitrationTrace` + `ModificationChain`）**：
+   - `ArbitrationTrace` 逐条记录每个节点的入围/淘汰因果（支配边来源、胜出节点、`replacesUnits` 越级命中、SCC 破环点、兜底 `TIE-BREAK` 依据）；
+   - `ModificationChain` 记录多继承展平与字节码织入后的完整溯源（槽位单态化映射 $\sigma$、覆写消歧来源、`SELF_CALL_RESOLUTION` 开放/封闭绑定结果与最终 `MIXIN / MANAGED_ASM` 落点）；
+   - 两者均沉淀于纯 Java 17 `EomInspectionSnapshot`，支持离线 JSON 导出与控制台可视化检视。
+
+#### 4. 构建编译衔接、双键映射固化与织入阶段分工
 
 1. **脱离 `mixinPackage` 与防 Sponge Mixin AP 误抓**：手写 `@EomBehavior` 与多继承基类全部置于普通业务包（`mixinPackage` 之外）且**不直接标注 `@Mixin`**，避免同进程 Sponge Mixin AP 在多继承展平与 ASM 剥离前误抓原始类报错；行为处理器展平后仅向 `<mixinPackage>.generated` 生成内部 `@V7Envelope` / `static @Mixin` 桥接类（纯 ASM 目标宿主则生成零注入方法的空壳载体 `@Mixin` 以复用标准 `EomMixinPluginBase` 类加载回调与栈帧重算，无需额外 CoreMod）。
 2. **遵守 `compileKotlin ➔ compileJava` 单向编译顺序**：凡需被同模块 Kotlin 或外部业务代码直接引用的类型（如 `@WeaveContract` 接口、原生 `@Accessor` / `@Invoker` 接口及行为类自身）均作为手写源码存在；注解处理器不生成需要同模块 Kotlin 代码反向 `import` 的公开类型。
 3. **编译期双键映射固化与锚点治理对齐**：编译期在纯 Java 17 内读取构建产出的 TSRG/映射表，将 ASM 织入清单的目标符号同时固化为 `named`（开发态）与 `mapped`（混淆态）双键，运行期无需解析全局映射文件；默认受管节点自动计算规范物理锚点指纹（`canonicalHostAnchor`），同时支持显式指定语义 `targetPoint` 与存量手写 `@EomNode` 在同一仲裁组内协同。
 4. **`preApply` 与 `postApply` 严格分工**：`preApply` 仅执行无损类结构扩展（`@WeaveState` 字段与 `@WeaveContract` 接口方法添加，不改动宿主既有方法指令流与局部变量槽位）；方法体内部的局部块变换、门禁织入与穿透 Mixin/MixinExtras 合成转发调用的锚点匹配统一在 `postApply` 完成，所有生成源码与 ASM 字节码均保留源文件名与行号映射。
 
-#### 4. 专属 GUI 行为检视界面与三视图联动
+#### 5. 专属 GUI 行为检视界面与三视图联动
 
 - **新增专属行为检视界面**：在遵循控制台顶栏固定 4 分区及工程宪章 §7 纯基座 SPI 红线的前提下，新增面向行为语法的专属检视界面（若作为 `注入拓扑` 平行一级数据源视图接入，须同步改造现行工具栏分段器半宽限制以防小窗文字截断；或作为控制台内一键唤起的独立行为检视子屏），集中展示：
-  1. 具体行为单元的 **C3 线性化继承链（MRO 顺序与菱形汇合图）**；
-  2. **展平状态字段与方法/钩子覆写溯源表**（标注声明基类、覆写消歧层与访问隔离前缀）；
+  1. 具体行为单元的 **Traits / DAG 继承拓扑图与阶段 A 支配图白盒决策链（`ArbitrationTrace`）**；
+  2. **展平状态槽位单态化（$\sigma$）、覆写消歧与 `alias / rebind` 自调用溯源表（`ModificationChain`）**；
   3. **跨宿主织入落点与双后端通道标签（`MIXIN` / `MANAGED_ASM`）**，支持按整个行为单元或单个织入节点执行旁路开关与熔断复位。
 - **跨视图共享槽位与双向枢轴跳转**：概览页「活跃注入槽」严格按底层真实分配的 `EomManagedNodeDescriptor` / `slotId` 计一次，不因多视图重复计数；在既有「EOM 受管注入链」与「Mixin 宿主共存图」中保留行为语法生成的底层节点并标注 `[Behavior]` 来源徽标，通过 `PanelTopologyPivotLink` 实现三视图间一键交叉定位；全部检视数据先沉淀于纯 Java 17 `EomInspectionSnapshot`，再经 `epiphy-core` 的 `CoreEomPanelContributors` 转换为 `:epiphy-api` 纯数据视图模型。
 
 ### 3.4 轨道 B 分阶段推进表（Stage E0 — E4）
 
-| 阶段 | 阶段名称 | 核心目标与交付物 | 退出门禁（Exit Criteria） | 状态 |
-| :--- | :--- | :--- | :--- | :--- |
-| **E0** | **管线冒烟、`EomBehaviorIR` 与统一 C3 完整多继承核** | 先行完成同进程/分步 `javac` + Mixin AP `refmap` 衔接、纯 ASM 空壳载体 `@Mixin` 回调及编译期 TSRG 双键映射最小证伪实验；在纯 Java 17 `:epiphy-object-model` 内实现 `ir.EomBehaviorIR`、标准 C3 超类线性化器（同步升级替换 `EomPlanCompiler` 冷路径朴素 DFS）、菱形虚拟基类状态布局与并列覆写冲突诊断器、`nextSuper`/`superOf` 解析模型及跨 Jar 二进制 IR 编解码（零 MC/Kotlin 依赖）。 | 构建冒烟在开发态与混淆 Jar 下均验证 `refmap` 与载体回调有效；纯 Java 17 JUnit 覆盖多层/菱形继承、单调性矛盾拦截、并列独占冲突报错、虚拟基类单次初始化序、冷热对象图 C3 一致性及跨 Jar IR 往返快照。 | `PENDING` |
-| **E1** | **Java 17 零方言行为前端、默认受管与 Mixin Lowering 后端** | 实现 `mixinPackage` 外的行为前端（`@EomBehavior`、完整多继承基类与 `@Parent` 强类型引用、官方 Mixin/MixinExtras 注解零方言直写、默认 EOM 节点接管与 `canonicalHostAnchor` 推导、可选 `@EomNode` 精细覆写）、`javax.lang.model` 宿主签名与 `@Override` 钩子继承校验器，以及 `ap.MixinLoweringEmitter`（向 `<mixinPackage>.generated` 生成标准受管桥接源码并保留行号溯源）。 | 编译期精准报错宿主签名失配、非法钩子改绑与父子双跑风险；同模块 `compileKotlin ➔ compileJava` 混编通过；生成源码无热路径额外装箱，自动产出 `refmap` 并接入 `EomFastGate`，运行期行为与手写受管 Mixin 等价。 | `PENDING` |
-| **E2** | **受管 ASM 字节码后端、多继承展平与原版异常剥离** | 实现 `weave.AsmBehaviorWeaver`（严格按 `preApply` 结构扩展与 `postApply` 方法内变换分工）：落地 `@Parent` 零额外对象静态重写、跨 Jar 父类方法体搬运重映射、`@WeaveState` / `@WeaveContract`、`@ScopedAround` 局部块 `try-finally` 守卫、`@FrameSlot` 同帧局部变量槽、`@SkipRegion` 栈平衡校验局部跳过、`@AnchorPoint` 有序分发桩（打通 `before/after` 物理顺序与 `injectionRedirects`），以及 `@WrapMethod`/`@WrapOperation` 原版异常剥离熔断。 | 全部织入产物经 ASM `CheckClassAdapter` 栈帧与类型校验全绿；故障注入单测验证：包装体抛错触发单点/`faultGroup` 熔断、被包裹原方法抛错直通且 `faultCount == 0`、提前返回时 `@ScopedAround` 的 `finally` 必执行、菱形继承 `nextSuper` 共同基类单次执行。 | `PENDING` |
-| **E3** | **跨宿主协同、专属 GUI 行为检视界面与真实模块实战** | 支持单 `@EomBehavior` 跨多宿主协同管理；扩展纯 Java 17 `EomInspectionSnapshot` 输出 C3 继承树、字段/覆写溯源与双后端落点，经 `CoreEomPanelContributors` 在控制台落地专属 GUI 行为检视界面及三视图双向枢轴跳转（无槽位重复计数、无小窗工具栏截断）；完成 `epiphy-core` 留存钩子自举与 Stage G1 2D GUI 安全接管实战接入，验证与现有手写受管 Mixin 并行共存。 | 专属 GUI 行为检视界面满足工程宪章 §7 纯基座零越界与双语门禁；实战功能通过故障回退、局部短路与多 Mod 共存回归；全仓无新增反射与动态代理。 | `PENDING` |
-| **E4** | **开发者手册、宪章门禁收紧与远期语法接口固化** | 扩充 `docs/eom-guide-and-examples.md`（补充零方言行为写法、EOM 完整多继承、高级 ASM 原语及何时选用并行手写受管 Mixin 的选型指南）；在 `EngineeringCharterGuardTest` 与 `BytecodeSafetyGuardTest` 中固化新语法热路径无装箱/无委托对象分配门禁；固化 `EomBehaviorIR` 解析器 SPI 为远期独立源文件语法预留接入点。 | 文档对账与工程宪章门禁全绿；全仓 `./gradlew clean check build` 9 子项目与 ABI 字节码链接守卫全部通过。 | `PENDING` |
+| 阶段 | 阶段名称 | 核心目标与交付物 | 退出门禁（Exit Criteria） | 自动化验收 | 实机核验 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **E0** | **阶段 A 支配图重构、管线冒烟与 `EomBehaviorIR` 确定性多继承核** | 在纯 Java 17 `:epiphy-object-model` 内将阶段 A 重构为统一有向支配图 + Tarjan SCC + 唯一核求值并产出 `ArbitrationTrace`；先行完成同进程/分步 `javac` + Mixin AP `refmap` 衔接、纯 ASM 空壳载体 `@Mixin` 回调及编译期 TSRG 双键映射最小证伪实验；实现 `ir.EomBehaviorIR`、Traits/DAG 显式组合与冲突诊断器、槽位环境单态化（$\sigma$）模型、`alias / rebind` 自调用解析器、菱形重复调用静态检查与跨 Jar 二进制 IR 编解码（零 MC/Kotlin 依赖）。 | 支配图全排列置换测试、Condorcet 三角环确定性破环、零败者幽灵与对称护盾测试全绿；构建冒烟在开发态与混淆 Jar 下均验证 `refmap` 与载体回调有效；纯 Java 17 JUnit 覆盖菱形 DAG 单次去重、槽位隔离单态化与歧义拦截、`alias` vs `rebind` 自调用分派、并列覆写报错及跨 Jar IR 往返快照。 | `PENDING` | `N/A (pure-JVM)` |
+| **E1** | **Java 17 零方言行为前端、默认受管与 Mixin Lowering 后端** | 实现 `mixinPackage` 外的行为前端（`@EomBehavior`、完整多继承基类与 `@Parent` 强类型引用、官方 Mixin/MixinExtras 注解零方言直写、默认 EOM 节点接管与 `canonicalHostAnchor` 推导、可选 `@EomNode` 精细覆写）、`javax.lang.model` 宿主签名与 `@Override` 钩子继承校验器，以及 `ap.MixinLoweringEmitter`（向 `<mixinPackage>.generated` 生成标准受管桥接源码并保留行号溯源）。 | 编译期精准报错宿主签名失配、非法钩子改绑与父子双跑风险；同模块 `compileKotlin ➔ compileJava` 混编通过；生成源码无热路径额外装箱，自动产出 `refmap` 并接入 `EomFastGate`，运行期行为与手写受管 Mixin 等价。 | `PENDING` | `NOT_RUN` *(需混淆包加载冒烟)* |
+| **E2** | **受管 ASM 字节码后端、多继承展平与原版异常剥离** | 实现 `weave.AsmBehaviorWeaver`（严格按 `preApply` 结构扩展与 `postApply` 方法内变换分工）：落地 `@Parent` 零额外对象静态重写、槽位单态化指令重写、`alias / rebind` 自调用静态改写、跨 Jar 父类方法体搬运重映射、`@WeaveState` / `@WeaveContract`、`@ScopedAround` 局部块 `try-finally` 守卫、`@FrameSlot` 同帧局部变量槽、`@SkipRegion` 栈平衡校验局部跳过、`@AnchorPoint` 有序分发桩（打通 `before/after` 物理顺序与 `injectionRedirects`），以及 `@WrapMethod`/`@WrapOperation` 原版异常剥离熔断。 | 全部织入产物经 ASM `CheckClassAdapter` 栈帧与类型校验全绿；故障注入单测验证：包装体抛错触发单点/`faultGroup` 熔断、被包裹原方法抛错直通且 `faultCount == 0`、提前返回时 `@ScopedAround` 的 `finally` 必执行、菱形 DAG 钩子共同基类单次执行及 `rebind` 封闭自调用不越界。 | `PENDING` | `NOT_RUN` *(需真实客户端/服务端加载验证)* |
+| **E3** | **跨宿主协同、专属 GUI 行为检视界面与真实模块实战** | 支持单 `@EomBehavior` 跨多宿主协同管理；扩展纯 Java 17 `EomInspectionSnapshot` 输出继承 DAG、`ArbitrationTrace`、`ModificationChain`（含槽位单态化与自调用绑定）与双后端落点，经 `CoreEomPanelContributors` 在控制台落地专属 GUI 行为检视界面及三视图双向枢轴跳转（无槽位重复计数、无小窗工具栏截断）；完成 `epiphy-core` 留存钩子自举与 Stage G1 2D GUI 安全接管实战接入，验证与现有手写受管 Mixin 并行共存。 | 专属 GUI 行为检视界面满足工程宪章 §7 纯基座零越界与双语门禁；实战功能通过故障回退、局部短路与多 Mod 共存回归；全仓无新增反射与动态代理。 | `PENDING` | `NOT_RUN` *(E3 收官必选项)* |
+| **E4** | **开发者手册、宪章门禁收紧与远期语法接口固化** | 扩充 `docs/eom-guide-and-examples.md`（补充零方言行为写法、EOM 完整多继承、高级 ASM 原语及何时选用并行手写受管 Mixin 的选型指南）；在 `EngineeringCharterGuardTest` 与 `BytecodeSafetyGuardTest` 中固化新语法热路径无装箱/无委托对象分配门禁；固化 `EomBehaviorIR` 解析器 SPI 为远期独立源文件语法预留接入点。 | 文档对账与工程宪章门禁全绿；全仓 `./gradlew clean check build`（8 模块单测 + 9 子项目产物检查）与 ABI 字节码链接守卫全部通过。 | `PENDING` | `N/A (docs & gates)` |
 
 ---
 

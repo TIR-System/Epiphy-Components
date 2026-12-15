@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.storage
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -54,7 +55,7 @@ class RawJsonFileStore @JvmOverloads constructor(
      */
     @JvmOverloads
     fun saveRawJsonText(rawJson: String, force: Boolean = false, quarantine: Boolean = false): Boolean {
-        val elem = runCatching { PRETTY_JSON.parseToJsonElement(rawJson) }.getOrNull() ?: return false
+        val elem = runCatchingNonFatal { PRETTY_JSON.parseToJsonElement(rawJson) }.getOrNull() ?: return false
         if (backing.isCorruptLocked) {
             if (force || quarantine) {
                 backing.unlockAfterManualRecovery()
@@ -80,13 +81,13 @@ class RawJsonFileStore @JvmOverloads constructor(
         val parent = targetPath.toAbsolutePath().normalize().parent ?: return
         if (!Files.isDirectory(parent)) return
         val prefix = "${targetPath.fileName}.corrupt."
-        runCatching {
+        runCatchingNonFatal {
             val matches = Files.list(parent).use { stream ->
                 stream.filter { p ->
                     val name = p.fileName?.toString() ?: ""
                     Files.isRegularFile(p) && name.startsWith(prefix) && name.endsWith(".bak")
                 }.toList()
-            }.sortedBy { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) }
+            }.sortedBy { runCatchingNonFatal { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) }
             for (i in 0 until (matches.size - maxQuarantineBackups)) {
                 Files.deleteIfExists(matches[i])
             }

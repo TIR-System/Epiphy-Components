@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.network
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import com.mojang.logging.LogUtils
 import dev.epiphy.core.EpiphyRuntime
@@ -182,13 +183,13 @@ object EpiphyAssetDistributionService {
 
     fun sharedAssetsRoot(): Path {
         val dir = EpiphyRuntime.dataManager.dataRoot.resolve("shared-assets")
-        runCatching { Files.createDirectories(dir) }
+        runCatchingNonFatal { Files.createDirectories(dir) }
         return dir
     }
 
     fun clientCacheRoot(): Path {
         val dir = EpiphyRuntime.dataManager.dataRoot.resolve("client-asset-cache")
-        runCatching { Files.createDirectories(dir) }
+        runCatchingNonFatal { Files.createDirectories(dir) }
         return dir
     }
 
@@ -243,10 +244,10 @@ object EpiphyAssetDistributionService {
      */
     fun resolveRealFileUnder(rootDir: Path, relPath: String): Path? {
         val cleanRel = normalizeSafeRelPath(relPath) ?: return null
-        val realRoot = runCatching { rootDir.toRealPath() }.getOrNull() ?: return null
+        val realRoot = runCatchingNonFatal { rootDir.toRealPath() }.getOrNull() ?: return null
         val candidate = realRoot.resolve(cleanRel).normalize()
         if (!candidate.startsWith(realRoot)) return null
-        val realTarget = runCatching { candidate.toRealPath() }.getOrNull() ?: return null
+        val realTarget = runCatchingNonFatal { candidate.toRealPath() }.getOrNull() ?: return null
         if (!realTarget.startsWith(realRoot) || !Files.isRegularFile(realTarget)) return null
         return realTarget
     }
@@ -254,12 +255,12 @@ object EpiphyAssetDistributionService {
     fun listSharedAssets(extensions: Set<String> = ALLOWED_EXTENSIONS): List<String> {
         val root = sharedAssetsRoot()
         if (!Files.isDirectory(root)) return emptyList()
-        val realRoot = runCatching { root.toRealPath() }.getOrNull() ?: return emptyList()
+        val realRoot = runCatchingNonFatal { root.toRealPath() }.getOrNull() ?: return emptyList()
         val out = ArrayList<String>()
-        runCatching {
+        runCatchingNonFatal {
             Files.walk(realRoot, 4).use { stream ->
                 stream.filter { Files.isRegularFile(it) }.forEach { f ->
-                    val realFile = runCatching { f.toRealPath() }.getOrNull() ?: return@forEach
+                    val realFile = runCatchingNonFatal { f.toRealPath() }.getOrNull() ?: return@forEach
                     if (!realFile.startsWith(realRoot)) return@forEach
                     val ext = f.fileName.toString().substringAfterLast('.', "").lowercase(Locale.ROOT)
                     if (ext in extensions) {
@@ -330,7 +331,7 @@ object EpiphyAssetDistributionService {
     }
 
     fun requestClientSharedCatalog() {
-        runCatching { EpiphyNetwork.sendToServer(SUBCHANNEL_CATALOG_REQ, ByteArray(0)) }
+        runCatchingNonFatal { EpiphyNetwork.sendToServer(SUBCHANNEL_CATALOG_REQ, ByteArray(0)) }
     }
 
     fun requestClientAssetForPreview(rawRelPath: String): Boolean {
@@ -339,7 +340,7 @@ object EpiphyAssetDistributionService {
         if (ext !in ALLOWED_EXTENSIONS) return false
         val baos = ByteArrayOutputStream(96)
         DataOutputStream(baos).use { out -> out.writeUTF(rel) }
-        return runCatching { EpiphyNetwork.sendToServer(SUBCHANNEL_AUDITION_REQ, baos.toByteArray()) }.getOrDefault(false)
+        return runCatchingNonFatal { EpiphyNetwork.sendToServer(SUBCHANNEL_AUDITION_REQ, baos.toByteArray()) }.getOrDefault(false)
     }
 
     fun listClientKnownSharedAssets(extensions: Set<String> = ALLOWED_EXTENSIONS): List<SharedAssetSummary> {
@@ -355,7 +356,7 @@ object EpiphyAssetDistributionService {
         for (rel in listSharedAssets(extensions)) {
             if (!merged.containsKey(rel)) {
                 val real = resolveRealFileUnder(root, rel)
-                val sz = if (real != null) runCatching { Files.size(real) }.getOrDefault(0L) else 0L
+                val sz = if (real != null) runCatchingNonFatal { Files.size(real) }.getOrDefault(0L) else 0L
                 merged[rel] = sz
             }
         }
@@ -369,7 +370,7 @@ object EpiphyAssetDistributionService {
         hasOpPermission || isBusAuthorized
 
     private fun isAuthorizedForCatalogAndAudition(sender: ServerPlayer): Boolean {
-        val isSingleplayerOwner = runCatching { sender.server.isSingleplayerOwner(sender.gameProfile) }.getOrDefault(false)
+        val isSingleplayerOwner = runCatchingNonFatal { sender.server.isSingleplayerOwner(sender.gameProfile) }.getOrDefault(false)
         return canPlayerRequestSharedCatalog(sender.hasPermissions(2), isSingleplayerOwner)
     }
 
@@ -393,7 +394,7 @@ object EpiphyAssetDistributionService {
                 out.writeInt(list.size)
                 for (rel in list) {
                     val p = resolveRealFileUnder(root, rel)
-                    val sz = if (p != null) runCatching { Files.size(p) }.getOrDefault(0L) else 0L
+                    val sz = if (p != null) runCatchingNonFatal { Files.size(p) }.getOrDefault(0L) else 0L
                     out.writeUTF(rel)
                     out.writeLong(sz)
                 }
@@ -405,7 +406,7 @@ object EpiphyAssetDistributionService {
                 }
             }
         }
-        runCatching { ioExecutor.execute(scanTask) }
+        runCatchingNonFatal { ioExecutor.execute(scanTask) }
     }
 
     private fun handleClientCatalogResponse(payload: ByteArray) {
@@ -425,7 +426,7 @@ object EpiphyAssetDistributionService {
                 clientCatalogSnapshot = java.util.Collections.unmodifiableMap(fresh)
                 clientCatalogVersion.incrementAndGet()
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
         }
     }
 
@@ -437,7 +438,7 @@ object EpiphyAssetDistributionService {
         lastAuditionReqMsByPlayer[sender.uuid] = now
         val rel = try {
             DataInputStream(ByteArrayInputStream(payload)).use { normalizeSafeRelPath(it.readUTF()) }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         } ?: return
         val ext = rel.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -455,7 +456,7 @@ object EpiphyAssetDistributionService {
                 }
             }
         }
-        runCatching { ioExecutor.execute(prepTask) }
+        runCatchingNonFatal { ioExecutor.execute(prepTask) }
     }
 
     private fun recordAuthorizedOffer(
@@ -484,14 +485,14 @@ object EpiphyAssetDistributionService {
         val realTarget = resolveRealFileUnder(sharedAssetsRoot(), relPath) ?: return null
         val ext = realTarget.fileName.toString().substringAfterLast('.', "").lowercase(Locale.ROOT)
         if (ext !in ALLOWED_EXTENSIONS) return null
-        val size = runCatching { Files.size(realTarget) }.getOrDefault(-1L)
+        val size = runCatchingNonFatal { Files.size(realTarget) }.getOrDefault(-1L)
         if (size <= 0L || size > MAX_SHARED_ASSET_BYTES) return null
-        val mtime = runCatching { Files.getLastModifiedTime(realTarget).toMillis() }.getOrDefault(0L)
+        val mtime = runCatchingNonFatal { Files.getLastModifiedTime(realTarget).toMillis() }.getOrDefault(0L)
         val prev = serverAssetIndex[relPath]
         if (prev != null && prev.fullPath == realTarget && prev.sizeBytes == size && prev.lastModifiedMs == mtime) {
             return prev
         }
-        val sha = runCatching { computeSha256HexStream(realTarget, MAX_SHARED_ASSET_BYTES) }.getOrNull() ?: return null
+        val sha = runCatchingNonFatal { computeSha256HexStream(realTarget, MAX_SHARED_ASSET_BYTES) }.getOrNull() ?: return null
         val fresh = CachedServerAsset(relPath, realTarget, ext, sha, size, mtime)
         serverAssetIndex[relPath] = fresh
         return fresh
@@ -515,7 +516,7 @@ object EpiphyAssetDistributionService {
                 rel = normalizeSafeRelPath(inp.readUTF()) ?: return false
                 reqSha = inp.readUTF().trim().lowercase(Locale.ROOT)
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             return false
         }
         if (!isValidSha256Hex(reqSha)) return false
@@ -546,7 +547,7 @@ object EpiphyAssetDistributionService {
             try {
                 val meta = resolveServerAsset(rel) ?: return@Runnable
                 if (!meta.sha256.equals(reqSha, ignoreCase = true)) return@Runnable
-                val bytes = runCatching {
+                val bytes = runCatchingNonFatal {
                     Files.newInputStream(meta.fullPath).use { it.readNBytes(auth.sizeBytes.toInt() + 1) }
                 }.getOrNull() ?: return@Runnable
                 if (bytes.size.toLong() != auth.sizeBytes) return@Runnable
@@ -592,7 +593,7 @@ object EpiphyAssetDistributionService {
     }
 
     private fun handleClientOffer(payload: ByteArray) {
-        val submitted = runCatching {
+        val submitted = runCatchingNonFatal {
             clientIoExecutor.execute {
                 handleClientOfferInternal(payload, sendRequest = true)
             }
@@ -619,7 +620,7 @@ object EpiphyAssetDistributionService {
                 ext = inp.readUTF().trim().lowercase(Locale.ROOT)
                 size = inp.readLong()
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             return false
         }
         if (!isValidSha256Hex(sha) || ext !in ALLOWED_EXTENSIONS || size <= 0L || size > MAX_SHARED_ASSET_BYTES) {
@@ -635,8 +636,8 @@ object EpiphyAssetDistributionService {
         clientAssemblies.entries.removeIf { (_, asm) -> asm.assetId == rel && asm.sha256 != sha }
 
         val cacheFile = clientCacheRoot().resolve("$sha.$ext")
-        if (Files.isRegularFile(cacheFile) && runCatching { Files.size(cacheFile) }.getOrDefault(-1L) == size) {
-            val verifiedSha = runCatching { computeSha256HexStream(cacheFile, MAX_SHARED_ASSET_BYTES) }.getOrNull()
+        if (Files.isRegularFile(cacheFile) && runCatchingNonFatal { Files.size(cacheFile) }.getOrDefault(-1L) == size) {
+            val verifiedSha = runCatchingNonFatal { computeSha256HexStream(cacheFile, MAX_SHARED_ASSET_BYTES) }.getOrNull()
             if (verifiedSha != null && verifiedSha.equals(sha, ignoreCase = true)) {
                 expectedClientOffers.remove(rel)
                 notifyClientAssetReady(rel, sha, cacheFile)
@@ -723,7 +724,7 @@ object EpiphyAssetDistributionService {
                 chunkBytes = ByteArray(len)
                 inp.readFully(chunkBytes)
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             return false
         }
 
@@ -784,16 +785,16 @@ object EpiphyAssetDistributionService {
                 val cacheDir = clientCacheRoot()
                 val dest = cacheDir.resolve("$sha.$ext")
                 val tmp = cacheDir.resolve("$sha.$ext.${System.nanoTime()}.tmp")
-                val written = runCatching {
+                val written = runCatchingNonFatal {
                     Files.write(tmp, merged)
-                    runCatching {
+                    runCatchingNonFatal {
                         Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                     }.getOrElse {
                         Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING)
                     }
                     true
                 }.getOrElse {
-                    runCatching { Files.deleteIfExists(tmp) }
+                    runCatchingNonFatal { Files.deleteIfExists(tmp) }
                     false
                 }
                 if (written && Files.isRegularFile(dest)) {
@@ -804,7 +805,7 @@ object EpiphyAssetDistributionService {
                 }
             }
             if (asyncDiskWrite) {
-                runCatching { clientIoExecutor.execute(finishAssembly) }
+                runCatchingNonFatal { clientIoExecutor.execute(finishAssembly) }
                 return true
             } else {
                 finishAssembly.run()
@@ -815,15 +816,15 @@ object EpiphyAssetDistributionService {
     }
 
     internal fun pruneClientCacheToQuota(cacheDir: Path, keepFile: Path? = null, maxBytes: Long = MAX_CLIENT_CACHE_BYTES) {
-        runCatching {
+        runCatchingNonFatal {
             if (!Files.isDirectory(cacheDir)) return
             val entries = ArrayList<Triple<Path, Long, Long>>()
             var total = 0L
             Files.list(cacheDir).use { stream ->
                 stream.forEach { p ->
                     if (!Files.isRegularFile(p)) return@forEach
-                    val size = runCatching { Files.size(p) }.getOrDefault(0L)
-                    val mtime = runCatching { Files.getLastModifiedTime(p).toMillis() }.getOrDefault(0L)
+                    val size = runCatchingNonFatal { Files.size(p) }.getOrDefault(0L)
+                    val mtime = runCatchingNonFatal { Files.getLastModifiedTime(p).toMillis() }.getOrDefault(0L)
                     total += size
                     entries.add(Triple(p, size, mtime))
                 }
@@ -833,7 +834,7 @@ object EpiphyAssetDistributionService {
             for ((path, size, _) in entries) {
                 if (total <= maxBytes) break
                 if (keepFile != null && path == keepFile) continue
-                if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) {
+                if (runCatchingNonFatal { Files.deleteIfExists(path) }.getOrDefault(false)) {
                     total -= size
                 }
             }
@@ -845,7 +846,7 @@ object EpiphyAssetDistributionService {
         clientAssetShaCache[relPath] = sha256
         val listeners = clientReadyListeners.remove(relPath) ?: return
         for (cb in listeners) {
-            runCatching { cb(file) }
+            runCatchingNonFatal { cb(file) }
         }
     }
 

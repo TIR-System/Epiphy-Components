@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.v7
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
@@ -60,7 +61,7 @@ object V7DataPackReloadListener : SimpleJsonResourceReloadListener(
             val rawMap = jsonObjectToMap(elem.asJsonObject)
             rawMap.putIfAbsent("owner", rl.namespace)
             rawMap.putIfAbsent("programId", rl.toString())
-            val manifest = runCatching { V7ProgramParser.parseUntrusted(rawMap) }.getOrElse { err ->
+            val manifest = runCatchingNonFatal { V7ProgramParser.parseUntrusted(rawMap) }.getOrElse { err ->
                 EpiphyRuntime.logEngine.warn(
                     "EpiphyV7",
                     "DataPackParseError:$rl",

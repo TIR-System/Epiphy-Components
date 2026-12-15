@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.network
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import dev.epiphy.api.spec.EpiphyProtocolSpec
 import dev.epiphy.core.EpiphyRuntime
@@ -273,7 +274,7 @@ object EpiphyNetwork {
         ctx.enqueueWork {
             val handler = s2cHandlers[pkt.subChannel]
             if (handler != null) {
-                runCatching { handler.onClientFrame(pkt.subChannel, pkt.payload) }
+                runCatchingNonFatal { handler.onClientFrame(pkt.subChannel, pkt.payload) }
                     .onFailure { ex ->
                         EpiphyRuntime.ensureInitialized()
                         EpiphyRuntime.logEngine.warn(
@@ -318,7 +319,7 @@ object EpiphyNetwork {
         ctx.enqueueWork {
             if (sender.isRemoved) return@enqueueWork
             val handler = c2sHandlers[pkt.subChannel] ?: return@enqueueWork
-            runCatching { handler.onServerFrame(sender, pkt.subChannel, pkt.payload) }
+            runCatchingNonFatal { handler.onServerFrame(sender, pkt.subChannel, pkt.payload) }
                 .onFailure { ex ->
                     EpiphyRuntime.ensureInitialized()
                     EpiphyRuntime.logEngine.warn(

@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.storage
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
@@ -65,7 +66,7 @@ class AtomicJsonStore<T : Any>(
     @Synchronized
     fun unlockAfterManualRecovery() {
         isCorruptLocked = false
-        runCatching { Files.deleteIfExists(corruptLockMarkerPath) }
+        runCatchingNonFatal { Files.deleteIfExists(corruptLockMarkerPath) }
     }
 
     @Synchronized
@@ -78,7 +79,7 @@ class AtomicJsonStore<T : Any>(
             lastSerializedSnapshot = null
             if (lockOnCorrupt && Files.isRegularFile(corruptLockMarkerPath)) {
                 isCorruptLocked = true
-                val recordedQuarantine = runCatching {
+                val recordedQuarantine = runCatchingNonFatal {
                     Files.readString(corruptLockMarkerPath, StandardCharsets.UTF_8).trim().takeIf { it.isNotEmpty() }?.let { Path.of(it) }
                 }.getOrNull()
                 lastCorruptQuarantinePath = recordedQuarantine
@@ -90,7 +91,7 @@ class AtomicJsonStore<T : Any>(
             return LoadOutcome.Missing
         }
 
-        val mainAttempt = runCatching {
+        val mainAttempt = runCatchingNonFatal {
             val raw = Files.readString(filePath, StandardCharsets.UTF_8)
             val parsed = json.decodeFromString(serializer, raw)
             raw to parsed
@@ -99,7 +100,7 @@ class AtomicJsonStore<T : Any>(
             val (raw, parsed) = mainAttempt.getOrThrow()
             lastSerializedSnapshot = raw
             isCorruptLocked = false
-            runCatching { Files.deleteIfExists(corruptLockMarkerPath) }
+            runCatchingNonFatal { Files.deleteIfExists(corruptLockMarkerPath) }
             return LoadOutcome.Loaded(parsed)
         }
 
@@ -108,7 +109,7 @@ class AtomicJsonStore<T : Any>(
 
         var finalErr: Throwable = mainErr
         if (bakExists) {
-            val bakAttempt = runCatching {
+            val bakAttempt = runCatchingNonFatal {
                 val bakRaw = Files.readString(backupPath, StandardCharsets.UTF_8)
                 val bakParsed = json.decodeFromString(serializer, bakRaw)
                 bakRaw to bakParsed
@@ -116,13 +117,13 @@ class AtomicJsonStore<T : Any>(
             if (bakAttempt.isSuccess) {
                 val (bakRaw, bakParsed) = bakAttempt.getOrThrow()
                 // 用完好的 .bak 修复正本；若回写失败则进入损坏锁，避免下次重启缺失正本而误判为 Missing
-                val restoreAttempt = runCatching {
+                val restoreAttempt = runCatchingNonFatal {
                     writeRawStringAtomically(filePath, bakRaw, rotateBackup = false)
                 }
                 if (restoreAttempt.isSuccess) {
                     lastSerializedSnapshot = bakRaw
                     isCorruptLocked = false
-                    runCatching { Files.deleteIfExists(corruptLockMarkerPath) }
+                    runCatchingNonFatal { Files.deleteIfExists(corruptLockMarkerPath) }
                     return LoadOutcome.RecoveredFromBackup(bakParsed, quarantined)
                 }
                 finalErr = restoreAttempt.exceptionOrNull() ?: mainErr
@@ -131,7 +132,7 @@ class AtomicJsonStore<T : Any>(
 
         if (lockOnCorrupt) {
             isCorruptLocked = true
-            runCatching {
+            runCatchingNonFatal {
                 ensureParentDirectory(corruptLockMarkerPath)
                 Files.writeString(
                     corruptLockMarkerPath,
@@ -152,7 +153,7 @@ class AtomicJsonStore<T : Any>(
         if (isCorruptLocked) {
             return SaveOutcome.BlockedByCorruptLock
         }
-        return runCatching {
+        return runCatchingNonFatal {
             val encoded = json.encodeToString(serializer, value)
             if (!forceWrite && encoded == lastSerializedSnapshot && Files.isRegularFile(filePath)) {
                 return SaveOutcome.SkippedUnchanged
@@ -169,7 +170,7 @@ class AtomicJsonStore<T : Any>(
         if (!Files.isRegularFile(filePath)) return null
         val stamp = System.currentTimeMillis()
         val quarantine = filePath.resolveSibling("${filePath.fileName}.corrupt.$stamp.bak")
-        return runCatching {
+        return runCatchingNonFatal {
             moveWithWindowsFallback(filePath, quarantine)
             quarantine
         }.getOrNull()
@@ -213,14 +214,14 @@ class AtomicJsonStore<T : Any>(
                 }
 
                 if (rotateBackup && Files.isRegularFile(normTarget)) {
-                    runCatching {
+                    runCatchingNonFatal {
                         Files.copy(normTarget, bakFile, StandardCopyOption.REPLACE_EXISTING)
                     }
                 }
 
                 moveWithWindowsFallback(tmpFile, normTarget)
             } finally {
-                runCatching { Files.deleteIfExists(tmpFile) }
+                runCatchingNonFatal { Files.deleteIfExists(tmpFile) }
             }
         }
 

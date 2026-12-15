@@ -17,6 +17,8 @@
 3. **仲裁权重（`arbitrationPriority` 高者胜）**；
 4. **决胜兜底**：默认按 `unitId` 字典序确定性决胜并记录 `[EOM][TIE-BREAK]`（或按 `FAIL_ON_TIE` 显式抛错）。
 
+**支配图核求值与白盒决策链**：阶段 A 将 `exclusiveSlot`、`conflictsWith`、`replacesUnits` 与 `isolatedSlots / sealedSlots` 四类互斥统一构造成有向支配图，经 Tarjan 强连通分量（SCC）分解与按主权全序的优先队列 Kahn 拓扑序求取唯一核（Kernel）——只有最终入围核中的节点才行使淘汰权与护盾生效权，消除注册顺序依赖、败者幽灵与幽灵护盾；若非平凡 SCC 内存在闭合支配环（如 Condorcet 三角环），则按严格全序（主权 > 仲裁权重 > 温和度 > `unitId`）确定性破环并记录 `[EOM][CYCLE-BREAK]`。调用方可通过 `CompiledDispatchPlan.arbitrationTrace()` 读取不可变的 `List<EomArbitrationRecord>` 白盒决策链（包含 `unitId`、`sovereignty`、`outcome`、`reasonCode`、`dominatedByUnitId`、`cycleBroken` 与 `detail`）。
+
 | `EomIntrusiveness` | `rank` | 典型适用场景 | 同主权普通冲突胜负 | 常见配套提醒 |
 | :--- | :---: | :--- | :--- | :--- |
 | **`OBSERVE`** | `1` | 只读监听、埋点、缓存失效（`@Inject` 无副作用） | 最温和，普通互斥中优先保留 | 无额外限制 |
@@ -538,9 +540,6 @@ EomExecutionContext ctx = plan.executeBoundTopology(stateArray, arguments, bound
   - **运行期动态改类 / 热替换字节码**：归类为远期卫星目标，现阶段不考虑（高版本 JDK 对动态挂载 Java Agent 趋于收紧，不作为前提假设）。
   - **强行治理外部未接入 EOM 的第三方 Mod Mixin**：不在设计目标内；对外部第三方 Mixin 仅保留只读反向审计与冲突告警。
 
-### 7.2 既定补齐顺序（P0 ➔ P4）
-1. **Mixin 物理注入顺序控制**：将阶段 B 的 `before / after` 拓扑序映射至真实物理注入顺序（加载期自动推导优先级或收敛至有序分发桩）。
-2. **全仓自举覆盖与可视化治理演进**：控制面板 EOM 清单列表、整体结构全景、单点聚焦链、Mod 足迹四视图分离、槽位开关与双锁存器熔断复位已通过 `CoreEomPanelContributors` 与 `BusMixinPanelContributor` 经 `:epiphy-api` SPI 落地；剩余待补齐项为 `epiphy-core` 剩余 Mixin 的非硬依赖自举迁移。
-3. **多继承字段升级为强类型契约与 V7 变量互通**：为 `coldFields` 补齐强类型 Schema 校验与访问器，并将 `CompiledObjectGraph` 接入 V7 清单变量解析链（`$eom.*`）。
-4. **`injectionRedirects` 打通至真实字节码层**：引入具名逻辑锚点 / 统一分发桩，使注入点重定义在物理执行层面生效。
-5. **`@WrapMethod` / `@WrapOperation` 包装体自身异常熔断**：在字节码层区分 `original.call(...)` 原版异常与包装体自身代码异常，实现不误杀原版异常的细粒度包装体熔断。
+### 7.2 演进排期权威去向（`SUPERSEDED ➔ next-stage-evolution-roadmap.md`）
+
+> 本手册只作为**当前已实现 EOM 能力与已知边界**的使用参考，不再单独维护独立的 `P0 ➔ P4` 迭代排序。原 §7.2 列出的五项演进工作（物理注入顺序控制与 `@AnchorPoint`、`epiphy-core` 自举与专属行为检视界面、多继承强类型契约、`injectionRedirects` 字节码打通、`@WrapMethod`/`@WrapOperation` 原版异常剥离熔断）均已统一收编至现行唯一排期源 [**下一阶段演进总纲 · 轨道 B（Stage E0 — E4）**](next-stage-evolution-roadmap.md#34-轨道-b-分阶段推进表stage-e0--e4)；按需运行期行为分叉实验计划见 [行为分叉与热编辑提案](eom-behavior-forking.md)。

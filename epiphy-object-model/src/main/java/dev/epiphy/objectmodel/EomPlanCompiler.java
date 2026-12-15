@@ -4,6 +4,7 @@ package dev.epiphy.objectmodel;
 import dev.epiphy.objectmodel.api.CompiledDispatchPlan;
 import dev.epiphy.objectmodel.api.CompiledObjectGraph;
 import dev.epiphy.objectmodel.api.CompiledObjectNode;
+import dev.epiphy.objectmodel.api.EomArbitrationRecord;
 import dev.epiphy.objectmodel.api.EomMissingDepPolicy;
 import dev.epiphy.objectmodel.api.EomPresetRedirect;
 import dev.epiphy.objectmodel.api.EomRejectionRecord;
@@ -14,9 +15,12 @@ import dev.epiphy.objectmodel.api.EomSovereigntyTier;
 import dev.epiphy.objectmodel.api.EomStateSlotLayout;
 import dev.epiphy.objectmodel.api.EomTieBreakPolicy;
 import dev.epiphy.objectmodel.api.EomUnitSpec;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -132,8 +136,6 @@ public final class EomPlanCompiler {
         }
 
         List<QualifiedNode> provisionalNodes = new ArrayList<>();
-        Map<String, List<QualifiedNode>> isolatedGuardsBySlot = new HashMap<>();
-        Map<String, List<QualifiedNode>> sealedGuardsBySlot = new HashMap<>();
 
         for (EomUnitSpec u : dedupCandidates) {
             String uid = u.unitId().toLowerCase(Locale.ROOT);
@@ -166,198 +168,258 @@ public final class EomPlanCompiler {
             if (sovereignty == null) {
                 continue;
             }
-            QualifiedNode qNode = new QualifiedNode(u, sovereignty);
-            provisionalNodes.add(qNode);
-
-            if (u.scope() == EomScope.ISOLATED) {
-                for (String slot : u.isolatedSlots()) {
-                    isolatedGuardsBySlot.computeIfAbsent(slot, k -> new ArrayList<>()).add(qNode);
-                }
-            }
-            if (u.scope() == EomScope.COMPOSABLE) {
-                for (String slot : u.sealedSlots()) {
-                    sealedGuardsBySlot.computeIfAbsent(slot, k -> new ArrayList<>()).add(qNode);
-                }
-            }
+            provisionalNodes.add(new QualifiedNode(u, sovereignty));
         }
 
-        List<QualifiedNode> stageAPassedGates = new ArrayList<>();
-        for (QualifiedNode node : provisionalNodes) {
-            EomUnitSpec u = node.spec();
-            String own = u.owner().toLowerCase(Locale.ROOT);
-
-            QualifiedNode isolatedGuard = null;
-            String blockedIsoSlot = null;
-            for (String slot : u.touchedSlots()) {
-                List<QualifiedNode> guards = isolatedGuardsBySlot.get(slot);
-                if (guards == null) {
-                    continue;
-                }
-                for (QualifiedNode guard : guards) {
-                    if (!guard.spec().owner().toLowerCase(Locale.ROOT).equals(own)
-                            && guard.sovereignty().weight() >= node.sovereignty().weight()) {
-                        isolatedGuard = guard;
-                        blockedIsoSlot = slot;
-                        break;
-                    }
-                }
-                if (isolatedGuard != null) {
-                    break;
-                }
-            }
-            if (isolatedGuard != null) {
-                rejections.add(new EomRejectionRecord(
-                        u.unitId(), u.owner(), "STAGE_A_DENY", "ISOLATED_SLOT_PROTECTED",
-                        "Touched slot '" + blockedIsoSlot + "' is isolated by '" + isolatedGuard.spec().unitId()
-                                + "' (sovereignty=" + isolatedGuard.sovereignty() + ")"
-                ));
-                continue;
-            }
-
-            QualifiedNode sealedGuard = null;
-            String blockedSealedSlot = null;
-            for (String slot : u.touchedSlots()) {
-                List<QualifiedNode> guards = sealedGuardsBySlot.get(slot);
-                if (guards == null) {
-                    continue;
-                }
-                for (QualifiedNode guard : guards) {
-                    if (!guard.spec().owner().toLowerCase(Locale.ROOT).equals(own)
-                            && guard.sovereignty().weight() >= node.sovereignty().weight()) {
-                        sealedGuard = guard;
-                        blockedSealedSlot = slot;
-                        break;
-                    }
-                }
-                if (sealedGuard != null) {
-                    break;
-                }
-            }
-            if (sealedGuard != null) {
-                rejections.add(new EomRejectionRecord(
-                        u.unitId(), u.owner(), "STAGE_A_DENY", "SEALED_SLOT_PROTECTED",
-                        "Touched slot '" + blockedSealedSlot + "' is sealed by '" + sealedGuard.spec().unitId()
-                                + "' (sovereignty=" + sealedGuard.sovereignty() + ")"
-                ));
-                continue;
-            }
-
-            stageAPassedGates.add(node);
-        }
-
-        Set<String> evictedInContest = new HashSet<>();
-        Map<String, List<QualifiedNode>> bySlot = new LinkedHashMap<>();
-        for (QualifiedNode node : stageAPassedGates) {
-            if (node.spec().exclusiveSlot() != null) {
-                bySlot.computeIfAbsent(node.spec().exclusiveSlot(), k -> new ArrayList<>()).add(node);
-            }
-        }
-
-        for (Map.Entry<String, List<QualifiedNode>> entry : bySlot.entrySet()) {
-            String slotName = entry.getKey();
-            List<QualifiedNode> group = entry.getValue();
-            if (group.size() <= 1) {
-                continue;
-            }
-            QualifiedNode winner = group.get(0);
-            for (int i = 1; i < group.size(); i++) {
-                if (compareContenders(group.get(i), winner, targetPoint, effectiveTieBreak, warnings) > 0) {
-                    winner = group.get(i);
-                }
-            }
-            for (QualifiedNode cand : group) {
-                String cid = cand.spec().unitId().toLowerCase(Locale.ROOT);
-                if (cand != winner && evictedInContest.add(cid)) {
-                    rejections.add(new EomRejectionRecord(
-                            cand.spec().unitId(), cand.spec().owner(), "STAGE_A_ARBITRATION", "LOST_EXCLUSIVE_SLOT",
-                            "Lost exclusiveSlot '" + slotName + "' arbitration to '" + winner.spec().unitId() + "'"
-                    ));
-                }
-            }
-        }
-
-        List<QualifiedNode> undecided = new ArrayList<>();
-        for (QualifiedNode node : stageAPassedGates) {
-            if (!evictedInContest.contains(node.spec().unitId().toLowerCase(Locale.ROOT))) {
-                undecided.add(node);
-            }
-        }
-        // 按确定性基线排序，避免注册顺序影响互斥冲突子图的准入结果
-        undecided.sort(
+        // 统一有向支配图 + Tarjan SCC 缩点 DAG + 环内确定性破环 + 唯一核（Kernel）求值
+        // 结果严格独立于注册顺序，且消除 Condorcet 环漂移、败者幽灵与幽灵护盾。
+        provisionalNodes.sort(
                 Comparator.comparingInt((QualifiedNode q) -> q.sovereignty().weight()).reversed()
-                        .thenComparingInt(q -> q.spec().intrusiveness().rank())
                         .thenComparing(Comparator.comparingInt((QualifiedNode q) -> q.spec().arbitrationPriority()).reversed())
+                        .thenComparingInt(q -> q.spec().intrusiveness().rank())
                         .thenComparing(q -> q.spec().unitId().toLowerCase(Locale.ROOT))
         );
 
-        while (!undecided.isEmpty()) {
-            List<QualifiedNode> undefeated = new ArrayList<>();
-            for (QualifiedNode cand : undecided) {
-                String cid = cand.spec().unitId().toLowerCase(Locale.ROOT);
-                boolean beaten = false;
-                for (QualifiedNode rival : undecided) {
-                    if (rival == cand) {
-                        continue;
-                    }
-                    String rid = rival.spec().unitId().toLowerCase(Locale.ROOT);
-                    if (!areMutuallyExclusive(cand.spec(), cid, rival.spec(), rid)) {
-                        continue;
-                    }
-                    if (compareContenders(cand, rival, targetPoint, effectiveTieBreak, warnings) < 0) {
-                        beaten = true;
-                        break;
-                    }
-                }
-                if (!beaten) {
-                    undefeated.add(cand);
-                }
-            }
+        int n = provisionalNodes.size();
+        List<Map<Integer, DominanceEdge>> outEdges = new ArrayList<>(n);
+        List<Map<Integer, DominanceEdge>> conflictNeighbors = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            outEdges.add(new LinkedHashMap<>());
+            conflictNeighbors.add(new LinkedHashMap<>());
+        }
 
-            // 若因非常规环形 replacesUnits 导致全员互克，取确定性排序首位打破循环
-            if (undefeated.isEmpty()) {
-                undefeated.add(undecided.get(0));
-            }
+        for (int i = 0; i < n; i++) {
+            QualifiedNode u = provisionalNodes.get(i);
+            String uId = u.spec().unitId().toLowerCase(Locale.ROOT);
+            for (int j = i + 1; j < n; j++) {
+                QualifiedNode v = provisionalNodes.get(j);
+                String vId = v.spec().unitId().toLowerCase(Locale.ROOT);
 
-            Set<String> roundWinners = new HashSet<>(undefeated.size());
-            for (QualifiedNode w : undefeated) {
-                roundWinners.add(w.spec().unitId().toLowerCase(Locale.ROOT));
-            }
+                ShieldHit uBlocksV = findShieldBlock(u, v);
+                ShieldHit vBlocksU = findShieldBlock(v, u);
+                boolean sameExclusiveSlot = u.spec().exclusiveSlot() != null
+                        && u.spec().exclusiveSlot().equals(v.spec().exclusiveSlot());
+                boolean explicitConflict = areMutuallyExclusive(u.spec(), uId, v.spec(), vId);
 
-            List<QualifiedNode> nextUndecided = new ArrayList<>();
-            for (QualifiedNode node : undecided) {
-                String nid = node.spec().unitId().toLowerCase(Locale.ROOT);
-                if (roundWinners.contains(nid)) {
+                if (uBlocksV == null && vBlocksU == null && !sameExclusiveSlot && !explicitConflict) {
                     continue;
                 }
-                QualifiedNode blockingWinner = null;
-                for (QualifiedNode w : undefeated) {
-                    String wid = w.spec().unitId().toLowerCase(Locale.ROOT);
-                    if (areMutuallyExclusive(node.spec(), nid, w.spec(), wid)) {
-                        blockingWinner = w;
-                        break;
-                    }
+
+                // 1. 单向护盾且无更强反向显式冲突时，直接建立单向支配边
+                if (uBlocksV != null && vBlocksU == null && !sameExclusiveSlot && !explicitConflict) {
+                    DominanceEdge edge = new DominanceEdge(
+                            "STAGE_A_DENY",
+                            uBlocksV.reasonCode(),
+                            "Touched slot '" + uBlocksV.slot() + "' is " + uBlocksV.verb() + " by '"
+                                    + u.spec().unitId() + "' (sovereignty=" + u.sovereignty() + ")"
+                    );
+                    outEdges.get(i).put(j, edge);
+                    conflictNeighbors.get(i).put(j, edge);
+                    continue;
                 }
-                if (blockingWinner != null) {
-                    evictedInContest.add(nid);
-                    rejections.add(new EomRejectionRecord(
-                            node.spec().unitId(), node.spec().owner(), "STAGE_A_ARBITRATION", "LOST_CONFLICT_ARBITRATION",
-                            "Evicted in conflict/replacement arbitration against '" + blockingWinner.spec().unitId() + "'"
-                    ));
+                if (vBlocksU != null && uBlocksV == null && !sameExclusiveSlot && !explicitConflict) {
+                    DominanceEdge edge = new DominanceEdge(
+                            "STAGE_A_DENY",
+                            vBlocksU.reasonCode(),
+                            "Touched slot '" + vBlocksU.slot() + "' is " + vBlocksU.verb() + " by '"
+                                    + v.spec().unitId() + "' (sovereignty=" + v.sovereignty() + ")"
+                    );
+                    outEdges.get(j).put(i, edge);
+                    conflictNeighbors.get(j).put(i, edge);
+                    continue;
+                }
+
+                // 2. 对称护盾 / exclusiveSlot / conflictsWith / replacesUnits：通过统一四级决胜建单向支配边
+                int cmp = compareContenders(u, v, targetPoint, effectiveTieBreak, warnings);
+                int winnerIdx = cmp >= 0 ? i : j;
+                int loserIdx = cmp >= 0 ? j : i;
+                QualifiedNode winnerNode = provisionalNodes.get(winnerIdx);
+                ShieldHit winnerShield = winnerIdx == i ? uBlocksV : vBlocksU;
+
+                DominanceEdge edge;
+                if (winnerShield != null) {
+                    edge = new DominanceEdge(
+                            "STAGE_A_DENY",
+                            winnerShield.reasonCode(),
+                            "Touched slot '" + winnerShield.slot() + "' is " + winnerShield.verb() + " by '"
+                                    + winnerNode.spec().unitId() + "' (sovereignty=" + winnerNode.sovereignty() + ")"
+                    );
+                } else if (sameExclusiveSlot) {
+                    edge = new DominanceEdge(
+                            "STAGE_A_ARBITRATION",
+                            "LOST_EXCLUSIVE_SLOT",
+                            "Lost exclusiveSlot '" + winnerNode.spec().exclusiveSlot() + "' arbitration to '"
+                                    + winnerNode.spec().unitId() + "'"
+                    );
                 } else {
-                    nextUndecided.add(node);
+                    edge = new DominanceEdge(
+                            "STAGE_A_ARBITRATION",
+                            "LOST_CONFLICT_ARBITRATION",
+                            "Evicted in conflict/replacement arbitration against '" + winnerNode.spec().unitId() + "'"
+                    );
+                }
+                outEdges.get(winnerIdx).put(loserIdx, edge);
+                // 互斥关系对称：若任一方入围核（含 SCC 破环场景），均不可与对方共存
+                conflictNeighbors.get(winnerIdx).put(loserIdx, edge);
+                DominanceEdge reverseEdge = sameExclusiveSlot
+                        ? new DominanceEdge(
+                                "STAGE_A_ARBITRATION",
+                                "LOST_EXCLUSIVE_SLOT",
+                                "Lost exclusiveSlot '" + provisionalNodes.get(loserIdx).spec().exclusiveSlot()
+                                        + "' arbitration to '" + provisionalNodes.get(loserIdx).spec().unitId() + "' (SCC cycle break)"
+                        )
+                        : new DominanceEdge(
+                                edge.stage(),
+                                edge.reasonCode(),
+                                "Evicted in conflict/replacement arbitration against '"
+                                        + provisionalNodes.get(loserIdx).spec().unitId() + "' (SCC cycle break)"
+                        );
+                conflictNeighbors.get(loserIdx).put(winnerIdx, reverseEdge);
+            }
+        }
+
+        // Tarjan SCC 分解 + 缩点 DAG 确定性优先队列 Kahn 拓扑序（高主权源头 SCC 严格优先于低主权源头 SCC）
+        List<List<Integer>> sccs = computeTarjanSccs(n, outEdges);
+        int sccCount = sccs.size();
+        int[] nodeToScc = new int[n];
+        int[] sccMinNode = new int[sccCount];
+        for (int s = 0; s < sccCount; s++) {
+            int minNode = Integer.MAX_VALUE;
+            for (int nodeIdx : sccs.get(s)) {
+                nodeToScc[nodeIdx] = s;
+                if (nodeIdx < minNode) {
+                    minNode = nodeIdx;
                 }
             }
-            undecided = nextUndecided;
+            sccMinNode[s] = minNode;
+        }
+        List<Set<Integer>> sccAdj = new ArrayList<>(sccCount);
+        int[] sccInDegree = new int[sccCount];
+        for (int s = 0; s < sccCount; s++) {
+            sccAdj.add(new LinkedHashSet<>());
+        }
+        for (int u = 0; u < n; u++) {
+            int su = nodeToScc[u];
+            for (int v : outEdges.get(u).keySet()) {
+                int sv = nodeToScc[v];
+                if (su != sv && sccAdj.get(su).add(sv)) {
+                    sccInDegree[sv]++;
+                }
+            }
+        }
+        PriorityQueue<Integer> sccReady = new PriorityQueue<>(Comparator.comparingInt(s -> sccMinNode[s]));
+        for (int s = 0; s < sccCount; s++) {
+            if (sccInDegree[s] == 0) {
+                sccReady.add(s);
+            }
+        }
+
+        int[] state = new int[n]; // 0 = undecided, 1 = admitted (in kernel), -1 = rejected
+        int[] eliminatedBy = new int[n];
+        Arrays.fill(eliminatedBy, -1);
+        DominanceEdge[] eliminationEdge = new DominanceEdge[n];
+        boolean[] cycleBrokenFlags = new boolean[n];
+
+        while (!sccReady.isEmpty()) {
+            int sIdx = sccReady.poll();
+            List<Integer> scc = sccs.get(sIdx);
+            if (scc.size() == 1) {
+                int uIdx = scc.get(0);
+                if (state[uIdx] == 0) {
+                    admitAndEliminateNeighbors(uIdx, false, state, eliminatedBy, eliminationEdge, conflictNeighbors);
+                }
+            } else {
+                // 非平凡 SCC：可能存在 Condorcet 环或循环替换，按确定性严格全序破环
+                List<Integer> remaining = new ArrayList<>();
+                for (int member : scc) {
+                    if (state[member] == 0) {
+                        remaining.add(member);
+                    }
+                }
+                Collections.sort(remaining); // 节点下标本身已按严格全序排好
+
+                while (!remaining.isEmpty()) {
+                    List<Integer> zeroIn = new ArrayList<>();
+                    for (int cand : remaining) {
+                        boolean hasIn = false;
+                        for (int other : remaining) {
+                            if (other != cand && outEdges.get(other).containsKey(cand)) {
+                                hasIn = true;
+                                break;
+                            }
+                        }
+                        if (!hasIn) {
+                            zeroIn.add(cand);
+                        }
+                    }
+                    if (!zeroIn.isEmpty()) {
+                        for (int w : zeroIn) {
+                            if (state[w] == 0) {
+                                admitAndEliminateNeighbors(w, false, state, eliminatedBy, eliminationEdge, conflictNeighbors);
+                            }
+                        }
+                    } else {
+                        // 真实闭合环：取严格全序首位节点破环，与注册顺序完全无关
+                        int breaker = remaining.get(0);
+                        cycleBrokenFlags[breaker] = true;
+                        warnings.add(
+                                "[EOM][CYCLE-BREAK] Deterministic dominance-cycle break on '" + targetPoint
+                                        + "' admitted '" + provisionalNodes.get(breaker).spec().unitId()
+                                        + "' from SCC size=" + remaining.size()
+                        );
+                        admitAndEliminateNeighbors(breaker, true, state, eliminatedBy, eliminationEdge, conflictNeighbors);
+                    }
+                    remaining.removeIf(idx -> state[idx] != 0);
+                }
+            }
+            for (int nextScc : sccAdj.get(sIdx)) {
+                if (--sccInDegree[nextScc] == 0) {
+                    sccReady.add(nextScc);
+                }
+            }
+        }
+
+        List<EomArbitrationRecord> arbitrationTrace = new ArrayList<>(n);
+        Map<String, EomUnitSpec> survivingMap = new LinkedHashMap<>();
+        for (int i = 0; i < n; i++) {
+            QualifiedNode q = provisionalNodes.get(i);
+            EomUnitSpec spec = q.spec();
+            if (state[i] == 1) {
+                survivingMap.put(spec.unitId().toLowerCase(Locale.ROOT), spec);
+                arbitrationTrace.add(new EomArbitrationRecord(
+                        spec.unitId(),
+                        spec.owner(),
+                        q.sovereignty().name(),
+                        "ADMITTED",
+                        cycleBrokenFlags[i] ? "ADMITTED_BY_CYCLE_BREAK" : "ADMITTED_IN_KERNEL",
+                        null,
+                        cycleBrokenFlags[i],
+                        cycleBrokenFlags[i]
+                                ? "Admitted via deterministic SCC cycle break into dominance kernel"
+                                : "Admitted into Stage A dominance kernel"
+                ));
+            } else {
+                DominanceEdge edge = eliminationEdge[i];
+                QualifiedNode dominator = eliminatedBy[i] >= 0 ? provisionalNodes.get(eliminatedBy[i]) : null;
+                String domId = dominator != null ? dominator.spec().unitId() : null;
+                String stageName = edge != null ? edge.stage() : "STAGE_A_ARBITRATION";
+                String reasonCode = edge != null ? edge.reasonCode() : "LOST_CONFLICT_ARBITRATION";
+                String detail = edge != null ? edge.detail() : "Evicted in Stage A dominance arbitration";
+                rejections.add(new EomRejectionRecord(spec.unitId(), spec.owner(), stageName, reasonCode, detail));
+                arbitrationTrace.add(new EomArbitrationRecord(
+                        spec.unitId(),
+                        spec.owner(),
+                        q.sovereignty().name(),
+                        "REJECTED",
+                        reasonCode,
+                        domId,
+                        domId != null && eliminatedBy[i] >= 0 && cycleBrokenFlags[eliminatedBy[i]],
+                        detail
+                ));
+            }
         }
 
         // ==================== Stage B: Orthogonal DAG Execution Topology ====================
-        Map<String, EomUnitSpec> survivingMap = new LinkedHashMap<>();
-        for (QualifiedNode q : stageAPassedGates) {
-            String uid = q.spec().unitId().toLowerCase(Locale.ROOT);
-            if (!evictedInContest.contains(uid)) {
-                survivingMap.put(uid, q.spec());
-            }
-        }
 
         boolean changed = true;
         while (changed) {
@@ -533,7 +595,8 @@ public final class EomPlanCompiler {
                 dagSuccessors,
                 coldResult.graph(),
                 compiledPresetRedirects,
-                compiledInjectionRedirects
+                compiledInjectionRedirects,
+                arbitrationTrace
         );
     }
 
@@ -589,6 +652,123 @@ public final class EomPlanCompiler {
                 yield EomSovereigntyTier.PEER;
             }
         };
+    }
+
+    private record DominanceEdge(String stage, String reasonCode, String detail) {}
+
+    private record ShieldHit(String slot, String reasonCode, String verb) {}
+
+    private static ShieldHit findShieldBlock(QualifiedNode guard, QualifiedNode target) {
+        String guardOwner = guard.spec().owner().toLowerCase(Locale.ROOT);
+        String targetOwner = target.spec().owner().toLowerCase(Locale.ROOT);
+        if (guardOwner.equals(targetOwner) || guard.sovereignty().weight() < target.sovereignty().weight()) {
+            return null;
+        }
+        Set<String> touched = target.spec().touchedSlots();
+        if (touched.isEmpty()) {
+            return null;
+        }
+        if (guard.spec().scope() == EomScope.ISOLATED) {
+            String hit = findLexicographicallyFirstIntersection(guard.spec().isolatedSlots(), touched);
+            if (hit != null) {
+                return new ShieldHit(hit, "ISOLATED_SLOT_PROTECTED", "isolated");
+            }
+        }
+        if (guard.spec().scope() == EomScope.COMPOSABLE) {
+            String hit = findLexicographicallyFirstIntersection(guard.spec().sealedSlots(), touched);
+            if (hit != null) {
+                return new ShieldHit(hit, "SEALED_SLOT_PROTECTED", "sealed");
+            }
+        }
+        return null;
+    }
+
+    private static String findLexicographicallyFirstIntersection(Set<String> a, Set<String> b) {
+        if (a.isEmpty() || b.isEmpty()) {
+            return null;
+        }
+        String best = null;
+        for (String s : a) {
+            if (b.contains(s) && (best == null || s.compareTo(best) < 0)) {
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    private static void admitAndEliminateNeighbors(
+            int winnerIdx,
+            boolean cycleBroken,
+            int[] state,
+            int[] eliminatedBy,
+            DominanceEdge[] eliminationEdge,
+            List<Map<Integer, DominanceEdge>> conflictNeighbors
+    ) {
+        state[winnerIdx] = 1;
+        for (Map.Entry<Integer, DominanceEdge> entry : conflictNeighbors.get(winnerIdx).entrySet()) {
+            int neighborIdx = entry.getKey();
+            if (state[neighborIdx] == 0) {
+                state[neighborIdx] = -1;
+                eliminatedBy[neighborIdx] = winnerIdx;
+                eliminationEdge[neighborIdx] = entry.getValue();
+            }
+        }
+    }
+
+    private static List<List<Integer>> computeTarjanSccs(int n, List<Map<Integer, DominanceEdge>> outEdges) {
+        int[] index = new int[n];
+        Arrays.fill(index, -1);
+        int[] lowlink = new int[n];
+        boolean[] onStack = new boolean[n];
+        Deque<Integer> stack = new ArrayDeque<>();
+        List<List<Integer>> sccs = new ArrayList<>();
+        int[] nextIndex = new int[]{0};
+
+        for (int v = 0; v < n; v++) {
+            if (index[v] == -1) {
+                tarjanDfs(v, outEdges, index, lowlink, onStack, stack, sccs, nextIndex);
+            }
+        }
+        return sccs;
+    }
+
+    private static void tarjanDfs(
+            int v,
+            List<Map<Integer, DominanceEdge>> outEdges,
+            int[] index,
+            int[] lowlink,
+            boolean[] onStack,
+            Deque<Integer> stack,
+            List<List<Integer>> sccs,
+            int[] nextIndex
+    ) {
+        index[v] = nextIndex[0];
+        lowlink[v] = nextIndex[0];
+        nextIndex[0]++;
+        stack.push(v);
+        onStack[v] = true;
+
+        for (int w : outEdges.get(v).keySet()) {
+            if (index[w] == -1) {
+                tarjanDfs(w, outEdges, index, lowlink, onStack, stack, sccs, nextIndex);
+                lowlink[v] = Math.min(lowlink[v], lowlink[w]);
+            } else if (onStack[w]) {
+                lowlink[v] = Math.min(lowlink[v], index[w]);
+            }
+        }
+
+        if (lowlink[v] == index[v]) {
+            List<Integer> component = new ArrayList<>();
+            while (true) {
+                int w = stack.pop();
+                onStack[w] = false;
+                component.add(w);
+                if (w == v) {
+                    break;
+                }
+            }
+            sccs.add(component);
+        }
     }
 
     private static boolean areMutuallyExclusive(EomUnitSpec a, String aLowerId, EomUnitSpec b, String bLowerId) {

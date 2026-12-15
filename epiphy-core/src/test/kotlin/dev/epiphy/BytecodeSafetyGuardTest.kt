@@ -405,4 +405,208 @@ class BytecodeSafetyGuardTest {
             )
         }
     }
+
+    @Test
+    fun `C2S handlers discovered from registerC2SHandler bytecode enforce permission gating and off-tick IO`() {
+        val svcClass = findMainClassFile("dev/epiphy/core/network/EpiphyAssetDistributionService.class")
+        val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+        ClassReader(Files.readAllBytes(svcClass)).accept(cn, 0)
+
+        // 1. Discover every handler target passed to EpiphyNetwork.registerC2SHandler(...) via bytecode (no hardcoded handler method names)
+        val registeredLambdas = ArrayList<Pair<String, String>>()
+        for (mn in cn.methods) {
+            var lastSubchannelField: String? = null
+            var lastLambdaMethod: String? = null
+            for (insn in mn.instructions) {
+                if (insn is org.objectweb.asm.tree.FieldInsnNode && insn.opcode == Opcodes.GETSTATIC) {
+                    lastSubchannelField = insn.name
+                } else if (insn is org.objectweb.asm.tree.InvokeDynamicInsnNode) {
+                    val handle = insn.bsmArgs.filterIsInstance<org.objectweb.asm.Handle>().firstOrNull {
+                        it.owner == cn.name
+                    }
+                    if (handle != null) {
+                        lastLambdaMethod = handle.name + handle.desc
+                    }
+                } else if (insn is org.objectweb.asm.tree.MethodInsnNode &&
+                    insn.owner == "dev/epiphy/core/network/EpiphyNetwork" &&
+                    insn.name == "registerC2SHandler"
+                ) {
+                    val target = lastLambdaMethod
+                    assertTrue(
+                        target != null,
+                        "registerC2SHandler call in ${cn.name}.${mn.name} did not resolve to a bytecode handler target"
+                    )
+                    registeredLambdas.add((lastSubchannelField ?: "unknown") to target!!)
+                    lastLambdaMethod = null
+                }
+            }
+        }
+        assertTrue(registeredLambdas.size >= 3, "Expected at least 3 C2S handlers in EpiphyAssetDistributionService, found $registeredLambdas")
+
+        val methodsByKey = cn.methods.associateBy { it.name + it.desc }
+        val syncBlockingMethods = setOf("listSharedAssets", "offerAssetToPlayer")
+        val violations = ArrayList<String>()
+
+        for ((channel, lambdaKey) in registeredLambdas) {
+            if (!channel.contains("CATALOG") && !channel.contains("AUDITION")) continue
+            val directSyncCalls = HashSet<String>()
+            val visited = HashSet<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(lambdaKey)
+            var foundAuthCheck = false
+
+            while (queue.isNotEmpty()) {
+                val curKey = queue.removeFirst()
+                if (!visited.add(curKey)) continue
+                val mn = methodsByKey[curKey] ?: continue
+                for (insn in mn.instructions) {
+                    if (insn is org.objectweb.asm.tree.MethodInsnNode) {
+                        if (insn.name in setOf("canPlayerRequestSharedCatalog", "hasPermissions")) {
+                            foundAuthCheck = true
+                        }
+                        if (insn.owner == cn.name && insn.name in syncBlockingMethods) {
+                            directSyncCalls.add("${mn.name} -> ${insn.name}")
+                        }
+                        // Follow synchronous same-class helper calls (do NOT cross into async Executor.execute lambdas)
+                        if (insn.owner == cn.name && !insn.name.startsWith("lambda$")) {
+                            queue.add(insn.name + insn.desc)
+                        }
+                    }
+                }
+            }
+            if (!foundAuthCheck) {
+                violations.add("C2S handler for $channel ($lambdaKey) performs no server permission check")
+            }
+            if (directSyncCalls.isNotEmpty()) {
+                violations.add("C2S handler for $channel ($lambdaKey) invokes blocking disk/hash IO synchronously on tick thread: $directSyncCalls")
+            }
+        }
+
+        assertTrue(
+            violations.isEmpty(),
+            "Bytecode C2S handler contract violations:\n" + violations.joinToString("\n")
+        )
+    }
+
+    @Test
+    fun `fatal JVM Error propagation guard catches unfiltered Throwable swallowers across core runtime bytecode`() {
+        // 1. Red + Control self-check on synthetic bytecode before scanning production classes
+        val redViolations = findUnfilteredFatalErrorSwallowers(SyntheticSwallowingSample::class.java.name.replace('.', '/') + ".class")
+        assertTrue(
+            redViolations.isNotEmpty(),
+            "Red self-check failed: unfiltered catch(Throwable) swallower was not detected"
+        )
+        val controlViolations = findUnfilteredFatalErrorSwallowers(SyntheticSafeSample::class.java.name.replace('.', '/') + ".class")
+        assertTrue(
+            controlViolations.isEmpty(),
+            "Control self-check failed: safe Exception-only / rethrowIfFatalJvmError handler was falsely flagged: $controlViolations"
+        )
+
+        // 2. Scan critical runtime packages in epiphy-core production bytecode
+        val criticalPrefixes = listOf(
+            "dev/epiphy/core/network/",
+            "dev/epiphy/core/storage/",
+            "dev/epiphy/core/bus/",
+            "dev/epiphy/core/v7/",
+            "dev/epiphy/core/world/",
+            "dev/epiphy/core/log/"
+        )
+        val violations = ArrayList<String>()
+        for (root in listOf(
+            Path.of("build/classes/kotlin/main"),
+            Path.of("build/classes/java/main")
+        )) {
+            if (!Files.isDirectory(root)) continue
+            Files.walk(root).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f) || !f.toString().endsWith(".class")) continue
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    if (criticalPrefixes.none { rel.startsWith(it) }) continue
+                    val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+                    ClassReader(Files.readAllBytes(f)).accept(cn, 0)
+                    violations.addAll(inspectClassNodeForFatalSwallowers(cn))
+                }
+            }
+        }
+        assertTrue(
+            violations.isEmpty(),
+            "Critical core runtime classes contain unfiltered catch(Throwable) handlers that swallow VirtualMachineError/LinkageError:\n" +
+                violations.joinToString("\n")
+        )
+    }
+
+    private fun findUnfilteredFatalErrorSwallowers(classResPath: String): List<String> {
+        val bytes = BytecodeSafetyGuardTest::class.java.classLoader.getResourceAsStream(classResPath)?.use { it.readBytes() }
+            ?: error("Missing test class resource: $classResPath")
+        val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+        ClassReader(bytes).accept(cn, 0)
+        return inspectClassNodeForFatalSwallowers(cn)
+    }
+
+    private fun inspectClassNodeForFatalSwallowers(cn: org.objectweb.asm.tree.ClassNode): List<String> {
+        val violations = ArrayList<String>()
+        for (mn in cn.methods) {
+            if ((mn.access and Opcodes.ACC_SYNTHETIC) != 0 && mn.name.contains("access$")) continue
+            val tcbList = mn.tryCatchBlocks ?: continue
+            for (tcb in tcbList) {
+                if (tcb.type != "java/lang/Throwable") continue
+                // Skip compiler-generated try-finally/synchronized monitor cleanup blocks (they always end with ATHROW)
+                var cur: org.objectweb.asm.tree.AbstractInsnNode? = tcb.handler
+                var rethrowsUnconditionally = false
+                var checksFatalError = false
+                var steps = 0
+                while (cur != null && steps < 90) {
+                    if (cur.opcode == Opcodes.ATHROW) {
+                        rethrowsUnconditionally = true
+                        break
+                    }
+                    if (cur is org.objectweb.asm.tree.TypeInsnNode && cur.opcode == Opcodes.INSTANCEOF &&
+                        (cur.desc == "java/lang/VirtualMachineError" || cur.desc == "java/lang/LinkageError" || cur.desc == "java/lang/Error")
+                    ) {
+                        checksFatalError = true
+                        break
+                    }
+                    if (cur is org.objectweb.asm.tree.MethodInsnNode && cur.name == "rethrowIfFatalJvmError") {
+                        checksFatalError = true
+                        break
+                    }
+                    if (cur.opcode in setOf(Opcodes.RETURN, Opcodes.ARETURN, Opcodes.IRETURN, Opcodes.LRETURN, Opcodes.FRETURN, Opcodes.DRETURN)) {
+                        break
+                    }
+                    cur = cur.next
+                    steps++
+                }
+                if (!rethrowsUnconditionally && !checksFatalError) {
+                    violations.add("${cn.name}.${mn.name}${mn.desc} swallows java/lang/Throwable without fatal JVM Error rethrow")
+                    break
+                }
+            }
+        }
+        return violations
+    }
+
+    @Suppress("unused")
+    private class SyntheticSwallowingSample {
+        fun bad(): Int = try {
+            42
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    @Suppress("unused")
+    private class SyntheticSafeSample {
+        fun safeExceptionOnly(): Int = try {
+            42
+        } catch (_: Exception) {
+            0
+        }
+
+        fun safeWithFatalFilter(): Int = try {
+            42
+        } catch (t: Throwable) {
+            if (t is VirtualMachineError || t is LinkageError) throw t
+            0
+        }
+    }
 }

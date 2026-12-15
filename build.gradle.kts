@@ -70,6 +70,7 @@ tasks.register("auditBehavior") {
     description = "Run open behavioral contracts with --continue to see independent failures."
     dependsOn(
         ":epiphy-object-model:auditTopologyPlan",
+        ":epiphy-object-model:auditStageAArbitration",
         ":epiphy-fx3d:auditWindowFallback",
         ":epiphy-surface2d:auditSurfaceWindowFallback",
         ":epiphy-audio:auditAudioReplacement",

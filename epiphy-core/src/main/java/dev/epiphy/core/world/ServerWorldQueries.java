@@ -248,7 +248,7 @@ public final class ServerWorldQueries {
                 if (parsed != null) {
                     return parsed;
                 }
-            } catch (Throwable ignored) {
+            } catch (Exception ignored) {
             }
         }
         return Component.literal(message);

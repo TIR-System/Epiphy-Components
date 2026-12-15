@@ -46,7 +46,7 @@
 
 为了让下游使用者明确哪些接口可以放心长期依赖、哪些模块仍在快速打磨，仓库能力分为三档：
 
-- **稳定面 (`Stable`)**：`V7` 基础声明式协议、`epiphy-api` 公开契约、`epiphy-core` 外置存储布局、以及**通过 KubeJS 调用原生 Mod 的受控网关（`EpiphyNative` / `EpiphyControlBus` / V7）**——其中通过 KubeJS 调用原生 Mod 功能为**长期受支持、欢迎贡献与反馈**的用法（除非未来 KubeJS 本身不再作为新版 MC 的主流脚本工具）。
+- **稳定面 (`Stable`)**：`V7` 基础声明式协议、`epiphy-api` 公开契约、`epiphy-core` 外置存储布局、`EpiphyControlBus` 网关，以及 `EpiphyNative` 上的**受控提交与查询入口**（`submitV7Program` / `upsertV7Program` / `validateV7Program` / `checkCapability`）——通过 KubeJS 调用原生 Mod 的上述受控接口为**长期受支持、欢迎贡献与反馈**的用法（除非未来 KubeJS 本身不再作为新版 MC 的主流脚本工具）。*注：遗留直通取引擎实例接口 `EpiphyNative.get*` / `require*` 在 `core-bus` 与聚合包下默认关闭（仅 `-Depiphy.devMode=true` 调试模式开放），不属于默认稳定面。*
 - **实验面 (`Experimental`)**：尚在迭代验证中的新特性（例如规划中的全域 2D GUI 安全接管、EOM 行为类编译器新前端等），文档与配置项中会显式标注；在升格为稳定面前，允许在 `Nightly Build`、`Alpha` 与 `Beta` 阶段自由调整。
 - **已终止 (`EOL`)**：以纯 KubeJS 脚本格式实现并提供组件本体的历史版本（`legacy-kubejs` 分支），已停止官方维护。
 
@@ -82,13 +82,26 @@
 | EOM 受管对象模型、仲裁、DAG 与 Mixin 织入器 | `epiphy-object-model/`（纯 Java 17，零 Kotlin 与游戏依赖） |
 | 外置存储、资产下放、数据包 V7 加载、方块追踪、日志 | `epiphy-core/src/main/` |
 | 通过 KubeJS 调用原生 Mod 的桥接网关 | `epiphy-core/src/compat/` · `epiphy-bus/src/compat/` |
-| 控制总线、三态权限阀、`/epiphy` 指令、外部 Mixin 审计 | `epiphy-bus/src/main/` |
+| 控制总线、权限阀（布尔放行/拒绝裁决 + 撤销墓碑 + 按名授权确认令牌）、`/epiphy` 指令、外部 Mixin 审计 | `epiphy-bus/src/main/` |
 | 2D 平面合成、富文本、FBO、控制台界面与 Studio | `epiphy-surface2d/` |
 | 3D 物品图层与世界空间特效 | `epiphy-fx3d/` |
 | 3D 空间音频、多格式流式解码与 OpenAL 控制 | `epiphy-audio/` |
 | 纯服务端分帧空间批处理、结构放置与撤销回滚 | `epiphy-worldops/`（纯服务端，零 Mixin、零反射） |
 
-### 4.2 本地构建与验证命令
+### 4.2 一页概念地图与核心术语速查
+
+初次阅读仓库时，各核心概念按三层职责划分（括号内为深读入口）：
+
+| 层次 | 术语 | 一句话含义 |
+| :--- | :--- | :--- |
+| **治理层** | `BusOperatingMode` | 控制总线运行模式（`GOVERNED_CORE_BUS` 受控模式 / `CORE_LITE_UNMANAGED` 轻底座 / `FAULT_QUARANTINED` 故障只读隔离）。详见 [控制总线规范](docs/control-bus-architecture-proposal.md)。 |
+| **治理层** | 权限阀与撤销墓碑 | `NativePermissionValve` 执行布尔放行/拒绝裁决（`AccessDecision.allowed`）与 `namegrant` 两步确认令牌；`PermissionValveStore` 在 `epiphy-data/` 外置落盘授权与抗存档回滚的 `revocations.json` 墓碑。 |
+| **EOM 托管层** | 阶段 A 准入 / 阶段 B 拓扑 | 阶段 A 按五档主权等级（`HOST_BASELINE > OPT_IN > TARGETED > PEER > GLOBAL`）与作用域（`COMPOSABLE` / `ISOLATED`）仲裁谁能生效；阶段 B 按 `before`/`after` 做 Kahn DAG 排序，归约分组由 `CompiledDispatchPlan` 预编译执行。详见 [EOM 手册](docs/eom-guide-and-examples.md)。 |
+| **EOM 托管层** | 治理撤销 vs 运行熔断（双锁存器） | `EomFastGate` 为每个受管节点维护独立整数槽：治理撤销禁用 `unitId`/`owner` 并关闭槽位；运行熔断在异常达阈值时跳闸旁路，复位熔断不会清除治理撤销记录（均为槽位开关，非运行期字节码重转换）。 |
+| **EOM 托管层** | 冷路径对象模型 | `CompiledObjectGraph` 在加载/重载冷路径求值类间多继承字段与关系补丁，热路径零查表。 |
+| **V7 与扩展层** | V7 清单 / `Studio` / `EpiphyControlBus` | `V7` 是跨数据包、KubeJS 与原生的统一声明式协议；`EpiphyStudioScreen` 是可视化编辑与双向导入导出工作台；`EpiphyControlBus` 与 `EpiphyNative.submitV7Program` 为受控调用入口。 |
+
+### 4.3 本地构建与验证命令
 
 - 环境要求：**JDK 17**（仓库 Wrapper 声明 **Gradle `8.12.1`**，根构建脚本已固定 `Kotlin 2.2.21`、`ForgeGradle 6.0.54`、`MixinGradle 0.7.38`；`Librarian 1.+` 在当前验证缓存中解析为 `1.2.0.7-dev-SNAPSHOT`，无缓存干净环境的首次联网拉取留待独立机器复核）。
 - 提交 PR 前请至少在根目录运行：
@@ -98,7 +111,7 @@
 ```
 *(Windows PowerShell 使用 `.\gradlew.bat check build`)*
 
-### 4.3 避坑：`./gradlew check` 自动守护的 5 条硬红线
+### 4.4 避坑：`./gradlew check` 自动守护的 5 条硬红线
 
 本仓库将核心工程红线写进了自动化测试（`EngineeringCharterGuardTest`、`BytecodeSafetyGuardTest`、`verifyModularArchitectureAndBundle`），提前看这 5 条可省去大部分来回修改：
 

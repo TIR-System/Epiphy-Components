@@ -1,5 +1,6 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.core.storage
+import dev.epiphy.core.util.runCatchingNonFatal
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -392,7 +393,7 @@ class EpiphyDataManager(rawGameDir: Path) {
             cur.fileName?.let { tail.addFirst(it) }
             cur = cur.parent
         }
-        var base = if (cur != null) runCatching { cur.toRealPath() }.getOrDefault(cur) else target.toAbsolutePath().normalize()
+        var base = if (cur != null) runCatchingNonFatal { cur.toRealPath() }.getOrDefault(cur) else target.toAbsolutePath().normalize()
         for (part in tail) {
             base = base.resolve(part).normalize()
         }
