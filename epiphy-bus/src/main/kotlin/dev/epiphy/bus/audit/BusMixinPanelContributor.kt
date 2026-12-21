@@ -764,40 +764,12 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             }
         }
 
-        val selHostCls = selectedNodeId?.let { raw ->
-            if (raw.startsWith("mxtgt:")) raw.removePrefix("mxtgt:")
-            else if (!raw.startsWith("mxmod:")) raw
-            else null
-        }
-        val maxGlobalTargets = 24
-        val focusTargets = if (cachedTargets.size <= maxGlobalTargets) {
-            cachedTargets
-        } else {
-            val picked = LinkedHashMap<String, HostTargetSnapshot>(maxGlobalTargets + 4)
-            if (selHostCls != null) {
-                cachedTargets.firstOrNull { it.targetClass == selHostCls }?.let { picked[it.targetClass] = it }
-            }
-            val selModId = selectedNodeId?.takeIf { it.startsWith("mxmod:") }?.removePrefix("mxmod:")
-            if (selModId != null) {
-                for (t in cachedTargets) {
-                    if (picked.size >= 12) break
-                    if (t.items.any { it.sourceMod.modId.equals(selModId, ignoreCase = true) }) {
-                        picked.putIfAbsent(t.targetClass, t)
-                    }
-                }
-            }
-            val prioritized = cachedTargets.sortedWith(
-                compareByDescending<HostTargetSnapshot> { it.hitsProtectedPkg && it.items.any { m -> !m.ownedByEpiphy } }
-                    .thenByDescending { it.touchesEpiphy }
-                    .thenByDescending { it.items.size }
-                    .thenBy { it.shortClass }
-            )
-            for (t in prioritized) {
-                if (picked.size >= maxGlobalTargets) break
-                picked.putIfAbsent(t.targetClass, t)
-            }
-            picked.values.toList()
-        }
+        val focusTargets = cachedTargets.sortedWith(
+            compareByDescending<HostTargetSnapshot> { it.hitsProtectedPkg && it.items.any { m -> !m.ownedByEpiphy } }
+                .thenByDescending { it.touchesEpiphy }
+                .thenByDescending { it.items.size }
+                .thenBy { it.shortClass }
+        )
 
         val nodes = ArrayList<PanelTopologyNode>(focusTargets.size * 2 + 6)
         val edges = ArrayList<PanelTopologyEdge>(focusTargets.size * 3)
@@ -812,30 +784,11 @@ object BusMixinPanelContributor : PanelTopologyContributor {
             }
         }
 
-        val maxGlobalMods = 26
-        val visibleMods: Map<String, ModAttribution> = if (seenMods.size <= maxGlobalMods) {
-            seenMods
-        } else {
-            val selModId = selectedNodeId?.takeIf { it.startsWith("mxmod:") }?.removePrefix("mxmod:")
-            val selHostMods = if (selHostCls != null) {
-                focusTargets.firstOrNull { it.targetClass == selHostCls }?.items?.map { it.sourceMod.modId }?.toSet().orEmpty()
-            } else {
-                emptySet()
-            }
-            val orderedMods = seenMods.entries.sortedWith(
-                compareByDescending<Map.Entry<String, ModAttribution>> { it.key == selModId }
-                    .thenByDescending { it.key in selHostMods }
-                    .thenByDescending { it.key.startsWith("epiphy") }
-                    .thenByDescending { modTouchCounts[it.key] ?: 0 }
-                    .thenBy { it.value.displayName }
-            )
-            val kept = LinkedHashMap<String, ModAttribution>(maxGlobalMods + 2)
-            for (e in orderedMods) {
-                if (kept.size >= maxGlobalMods && e.key !in selHostMods && e.key != selModId) break
-                kept[e.key] = e.value
-            }
-            kept
-        }
+        val visibleMods: Map<String, ModAttribution> = seenMods.entries.sortedWith(
+            compareByDescending<Map.Entry<String, ModAttribution>> { it.key.startsWith("epiphy") }
+                .thenByDescending { modTouchCounts[it.key] ?: 0 }
+                .thenBy { it.value.displayName }
+        ).associateTo(LinkedHashMap(seenMods.size * 2 + 1)) { it.key to it.value }
 
         // Col 0: 来源 Mod 节点（含未走 EOM 的外部 Mod，双击直达其改动足迹）
         var modRow = 0
@@ -949,21 +902,7 @@ object BusMixinPanelContributor : PanelTopologyContributor {
         if (matchedTargets.isEmpty()) return null
 
         val attr = matchedTargets.first().items.first { it.sourceMod.modId.equals(modId, ignoreCase = true) }.sourceMod
-        val maxFootprintTargets = 32
-        val visibleTargets = if (matchedTargets.size <= maxFootprintTargets) {
-            matchedTargets
-        } else {
-            val picked = LinkedHashMap<String, HostTargetSnapshot>(maxFootprintTargets + 2)
-            val selCls = selectedNodeId?.takeIf { it.startsWith("mxfptgt:") }?.removePrefix("mxfptgt:")
-            if (selCls != null) {
-                matchedTargets.firstOrNull { it.targetClass == selCls }?.let { picked[it.targetClass] = it }
-            }
-            for (t in matchedTargets.sortedByDescending { it.items.size }) {
-                if (picked.size >= maxFootprintTargets) break
-                picked.putIfAbsent(t.targetClass, t)
-            }
-            picked.values.toList()
-        }
+        val visibleTargets = matchedTargets.sortedByDescending { it.items.size }
         val configs = visibleTargets.flatMap { t -> t.items.filter { it.sourceMod.modId.equals(modId, ignoreCase = true) }.map { it.configName } }.distinct()
 
         val nodes = ArrayList<PanelTopologyNode>(configs.size + visibleTargets.size + 2)
@@ -1292,8 +1231,5 @@ object BusMixinPanelContributor : PanelTopologyContributor {
     }
 
     private fun isProtectedCorePackage(dotTarget: String): Boolean =
-        dotTarget.startsWith("dev.epiphy.core.") ||
-            dotTarget.startsWith("dev.epiphy.bus.") ||
-            dotTarget.startsWith("dev.epiphy.api.") ||
-            dotTarget.startsWith("dev.epiphy.objectmodel.")
+        ForeignMixinAuditor.isProtectedCorePackage(dotTarget)
 }

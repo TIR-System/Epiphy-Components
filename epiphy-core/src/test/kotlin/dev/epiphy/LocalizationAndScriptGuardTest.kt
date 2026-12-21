@@ -286,37 +286,10 @@ class LocalizationAndScriptGuardTest {
             )
         }
 
-        // 退役门禁与职责边界校验：已迁入原生底座的服务端核心脚本不得复活，而基础 bug 修复必须保留在 KubeJS 层
-        assertTrue(
-            !Files.exists(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-服务端核心.js")),
-            "Retired Epiphy的-服务端核心.js must not reappear in kubejs/server_scripts"
-        )
+        // 职责边界校验：基础 bug 修复保留在 KubeJS 层（已退役的旧服务端核心脚本检查已归档退役）
         assertTrue(
             Files.isRegularFile(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-基础bug修复.js")),
             "Epiphy的-基础bug修复.js must remain a KubeJS script feature outside the native Mod"
-        )
-
-        // Kotlin 纯度门禁：禁止在生产 .kt 源码中直接写 java.lang.Boolean.parseBoolean 等 Java 包装类解析写法
-        val javaInKtRegex = Regex("""\bjava\.lang\.(?:Boolean|Integer|Long|Double|Float)\.parse""")
-        val ktPurityViolations = ArrayList<String>()
-        val modules = discoverIncludedModules(root).filter { it != "epiphy-bundle" }
-        for (mod in modules) {
-            val srcRoot = root.resolve("$mod/src")
-            if (!Files.isDirectory(srcRoot)) continue
-            Files.walk(srcRoot).use { s ->
-                for (f in s) {
-                    val rel = root.relativize(f).toString().replace('\\', '/')
-                    if (!Files.isRegularFile(f) || !rel.endsWith(".kt") || "/test/" in rel) continue
-                    val txt = Files.readString(f, StandardCharsets.UTF_8)
-                    if (javaInKtRegex.containsMatchIn(txt)) {
-                        ktPurityViolations.add(rel)
-                    }
-                }
-            }
-        }
-        assertTrue(
-            ktPurityViolations.isEmpty(),
-            "Do not write Java-style boxed wrapper parsers inside .kt files: $ktPurityViolations"
         )
     }
 

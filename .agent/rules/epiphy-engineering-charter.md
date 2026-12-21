@@ -44,7 +44,7 @@ flowchart LR
   - `/epiphy` 根指令、权限核验与交互式 `help` ➔ 统一经 `EpiphySubcommandRegistry` / `NativePermissionValve` 挂载，功能模块严禁绕过注册表或使用原生 `CommandSourceStack.hasPermission`；
   - V7 扁平命令词法解析与 Schema 驱动补全 ➔ 统一复用 `epiphy-api` 的 `V7FlatSpecParser` 与 `epiphy-core` 补全骨架，功能模块严禁各自手写独立的 `key=value` 正则分词器；
   - 服务端 ➔ 客户端大资产显式分片下放 ➔ 统一复用 `epiphy-core` 的 `EpiphyAssetDistributionService`，功能模块严禁私建独立分片传输协议。
-  - 上述归属红线由 `EngineeringCharterGuardTest` 与 `epiphy-bundle` 字节码门禁联合执行强制自动化审查，不允许跳过。
+  - 上述归属红线由 `ModuleOwnershipAndBusGuardTest`、`BytecodeSafetyGuardTest` 与 `epiphy-bundle` 字节码门禁联合执行强制自动化审查，不允许跳过。
 - **防止语言混写回潮**：单个生产 `.kt` 文件内 `@JvmStatic` 超过 6 个时由门禁自动拦截，促使其收敛为纯 Java 17 静态工具类。
 
 ### 1.3 基础模块热路径性能与慎用反射铁律（自动化字节码门禁守护）
@@ -124,7 +124,7 @@ Bus 可以依照通用契约执行准入、限额、隔离、路由、事件分�
    - 权限授权、撤销墓碑、认证模式与模组全局配置必须存放在 `<gameDir>/epiphy-data/` 或 `<gameDir>/config/` 下，严禁存放在 `saves/<world>/` 世界存档内部，亦不得从存档内部导入权限配置。
 3. **分组件独立持有文本与控制总线统一拼合红线（严禁硬编码提示与上游堆砌文案）**：
    - 错误报告、游戏内提示、指令反馈（如 `/epiphy` 权限阀与诊断输出）、配置中心与控制面板等涉及玩家可见显示或跨语种排障提示的内容，**严禁在源码中硬编码单语字符串**（须同时支持英文区 `en_us` 与中文区 `zh_cn` 用户）；
-   - **各组件独立持有、经控制总线拼合管理**：每个模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops` 等）必须在各自的 `assets/<modid>/lang/{en_us,zh_cn}.json` 中维护属于自身的文本，并在初始化时注册至控制总线的 `BusTextCatalog` 统一拼合管理；**严禁将下游子模块的本地化词条堆放在上游 `epiphy-core` 的语言文件中**（由 `EngineeringCharterGuardTest` 自动校验双语键对齐、无硬编码单语提示及无跨层词条越界）。
+   - **各组件独立持有、经控制总线拼合管理**：每个模块（`epiphy-core`、`epiphy-bus`、`epiphy-surface2d`、`epiphy-fx3d`、`epiphy-audio`、`epiphy-worldops` 等）必须在各自的 `assets/<modid>/lang/{en_us,zh_cn}.json` 中维护属于自身的文本，并在初始化时注册至控制总线的 `BusTextCatalog` 统一拼合管理；**严禁将下游子模块的本地化词条堆放在上游 `epiphy-core` 的语言文件中**（由 `LocalizationAndScriptGuardTest` 与 `EpiphyCommitGate` 自动校验双语键对齐、无硬编码单语提示及无跨层词条越界）。
 4. **改动验证**：
    - 修改代码、注释或文档后，必须在仓库根目录运行 `./gradlew check build`，确认 V7 契约、字节码双端隔离、无 Kotlin 标准库捆绑、模块化装配、分模块本地化及工程宪章门禁全部通过；
    - Git 提交信息遵循双语格式：`<subject> [(<scope>)] <中文说明> | <English description>`。
@@ -190,13 +190,13 @@ flowchart TD
 4. **移植 / 重构变更强制留档与审查制度（不允许跳过）**：
    - 凡在移植、重构、模块化拆分或协议升级过程中，对既有公开能力、指令、子命令、参数或配置项进行**删除、精简或语义更改**，**必须留档**至 [`docs/migration-ledger.md`](../../docs/migration-ledger.md)；
    - 每条台账记录必须如实填写 7 列：`ID | 来源模块 | 变更类型(REMOVED/CHANGED/REPLACED) | 原形态 | 新形态/替代方案 | 原因 | 审查状态(VERIFIED/APPROVED_REMOVED/IN_PROGRESS)`；
-   - 未经留档与审查的静默功能删减视为工程事故；`EngineeringCharterGuardTest` 在每次 `./gradlew check` 时强制校验台账完整性与子指令元数据齐全性。
+   - 未经留档与审查的静默功能删减视为工程事故；`EpiphyCommitGate` 与 `ModuleOwnershipAndBusGuardTest` 在每次提交与 `./gradlew check` 时强制校验台账完整性与子指令元数据齐全性。
 
 ---
 
 ## 7. GUI 控制面板与可视化平台禁令
 
-游戏内控制面板、新手引导、调试窗口及 EOM 注入点可视化平台在推进过程中必须严格遵守以下专属红线（由 `EngineeringCharterGuardTest` 自动审查）：
+游戏内控制面板、新手引导、调试窗口及 EOM 注入点可视化平台在推进过程中必须严格遵守以下专属红线（由 `GuiPlatformAndStudioGuardTest` 自动审查）：
 
 1. **契约层宿主零渗透、GUI 纯基座职责隔离与 EOM 检视模型跨环境复用**：
    - `:epiphy-api` 下的 `dev.epiphy.api.panel.*` 横向面板描述符与控件契约必须保持宿主、渲染 API 与脚本引擎无关，严禁引入 `net.minecraft.*`、`com.mojang.*`、`GuiGraphics`、`Screen`、`AbstractWidget`、`RenderSystem`、`GL11` 或 `GLFW`；

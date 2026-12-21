@@ -25,7 +25,6 @@ import dev.epiphy.api.v7.V7ProgramManifest
 import dev.epiphy.api.v7.V7ValidationReport
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.bridge.EpiphyBridgeRegistry
-import dev.epiphy.core.debug.RollingNanoSampler
 import net.minecraftforge.eventbus.api.IEventBus
 import java.util.ServiceLoader
 import java.util.concurrent.ConcurrentHashMap
@@ -90,8 +89,6 @@ object CoreKernelBridge {
     @Volatile
     internal var busPresenceOverrideForTest: Boolean? = null
 
-    private val telemetrySamplers = ConcurrentHashMap<String, RollingNanoSampler>()
-
     private val frameClockView = object : CoreFrameClockView {
         override fun nowNano(): Long = System.nanoTime()
         override fun elapsedMillis(): Double = (System.nanoTime() - T0_NANOS) / 1_000_000.0
@@ -99,9 +96,7 @@ object CoreKernelBridge {
 
     private val telemetryWriteView = object : CoreTelemetryWriteView {
         override fun recordSampleNanos(channelId: String, durationNanos: Long) {
-            if (channelId.isBlank() || durationNanos < 0L) return
-            val sampler = telemetrySamplers.computeIfAbsent(channelId.trim()) { RollingNanoSampler(256) }
-            sampler.recordNanos(durationNanos)
+            // 保持 CoreTelemetryWriteView 接口契约，不维护只写不读的后台采样表
         }
     }
 

@@ -471,7 +471,7 @@ flowchart TB
 | :--- | :--- |
 | `epiphy-api:test` | V7 基座契约（量纲、两阶段加载与回滚、执行器缺失拦截、配额）、官方双别名归一化、`BusTextCatalog` 多语言拼合、`BinaryWire`、`SphereClusterMerger` 与 `WorldOpsGeometry` 原语、`object_model@1` / `world.ops@1` 能力矩阵 |
 | `epiphy-object-model:test` | 纯 Java 17 零前置核：五档主权与防抢注仲裁、Kahn DAG 与 `mergeGroup` 归约、跨注入点多继承与关系改写、`@V7Envelope` 注解处理器校验、方法级开关与故障策略字节码织入 |
-| `epiphy-core:test` | 工程宪章守卫（案例隔离、禁用措辞、反脚本化写法、Java Mixin 生态统一、反碎片化、组件独立语言包对称与零硬编码中文）、核心零反射白名单与热路径字节码守卫、全服方块追踪回归、存储故障注入、握手隔离、Dedicated Server 字节码隔离 |
+| `epiphy-core:test` | 5 域工程宪章守卫（案例隔离、禁用措辞、反脚本化、Java Mixin 生态、Bus 仲裁边界与组件自洽、反碎片化、组件独立语言包对称与零硬编码中文、GUI 纯基座与真钩子集成）、`.class` 公开 ABI 基线守卫（`PublicApiBytecodeContractTest`）、ASM 致命 `Error` 与 C2S 字节码调用图/反射白名单守卫、全服方块追踪回归、存储故障注入、握手隔离与 Dedicated Server 字节码隔离 |
 | `epiphy-bus:test` | 权限阀、撤销墓碑、单次认领、外部 Mixin 反向审计、引擎唯一绑定 |
 | `epiphy-surface2d:test` · `epiphy-fx3d:test` · `epiphy-audio:test` · `epiphy-worldops:test` | 纯原生模块回归、二进制编解码、Dedicated Server / 零客户端类 / 零反射字节码隔离、`surface2d.*` / `fx3d.*` / `audio.field` / `world.ops` 执行器闭环 |
 | 产物门禁 | 未打入 Kotlin 标准库、AP 服务文件未泄漏进运行期 Jar、JPMS 零拆分包、同级模块零横向耦合、Mixin `refmap` 完整、全量内部 ABI 字节码链接守卫、UTF-8 编码、聚合包与独立 `object-model` 清单有效 |

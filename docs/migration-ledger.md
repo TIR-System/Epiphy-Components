@@ -2,7 +2,7 @@
 
 > **制度依据**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) §6.4。  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。  
-> **强制门禁**：`EngineeringCharterGuardTest` 每次执行 `./gradlew check` 时强制校验本台账的表格结构与字段完整性。  
+> **强制门禁**：`tools/EpiphyCommitGate.java` 每次预提交与全树扫描时强制校验本台账的表格结构与字段完整性。  
 > **状态取值**：`VERIFIED`（源码已接通并通过仓库内自动化契约/消费者单测；不代替实机整包压测或公开发版承诺）、`APPROVED_REMOVED`（经审查批准永久移除）、`IN_PROGRESS`（正在恢复/重构中）。
 
 | ID | 来源模块 | 变更类型 | 原形态 | 新形态/替代方案 | 原因 | 审查状态 |
@@ -29,3 +29,4 @@
 | MIG-KJS-001 | `legacy-kubejs` / `epiphy-core` / `epiphy-bus` | REPLACED | 以纯 KubeJS 脚本格式实现并提供 Epiphy 功能组件本体（`legacy-kubejs` 分支，Tag `v6.3.0-kubejs-eol`） | 纯 KubeJS 格式功能提供版正式 **EOL（停止维护）**，功能本体全部迁入原生 Mod；同时原生 Mod 内置的 KubeJS 调用网关（`EpiphyKubeJSPlugin` / `EpiphyBusKubeJSPlugin`）与原版数据包 V7、Kotlin/Java API 并列作为**长期受支持、欢迎贡献与反馈**的官方调用入口（除非未来 KubeJS 本身不再作为新版 MC 主流脚本工具） | 区分「KubeJS 格式实现功能本体（EOL）」与「通过 KubeJS 调用原生 Mod 功能（长期受支持）」 | VERIFIED |
 | MIG-EOM-003 | `epiphy-object-model` | CHANGED | `CompiledDispatchPlan.executeTopology` 向 `EomMergeCombinator.merge(groupName, branchResults)` 传入可变 `LinkedHashMap`，归约器键冲突按需延迟触发 | `branchResults` 改为只读不可变视图（直接 `put`/`remove`/`clear` 抛出 `UnsupportedOperationException`，需改动的调用方先执行 `new LinkedHashMap<>(branchResults)` 复制再修改）；`executeTopology` 在任意单元执行前以 O(K) 前置校验空白规范化后的归约器键冲突；高频热路径新增 `bindCombinators(Map)` 返回 `BoundCombinators` 并经 `executeBoundTopology(...)` 调用，保留 `executeTopology(..., null, ...)` 源码兼容 | 防止归约器回调修改共享分支快照、消除非法配置产生部分副作用后才报错的行为，并避免重复执行时的归约器映射扫描退化 | VERIFIED |
 | MIG-STUDIO-REV-001 | `epiphy-surface2d` | CHANGED | 按名称确认覆盖或删除，创建后重新读取当前文件 | 绑定实际发布版本，确认过期时重新提示，删除冲突时刷新列表。直接传入覆盖标志仍须匹配待确认记录 | 保护其他编辑者的新内容 | VERIFIED |
+| MIG-CORE-006 | `epiphy-bus` -> `epiphy-core` | CHANGED | `/epiphy debug`（含 `help`、`renderperf` 及 `epiphy_bus.debug.*` 词条）硬编码于 `NativePermissionValve`，`core-lite` 下不可用且漏挂模块别名 | 迁回 `epiphy-core` 的 `EpiphyDebugSubcommand` 经 `EpiphySubcommandRegistry` 统一挂载（`core-bus` 自动补 `help` 与三态 `ADMIN` 治理，`core-lite` 恢复自洽诊断与别名挂载），文案键归属 `epiphy.debug.*` | 对齐 Bus 仲裁边界与组件自洽原则 | VERIFIED |

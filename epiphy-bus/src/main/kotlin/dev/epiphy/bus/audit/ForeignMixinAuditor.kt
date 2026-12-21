@@ -32,12 +32,15 @@ object ForeignMixinAuditor {
         "epiphy_audio.mixins.json"
     )
 
-    private val PROTECTED_DOT_PREFIXES: List<String> = listOf(
+    internal val PROTECTED_DOT_PREFIXES: List<String> = listOf(
         "dev.epiphy.core.",
         "dev.epiphy.bus.",
         "dev.epiphy.api.",
         "dev.epiphy.objectmodel."
     )
+
+    internal fun isProtectedCorePackage(dotTarget: String): Boolean =
+        PROTECTED_DOT_PREFIXES.any { dotTarget.startsWith(it) }
 
     private val SYNTHETIC_MIXIN_METHOD_PREFIXES: List<String> = listOf(
         "handler$",

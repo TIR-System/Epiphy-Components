@@ -356,11 +356,6 @@ class StudioViewModel(
         refreshPendingClipboardImportForCurrentMode()
     }
 
-    /**
-     * 在导入差异预览弹窗内切换「替换 / 合并」模式并实时重算字段差异清单。
-     */
-    fun toggleImportModeInPreview(): ImportApplyMode = toggleImportApplyMode()
-
     fun updateDraftTitleInput(rawInput: String) {
         val tid = currentTarget()?.targetId ?: activeTargetId ?: return
         val session = sessionFor(tid)

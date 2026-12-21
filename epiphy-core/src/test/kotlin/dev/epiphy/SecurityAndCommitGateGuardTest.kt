@@ -164,7 +164,8 @@ class SecurityAndCommitGateGuardTest {
             assertEquals(0, runCmd("git", "commit", "-m", "chore: initial baseline").first)
             assertEquals(0, runCmd("git", "config", "--local", "core.hooksPath", ".githooks").first)
 
-            // 负例 1：缺少 .git/epiphy-audit 记录直接执行 git commit -> 必须被真实 pre-commit 钩子拦截
+            // 负例：缺少 .git/epiphy-audit 记录直接执行 git commit -> 必须被真实 .githooks/pre-commit 钩子拦截
+            // （其余双语漂移、断链、占位词、公开表面与台账矩阵均由 tools/GateControls.java 完整覆盖，不在此重复）
             Files.writeString(
                 tempRepo.resolve("epiphy-demo/src/test/kotlin/DemoTest.kt"),
                 "package demo\nclass DemoTest { fun ok() {} }\n",
@@ -175,120 +176,23 @@ class SecurityAndCommitGateGuardTest {
             assertTrue(noAuditExit != 0, "git commit without pre-commit audit record must fail, output:\n$noAuditOut")
             assertTrue(noAuditOut.contains("epiphy-audit"), "Expected audit block diagnostic, got:\n$noAuditOut")
 
-            // 正例对照 (Control)：仅修改单语 README.md 修正错别字（无公开表面变化、无单边正式文档导航漂移）-> 允许签发凭证，不误报 Bilingual README drift
-            assertEquals(0, runCmd("git", "checkout", "HEAD", "--", "epiphy-demo/src/test/kotlin/DemoTest.kt").first)
-            Files.writeString(tempRepo.resolve("README.md"), "# Demo\n\n初始架构与使用说明（修正一处中文错别字）。\n", StandardCharsets.UTF_8)
-            assertEquals(0, runCmd("git", "add", "README.md").first)
-            val (typoRecExit, typoRecOut) = runCmd(
-                javaBin, "-Dfile.encoding=UTF-8", "tools/EpiphyCommitGate.java", "record",
-                "--repo", tempRepo.toString(),
-                "--ai", "JUnit / GateIntegrationFixture",
-                "--role", "Verify single-language typo fix contract",
-                "--changes", "修正中文错别字",
-                "--removed", "无删除",
-                "--unfinished", "无未完项",
-                "--doc-impact", "仅修正中文表述",
-                "--verification", "scan passed"
-            )
-            assertEquals(0, typoRecExit, "Typo fix in single README without contract drift must be allowed:\n$typoRecOut")
-
-            // 负例 2：单边在 README.md 新增正式文档导航入口而 README_EN.md 未同步 -> 必须被拦截
-            Files.writeString(tempRepo.resolve("README.md"), "# Demo\n\n详见[迁移台账](docs/migration-ledger.md)。\n", StandardCharsets.UTF_8)
-            assertEquals(0, runCmd("git", "add", "README.md").first)
-            val (driftExit, driftOut) = runCmd(javaBin, "-Dfile.encoding=UTF-8", "tools/EpiphyCommitGate.java", "verify", "--repo", tempRepo.toString())
-            assertTrue(driftExit != 0 && driftOut.contains("Bilingual README drift"), "Expected bilingual navigation drift rejection, got:\n$driftOut")
-            assertEquals(0, runCmd("git", "checkout", "HEAD", "--", "README.md").first)
-            Files.writeString(
-                tempRepo.resolve("epiphy-demo/src/test/kotlin/DemoTest.kt"),
-                "package demo\nclass DemoTest { fun ok() {} }\n",
-                StandardCharsets.UTF_8
-            )
-            assertEquals(0, runCmd("git", "add", "epiphy-demo/src/test/kotlin/DemoTest.kt").first)
-
-            // 负例 3：新增公开指令字面量与 Studio 参数，但未更新任何文档 -> 必须被拦截
-            Files.writeString(
-                tempRepo.resolve("epiphy-demo/src/main/kotlin/DemoCommands.kt"),
-                "package demo\nobject DemoCommands {\n    fun reg() {\n        Commands.literal(\"legacy_action\")\n        Commands.literal(\"force\")\n        StudioParamSpec.Toggle(\"forceUndo\", \"lbl\", false)\n    }\n}\n",
-                StandardCharsets.UTF_8
-            )
-            assertEquals(0, runCmd("git", "add", "epiphy-demo/src/main/kotlin/DemoCommands.kt").first)
-            val (undocExit, undocOut) = runCmd(javaBin, "-Dfile.encoding=UTF-8", "tools/EpiphyCommitGate.java", "verify", "--repo", tempRepo.toString())
-            assertTrue(
-                undocExit != 0 && undocOut.contains("Public surface changed without complete documentation update"),
-                "Expected undocumented public surface rejection, got:\n$undocOut"
-            )
-
-            // 负例 4：补了双语文档，但文档内含有失效相对链接与 TODO 占位词 -> 必须被拦截
-            Files.writeString(
-                tempRepo.resolve("README.md"),
-                "# Demo\n\n新增 `force` 与 `forceUndo` 参数，详见[缺失文档](docs/non_existent.md)。TODO 以后再写。\n",
-                StandardCharsets.UTF_8
-            )
-            Files.writeString(
-                tempRepo.resolve("README_EN.md"),
-                "# Demo\n\nAdded `force` and `forceUndo` options; see [guide](docs/migration-ledger.md).\n",
-                StandardCharsets.UTF_8
-            )
-            assertEquals(0, runCmd("git", "add", "README.md", "README_EN.md").first)
-            val (badDocExit, badDocOut) = runCmd(javaBin, "-Dfile.encoding=UTF-8", "tools/EpiphyCommitGate.java", "verify", "--repo", tempRepo.toString())
-            assertTrue(
-                badDocExit != 0 &&
-                    badDocOut.contains("broken relative documentation link") &&
-                    badDocOut.contains("unfinished documentation placeholder"),
-                "Expected broken link and placeholder rejection, got:\n$badDocOut"
-            )
-
-            // 正例 1：补齐完整双语文档（链接有效、无占位词、无未闭合围栏），签发预提交审计记录后真实 git commit 放行
-            Files.writeString(
-                tempRepo.resolve("README.md"),
-                "# Demo\n\n新增 `force` 子命令与 `forceUndo` Studio 参数，详见[迁移台账](docs/migration-ledger.md)。\n\n```kotlin\nval forceUndo = true\n```\n",
-                StandardCharsets.UTF_8
-            )
-            Files.writeString(
-                tempRepo.resolve("README_EN.md"),
-                "# Demo\n\nAdded `force` subcommand and `forceUndo` Studio option; see [ledger](docs/migration-ledger.md).\n\n```kotlin\nval forceUndo = true\n```\n",
-                StandardCharsets.UTF_8
-            )
-            assertEquals(0, runCmd("git", "add", "README.md", "README_EN.md").first)
+            // 正例：按规程签发 STAGED 留档记录后，真实 git commit 经 pre-commit 钩子放行
             val (recExit, recOut) = runCmd(
                 javaBin, "-Dfile.encoding=UTF-8", "tools/EpiphyCommitGate.java", "record",
                 "--repo", tempRepo.toString(),
                 "--ai", "JUnit / GateIntegrationFixture",
-                "--role", "Verify full pre-commit audit and hook pipeline",
+                "--role", "Verify pre-commit hook end-to-end wiring",
                 "--test-contract", "preserved", "--reason", "DemoTest fixture adds a helper only, no assertion changes",
-                "--changes", "新增 force 指令与 forceUndo 参数并同步中英文档",
+                "--changes", "为 DemoTest 增加辅助方法",
                 "--removed", "无删除项",
-                "--unfinished", "无未完成占位项",
-                "--doc-impact", "已同步更新 README.md 与 README_EN.md 参数说明",
-                "--verification", "./gradlew :epiphy-demo:test EngineeringCharterGuardTest passed"
+                "--unfinished", "无未完成项",
+                "--doc-impact", "无公开表面变更",
+                "--verification", "GateControls passed"
             )
-            assertEquals(0, recExit, "Expected record to succeed on complete docs, output:\n$recOut")
+            assertEquals(0, recExit, "Expected record to succeed on valid staged tree, output:\n$recOut")
 
-            val (okCommitExit, okCommitOut) = runCmd("git", "commit", "-m", "feat (demo) 新增 force 参数 | Add force option")
+            val (okCommitExit, okCommitOut) = runCmd("git", "commit", "-m", "test (demo) 验证预提交钩子接线 | Verify pre-commit hook wiring")
             assertEquals(0, okCommitExit, "Expected compliant git commit to pass pre-commit hook, output:\n$okCommitOut")
-
-            // 负例 5：删除既有公开指令 legacy_action 但未登记 docs/migration-ledger.md -> 必须被拦截
-            Files.writeString(
-                tempRepo.resolve("epiphy-demo/src/main/kotlin/DemoCommands.kt"),
-                "package demo\nobject DemoCommands {\n    fun reg() {\n        Commands.literal(\"force\")\n        StudioParamSpec.Toggle(\"forceUndo\", \"lbl\", false)\n    }\n}\n",
-                StandardCharsets.UTF_8
-            )
-            Files.writeString(
-                tempRepo.resolve("README.md"),
-                "# Demo\n\n移除旧 `legacy_action`，保留 `force` 与 `forceUndo`。\n",
-                StandardCharsets.UTF_8
-            )
-            Files.writeString(
-                tempRepo.resolve("README_EN.md"),
-                "# Demo\n\nRemoved `legacy_action`; kept `force` and `forceUndo`.\n",
-                StandardCharsets.UTF_8
-            )
-            assertEquals(0, runCmd("git", "add", "epiphy-demo/src/main/kotlin/DemoCommands.kt", "README.md", "README_EN.md").first)
-            val (noLedgerExit, noLedgerOut) = runCmd(javaBin, "-Dfile.encoding=UTF-8", "tools/EpiphyCommitGate.java", "verify", "--repo", tempRepo.toString())
-            assertTrue(
-                noLedgerExit != 0 && noLedgerOut.contains("migration-ledger.md"),
-                "Expected missing migration-ledger entry rejection when removing public command, got:\n$noLedgerOut"
-            )
         } finally {
             tempRepo.toFile().deleteRecursively()
         }

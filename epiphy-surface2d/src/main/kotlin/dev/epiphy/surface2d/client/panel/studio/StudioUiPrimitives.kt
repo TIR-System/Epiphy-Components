@@ -63,12 +63,6 @@ internal object StudioUiPrimitives {
         )
     }
 
-    fun ellipsize(font: Font, text: String, maxWidth: Int): String {
-        if (maxWidth <= 8) return ""
-        if (font.width(text) <= maxWidth) return text
-        val ellipsis = "..."
-        val ellW = font.width(ellipsis)
-        val sub = font.plainSubstrByWidth(text, max(1, maxWidth - ellW))
-        return sub + ellipsis
-    }
+    fun ellipsize(font: Font, text: String, maxWidth: Int): String =
+        dev.epiphy.surface2d.client.panel.PanelIndustrialWidgets.ellipsize(font, text, maxWidth)
 }

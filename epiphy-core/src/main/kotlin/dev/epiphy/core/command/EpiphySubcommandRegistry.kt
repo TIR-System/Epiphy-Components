@@ -106,6 +106,18 @@ object EpiphySubcommandRegistry {
             val built = entry.nodeBuilder { src, _ -> isTrustedDirectAdmin(src) }
             built.requires { src -> isTrustedDirectAdmin(src) }
             root = root.then(built)
+            for (alias in entry.aliases) {
+                val aliasBuilt = entry.nodeBuilder { src, _ -> isTrustedDirectAdmin(src) }
+                val aliasNode = Commands.literal(alias)
+                    .requires { src -> isTrustedDirectAdmin(src) }
+                if (aliasBuilt.command != null) {
+                    aliasNode.executes(aliasBuilt.command)
+                }
+                for (child in aliasBuilt.arguments) {
+                    aliasNode.then(child)
+                }
+                root = root.then(aliasNode)
+            }
         }
         event.dispatcher.register(root)
     }

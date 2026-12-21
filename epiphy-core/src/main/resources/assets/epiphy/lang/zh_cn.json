@@ -128,5 +128,25 @@
   "epiphy.studio.eom.param.presetRedirects.tooltip": "逗号分隔的预设域重定向规则（例如 domain:from->to）。",
   "epiphy.studio.eom.export.noCmdOrDefineReason": "object_model 声明受管织入单元与冷路径重编译契约，不提供聊天栏扁平命令或静态 define 视觉预设；请使用 V7 JSON 或 KubeJS。",
   "epiphy.studio.eom.import.unknownOp": "拒绝导入：object_model 仅支持 'register' 与 'revoke'，不支持 '%s'。",
-  "epiphy.studio.eom.import.invalidParam": "拒绝导入：object_model 参数 '%s' 超出范围或枚举值非法。"
+  "epiphy.studio.eom.import.invalidParam": "拒绝导入：object_model 参数 '%s' 超出范围或枚举值非法。",
+
+  "epiphy.help.debug.summary": "全模块运行诊断、健康自检与 EOM 决策树查看",
+  "epiphy.help.debug.scope.root": "诊断中心完整访问与动作执行",
+  "epiphy.help.debug.scope.status": "查看底座模式与各模块诊断摘要",
+  "epiphy.help.debug.scope.checks": "运行全部子系统健康自检",
+  "epiphy.help.debug.scope.action": "触发指定诊断模块注册的动作",
+  "epiphy.help.debug.cmd.status": "查看当前底座模式与全模块运行摘要",
+  "epiphy.help.debug.cmd.checks": "运行各子系统健康自检并报告异常项",
+  "epiphy.help.debug.cmd.module": "查看指定诊断模块（如 core / bus / audio / surface2d）的详细指标",
+  "epiphy.help.debug.cmd.action": "执行指定模块暴露的诊断动作（如 clear / reset）",
+  "epiphy.help.debug.cmd.log": "切换指定模块（或 * 全局）的运行期 DEBUG 日志开关",
+  "epiphy.help.debug.cmd.renderperf": "控制客户端渲染性能统计面板（on/off/dump/reset）",
+
+  "epiphy.debug.status_header": "§b[Epiphy 诊断中心] §7底座模式: §e%s §7| 诊断模块: §f%s",
+  "epiphy.debug.provider_not_found": "§c[Epiphy Debug] 未找到诊断模块 '%s'，可用: %s",
+  "epiphy.debug.log_toggled": "§a[Epiphy Debug] 模块 '%s' 调试日志已设为 %s。",
+  "epiphy.debug.action_unregistered": "动作未注册或无输出。",
+  "epiphy.debug.health_header": "§b[Epiphy 健康自检] §7共 %s 项，异常: %s",
+  "epiphy.debug.renderperf_invalid": "§c[Epiphy Debug] 未知的 renderperf 操作 '%s'（支持 on|off|dump|reset）。",
+  "epiphy.debug.renderperf_sent": "§a[Epiphy Debug] 已下发 renderperf '%s' 指令至 %s 个客户端。"
 }

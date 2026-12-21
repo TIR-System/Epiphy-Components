@@ -1012,65 +1012,6 @@ class NativePermissionValve internal constructor(
         selection: Commands.CommandSelection
     ) {
         val authNode = buildFullAuthNode()
-        val debugNode = buildNativeDebugNode()
-        // 将内置 debug 子指令同步登记至元数据表，使 /epiphy help、/epiphy auth scopes 与未授权拦截保持一致
-        registerSubcommandMeta(
-            RegisteredSubcommandMeta(
-                name = "debug",
-                summary = "epiphy_bus.help.debug.summary",
-                policy = PermissionPolicy.ADMIN,
-                scopes = listOf(
-                    "debug" to "epiphy_bus.help.debug.scope.root",
-                    "debug.status" to "epiphy_bus.help.debug.scope.status",
-                    "debug.checks" to "epiphy_bus.help.debug.scope.checks",
-                    "debug.action" to "epiphy_bus.help.debug.scope.action"
-                ),
-                helpItems = listOf(
-                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
-                        syntax = "/epiphy debug status",
-                        descKey = "epiphy_bus.help.debug.cmd.status",
-                        clickCommand = "/epiphy debug status",
-                        runDirectly = true,
-                        scope = "debug.status"
-                    ),
-                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
-                        syntax = "/epiphy debug checks",
-                        descKey = "epiphy_bus.help.debug.cmd.checks",
-                        clickCommand = "/epiphy debug checks",
-                        runDirectly = true,
-                        scope = "debug.checks"
-                    ),
-                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
-                        syntax = "/epiphy debug module <id>",
-                        descKey = "epiphy_bus.help.debug.cmd.module",
-                        clickCommand = "/epiphy debug module ",
-                        runDirectly = false,
-                        scope = "debug.status"
-                    ),
-                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
-                        syntax = "/epiphy debug action <provider> <action>",
-                        descKey = "epiphy_bus.help.debug.cmd.action",
-                        clickCommand = "/epiphy debug action ",
-                        runDirectly = false,
-                        scope = "debug.action"
-                    ),
-                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
-                        syntax = "/epiphy debug log <module|*> <on|off>",
-                        descKey = "epiphy_bus.help.debug.cmd.log",
-                        clickCommand = "/epiphy debug log * on",
-                        runDirectly = false,
-                        scope = "debug.action"
-                    ),
-                    dev.epiphy.core.command.EpiphySubcommandRegistry.CommandHelpItem(
-                        syntax = "/epiphy debug renderperf <on|off|dump|reset> [players]",
-                        descKey = "epiphy_bus.help.debug.cmd.renderperf",
-                        clickCommand = "/epiphy debug renderperf dump",
-                        runDirectly = false,
-                        scope = "debug.action"
-                    )
-                )
-            )
-        )
 
         val helpNode = Commands.literal("help")
             .executes { ctx -> sendAggregatedHelp(ctx.source, null) }
@@ -1092,13 +1033,12 @@ class NativePermissionValve internal constructor(
             .executes { ctx -> sendAggregatedHelp(ctx.source, null) }
             .then(helpNode)
             .then(authNode)
-            .then(debugNode)
 
-        // 先将独立功能模块通过 EpiphySubcommandRegistry 登记的子指令同步写入元数据表（自动附加 help 子命令、裸命令自动弹帮助与别名挂载）
+        // 先将独立功能模块（含 epiphy-core 自洽注册的 debug）通过 EpiphySubcommandRegistry 登记的子指令同步写入元数据表
         val externalMounted = HashSet<String>()
         for (ext in dev.epiphy.core.command.EpiphySubcommandRegistry.snapshotEntries()) {
-            if (ext.name == "debug" || ext.name == "auth" || ext.name == "help") continue
-            val scopePolicy = PermissionPolicy.AUTHORIZED.copy(allowSubScopes = true)
+            if (ext.name == "auth" || ext.name == "help") continue
+            val scopePolicy = if (ext.name == "debug") PermissionPolicy.ADMIN else PermissionPolicy.AUTHORIZED.copy(allowSubScopes = true)
             registerSubcommandMeta(
                 RegisteredSubcommandMeta(
                     name = ext.name,
@@ -1121,7 +1061,7 @@ class NativePermissionValve internal constructor(
             built.requires { src -> canSeeSubcommand(src, ext.scope, scopePolicy) }
             root = root.then(built)
             for (alias in ext.aliases) {
-                if (alias == "debug" || alias == "auth" || alias == "help") continue
+                if (alias == "auth" || alias == "help") continue
                 val aliasBuilt = ext.nodeBuilder { src, reqScope ->
                     checkSourceOrReject(src, reqScope.ifBlank { ext.scope }, scopePolicy)
                 }
@@ -1138,7 +1078,7 @@ class NativePermissionValve internal constructor(
         }
 
         for (subName in subcmdOrder) {
-            if (subName == "debug" || subName in externalMounted) continue
+            if (subName in externalMounted) continue
             val meta = registeredSubcommands[subName] ?: continue
             val factory = meta.nodeFactory ?: continue
             val built = runCatchingNonFatal { factory.build(dispatcher, buildContext, selection) }.getOrNull() ?: continue
@@ -1148,201 +1088,6 @@ class NativePermissionValve internal constructor(
         }
 
         dispatcher.register(root)
-    }
-
-    private fun buildNativeDebugNode(): LiteralArgumentBuilder<CommandSourceStack> {
-        fun sendStatus(source: CommandSourceStack): Int {
-            if (!checkSourceOrReject(source, "debug.status", PermissionPolicy.ADMIN)) return 0
-            val rt = dev.epiphy.core.EpiphyRuntime
-            rt.ensureInitialized()
-            val busMode = dev.epiphy.api.bus.ControlBusHolder.currentOrNull()?.mode?.name ?: "UNINITIALIZED"
-            val audit = dev.epiphy.bus.audit.ForeignMixinAuditor.latestReport
-            BusMessages.send(
-                source,
-                "epiphy_bus.debug.status_header",
-                busMode,
-                audit.probeReady,
-                audit.foreignHits.size
-            )
-            for (hit in audit.foreignHits) {
-                val tag = BusMessages.textForSource(
-                    source,
-                    if (hit.allowedByEscapeHatch) "epiphy_bus.debug.foreign_allowed" else "epiphy_bus.debug.foreign_warn"
-                )
-                BusMessages.send(source, "epiphy_bus.debug.foreign_item", tag, hit.configName, hit.matchedTargets)
-            }
-            val summaries = rt.debugHub.collectSummaries()
-            for ((pid, summary) in summaries) {
-                source.sendSuccess({ Component.literal("§6  ▸ §f$pid§7: $summary") }, false)
-            }
-            return 1
-        }
-
-        return Commands.literal("debug")
-            .requires { canSeeSubcommand(it, "debug.status", PermissionPolicy.ADMIN) }
-            .executes { ctx -> sendStatus(ctx.source) }
-            .then(Commands.literal("help").executes { ctx -> sendAggregatedHelp(ctx.source, "debug") })
-            .then(Commands.literal("status").executes { ctx -> sendStatus(ctx.source) })
-            .then(
-                Commands.literal("checks")
-                    .executes { ctx ->
-                        if (!checkSourceOrReject(ctx.source, "debug.checks", PermissionPolicy.ADMIN)) return@executes 0
-                        val checks = dev.epiphy.core.EpiphyRuntime.debugHub.collectAllHealthChecks()
-                        sendHealthChecks(ctx.source, checks)
-                    }
-            )
-            .then(
-                Commands.literal("module")
-                    .then(
-                        Commands.argument("moduleId", StringArgumentType.word())
-                            .suggests { _, builder ->
-                                net.minecraft.commands.SharedSuggestionProvider.suggest(
-                                    dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds(),
-                                    builder
-                                )
-                            }
-                            .executes { ctx ->
-                                if (!checkSourceOrReject(ctx.source, "debug.status", PermissionPolicy.ADMIN)) return@executes 0
-                                val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
-                                val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
-                                if (p == null) {
-                                    BusMessages.send(
-                                        ctx.source,
-                                        "epiphy_bus.debug.provider_not_found",
-                                        modId,
-                                        dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()
-                                    )
-                                    return@executes 0
-                                }
-                                ctx.source.sendSuccess({ Component.literal("§b[Epiphy Debug // ${p.label}] §7${p.summary()}") }, false)
-                                for (line in p.detailLines()) {
-                                    ctx.source.sendSuccess({ Component.literal("§7  $line") }, false)
-                                }
-                                1
-                            }
-                    )
-            )
-            .then(
-                Commands.literal("log")
-                    .then(
-                        Commands.argument("target", StringArgumentType.word())
-                            .suggests { _, builder ->
-                                val targets = listOf("*") + dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()
-                                net.minecraft.commands.SharedSuggestionProvider.suggest(targets, builder)
-                            }
-                            .then(
-                                Commands.argument("state", StringArgumentType.word())
-                                    .suggests { _, builder ->
-                                        net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("on", "off"), builder)
-                                    }
-                                    .executes { ctx ->
-                                        if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
-                                        val target = StringArgumentType.getString(ctx, "target").trim()
-                                        val on = StringArgumentType.getString(ctx, "state").equals("on", ignoreCase = true)
-                                        dev.epiphy.core.EpiphyRuntime.logEngine.setModuleDebug(target, on)
-                                        BusMessages.send(
-                                            ctx.source,
-                                            "epiphy_bus.debug.log_toggled",
-                                            target,
-                                            if (on) "ON" else "OFF"
-                                        )
-                                        1
-                                    }
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("action")
-                    .then(
-                        Commands.argument("moduleId", StringArgumentType.word())
-                            .suggests { _, builder ->
-                                net.minecraft.commands.SharedSuggestionProvider.suggest(
-                                    dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds(),
-                                    builder
-                                )
-                            }
-                            .then(
-                                Commands.argument("actionName", StringArgumentType.word())
-                                    .suggests { _, builder ->
-                                        net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("clear", "reset", "dump"), builder)
-                                    }
-                                    .executes { ctx ->
-                                        if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
-                                        val modId = StringArgumentType.getString(ctx, "moduleId").trim().lowercase(Locale.ROOT)
-                                        val act = StringArgumentType.getString(ctx, "actionName").trim().lowercase(Locale.ROOT)
-                                        val p = dev.epiphy.core.EpiphyRuntime.debugHub.getProvider(modId)
-                                        if (p == null) {
-                                            BusMessages.send(
-                                                ctx.source,
-                                                "epiphy_bus.debug.provider_not_found",
-                                                modId,
-                                                dev.epiphy.core.EpiphyRuntime.debugHub.listProviderIds()
-                                            )
-                                            return@executes 0
-                                        }
-                                        val reply = p.invokeAction(act)
-                                            ?: BusMessages.textForSource(ctx.source, "epiphy_bus.debug.action_unregistered")
-                                        ctx.source.sendSuccess({ Component.literal("§a[Epiphy Debug] $modId/$act -> $reply") }, false)
-                                        1
-                                    }
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("renderperf")
-                    .then(
-                        Commands.argument("op", StringArgumentType.word())
-                            .suggests { _, builder ->
-                                net.minecraft.commands.SharedSuggestionProvider.suggest(listOf("on", "off", "dump", "reset"), builder)
-                            }
-                            .executes { ctx ->
-                                if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
-                                val op = StringArgumentType.getString(ctx, "op").trim().lowercase(Locale.ROOT)
-                                val sp = ctx.source.entity as? ServerPlayer
-                                val targets = if (sp != null) listOf(sp) else ctx.source.server.playerList.players
-                                dispatchRenderPerfCmd(ctx.source, op, targets)
-                            }
-                            .then(
-                                Commands.argument("targets", EntityArgument.players())
-                                    .executes { ctx ->
-                                        if (!checkSourceOrReject(ctx.source, "debug.action", PermissionPolicy.ADMIN)) return@executes 0
-                                        val op = StringArgumentType.getString(ctx, "op").trim().lowercase(Locale.ROOT)
-                                        dispatchRenderPerfCmd(ctx.source, op, EntityArgument.getPlayers(ctx, "targets"))
-                                    }
-                            )
-                    )
-            )
-    }
-
-    private fun sendHealthChecks(source: CommandSourceStack, checks: List<dev.epiphy.core.debug.HealthCheckItem>): Int {
-        val failed = checks.count { !it.ok }
-        val failStr = if (failed == 0) "§a0" else "§c$failed"
-        BusMessages.send(source, "epiphy_bus.debug.health_header", checks.size, failStr)
-        for (c in checks) {
-            val icon = if (c.ok) "§a✔" else "§c✘"
-            source.sendSuccess({ Component.literal("  $icon §f[${c.providerId}/${c.checkName}] §7${c.detail}") }, false)
-        }
-        return if (failed == 0) 1 else 0
-    }
-
-    private fun dispatchRenderPerfCmd(
-        source: CommandSourceStack,
-        op: String,
-        targets: Collection<ServerPlayer>
-    ): Int {
-        if (op !in setOf("on", "off", "dump", "reset")) {
-            BusMessages.send(source, "epiphy_bus.debug.renderperf_invalid", op)
-            return 0
-        }
-        val payload = op.toByteArray(Charsets.UTF_8)
-        var sent = 0
-        for (p in targets) {
-            if (dev.epiphy.core.network.EpiphyNetwork.sendToPlayer(p, "core/renderperf_cmd", payload)) {
-                sent++
-            }
-        }
-        BusMessages.send(source, "epiphy_bus.debug.renderperf_sent", op, sent)
-        return sent
     }
 
     private fun buildFullAuthNode(): LiteralArgumentBuilder<CommandSourceStack> {

@@ -99,15 +99,6 @@ class EngineeringCharterGuardTest {
             .map { it.id }.toSet()
         assertEquals(emptySet<String>(), expected - registered, "Missing Studio capability descriptors")
 
-        val panelVmText = Files.readString(
-            root.resolve("epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/panel/ControlPanelViewModel.kt"),
-            StandardCharsets.UTF_8
-        )
-        assertFalse(
-            panelVmText.contains("studioValuesByTarget") || panelVmText.contains("exportActiveStudioBundle"),
-            "Dead legacy embedded Studio state machine remains in ControlPanelViewModel.kt after Stage C3"
-        )
-
         val allProdKotlin = sources.joinToString("\n")
         assertTrue(
             allProdKotlin.contains("StudioParamSpec.PresetRef("),

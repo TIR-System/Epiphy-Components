@@ -396,17 +396,8 @@ object EpiphyAudioClientBootstrap {
             AudioStudioHostImpl.stopAudition()
         }
 
-        private fun unwrapJsonCandidate(trimmed: String): com.google.gson.JsonObject? {
-            if (trimmed.startsWith("{")) {
-                return runCatching { com.google.gson.JsonParser.parseString(trimmed).asJsonObject }.getOrNull()
-            }
-            val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
-                .matchEntire(trimmed)
-            if (match != null) {
-                return runCatching { com.google.gson.JsonParser.parseString(match.groupValues[1]).asJsonObject }.getOrNull()
-            }
-            return null
-        }
+        private fun unwrapJsonCandidate(trimmed: String): com.google.gson.JsonObject? =
+            dev.epiphy.core.v7.V7KubeJsUnwrapper.parseJsonObjectOrNull(trimmed)
 
         private fun absorbAudioCommonOptions(p: com.google.gson.JsonObject, out: MutableMap<String, Any>): dev.epiphy.api.panel.StudioImportOutcome? {
             (p.get("sound") ?: p.get("soundId"))?.takeIf { it.isJsonPrimitive }?.asString?.let { out["sound"] = it }

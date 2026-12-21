@@ -1336,7 +1336,7 @@ class EpiphyStudioScreen @JvmOverloads constructor(
             mouseX = mouseX,
             mouseY = mouseY
         ) {
-            viewModel.toggleImportModeInPreview()
+            viewModel.toggleImportApplyMode()
             importDiffScrollRow = 0
         }
 

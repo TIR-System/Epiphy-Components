@@ -65,52 +65,6 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         private var ovShowDomains: Boolean = false
 
         /**
-         * 计算零 Z 偏移的 2D 连续伪 3D 视差微倾仿射参数 `[sx, sy, kx, ky, tx, ty]`，
-         * 严格保持顶点 `z = 0, w = 1` 不触碰 Minecraft GUI 正交近/远裁剪面。
-         */
-        @JvmStatic
-        fun computeOverviewAffineParams(px: Float, py: Float, weight: Float, out6: FloatArray) {
-            val w = weight.coerceIn(0f, 1f)
-            val cpx = px.coerceIn(-1f, 1f)
-            val cpy = py.coerceIn(-1f, 1f)
-            out6[0] = 1.0f - kotlin.math.abs(cpx) * 0.008f * w
-            out6[1] = 1.0f - kotlin.math.abs(cpy) * 0.008f * w
-            out6[2] = -cpy * 0.0085f * w
-            out6[3] = cpx * 0.0085f * w
-            out6[4] = cpx * 4.2f * w
-            out6[5] = cpy * 3.0f * w
-        }
-
-        @JvmStatic
-        fun inverseProjectOverviewPoint(
-            screenX: Double,
-            screenY: Double,
-            cx: Float,
-            cy: Float,
-            px: Float,
-            py: Float,
-            weight: Float,
-            outXY: DoubleArray
-        ) {
-            val p = FloatArray(6)
-            computeOverviewAffineParams(px, py, weight, p)
-            val sx = p[0].toDouble()
-            val sy = p[1].toDouble()
-            val kx = p[2].toDouble()
-            val ky = p[3].toDouble()
-            val ux = screenX - (cx + p[4])
-            val uy = screenY - (cy + p[5])
-            val det = sx * sy - kx * ky
-            if (kotlin.math.abs(det) < 1.0e-5) {
-                outXY[0] = screenX
-                outXY[1] = screenY
-                return
-            }
-            outXY[0] = cx + (sy * ux - kx * uy) / det
-            outXY[1] = cy + (-ky * ux + sx * uy) / det
-        }
-
-        /**
          * 计算多深度分层视差的单层 2D 偏移 `[dx, dy]`（无矩阵斜切，消除轴对齐卡片边缘的 1°~2° 阶梯锯齿，
          * 通过远景负深度与近景正深度差产生真实前后景深层次）。
          */
@@ -266,12 +220,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
     private var studioDockExpanded: Boolean = false
     private var overviewParallaxX: Float = 0f
     private var overviewParallaxY: Float = 0f
-    private val overviewAffineScratch = FloatArray(6)
-    private val overviewInvMouseScratch = DoubleArray(2)
-    private var overviewTiltActive: Boolean = false
     private var overviewViewportBounds = intArrayOf(0, 0, 0, 0)
-    private var overviewTiltCx: Float = 0f
-    private var overviewTiltCy: Float = 0f
     private var overviewTiltWeight: Float = 0f
     private val overviewPolarHandlers = ArrayList<(Double, Double) -> Boolean>(4)
     private var activeControlDropdown: PanelIndustrialWidgets.PanelDropdownOverlay? = null
@@ -368,7 +317,6 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         hitRegions.clear()
         sliderRegions.clear()
         overviewPolarHandlers.clear()
-        overviewTiltActive = false
         cachedTopologyListBounds[0] = 0
         cachedTopologyListBounds[1] = 0
         cachedTopologyListBounds[2] = 0
@@ -486,11 +434,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                             } else {
                                 0f
                             }
-                            overviewTiltCx = vx + vw * 0.5f
-                            overviewTiltCy = vy + vh * 0.5f
                             overviewTiltWeight = tiltW
-                            // 概览页已切换为 5 层无斜切真深度视差，每层直接按真实屏幕坐标渲染并注册热区，故点击无需二次逆投影
-                            overviewTiltActive = false
                             renderOverviewPage(guiGraphics, contentStartX, contentStartY, contentW, vh, mouseX, mouseY, openProgress)
                         }
 
@@ -4475,27 +4419,13 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
                     }
                 }
             }
-            // 概览页视口内优先使用逆仿射坐标命中环形扇区与圆盘，再匹配常规矩形热区
+            // 概览页视口内优先命中环形扇区与圆盘，再匹配常规矩形热区
             val vb = overviewViewportBounds
             val inOvViewport = viewModel.activeTab == PanelWorkspaceTab.OVERVIEW_GUIDE &&
                 mouseX >= vb[0] && mouseX < vb[0] + vb[2] &&
                 mouseY >= vb[1] && mouseY < vb[1] + vb[3]
-            var testMx = mouseX
-            var testMy = mouseY
-            if (inOvViewport && overviewTiltActive) {
-                inverseProjectOverviewPoint(
-                    mouseX,
-                    mouseY,
-                    overviewTiltCx,
-                    overviewTiltCy,
-                    overviewParallaxX,
-                    overviewParallaxY,
-                    overviewTiltWeight,
-                    overviewInvMouseScratch
-                )
-                testMx = overviewInvMouseScratch[0]
-                testMy = overviewInvMouseScratch[1]
-            }
+            val testMx = mouseX
+            val testMy = mouseY
             if (inOvViewport) {
                 for (handler in overviewPolarHandlers.asReversed()) {
                     if (handler(testMx, testMy)) {
@@ -4738,11 +4668,6 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         return "$groupText · $checkText"
     }
 
-    private fun ellipsize(text: String, maxWidth: Int): String {
-        if (maxWidth <= 8) return ""
-        if (this.font.width(text) <= maxWidth) return text
-        val dots = ".."
-        val targetW = (maxWidth - this.font.width(dots)).coerceAtLeast(4)
-        return this.font.plainSubstrByWidth(text, targetW) + dots
-    }
+    private fun ellipsize(text: String, maxWidth: Int): String =
+        PanelIndustrialWidgets.ellipsize(this.font, text, maxWidth)
 }

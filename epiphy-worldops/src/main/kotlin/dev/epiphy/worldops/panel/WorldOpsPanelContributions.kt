@@ -484,17 +484,8 @@ internal object WorldOpsPanelContributions {
             }
         }
 
-        private fun unwrapJsonCandidate(trimmed: String): JsonObject? {
-            if (trimmed.startsWith("{")) {
-                return runCatching { JsonParser.parseString(trimmed).asJsonObject }.getOrNull()
-            }
-            val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
-                .matchEntire(trimmed)
-            if (match != null) {
-                return runCatching { JsonParser.parseString(match.groupValues[1]).asJsonObject }.getOrNull()
-            }
-            return null
-        }
+        private fun unwrapJsonCandidate(trimmed: String): JsonObject? =
+            dev.epiphy.core.v7.V7KubeJsUnwrapper.parseJsonObjectOrNull(trimmed)
 
         private fun parseBoundedDouble(raw: String, min: Double, max: Double): Double? {
             val num = raw.trim().split(' ').firstOrNull()?.toDoubleOrNull() ?: return null

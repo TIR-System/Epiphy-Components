@@ -150,17 +150,8 @@ internal object ObjectModelStudioTarget : StudioTargetDescriptor {
         return StudioExportBundle(v7StepJson = v7, flatCommand = "", kubeJsSnippet = kjs, definePresetJson = "")
     }
 
-    private fun unwrapJsonCandidate(trimmed: String): JsonObject? {
-        if (trimmed.startsWith("{")) {
-            return runCatching { JsonParser.parseString(trimmed).asJsonObject }.getOrNull()
-        }
-        val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
-            .matchEntire(trimmed)
-        if (match != null) {
-            return runCatching { JsonParser.parseString(match.groupValues[1]).asJsonObject }.getOrNull()
-        }
-        return null
-    }
+    private fun unwrapJsonCandidate(trimmed: String): JsonObject? =
+        dev.epiphy.core.v7.V7KubeJsUnwrapper.parseJsonObjectOrNull(trimmed)
 
     override fun parseImport(rawText: String): dev.epiphy.api.panel.StudioImportOutcome {
         val trimmed = rawText.trim()

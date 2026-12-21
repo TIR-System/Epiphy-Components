@@ -967,18 +967,8 @@ object EpiphyFx3DClientBootstrap {
             (parseImport(rawText) as? dev.epiphy.api.panel.StudioImportOutcome.Accepted)?.values
     }
 
-    private fun parseStudioJsonOrNull(text: String): com.google.gson.JsonObject? = runCatching {
-        val trimmed = text.trim()
-        if (trimmed.startsWith("{")) {
-            return@runCatching com.google.gson.JsonParser.parseString(trimmed).asJsonObject
-        }
-        val match = Regex("""^Epiphy(?:Native|ControlBus)\.(?:upsertV7Program|submitV7Program|loadV7Program|upsertV7|submitV7)\(\s*(\{[\s\S]*\})\s*\)\s*;?$""")
-            .matchEntire(trimmed)
-        if (match != null) {
-            return@runCatching com.google.gson.JsonParser.parseString(match.groupValues[1]).asJsonObject
-        }
-        null
-    }.getOrNull()
+    private fun parseStudioJsonOrNull(text: String): com.google.gson.JsonObject? =
+        dev.epiphy.core.v7.V7KubeJsUnwrapper.parseJsonObjectOrNull(text)
 
     private fun resolveStepNodeForCap(root: com.google.gson.JsonObject, capability: String): com.google.gson.JsonObject? {
         if (root.get("on")?.takeIf { it.isJsonPrimitive }?.asString?.trim() == capability) return root

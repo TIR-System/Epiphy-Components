@@ -89,6 +89,7 @@ object EpiphyMod {
         FORGE_BUS.addListener(::onPlayerLoggedOut)
         NativeBlockTrackerService.registerEvents(FORGE_BUS)
         dev.epiphy.core.network.EpiphyAssetDistributionService.registerEvents(FORGE_BUS)
+        dev.epiphy.core.command.EpiphyDebugSubcommand.register()
         dev.epiphy.core.command.EpiphySubcommandRegistry.registerCoreLiteFallback(FORGE_BUS)
         FORGE_BUS.addListener(dev.epiphy.core.v7.V7DataPackReloadListener::onAddReloadListeners)
 

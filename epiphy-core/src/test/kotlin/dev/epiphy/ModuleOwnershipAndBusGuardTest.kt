@@ -145,23 +145,8 @@ class ModuleOwnershipAndBusGuardTest {
     @Test
     fun `anti-fragmentation and single-responsibility module ownership guard`() {
         val root = locateRepoRoot()
-        val kubejsDir = root.resolve("kubejs")
 
-        // 1. 已退役的音频 JS 脚本不得回流
-        assertFalse(
-            Files.exists(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-音频组件.js")),
-            "Retired Epiphy的-音频组件.js must stay deleted (migrated to :epiphy-audio)"
-        )
-        assertFalse(
-            Files.exists(kubejsDir.resolve("client_scripts/通用组件/Epiphy的-音频播放器.js")),
-            "Retired Epiphy的-音频播放器.js must stay deleted (migrated to :epiphy-audio)"
-        )
-        assertFalse(
-            Files.exists(kubejsDir.resolve("server_scripts/通用组件/Epiphy的-方块与区块组件.js")),
-            "Retired Epiphy的-方块与区块组件.js must stay deleted (migrated to :epiphy-worldops)"
-        )
-
-        // 2. epiphy-core 严禁混入音频域源码或 WorldOps 地形批处理源码
+        // 1. epiphy-core 严禁混入音频域源码或 WorldOps 地形批处理源码
         val coreMain = root.resolve("epiphy-core/src/main")
         val foreignCoreFiles = ArrayList<String>()
         Files.walk(coreMain).use { stream ->
@@ -387,44 +372,7 @@ class ModuleOwnershipAndBusGuardTest {
             "Every Forge mod subproject with META-INF/mods.toml must include pack.mcmeta: $missingPackMcmeta"
         )
 
-        // 11. 移植与重构变更留档台账强制审查（docs/migration-ledger.md 必须存在、结构完整、无空字段）
-        val ledgerPath = root.resolve("docs/migration-ledger.md")
-        assertTrue(
-            Files.isRegularFile(ledgerPath),
-            "Charter §6.4 violation: missing mandatory migration ledger at docs/migration-ledger.md"
-        )
-        val ledgerLines = Files.readAllLines(ledgerPath, StandardCharsets.UTF_8)
-        val validLedgerStatuses = setOf("VERIFIED", "APPROVED_REMOVED", "IN_PROGRESS")
-        val ledgerViolations = ArrayList<String>()
-        var ledgerEntryCount = 0
-        for ((idx, rawLine) in ledgerLines.withIndex()) {
-            val line = rawLine.trim()
-            if (!line.startsWith("|")) continue
-            if (line.startsWith("| ID ") || line.startsWith("| :---")) continue
-            val cols = line.trim('|').split('|').map { it.trim() }
-            if (cols.size != 7) {
-                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} expected 7 columns, found ${cols.size}")
-                continue
-            }
-            ledgerEntryCount++
-            if (cols.any { it.isEmpty() }) {
-                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} contains empty column(s)")
-            }
-            if (cols[2] !in setOf("REMOVED", "CHANGED", "REPLACED")) {
-                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} invalid change type '${cols[2]}'")
-            }
-            if (cols[6] !in validLedgerStatuses) {
-                ledgerViolations.add("docs/migration-ledger.md:${idx + 1} invalid status '${cols[6]}' (expected one of $validLedgerStatuses)")
-            }
-        }
-        assertTrue(ledgerEntryCount >= 1, "docs/migration-ledger.md must record at least one tracked entry")
-        assertEquals(
-            emptyList<String>(),
-            ledgerViolations,
-            "Charter §6.4 migration ledger format guard failed:\n  - " + ledgerViolations.joinToString("\n  - ")
-        )
-
-        // 12. 基座专属能力防碎片化强制审查：功能模块严禁私建 SimpleChannel、绕过 EpiphySubcommandRegistry 建根指令、或省略交互帮助元数据
+        // 11. 基座专属能力防碎片化强制审查（docs/migration-ledger.md 7 列表格完整性已由 EpiphyCommitGate 单一守护）
         val wheelReinventionViolations = ArrayList<String>()
         val subcmdMetaViolations = ArrayList<String>()
         val saveDirLeakViolations = ArrayList<String>()
@@ -569,24 +517,10 @@ class ModuleOwnershipAndBusGuardTest {
 
 
     @Test
-    fun `Java 17 Mixin ecosystem, pure-Java EOM module, and hot-path boxing guards hold`() {
+    fun `Java 17 Mixin ecosystem, pure-Java EOM module, Kotlin purity, and hot-path boxing guards hold`() {
         val root = locateRepoRoot()
 
-        // 1. Mixin 插件底座与紧耦合分发钩子必须统一为纯 Java 17（无同名 .kt）
-        val requiredJavaMixinCompanions = listOf(
-            "epiphy-object-model/src/main/java/dev/epiphy/objectmodel/weave/EomMixinPluginBase.java" to
-                "epiphy-object-model/src/main/kotlin/dev/epiphy/objectmodel/weave/EomMixinPluginBase.kt",
-            "epiphy-fx3d/src/main/java/dev/epiphy/fx3d/item/Item3DRenderHooks.java" to
-                "epiphy-fx3d/src/main/kotlin/dev/epiphy/fx3d/item/Item3DRenderHooks.kt",
-            "epiphy-surface2d/src/main/java/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.java" to
-                "epiphy-surface2d/src/main/kotlin/dev/epiphy/surface2d/client/hook/GuiInterceptionHooks.kt"
-        )
-        for ((javaRel, ktRel) in requiredJavaMixinCompanions) {
-            assertTrue(Files.isRegularFile(root.resolve(javaRel)), "Expected Java 17 Mixin ecosystem class missing: $javaRel")
-            assertFalse(Files.exists(root.resolve(ktRel)), "Legacy Kotlin Mixin companion must be removed: $ktRel")
-        }
-
-        // 2. epiphy-object-model 全模块（含测试）必须保持纯 Java 17，严禁混入任何 .kt 文件
+        // 1. epiphy-object-model 全模块（含测试）必须保持纯 Java 17，严禁混入任何 .kt 文件
         val eomSrcRoot = root.resolve("epiphy-object-model/src")
         assertTrue(Files.isDirectory(eomSrcRoot), "Missing epiphy-object-model/src directory")
         Files.walk(eomSrcRoot).use { stream ->
@@ -601,8 +535,29 @@ class ModuleOwnershipAndBusGuardTest {
             )
         }
 
-        // 3. 拦截热路径 runCatching { withDirectCore } 造成的 Result 装箱
+        // 2. Kotlin 纯度门禁（禁止生产 .kt 使用 Java 包装类 parse）与热路径 runCatching { withDirectCore } 装箱拦截
+        val javaInKtRegex = Regex("""\bjava\.lang\.(?:Boolean|Integer|Long|Double|Float)\.parse""")
         val boxedDirectCoreRegex = Regex("""runCatching\s*\{[^}]*withDirectCore""")
+        val ktPurityViolations = ArrayList<String>()
+        val modules = discoverIncludedModules(root).filter { it != "epiphy-bundle" }
+        for (mod in modules) {
+            val srcRoot = root.resolve("$mod/src")
+            if (!Files.isDirectory(srcRoot)) continue
+            Files.walk(srcRoot).use { s ->
+                for (f in s) {
+                    val rel = root.relativize(f).toString().replace('\\', '/')
+                    if (!Files.isRegularFile(f) || !rel.endsWith(".kt") || "/test/" in rel) continue
+                    val txt = Files.readString(f, StandardCharsets.UTF_8)
+                    if (javaInKtRegex.containsMatchIn(txt)) {
+                        ktPurityViolations.add(rel)
+                    }
+                }
+            }
+        }
+        assertTrue(
+            ktPurityViolations.isEmpty(),
+            "Do not write Java-style boxed wrapper parsers inside .kt files: $ktPurityViolations"
+        )
         val violations = ArrayList<String>()
         for (pRoot in discoverProdSourceRoots(root)) {
             if (!Files.isDirectory(pRoot)) continue

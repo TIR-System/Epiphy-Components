@@ -128,5 +128,25 @@
   "epiphy.studio.eom.param.presetRedirects.tooltip": "Comma-separated domain redirects (domain:from->to).",
   "epiphy.studio.eom.export.noCmdOrDefineReason": "object_model declares cold-path managed weaving units and has no flat chat command or static define preset format; use V7 JSON or KubeJS.",
   "epiphy.studio.eom.import.unknownOp": "Import rejected: object_model only supports 'register' and 'revoke', got '%s'.",
-  "epiphy.studio.eom.import.invalidParam": "Import rejected: object_model parameter '%s' is out of range or invalid."
+  "epiphy.studio.eom.import.invalidParam": "Import rejected: object_model parameter '%s' is out of range or invalid.",
+
+  "epiphy.help.debug.summary": "Module diagnostics, health checks & EOM decision trees",
+  "epiphy.help.debug.scope.root": "Full diagnostics & debug actions",
+  "epiphy.help.debug.scope.status": "View bus mode & module diagnostic summaries",
+  "epiphy.help.debug.scope.checks": "Run all subsystem health checks",
+  "epiphy.help.debug.scope.action": "Invoke registered debug actions",
+  "epiphy.help.debug.cmd.status": "Inspect bus mode & all module diagnostic summaries",
+  "epiphy.help.debug.cmd.checks": "Run subsystem health checks and report failures",
+  "epiphy.help.debug.cmd.module": "Inspect detailed metrics for a specific provider",
+  "epiphy.help.debug.cmd.action": "Invoke a debug action registered by a provider",
+  "epiphy.help.debug.cmd.log": "Toggle runtime DEBUG logging for a module or * (all)",
+  "epiphy.help.debug.cmd.renderperf": "Control client render-performance profiler (on/off/dump/reset)",
+
+  "epiphy.debug.status_header": "§b[Epiphy Diagnostics] §7Bus Mode: §e%s §7| Providers: §f%s",
+  "epiphy.debug.provider_not_found": "§c[Epiphy Debug] Unknown diagnostic module '%s'; available: %s",
+  "epiphy.debug.log_toggled": "§a[Epiphy Debug] Module '%s' debug logging set to %s.",
+  "epiphy.debug.action_unregistered": "Action not registered or returned no output.",
+  "epiphy.debug.health_header": "§b[Epiphy Health Checks] §7Total: %s, Failed: %s",
+  "epiphy.debug.renderperf_invalid": "§c[Epiphy Debug] Unknown renderperf action '%s' (expected on|off|dump|reset).",
+  "epiphy.debug.renderperf_sent": "§a[Epiphy Debug] Sent renderperf '%s' signal to %s client(s)."
 }

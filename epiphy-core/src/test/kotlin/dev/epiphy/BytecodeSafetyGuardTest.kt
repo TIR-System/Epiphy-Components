@@ -169,56 +169,6 @@ class BytecodeSafetyGuardTest {
         )
     }
 
-    @Test
-    fun `EpiphyClientBootstrap and EpiphyKubeJSPlugin avoid runtime java lang reflect calls`() {
-        val compatDirs = File("build/classes/kotlin/compat").takeIf { it.isDirectory }
-        val targets = mutableListOf(findMainClassFile("dev/epiphy/client/EpiphyClientBootstrap.class"))
-        if (compatDirs != null) {
-            val kjsPkgDir = compatDirs.toPath().resolve("dev/epiphy/compat/kubejs")
-            if (Files.isDirectory(kjsPkgDir)) {
-                Files.walk(kjsPkgDir).use { stream ->
-                    stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".class") }
-                        .forEach { targets.add(it) }
-                }
-            }
-        }
-
-        for (clsPath in targets) {
-            val reflectionCalls = ArrayList<String>()
-            ClassReader(Files.readAllBytes(clsPath)).accept(object : ClassVisitor(Opcodes.ASM9) {
-                override fun visitMethod(
-                    access: Int,
-                    name: String?,
-                    descriptor: String?,
-                    signature: String?,
-                    exceptions: Array<out String>?
-                ): MethodVisitor {
-                    return object : MethodVisitor(Opcodes.ASM9) {
-                        override fun visitMethodInsn(
-                            opcode: Int,
-                            owner: String?,
-                            mName: String?,
-                            mDesc: String?,
-                            isInterface: Boolean
-                        ) {
-                            if (owner == "java/lang/Class" && (mName == "forName" || mName == "getField" || mName == "getDeclaredField" || mName == "getMethod" || mName == "getDeclaredMethod")) {
-                                reflectionCalls.add("$owner.$mName$mDesc")
-                            }
-                            if (owner != null && owner.startsWith("java/lang/reflect/")) {
-                                reflectionCalls.add("$owner.$mName$mDesc")
-                            }
-                        }
-                    }
-                }
-            }, 0)
-
-            assertTrue(
-                reflectionCalls.isEmpty(),
-                "Unexpected reflection calls found in ${clsPath.fileName}: $reflectionCalls"
-            )
-        }
-    }
-
     private fun sampleHotPathWithDirectCoreLongRead(
         bus: ControlBusSpi,
         window: DirectCoreWindow<CoreFrameClockView>
@@ -283,7 +233,8 @@ class BytecodeSafetyGuardTest {
             "dev/epiphy/client/config/CoreEomPanelContributors.class"
         )
         val rawDirs = System.getProperty("epiphy.mainClassesDirs").orEmpty()
-        val roots = rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }
+        val roots = ArrayList(rawDirs.split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) })
+        File("build/classes/kotlin/compat").takeIf { it.isDirectory }?.let { roots.add(it.toPath()) }
         val violations = ArrayList<String>()
         var scannedClasses = 0
 

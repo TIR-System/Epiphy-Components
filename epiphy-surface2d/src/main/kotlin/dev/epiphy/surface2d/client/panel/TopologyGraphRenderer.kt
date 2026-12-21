@@ -920,11 +920,6 @@ object TopologyGraphRenderer {
         }
     }
 
-    private fun ellipsize(font: Font, text: String, maxWidth: Int): String {
-        if (maxWidth <= 8) return ""
-        if (font.width(text) <= maxWidth) return text
-        val dots = ".."
-        val targetW = (maxWidth - font.width(dots)).coerceAtLeast(4)
-        return font.plainSubstrByWidth(text, targetW) + dots
-    }
+    private fun ellipsize(font: Font, text: String, maxWidth: Int): String =
+        PanelIndustrialWidgets.ellipsize(font, text, maxWidth)
 }

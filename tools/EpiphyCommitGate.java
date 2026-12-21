@@ -462,16 +462,6 @@ public final class EpiphyCommitGate {
         return 0;
     }
 
-    public static List<String> verifyStagedCommit(Path repoRoot, boolean requireAuditRecord)
-        throws IOException, InterruptedException {
-        LiveRepoState stateBefore = captureLiveRepoState(repoRoot);
-        StagedSnapshot snap = collectStagedSnapshot(repoRoot);
-        if (!snap.head.equals(stateBefore.head) || !snap.tree.equals(stateBefore.realIndexTree)) {
-            return List.of("Repository state changed while capturing staged snapshot; retry on a stationary workspace.");
-        }
-        return verifySnapshot(repoRoot, snap, requireAuditRecord, SCOPE_STAGED, stateBefore);
-    }
-
     private static List<String> verifySnapshot(
         Path repoRoot,
         StagedSnapshot snap,
@@ -768,6 +758,7 @@ public final class EpiphyCommitGate {
     private record Reference(String from, int line, String target, boolean navigation) {}
     private static final Pattern EXPLICIT_ID = Pattern.compile("(?i)<(?:a|h[1-6])\\b[^>]*?\\b(?:name|id)=[\"']([^\"']+)[\"']");
     private static final Pattern ARG = Pattern.compile("%(?:(\\d+)\\$)?([sdif])");
+    private static final Pattern FORBIDDEN_MC_PRINTF = Pattern.compile("%(?:(?:\\d+\\$)?(?:\\.\\d+)?[fFeEgGdDi])");
 
     private static List<String> arguments(String value) {
         List<String> args = new ArrayList<>();
@@ -796,8 +787,12 @@ public final class EpiphyCommitGate {
             keys.addAll(zh.keySet());
             for (Object key : keys) {
                 if (!(en.get(key) instanceof String a) || !(zh.get(key) instanceof String b)
-                        || !arguments(a).equals(arguments(b)))
+                        || !arguments(a).equals(arguments(b))) {
                     errors.add(prefix + key + " missing translation or incompatible placeholders");
+                } else if (FORBIDDEN_MC_PRINTF.matcher(a.replace("%%", "")).find()
+                        || FORBIDDEN_MC_PRINTF.matcher(b.replace("%%", "")).find()) {
+                    errors.add(prefix + key + " uses non-%s printf specifier unsupported by Minecraft lang strings");
+                }
             }
         }
     }

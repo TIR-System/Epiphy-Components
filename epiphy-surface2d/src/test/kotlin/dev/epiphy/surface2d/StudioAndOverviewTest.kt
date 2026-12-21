@@ -444,29 +444,11 @@ class StudioAndOverviewTest {
     }
 
     @Test
-    fun `overview 2d affine inverse projection, 6-sector annular dial hit-test, scalar heightfield, scissor point guard and live preview sync hold`() {
-        // 1. Overview 零 Z 2D 仿射前缩变换与解析逆投影往返精度 (< 1e-3 px)
+    fun `overview 6-sector annular dial hit-test, scalar heightfield, scissor point guard and live preview sync hold`() {
         val cx = 320f
         val cy = 190f
-        val px = 0.72f
-        val py = -0.58f
-        val weight = 1.0f
-        val aff = FloatArray(6)
-        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.computeOverviewAffineParams(px, py, weight, aff)
-        val lx = 412.5
-        val ly = 128.25
-        val dx = lx - cx
-        val dy = ly - cy
-        val screenX = cx + aff[4] + aff[0] * dx + aff[2] * dy
-        val screenY = cy + aff[5] + aff[3] * dx + aff[1] * dy
-        val inv = DoubleArray(2)
-        dev.epiphy.surface2d.client.panel.EpiphyControlPanelScreen.inverseProjectOverviewPoint(
-            screenX, screenY, cx, cy, px, py, weight, inv
-        )
-        assertEquals(lx, inv[0], 1e-3)
-        assertEquals(ly, inv[1], 1e-3)
 
-        // 2. 6 扇区环形圆盘极坐标命中与间隙拒绝测试
+        // 1. 6 扇区环形圆盘极坐标命中与间隙拒绝测试
         val innerR = 46f
         val outerR = 76f
         val midR = 61.0
@@ -979,7 +961,7 @@ class StudioAndOverviewTest {
             assertEquals("KEEP_IN_MERGE", vm.snapshotValues(hudTarget)["sub"])
 
             // 在预览弹窗内切换为 MERGE -> 实时重算差异，sub 不再被重置为默认
-            assertEquals(StudioViewModel.ImportApplyMode.MERGE, vm.toggleImportModeInPreview())
+            assertEquals(StudioViewModel.ImportApplyMode.MERGE, vm.toggleImportApplyMode())
             val mergePlan = vm.pendingClipboardImport
             assertNotNull(mergePlan)
             assertTrue(mergePlan!!.diff.resetToDefaultFields.isEmpty())
