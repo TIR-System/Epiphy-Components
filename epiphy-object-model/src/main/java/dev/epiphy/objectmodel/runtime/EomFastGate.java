@@ -243,6 +243,96 @@ public final class EomFastGate {
         }
     }
 
+    /**
+     * 批量原子同步引擎编译结果至 FastGate：
+     * 在同一临界区内完成待复位单元的故障计数清零、活跃态与顺序秩更新、注入重定向刷新，
+     * 并通过单次 {@code activeFlags} 数组替换原子发布全部槽位开关态，避免批量提交过程中并发读者看到半发布状态。
+     */
+    public static void syncBatch(
+            Map<String, Boolean> unitActive,
+            Map<String, Integer> unitRanks,
+            Map<String, String> injectionRedirects,
+            Set<String> resetFaultUnitIds
+    ) {
+        synchronized (REGISTRY_LOCK) {
+            Set<Integer> touchedSlots = new LinkedHashSet<>();
+            int maxSlot = -1;
+
+            if (resetFaultUnitIds != null && !resetFaultUnitIds.isEmpty()) {
+                for (String rawUid : resetFaultUnitIds) {
+                    if (rawUid == null || rawUid.isBlank()) continue;
+                    String normUid = rawUid.trim().toLowerCase(Locale.ROOT);
+                    Integer slotObj = slotByUnitId.get(normUid);
+                    if (slotObj != null) {
+                        AtomicInteger counter = faultCounters.get(slotObj);
+                        if (counter != null) {
+                            counter.set(0);
+                        }
+                        touchedSlots.add(slotObj);
+                        if (slotObj > maxSlot) maxSlot = slotObj;
+                    }
+                }
+            }
+
+            if (unitActive != null && !unitActive.isEmpty()) {
+                for (Map.Entry<String, Boolean> e : unitActive.entrySet()) {
+                    if (e.getKey() == null || e.getKey().isBlank()) continue;
+                    String normUid = e.getKey().trim().toLowerCase(Locale.ROOT);
+                    unitActiveByUnitId.put(normUid, Boolean.TRUE.equals(e.getValue()));
+                    Integer slotObj = slotByUnitId.get(normUid);
+                    if (slotObj != null) {
+                        touchedSlots.add(slotObj);
+                        if (slotObj > maxSlot) maxSlot = slotObj;
+                    }
+                }
+            }
+
+            if (unitRanks != null) {
+                for (Map.Entry<String, Integer> e : unitRanks.entrySet()) {
+                    if (e.getKey() == null || e.getKey().isBlank()) continue;
+                    String normUid = e.getKey().trim().toLowerCase(Locale.ROOT);
+                    int rank = e.getValue() != null ? e.getValue() : -1;
+                    if (rank < 0) {
+                        unitOrderRankByUnitId.remove(normUid);
+                    } else {
+                        unitOrderRankByUnitId.put(normUid, rank);
+                    }
+                }
+            }
+
+            activeInjectionRedirects.clear();
+            if (injectionRedirects != null && !injectionRedirects.isEmpty()) {
+                activeInjectionRedirects.putAll(injectionRedirects);
+            }
+
+            if (!touchedSlots.isEmpty()) {
+                int newLen = activeFlags.length;
+                while (newLen <= maxSlot) {
+                    newLen *= 2;
+                }
+                boolean[] nextFlags = (newLen == activeFlags.length)
+                        ? Arrays.copyOf(activeFlags, activeFlags.length)
+                        : createTrueFilledArray(newLen);
+                if (newLen > activeFlags.length) {
+                    System.arraycopy(activeFlags, 0, nextFlags, 0, activeFlags.length);
+                }
+                boolean changed = (newLen != activeFlags.length);
+                for (int slot : touchedSlots) {
+                    CopyOnWriteArrayList<String> members = unitIdsBySlot.get(slot);
+                    boolean groupActive = (members == null || members.isEmpty()) ? true : areAllUnitsActive(members);
+                    boolean desired = groupActive && !manuallyBypassedSlots.contains(slot) && !isSlotFaultTripped(slot);
+                    if (nextFlags[slot] != desired) {
+                        nextFlags[slot] = desired;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    activeFlags = nextFlags;
+                }
+            }
+        }
+    }
+
     public static Integer slotIdForUnit(String unitId) {
         return slotByUnitId.get(unitId.trim().toLowerCase(Locale.ROOT));
     }

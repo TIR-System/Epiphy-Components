@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -8,7 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.epiphy.objectmodel.api.EomPresetRedirect;
 import dev.epiphy.objectmodel.api.EomUnitSpec;
 import dev.epiphy.objectmodel.runtime.EomFastGate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -100,5 +106,130 @@ class DefaultEomEngineTransactionTest {
                 .build();
         engine.registerUnitsBatch(List.of(ok1Updated));
         assertTrue(engine.isUnitActive("tp.alpha", "mod:ok_1"));
+    }
+
+    @Test
+    void concurrentReaderNeverObservesEngineActiveBeforeFastGateDuringLargeBatchCommit() throws Exception {
+        for (int round = 0; round < 3; round++) {
+            EomFastGate.resetForTestOnly();
+            DefaultEomEngine engine = new DefaultEomEngine(true);
+
+            final int count = 1000;
+            List<EomUnitSpec> batch = new ArrayList<>(count);
+            int lastSlot = -1;
+            String lastTarget = "tp.batch_" + (count - 1);
+            String lastUnitId = "mod:batch_unit_" + (count - 1);
+            for (int i = 0; i < count; i++) {
+                String uid = "mod:batch_unit_" + i;
+                String tp = "tp.batch_" + i;
+                int slot = EomFastGate.allocateOrGetSlot(uid);
+                EomFastGate.syncUnitActiveState(uid, false);
+                if (i == count - 1) {
+                    lastSlot = slot;
+                }
+                batch.add(new EomUnitSpec(uid, "mod", tp));
+            }
+            assertFalse(EomFastGate.isSlotActive(lastSlot));
+
+            final int observedSlot = lastSlot;
+            AtomicBoolean done = new AtomicBoolean(false);
+            AtomicInteger splitCount = new AtomicInteger(0);
+            CountDownLatch readerReady = new CountDownLatch(1);
+
+            Thread reader = new Thread(() -> {
+                readerReady.countDown();
+                while (!done.get()) {
+                    if (engine.isUnitActive(lastTarget, lastUnitId)) {
+                        if (!EomFastGate.isSlotActive(observedSlot)) {
+                            splitCount.incrementAndGet();
+                        }
+                        break;
+                    }
+                }
+            }, "eom-publish-observer-" + round);
+            reader.start();
+            readerReady.await();
+
+            engine.registerUnitsBatch(batch);
+            done.set(true);
+            reader.join(5000);
+
+            assertEquals(0, splitCount.get(),
+                    "Concurrent reader observed Engine.isUnitActive=true while EomFastGate.isSlotActive=false (round " + round + ")");
+            assertTrue(engine.isUnitActive(lastTarget, lastUnitId));
+            assertTrue(EomFastGate.isSlotActive(observedSlot));
+        }
+    }
+
+    @Test
+    void crossTargetRedirectsEnforceGlobalCycleConflictAndTransitiveChainResolution() {
+        DefaultEomEngine engine = new DefaultEomEngine(true);
+
+        // 1. 跨目标点传递链展开：tp.one 定义 A->B，tp.two 定义 B->C，聚合后 A 应直接解析到 C
+        EomUnitSpec presetChain1 = EomUnitSpec.builder("mod:preset_chain_1", "mod", "tp.one")
+                .presetRedirects(List.of(new EomPresetRedirect("audio", "a", "b")))
+                .injectionRedirects(Map.of("inj.a", "inj.b"))
+                .build();
+        EomUnitSpec presetChain2 = EomUnitSpec.builder("mod:preset_chain_2", "mod", "tp.two")
+                .presetRedirects(List.of(new EomPresetRedirect("audio", "b", "c")))
+                .injectionRedirects(Map.of("inj.b", "inj.c"))
+                .build();
+        engine.registerUnitsBatch(List.of(presetChain1, presetChain2));
+
+        assertEquals("c", engine.resolvePresetRedirect("audio", "a"),
+                "Cross-target preset redirect chain A->B->C must resolve transitively to C");
+        assertEquals("c", engine.resolvePresetRedirect("audio", "b"));
+        assertEquals("inj.c", engine.resolveInjectionRedirect("inj.a"),
+                "Cross-target injection redirect chain A->B->C must resolve transitively to C");
+        assertEquals("inj.c", EomFastGate.resolveActiveInjectionRedirect("inj.a"));
+
+        // 2. 跨目标点构成环：tp.three 追加 C->A，聚合后 A->B->C->A 必须被拒绝且不污染原有状态
+        EomUnitSpec closingPresetCycle = EomUnitSpec.builder("mod:preset_cycle_close", "mod", "tp.three")
+                .presetRedirects(List.of(new EomPresetRedirect("audio", "c", "a")))
+                .build();
+        assertThrows(
+                IllegalStateException.class,
+                () -> engine.registerUnit(closingPresetCycle),
+                "Cross-target preset redirect cycle must be rejected"
+        );
+        assertFalse(engine.isUnitActive("tp.three", "mod:preset_cycle_close"));
+        assertEquals("c", engine.resolvePresetRedirect("audio", "a"));
+
+        EomUnitSpec closingInjCycle = EomUnitSpec.builder("mod:inj_cycle_close", "mod", "tp.four")
+                .injectionRedirects(Map.of("inj.c", "inj.a"))
+                .build();
+        assertThrows(
+                IllegalStateException.class,
+                () -> engine.registerUnit(closingInjCycle),
+                "Cross-target injection redirect cycle must be rejected"
+        );
+        assertFalse(engine.isUnitActive("tp.four", "mod:inj_cycle_close"));
+        assertEquals("inj.c", engine.resolveInjectionRedirect("inj.a"));
+    }
+
+    @Test
+    void reRegisteringFaultTrippedUnitClearsFastGateFaultAndRestoresConsistency() {
+        DefaultEomEngine engine = new DefaultEomEngine(true);
+
+        EomUnitSpec unit = new EomUnitSpec("mod:faulty_unit", "mod", "tp.faulty");
+        int slot = EomFastGate.allocateOrGetSlot(unit.unitId());
+        engine.registerUnit(unit);
+        assertTrue(engine.isUnitActive("tp.faulty", "mod:faulty_unit"));
+        assertTrue(EomFastGate.isSlotActive(slot));
+
+        // 触发运行时故障直至达到默认熔断阈值（3）
+        int threshold = EomFastGate.faultThresholdForSlot(slot);
+        for (int i = 0; i < threshold; i++) {
+            EomFastGate.onMethodFault(slot, new RuntimeException("boom-" + i));
+        }
+        assertTrue(EomFastGate.isSlotFaultTripped(slot), "Slot should be fault-tripped");
+        assertFalse(EomFastGate.isSlotActive(slot), "Tripped slot must be inactive in FastGate");
+        assertFalse(engine.isUnitActive("tp.faulty", "mod:faulty_unit"), "Tripped unit must be inactive in engine");
+
+        // 重新注册同一节点：引擎与 FastGate 均应清除熔断残留并恢复一致激活态
+        engine.registerUnit(unit);
+        assertTrue(engine.isUnitActive("tp.faulty", "mod:faulty_unit"), "Re-registered unit must be active in engine");
+        assertFalse(EomFastGate.isSlotFaultTripped(slot), "Re-registered unit must clear FastGate fault-tripped state");
+        assertTrue(EomFastGate.isSlotActive(slot), "Re-registered unit must be active in FastGate");
     }
 }

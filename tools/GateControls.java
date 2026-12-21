@@ -184,7 +184,7 @@ public class GateControls {
             write(catalog+"zh_cn.json","{\"msg\":\"%2$s %1$s %% 50%%\"}");
             git("add",catalog);
             record("Valid %s, positional %1$s, and escaped %% pass","");
-            for (String badSpec : new String[]{"%.2f","%02d","%1$04d","%b","%x","%2$d","%0$s","%-4s","50%"}) {
+            for (String badSpec : new String[]{"%.2f","%02d","%1$04d","%b","%x","%2$d","%0$s","%-4s","50%","%2147483648$s"}) {
                 write(catalog+"en_us.json","{\"msg\":\"val "+badSpec+"\"}");
                 write(catalog+"zh_cn.json","{\"msg\":\"值 "+badSpec+"\"}");
                 git("add",catalog);

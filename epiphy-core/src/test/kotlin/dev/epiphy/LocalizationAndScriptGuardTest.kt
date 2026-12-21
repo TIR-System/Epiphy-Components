@@ -316,12 +316,12 @@ class LocalizationAndScriptGuardTest {
         val (repoCode, repoOut) = runGate("check-lang", "--repo", root.toAbsolutePath().toString())
         assertEquals(0, repoCode, "Shared EpiphyCommitGate check-lang failed:\n$repoOut")
 
-        // 2. 独立正反例探针，确保共享解析器对 Minecraft 合法与非法占位符具有持续判别力
-        for (valid in listOf("%s", "%1\$s", "%%", "50%% %2\$s %1\$s")) {
+        // 2. 独立正反例探针，确保共享解析器对 Minecraft 合法与非法占位符具有持续判别力（含 32 位索引边界）
+        for (valid in listOf("%s", "%1\$s", "%%", "50%% %2\$s %1\$s", "%2147483647\$s")) {
             val (code, out) = runGate("check-lang", "--probe", valid)
             assertEquals(0, code, "Expected valid Minecraft lang placeholder '$valid' to pass, got: $out")
         }
-        for (invalid in listOf("%.2f", "%02d", "%1\$04d", "%b", "%x", "%0\$s", "%-4s", "50%")) {
+        for (invalid in listOf("%.2f", "%02d", "%1\$04d", "%b", "%x", "%0\$s", "%-4s", "50%", "%2147483648\$s")) {
             val (code, out) = runGate("check-lang", "--probe", invalid)
             assertTrue(
                 code != 0 && out.contains("unsupported by Minecraft lang strings"),

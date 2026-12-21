@@ -992,7 +992,7 @@ public final class EomPlanCompiler {
         return flattenRedirectMap(rawMap, "Cyclic EOM injection redirect on '" + targetPoint + "': ");
     }
 
-    private static Map<String, String> flattenRedirectMap(Map<String, String> rawMap, String cycleErrorPrefix) {
+    static Map<String, String> flattenRedirectMap(Map<String, String> rawMap, String cycleErrorPrefix) {
         Map<String, String> flattened = new LinkedHashMap<>(rawMap.size());
         for (String fromKey : rawMap.keySet()) {
             String cur = fromKey;

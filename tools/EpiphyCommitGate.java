@@ -836,9 +836,17 @@ public final class EpiphyCommitGate {
                     j++;
                 }
                 if (j + 1 < len && value.charAt(j) == '$' && value.charAt(j + 1) == 's') {
-                    args.add(value.substring(i + 1, j) + "s");
-                    i = j + 2;
-                    continue;
+                    String idxStr = value.substring(i + 1, j);
+                    try {
+                        int parsedIdx = Integer.parseInt(idxStr);
+                        if (parsedIdx > 0) {
+                            args.add(parsedIdx + "s");
+                            i = j + 2;
+                            continue;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // 超出 Java 32 位有符号整数上限（Minecraft TranslatableContents 使用 Integer.parseInt 解析）
+                    }
                 }
             }
             int end = i + 1;

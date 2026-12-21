@@ -40,10 +40,21 @@ public final class DefaultEomEngine implements EomEngineSpi {
     private final Set<String> faultedUnits = new LinkedHashSet<>();
     private final ConcurrentHashMap<String, AtomicInteger> faultCounts = new ConcurrentHashMap<>();
 
-    private volatile Map<String, CompiledDispatchPlan> compiledSnapshots = Collections.emptyMap();
-    private volatile Map<String, Map<String, String>> globalPresetRedirects = Collections.emptyMap();
-    private volatile Map<String, String> globalInjectionRedirects = Collections.emptyMap();
-    private volatile CompiledObjectGraph globalObjectGraph = CompiledObjectGraph.EMPTY;
+    private record EngineRuntimeView(
+            Map<String, CompiledDispatchPlan> compiledSnapshots,
+            Map<String, Map<String, String>> globalPresetRedirects,
+            Map<String, String> globalInjectionRedirects,
+            CompiledObjectGraph globalObjectGraph
+    ) {
+        static final EngineRuntimeView EMPTY = new EngineRuntimeView(
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                CompiledObjectGraph.EMPTY
+        );
+    }
+
+    private volatile EngineRuntimeView runtimeView = EngineRuntimeView.EMPTY;
 
     public DefaultEomEngine() {
         this(EomTieBreakPolicy.DETERMINISTIC_LEXICAL, true);
@@ -112,11 +123,11 @@ public final class DefaultEomEngine implements EomEngineSpi {
             for (String uid : batchTargets.keySet()) {
                 faultCounts.remove(uid);
             }
-            commitCompiledStateLocked(staged, unitsByTarget);
+            commitCompiledStateLocked(staged, unitsByTarget, batchTargets.keySet());
 
             Map<String, CompiledDispatchPlan> out = new LinkedHashMap<>();
             for (String tp : affected) {
-                CompiledDispatchPlan plan = staged.frozenPlans().get(tp);
+                CompiledDispatchPlan plan = staged.runtimeView().compiledSnapshots().get(tp);
                 if (plan != null) {
                     out.put(tp, plan);
                 }
@@ -163,7 +174,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
                     unitsByTarget, revokedOwners, candidateRevokedUnits, candidateFaultedUnits
             );
             reason.add(uid);
-            commitCompiledStateLocked(staged, unitsByTarget);
+            commitCompiledStateLocked(staged, unitsByTarget, Collections.emptySet());
             return true;
         }
     }
@@ -188,7 +199,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 );
                 faultedUnits.remove(uid);
                 faultCounts.remove(uid);
-                commitCompiledStateLocked(staged, unitsByTarget);
+                commitCompiledStateLocked(staged, unitsByTarget, Set.of(uid));
                 return true;
             }
             faultedUnits.remove(uid);
@@ -224,7 +235,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
                         unitsByTarget, candidateRevokedOwners, revokedUnits, faultedUnits
                 );
                 revokedOwners.add(own);
-                commitCompiledStateLocked(staged, unitsByTarget);
+                commitCompiledStateLocked(staged, unitsByTarget, Collections.emptySet());
             } else {
                 revokedOwners.add(own);
             }
@@ -245,18 +256,18 @@ public final class DefaultEomEngine implements EomEngineSpi {
 
     @Override
     public boolean isUnitActive(String targetPoint, String unitId) {
-        CompiledDispatchPlan plan = compiledSnapshots.get(targetPoint);
+        CompiledDispatchPlan plan = runtimeView.compiledSnapshots().get(targetPoint);
         return plan != null && plan.containsAdmittedUnit(unitId);
     }
 
     @Override
     public CompiledDispatchPlan getPlan(String targetPoint) {
-        return compiledSnapshots.get(targetPoint);
+        return runtimeView.compiledSnapshots().get(targetPoint);
     }
 
     @Override
     public Map<String, Map<String, Object>> exportAllDecisionTrees() {
-        Map<String, CompiledDispatchPlan> snap = compiledSnapshots;
+        Map<String, CompiledDispatchPlan> snap = runtimeView.compiledSnapshots();
         Map<String, Map<String, Object>> out = new LinkedHashMap<>(snap.size());
         for (Map.Entry<String, CompiledDispatchPlan> e : snap.entrySet()) {
             out.put(e.getKey(), e.getValue().toDecisionTreeMap());
@@ -266,12 +277,12 @@ public final class DefaultEomEngine implements EomEngineSpi {
 
     @Override
     public Map<String, CompiledDispatchPlan> exportAllPlans() {
-        return compiledSnapshots;
+        return runtimeView.compiledSnapshots();
     }
 
     @Override
     public String resolvePresetRedirect(String domain, String presetId) {
-        Map<String, String> domainMap = globalPresetRedirects.get(domain.trim().toLowerCase(Locale.ROOT));
+        Map<String, String> domainMap = runtimeView.globalPresetRedirects().get(domain.trim().toLowerCase(Locale.ROOT));
         if (domainMap == null) {
             return presetId;
         }
@@ -282,20 +293,17 @@ public final class DefaultEomEngine implements EomEngineSpi {
     @Override
     public String resolveInjectionRedirect(String targetPoint) {
         String clean = targetPoint.trim();
-        String redirected = globalInjectionRedirects.get(clean);
+        String redirected = runtimeView.globalInjectionRedirects().get(clean);
         return redirected != null ? redirected : clean;
     }
 
     @Override
     public CompiledObjectGraph getObjectGraph() {
-        return globalObjectGraph;
+        return runtimeView.globalObjectGraph();
     }
 
     private record CompilationStageResult(
-            Map<String, CompiledDispatchPlan> frozenPlans,
-            Map<String, Map<String, String>> frozenPresets,
-            Map<String, String> frozenInjections,
-            CompiledObjectGraph objectGraph,
+            EngineRuntimeView runtimeView,
             int nextEpoch
     ) {}
 
@@ -365,52 +373,84 @@ public final class DefaultEomEngine implements EomEngineSpi {
         Map<String, CompiledObjectNode> mergedNodes = new LinkedHashMap<>();
         for (CompiledDispatchPlan plan : frozenPlans.values()) {
             for (Map.Entry<String, Map<String, String>> e : plan.presetRedirects().entrySet()) {
-                mergedPresets.computeIfAbsent(e.getKey(), k -> new LinkedHashMap<>()).putAll(e.getValue());
+                String domain = e.getKey();
+                Map<String, String> domainMap = mergedPresets.computeIfAbsent(domain, k -> new LinkedHashMap<>());
+                for (Map.Entry<String, String> re : e.getValue().entrySet()) {
+                    String prev = domainMap.putIfAbsent(re.getKey(), re.getValue());
+                    if (prev != null && !prev.equals(re.getValue())) {
+                        throw new IllegalStateException(
+                                "Conflicting cross-target EOM preset redirect in domain '" + domain
+                                        + "' for '" + re.getKey() + "': '" + prev + "' vs '" + re.getValue() + "'"
+                        );
+                    }
+                }
             }
-            mergedInjections.putAll(plan.injectionRedirects());
+            for (Map.Entry<String, String> ie : plan.injectionRedirects().entrySet()) {
+                String prev = mergedInjections.putIfAbsent(ie.getKey(), ie.getValue());
+                if (prev != null && !prev.equals(ie.getValue())) {
+                    throw new IllegalStateException(
+                            "Conflicting cross-target EOM injection redirect for '" + ie.getKey()
+                                    + "': '" + prev + "' vs '" + ie.getValue() + "'"
+                    );
+                }
+            }
             mergedNodes.putAll(plan.objectGraph().nodes());
         }
         Map<String, Map<String, String>> frozenPresets = new LinkedHashMap<>(mergedPresets.size());
         for (Map.Entry<String, Map<String, String>> e : mergedPresets.entrySet()) {
-            frozenPresets.put(e.getKey(), Collections.unmodifiableMap(new LinkedHashMap<>(e.getValue())));
+            String domain = e.getKey();
+            Map<String, String> flattenedDomain = EomPlanCompiler.flattenRedirectMap(
+                    e.getValue(),
+                    "Cyclic cross-target EOM preset redirect in domain '" + domain + "': "
+            );
+            frozenPresets.put(domain, Collections.unmodifiableMap(flattenedDomain));
         }
-        return new CompilationStageResult(
+        Map<String, String> flattenedInjections = Collections.unmodifiableMap(
+                EomPlanCompiler.flattenRedirectMap(
+                        mergedInjections,
+                        "Cyclic cross-target EOM injection redirect: "
+                )
+        );
+        EngineRuntimeView nextView = new EngineRuntimeView(
                 frozenPlans,
                 Collections.unmodifiableMap(frozenPresets),
-                Collections.unmodifiableMap(mergedInjections),
-                new CompiledObjectGraph(mergedNodes),
-                workingEpoch
+                flattenedInjections,
+                new CompiledObjectGraph(mergedNodes)
         );
+        return new CompilationStageResult(nextView, workingEpoch);
     }
 
     private void commitCompiledStateLocked(
             CompilationStageResult stage,
-            Map<String, Map<String, EomUnitSpec>> committedUnits
+            Map<String, Map<String, EomUnitSpec>> committedUnits,
+            Set<String> resetFaultUnitIds
     ) {
-        epochCounter.set(stage.nextEpoch());
-        compiledSnapshots = stage.frozenPlans();
-        globalPresetRedirects = stage.frozenPresets();
-        globalInjectionRedirects = stage.frozenInjections();
-        globalObjectGraph = stage.objectGraph();
-
-        for (Map.Entry<String, CompiledDispatchPlan> entry : stage.frozenPlans().entrySet()) {
+        EngineRuntimeView nextView = stage.runtimeView();
+        Map<String, Boolean> unitActive = new LinkedHashMap<>();
+        Map<String, Integer> unitRanks = new LinkedHashMap<>();
+        for (Map.Entry<String, CompiledDispatchPlan> entry : nextView.compiledSnapshots().entrySet()) {
             String targetPoint = entry.getKey();
             CompiledDispatchPlan plan = entry.getValue();
             Map<String, EomUnitSpec> bucket = committedUnits.get(targetPoint);
             if (bucket != null) {
                 for (EomUnitSpec cand : bucket.values()) {
                     boolean admitted = plan.containsAdmittedUnit(cand.unitId());
-                    EomFastGate.syncUnitActiveState(cand.unitId(), admitted);
+                    unitActive.put(cand.unitId(), admitted);
                     if (!admitted) {
-                        EomFastGate.syncUnitOrderRank(cand.unitId(), -1);
+                        unitRanks.put(cand.unitId(), -1);
                     }
                 }
             }
             int rank = 0;
             for (EomUnitSpec ordered : plan.orderedUnits()) {
-                EomFastGate.syncUnitOrderRank(ordered.unitId(), rank++);
+                unitRanks.put(ordered.unitId(), rank++);
             }
         }
-        EomFastGate.syncInjectionRedirects(stage.frozenInjections());
+
+        // 先在 FastGate 单次原子发布全部槽位开关、故障复位与注入重定向，再单次 volatile 发布引擎视图，
+        // 保证并发读者只要观察到新引擎计划，对应 FastGate 槽位必然已完成同步。
+        EomFastGate.syncBatch(unitActive, unitRanks, nextView.globalInjectionRedirects(), resetFaultUnitIds);
+        epochCounter.set(stage.nextEpoch());
+        runtimeView = nextView;
     }
 }
