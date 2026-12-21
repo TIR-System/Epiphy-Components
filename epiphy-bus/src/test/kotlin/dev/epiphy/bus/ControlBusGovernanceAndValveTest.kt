@@ -167,6 +167,16 @@ class ControlBusGovernanceAndValveTest {
             assertEquals("REDIRECTED_STYLE", presetDom.resolve("base_style"))
 
             governedBus.denyOwner("epiphy_surface2d")
+            assertFalse(governedBus.submitV7Batch(listOf(eomProg)).valid)
+            assertEquals("DEFAULT_STYLE", presetDom.resolve("base_style"))
+            assertTrue(governedBus.allowOwner(" EPIPHY_SURFACE2D "))
+            assertFalse(governedBus.allowOwner("epiphy_surface2d"))
+            assertFalse(governedBus.isOwnerDenied("epiphy_surface2d"))
+            assertTrue(governedBus.validateV7(listOf(eomProg)).valid)
+            assertEquals("DEFAULT_STYLE", presetDom.resolve("base_style"))
+            assertTrue(governedBus.submitV7Batch(listOf(eomProg)).valid)
+            assertEquals("REDIRECTED_STYLE", presetDom.resolve("base_style"))
+            assertTrue(governedBus.revokeV7Program(eomProg.programId))
             assertEquals("DEFAULT_STYLE", presetDom.resolve("base_style"))
         } finally {
             presetDom.clear()

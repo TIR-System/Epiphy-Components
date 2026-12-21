@@ -338,4 +338,181 @@ class DefaultEomEngineTransactionTest {
         );
         assertEquals("inj.c", engine.resolveInjectionRedirect("inj.a"));
     }
+
+    private static EomUnitSpec link(String id, String from, String to) {
+        return EomUnitSpec.builder("mod:" + id, "mod", "tp." + id)
+                .injectionRedirects(Map.of("inj." + from, "inj." + to))
+                .presetRedirects(List.of(new EomPresetRedirect("audio", from, to))).build();
+    }
+
+    private record Observation(boolean admitted, boolean open, int rank, String injection, String preset,
+                               int faults, boolean tripped) {}
+
+    private static Observation observe(DefaultEomEngine engine, int slot) {
+        assertEquals(engine.resolveInjectionRedirect("inj.a"), EomFastGate.resolveActiveInjectionRedirect("inj.a"));
+        assertEquals(engine.resolvePresetRedirect("audio", "a"), EomFastGate.resolveActivePresetRedirect("audio", "a"));
+        return new Observation(engine.isUnitActive("tp.a", "mod:a"), EomFastGate.isSlotActive(slot),
+                EomFastGate.getUnitOrderRank("mod:a"), EomFastGate.resolveActiveInjectionRedirect("inj.a"),
+                EomFastGate.resolveActivePresetRedirect("audio", "a"),
+                EomFastGate.faultCountForSlot(slot), EomFastGate.isSlotFaultTripped(slot));
+    }
+
+    @Test
+    void equivalentSequencesPublishSameTransitiveResult() {
+        var a = link("a", "a", "b");
+        var b = link("b", "b", "c");
+        int slot = EomFastGate.allocateOrGetSlot(a.unitId());
+        var direct = new DefaultEomEngine(true);
+        direct.registerUnitsBatch(List.of(a, b));
+        var expected = new Observation(true, true, 0, "inj.c", "c", 0, false);
+        assertEquals(expected, observe(direct, slot));
+        var prepared = new DefaultEomEngine(false);
+        prepared.registerUnit(b);
+        prepared.registerUnit(a);
+        EomFastGate.bindEngine(prepared);
+        assertEquals(expected, observe(prepared, slot));
+        EomFastGate.unbindEngine(prepared);
+        assertEquals(expected, observe(direct, slot));
+        EomFastGate.setPrimaryEngine(prepared);
+        assertEquals(expected, observe(prepared, slot));
+        prepared.revokeUnit(a.unitId());
+        assertFalse(EomFastGate.isSlotActive(slot));
+        prepared.registerUnit(a);
+        assertEquals(expected, observe(prepared, slot));
+    }
+
+    @Test
+    void failedTransferPreservesCurrentPublisherAndItsSubsequentRevocation() {
+        var a = link("a", "a", "b");
+        var old = new DefaultEomEngine(true);
+        int slot = EomFastGate.allocateOrGetSlot(a.unitId());
+        EomFastGate.registerNodeDescriptor(new dev.epiphy.objectmodel.runtime.EomManagedNodeDescriptor(
+                a, "prog", "node", "Host", "Mixin", "method", "", 3, null, slot, null, null, null));
+        var before = observe(old, slot);
+        var incompatible = new DefaultEomEngine(false);
+        incompatible.registerUnit(link("other", "a", "d"));
+        assertThrows(IllegalStateException.class, () -> EomFastGate.bindEngine(incompatible));
+        assertEquals(1, EomFastGate.activeEngineCount());
+        assertEquals(before, observe(old, slot));
+        assertThrows(IllegalStateException.class, () -> EomFastGate.setPrimaryEngine(incompatible));
+        assertEquals(before, observe(old, slot));
+        old.revokeUnit(a.unitId());
+        assertFalse(observe(old, slot).open());
+    }
+
+    @Test
+    void cleanHandoverEqualsFreshActivationAfterPartialOrFullFaults() {
+        var a = link("a", "a", "b");
+        int slot = EomFastGate.allocateOrGetSlot(a.unitId());
+        for (int count : List.of(1, EomFastGate.faultThresholdForSlot(slot))) {
+            var old = new DefaultEomEngine(true);
+            old.registerUnit(a);
+            var clean = observe(old, slot);
+            for (int i = 0; i < count; i++) EomFastGate.onMethodFault(slot, new RuntimeException());
+            var faulted = observe(old, slot);
+            EomFastGate.setPrimaryEngine(old);
+            assertEquals(faulted, observe(old, slot), "Re-selecting a publisher must not heal faults");
+            var next = new DefaultEomEngine(false);
+            next.registerUnit(a);
+            EomFastGate.setPrimaryEngine(next);
+            assertEquals(clean, observe(next, slot));
+        }
+    }
+
+    @Test
+    void lateSlotAllocationAndFaultedFallbackMatchEarlyAllocation() {
+        var a = link("a", "a", "b");
+        var old = new DefaultEomEngine(true);
+        int slot = EomFastGate.allocateOrGetSlot(a.unitId());
+        assertFalse(EomFastGate.isSlotActive(slot), "An unregistered slot cannot become live by allocating it late");
+        old.registerUnit(a);
+        assertTrue(EomFastGate.isSlotActive(slot));
+        for (int i = 0; i < EomFastGate.faultThresholdForSlot(slot); i++)
+            EomFastGate.onMethodFault(slot, new RuntimeException());
+        var tripped = observe(old, slot);
+        assertTrue(tripped.tripped());
+        var temp = new DefaultEomEngine(false);
+        temp.registerUnit(a);
+        EomFastGate.bindEngine(temp);
+        assertTrue(observe(temp, slot).open());
+        EomFastGate.unbindEngine(temp);
+        assertEquals(tripped, observe(old, slot));
+        assertTrue(EomFastGate.resetSlotFaultAndSetActive(slot, true));
+        assertTrue(observe(old, slot).open());
+    }
+
+    @Test
+    void reattachingDescriptorsMustNotUndoRevocation() {
+        var a = link("a", "a", "b");
+        int slot = EomFastGate.allocateOrGetSlot(a.unitId());
+        EomFastGate.registerNodeDescriptor(new dev.epiphy.objectmodel.runtime.EomManagedNodeDescriptor(
+                a, "prog", "node", "Host", "Mixin", "method", "", 3, null, slot, null, null, null));
+        var engine = new DefaultEomEngine(true);
+        engine.revokeUnit(a.unitId());
+        var expected = observe(engine, slot);
+        EomFastGate.setPrimaryEngine(new DefaultEomEngine(false));
+        EomFastGate.setPrimaryEngine(engine);
+        assertEquals(expected, observe(engine, slot));
+        engine.registerUnit(a);
+        assertTrue(observe(engine, slot).open());
+    }
+
+    @Test
+    void ownershipAndRegistrationCommuteEvenWhenTheyRace() throws Exception {
+        var a = link("a", "a", "b");
+        var b = link("b", "b", "c");
+        int slot = EomFastGate.allocateOrGetSlot(a.unitId());
+        var baseline = new DefaultEomEngine(true);
+        baseline.registerUnitsBatch(List.of(a, b));
+        var expected = observe(baseline, slot);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 100; round++) {
+                var staged = new DefaultEomEngine(false);
+                staged.registerUnit(a);
+                var barrier = new java.util.concurrent.CyclicBarrier(2);
+                var compile = pool.submit(() -> { barrier.await(); return staged.registerUnit(b); });
+                var transfer = pool.submit(() -> { barrier.await(); EomFastGate.bindEngine(staged); return null; });
+                compile.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                transfer.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(expected, observe(staged, slot));
+                EomFastGate.unbindEngine(staged);
+                assertEquals(expected, observe(baseline, slot));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void ownerRecoveryRequiresExplicitResubmissionAndKeepsOtherUnitsRevoked() {
+        var engine = new DefaultEomEngine(true);
+        var a = link("a", "a", "b");
+        var b = link("b", "b", "c");
+        engine.registerUnitsBatch(List.of(a, b));
+        engine.revokeOwner("mod");
+        engine.allowFutureRegistrations(" MOD ");
+        assertFalse(engine.isUnitActive("tp.a", a.unitId()));
+        assertFalse(engine.isUnitActive("tp.b", b.unitId()));
+        engine.registerUnit(a);
+        assertEquals("inj.b", EomFastGate.resolveActiveInjectionRedirect("inj.a"));
+        assertFalse(engine.isUnitActive("tp.b", b.unitId()));
+    }
+
+    @Test
+    void spiWithOnlyExportedPlansUsesTheSameGlobalCompilation() {
+        var source = new DefaultEomEngine(false);
+        source.registerUnitsBatch(List.of(link("a", "a", "b"), link("b", "b", "c")));
+        int slot = EomFastGate.allocateOrGetSlot("mod:a");
+        var spi = dev.epiphy.objectmodel.api.EomEngineSpi.class;
+        var external = spi.cast(java.lang.reflect.Proxy.newProxyInstance(spi.getClassLoader(), new Class<?>[]{spi},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("equals")) return proxy == args[0];
+                    if (method.isDefault() && !method.getName().equals("exportAllPlans"))
+                        return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                    return method.invoke(source, args);
+                }));
+        EomFastGate.setPrimaryEngine(external);
+        assertEquals(new Observation(true, true, 0, "inj.c", "c", 0, false), observe(source, slot));
+    }
 }

@@ -106,9 +106,14 @@ object CoreKernelBridge {
                 existing.recordNanos(durationNanos)
                 return
             }
-            if (telemetrySamplers.size >= MAX_TELEMETRY_CHANNELS) return
-            val created = telemetrySamplers.computeIfAbsent(clean) { dev.epiphy.core.debug.RollingNanoSampler(128) }
-            created.recordNanos(durationNanos)
+            // Only new channels contend with admission/reset. Recheck the key before capacity.
+            synchronized(telemetrySamplers) {
+                val sampler = telemetrySamplers[clean] ?: run {
+                    if (telemetrySamplers.size >= MAX_TELEMETRY_CHANNELS) return
+                    dev.epiphy.core.debug.RollingNanoSampler(128).also { telemetrySamplers[clean] = it }
+                }
+                sampler.recordNanos(durationNanos)
+            }
         }
     }
 
@@ -124,10 +129,10 @@ object CoreKernelBridge {
         return out
     }
 
-    internal fun resetTelemetrySamples(): Int {
+    internal fun resetTelemetrySamples(): Int = synchronized(telemetrySamplers) {
         val count = telemetrySamplers.size
         telemetrySamplers.clear()
-        return count
+        count
     }
 
     fun isDevModeJvmFlagEnabled(): Boolean {

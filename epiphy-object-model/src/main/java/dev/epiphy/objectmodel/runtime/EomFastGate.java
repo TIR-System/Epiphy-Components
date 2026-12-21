@@ -1,6 +1,8 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.objectmodel.runtime;
 
+import dev.epiphy.objectmodel.DefaultEomEngine;
+import dev.epiphy.objectmodel.EomPublication;
 import dev.epiphy.objectmodel.EomPlanCompiler;
 import dev.epiphy.objectmodel.EomV7Codec;
 import dev.epiphy.objectmodel.api.CompiledDispatchPlan;
@@ -47,7 +49,7 @@ import java.util.logging.Logger;
  *   <li>每个 {@code @EomNode} 注入方法默认拥有独立的整数 {@code slotId} 与独立故障计数器，单个非关键节点抛错熔断不会连坐同信封或同 {@code @Mixin} 类下的其他健康方法；</li>
  *   <li>当同一 {@code @V7Envelope} 下的成对方法（如 {@code HEAD} 压栈与 {@code RETURN} 弹栈）显式声明相同的非空 {@code faultGroup} 时，它们共享同一 {@code slotId}；槽位有效激活态由组内全部成员激活状态的逻辑与决定；</li>
  *   <li>对于 {@link VirtualMachineError} 与 {@link LinkageError} 等致命 JVM 错误，{@link #onMethodFault(int, Throwable)} 直接原样重抛而不吞没，其余运行时异常记录首条诊断与熔断摘要日志；</li>
- *   <li>热路径 {@link #isSlotActive(int)} 仅对 {@code volatile boolean[]} 执行一次边界检查与下标读取；</li>
+ *   <li>热路径 {@link #isSlotActive(int)} 读取一次 volatile 快照，执行数组边界检查与下标读取；</li>
  *   <li>已知边界：本类作为纯 Java 17 通用前置组件运行，不直接引用上层 {@code epiphy-core} 或 {@code epiphy-bus}；类加载早期通过 {@code META-INF/epiphy/eom-nodes.index} 独立完成静态预加载与仲裁，外部宿主或控制总线在场时可通过 {@link #setPrimaryEngine(EomEngineSpi)} 与 {@link #setPresetRedirectBridge(Consumer)} 可选接入协同治理。</li>
  * </ul>
  */
@@ -58,35 +60,46 @@ public final class EomFastGate {
     private static final Logger FALLBACK_LOGGER = Logger.getLogger("EpiphyEOM");
 
     private static final Object REGISTRY_LOCK = new Object();
-    private static final Object FAULT_TRANSITION_LOCK = new Object();
+    private static final Object LIFECYCLE_LOCK = new Object();
     private static final AtomicInteger NEXT_SLOT_COUNTER = new AtomicInteger(1); // 0 号槽保留为默认开启安全槽
 
     private record GatePublishedSnapshot(
             long version,
             boolean[] activeFlags,
             Map<String, Integer> unitOrderRanks,
-            Map<String, String> injectionRedirects
+            Map<String, String> injectionRedirects,
+            BiFunction<String, String, String> presets
     ) {}
 
     private static volatile GatePublishedSnapshot publishedSnapshot = new GatePublishedSnapshot(
             0L,
             createTrueFilledArray(INITIAL_CAPACITY),
             Collections.emptyMap(),
-            Collections.emptyMap()
+            Collections.emptyMap(), null
     );
     private static volatile EomEngineSpi primaryPublisher;
     private static long publicationGeneration = 0L;
     private static volatile Consumer<String> diagnosticSink = msg -> FALLBACK_LOGGER.log(Level.WARNING, msg);
     private static volatile Consumer<BiFunction<String, String, String>> presetRedirectBridge;
-    private static volatile BiFunction<String, String, String> activePresetRedirectResolver;
+    // A previously installed bridge always follows the current snapshot, even during a handover.
+    private static final BiFunction<String, String, String> LIVE_PRESETS = (domain, id) -> {
+        String resolved = resolveActivePresetRedirect(domain, id);
+        return id.equals(resolved) ? null : resolved;
+    };
 
     private static final ConcurrentHashMap<Integer, Integer> faultThresholds = new ConcurrentHashMap<>();
     private static final Set<Integer> manuallyBypassedSlots = new java.util.HashSet<>();
-    private static final ConcurrentHashMap<Integer, AtomicInteger> faultCounters = new ConcurrentHashMap<>();
+    private static volatile ConcurrentHashMap<Integer, AtomicInteger> faultCounters = new ConcurrentHashMap<>();
+    // Only bound standby publishers retain counters. Removing a publisher releases its history.
+    private static final Map<EomEngineSpi, ConcurrentHashMap<Integer, AtomicInteger>> standbyFaults =
+            new java.util.IdentityHashMap<>();
     private static final ConcurrentHashMap<String, Integer> slotByKey = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, CopyOnWriteArrayList<String>> unitIdsBySlot = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Integer> slotByUnitId = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Boolean> unitActiveByUnitId = new ConcurrentHashMap<>();
+    // Registry lock only. During engine publication the rank keys are the complete admission set.
+    // Bootstrap and legacy SPI writes have explicit flags which can exist before a slot is allocated.
+    private static Set<String> admittedUnits;
+    private static final Map<String, Boolean> standaloneActivation = new LinkedHashMap<>();
     private static final ThreadLocal<Map<String, Object>> threadSharedState = ThreadLocal.withInitial(LinkedHashMap::new);
     private static final ConcurrentHashMap<String, CopyOnWriteArrayList<EomManagedNodeDescriptor>> nodesByMixinBinaryName = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<EomManagedNodeDescriptor> allNodes = new CopyOnWriteArrayList<>();
@@ -104,12 +117,9 @@ public final class EomFastGate {
      * 注册可选的外部预设重定向同步钩子（例如当 {@code epiphy-core} 在场时桥接至 {@code PresetRegistry}；未安装时保持 {@code null} 独立运行）。
      */
     public static void setPresetRedirectBridge(Consumer<BiFunction<String, String, String>> bridge) {
-        presetRedirectBridge = bridge;
-        if (bridge != null) {
-            try {
-                bridge.accept(activePresetRedirectResolver);
-            } catch (Throwable ignored) {
-            }
+        synchronized (LIFECYCLE_LOCK) {
+            presetRedirectBridge = bridge;
+            notifyPresetBridge();
         }
     }
 
@@ -117,7 +127,7 @@ public final class EomFastGate {
      * 供无外部预设中心的纯 Java 调用方直接查询当前活跃 EOM 引擎的预设重定向结果。
      */
     public static String resolveActivePresetRedirect(String domain, String presetId) {
-        BiFunction<String, String, String> resolver = activePresetRedirectResolver;
+        BiFunction<String, String, String> resolver = publishedSnapshot.presets();
         if (resolver == null) {
             return presetId;
         }
@@ -144,6 +154,12 @@ public final class EomFastGate {
         if (error instanceof LinkageError linkErr) {
             throw linkErr;
         }
+        synchronized (LIFECYCLE_LOCK) {
+            recordSlotFault(slotId, error);
+        }
+    }
+
+    private static void recordSlotFault(int slotId, Throwable error) {
         Integer thresholdObj = faultThresholds.get(slotId);
         int threshold = thresholdObj != null ? thresholdObj : 3;
         if (threshold <= 0) {
@@ -161,34 +177,34 @@ public final class EomFastGate {
         }
 
         if (count < threshold) return;
-        synchronized (FAULT_TRANSITION_LOCK) {
-            if (!isSlotFaultTripped(slotId)) return;
-            List<String> boundUnits;
-            boolean newlyTripped;
-            synchronized (REGISTRY_LOCK) {
-                CopyOnWriteArrayList<String> list = unitIdsBySlot.get(slotId);
-                boundUnits = (list != null && !list.isEmpty()) ? new ArrayList<>(list) : Collections.emptyList();
-                newlyTripped = isSlotActive(slotId);
-                setSlotActiveInternalLocked(slotId, false);
-            }
-            if (newlyTripped) {
-                emitDiagnostic("[EOM] Circuit breaker tripped on slot=" + slotId + " units=" + boundUnits
-                        + " after " + count + " faults; latest=" + errSummary);
-            }
-            Set<Integer> inFlight = activeFaultSlotsInThread.get();
-            if (newlyTripped && !boundUnits.isEmpty() && inFlight.add(slotId)) {
-                try {
-                    for (EomEngineSpi engine : boundEngines) {
-                        for (String uid : boundUnits) {
-                            try {
-                                engine.tripUnit(uid);
-                            } catch (Throwable ignored) {
-                            }
+        if (!isSlotFaultTripped(slotId)) return;
+        List<String> boundUnits;
+        boolean newlyTripped;
+        synchronized (REGISTRY_LOCK) {
+            CopyOnWriteArrayList<String> list = unitIdsBySlot.get(slotId);
+            boundUnits = (list != null && !list.isEmpty()) ? new ArrayList<>(list) : Collections.emptyList();
+            newlyTripped = isSlotActive(slotId);
+            setSlotActiveInternalLocked(slotId, false);
+        }
+        if (newlyTripped) {
+            emitDiagnostic("[EOM] Circuit breaker tripped on slot=" + slotId + " units=" + boundUnits
+                    + " after " + count + " faults; latest=" + errSummary);
+        }
+        Set<Integer> inFlight = activeFaultSlotsInThread.get();
+        if (newlyTripped && !boundUnits.isEmpty() && inFlight.add(slotId)) {
+            try {
+                if (primaryPublisher != null) {
+                    EomEngineSpi engine = primaryPublisher;
+                    for (String uid : boundUnits) {
+                        try {
+                            engine.tripUnit(uid);
+                        } catch (RuntimeException ex) {
+                            emitDiagnostic("[EOM] Failed to trip " + uid + ": " + ex);
                         }
                     }
-                } finally {
-                    inFlight.remove(slotId);
                 }
+            } finally {
+                inFlight.remove(slotId);
             }
         }
     }
@@ -221,7 +237,7 @@ public final class EomFastGate {
             if (!list.contains(normUid)) {
                 list.add(normUid);
             }
-            unitActiveByUnitId.putIfAbsent(normUid, initialActive);
+            if (admittedUnits == null) standaloneActivation.putIfAbsent(normUid, primaryPublisher == null && initialActive);
             if (faultTripThreshold >= 0) {
                 Integer cur = faultThresholds.get(resolved);
                 if (cur == null) {
@@ -241,7 +257,8 @@ public final class EomFastGate {
     public static void syncUnitActiveState(String unitId, boolean active) {
         String normUid = unitId.trim().toLowerCase(Locale.ROOT);
         synchronized (REGISTRY_LOCK) {
-            unitActiveByUnitId.put(normUid, active);
+            if (primaryPublisher != null) return;
+            standaloneActivation.put(normUid, active);
             Integer slotObj = slotByUnitId.get(normUid);
             if (slotObj == null) {
                 // 尚未由描述符或显式 allocateOrGetSlot 建槽时仅缓存激活态，避免误用默认键与默认阈值抢先建槽
@@ -283,102 +300,87 @@ public final class EomFastGate {
         return syncBatchInternal(publisher, true, unitActive, unitRanks, injectionRedirects, resetFaultUnitIds);
     }
 
-    private static boolean syncBatchInternal(
-            EomEngineSpi publisher,
-            boolean enforceAuthorityAndReplaceAll,
-            Map<String, Boolean> unitActive,
-            Map<String, Integer> unitRanks,
-            Map<String, String> injectionRedirects,
-            Set<String> resetFaultUnitIds
-    ) {
+    /** Read only the staged immutable publication while holding the gate lock, never the engine lock. */
+    public static void publishCompiled(DefaultEomEngine engine, Set<String> resets) {
         synchronized (REGISTRY_LOCK) {
-            if (enforceAuthorityAndReplaceAll && publisher != primaryPublisher) {
-                return false;
+            if (engine == primaryPublisher) {
+                installLocked(engine.gatePublication(), resets);
+            } else {
+                var parked = standbyFaults.get(engine);
+                if (parked != null) resetCounters(parked, resets);
             }
+        }
+    }
 
-            if (resetFaultUnitIds != null && !resetFaultUnitIds.isEmpty()) {
-                for (String rawUid : resetFaultUnitIds) {
-                    if (rawUid == null || rawUid.isBlank()) continue;
-                    String normUid = rawUid.trim().toLowerCase(Locale.ROOT);
-                    Integer slotObj = slotByUnitId.get(normUid);
-                    if (slotObj != null) {
-                        AtomicInteger counter = faultCounters.get(slotObj);
-                        if (counter != null) {
-                            counter.set(0);
-                        }
-                    }
-                }
-            }
+    private static void installLocked(EomPublication publication, Set<String> resets) {
+        standaloneActivation.clear();
+        admittedUnits = primaryPublisher == null ? null : publication.ranks().keySet();
+        if (primaryPublisher == null) for (String uid : slotByUnitId.keySet()) standaloneActivation.put(uid, false);
+        BiFunction<String, String, String> presets = null;
+        if (primaryPublisher instanceof DefaultEomEngine) presets = publication::resolvePreset;
+        else if (primaryPublisher != null) {
+            var external = primaryPublisher;
+            presets = (domain, id) -> {
+                String resolved = publication.resolvePreset(domain, id);
+                return id.equals(resolved) ? external.resolvePresetRedirect(domain, id) : resolved;
+            };
+        }
+        publishFlagsLocked(publication.ranks(), publication.injections(), presets, resets);
+    }
 
-            if (enforceAuthorityAndReplaceAll) {
-                unitActiveByUnitId.clear();
-                for (String knownUid : slotByUnitId.keySet()) {
-                    unitActiveByUnitId.put(knownUid, Boolean.FALSE);
-                }
+    // Legacy incremental helpers are for standalone bootstrap. They cannot overwrite a live engine.
+    private static boolean syncBatchInternal(EomEngineSpi publisher, boolean replace,
+            Map<String, Boolean> unitActive, Map<String, Integer> unitRanks,
+            Map<String, String> injectionRedirects, Set<String> resetFaultUnitIds) {
+        synchronized (REGISTRY_LOCK) {
+            if (publisher != primaryPublisher) return false;
+            if (publisher instanceof DefaultEomEngine local) {
+                // Legacy callers may request a refresh, but stale maps cannot override the compiler.
+                installLocked(local.gatePublication(), Set.of());
+                return true;
             }
-
-            if (unitActive != null && !unitActive.isEmpty()) {
-                for (Map.Entry<String, Boolean> e : unitActive.entrySet()) {
-                    if (e.getKey() == null || e.getKey().isBlank()) continue;
-                    String normUid = e.getKey().trim().toLowerCase(Locale.ROOT);
-                    unitActiveByUnitId.put(normUid, Boolean.TRUE.equals(e.getValue()));
-                }
+            if (replace) {
+                admittedUnits = null;
+                standaloneActivation.clear();
+                for (String uid : slotByUnitId.keySet()) standaloneActivation.put(uid, false);
             }
-
-            GatePublishedSnapshot prev = publishedSnapshot;
-            Map<String, Integer> nextRanksMap = enforceAuthorityAndReplaceAll
-                    ? new LinkedHashMap<>()
-                    : new LinkedHashMap<>(prev.unitOrderRanks());
-            if (unitRanks != null) {
-                for (Map.Entry<String, Integer> e : unitRanks.entrySet()) {
-                    if (e.getKey() == null || e.getKey().isBlank()) continue;
-                    String normUid = e.getKey().trim().toLowerCase(Locale.ROOT);
-                    int rank = e.getValue() != null ? e.getValue() : -1;
-                    if (rank < 0) {
-                        nextRanksMap.remove(normUid);
-                    } else {
-                        nextRanksMap.put(normUid, rank);
-                    }
-                }
-            }
-
-            Map<String, String> nextRedirectsMap = (injectionRedirects == null || injectionRedirects.isEmpty())
-                    ? Collections.emptyMap()
-                    : Collections.unmodifiableMap(new LinkedHashMap<>(injectionRedirects));
-
-            int maxSlot = -1;
-            for (Integer slot : unitIdsBySlot.keySet()) {
-                if (slot != null && slot > maxSlot) {
-                    maxSlot = slot;
-                }
-            }
-            boolean[] prevFlags = prev.activeFlags();
-            int newLen = prevFlags.length;
-            while (newLen <= maxSlot) {
-                newLen *= 2;
-            }
-            boolean[] nextFlags = (newLen == prevFlags.length)
-                    ? Arrays.copyOf(prevFlags, prevFlags.length)
-                    : createTrueFilledArray(newLen);
-            if (newLen > prevFlags.length) {
-                System.arraycopy(prevFlags, 0, nextFlags, 0, prevFlags.length);
-            }
-            for (Map.Entry<Integer, CopyOnWriteArrayList<String>> e : unitIdsBySlot.entrySet()) {
-                int slot = e.getKey();
-                CopyOnWriteArrayList<String> members = e.getValue();
-                boolean groupActive = (members == null || members.isEmpty()) ? true : areAllUnitsActive(members);
-                nextFlags[slot] = groupActive && !manuallyBypassedSlots.contains(slot) && !isSlotFaultTripped(slot);
-            }
-
-            long nextVer = ++publicationGeneration;
-            publishedSnapshot = new GatePublishedSnapshot(
-                    nextVer,
-                    nextFlags,
-                    nextRanksMap.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(nextRanksMap),
-                    nextRedirectsMap
-            );
+            if (unitActive != null) unitActive.forEach((id, active) -> {
+                if (id != null && !id.isBlank()) standaloneActivation.put(id.trim().toLowerCase(Locale.ROOT), Boolean.TRUE.equals(active));
+            });
+            var ranks = new LinkedHashMap<String, Integer>();
+            if (!replace) ranks.putAll(publishedSnapshot.unitOrderRanks());
+            if (unitRanks != null) unitRanks.forEach((id, rank) -> {
+                if (id != null && !id.isBlank()) ranks.put(id.trim().toLowerCase(Locale.ROOT), rank == null ? -1 : rank);
+            });
+            publishFlagsLocked(Map.copyOf(ranks), injectionRedirects == null ? Map.of() : Map.copyOf(injectionRedirects),
+                    publishedSnapshot.presets(), resetFaultUnitIds);
             return true;
         }
+    }
+
+    private static void resetCounters(Map<Integer, AtomicInteger> counters, Set<String> resets) {
+        if (resets != null) for (String id : resets) {
+            if (id == null || id.isBlank()) continue;
+            Integer slot = slotByUnitId.get(id.trim().toLowerCase(Locale.ROOT));
+            if (slot != null) counters.remove(slot);
+        }
+    }
+
+    private static void publishFlagsLocked(Map<String, Integer> ranks, Map<String, String> redirects,
+            BiFunction<String, String, String> presets, Set<String> resets) {
+        resetCounters(faultCounters, resets);
+        boolean[] flags = publishedSnapshot.activeFlags().clone();
+        for (var entry : unitIdsBySlot.entrySet()) {
+            int slot = entry.getKey();
+            if (slot >= flags.length) {
+                boolean[] bigger = createTrueFilledArray(Math.max(flags.length * 2, slot + 1));
+                System.arraycopy(flags, 0, bigger, 0, flags.length);
+                flags = bigger;
+            }
+            flags[slot] = areAllUnitsActive(entry.getValue()) && !manuallyBypassedSlots.contains(slot)
+                    && !isSlotFaultTripped(slot);
+        }
+        publishedSnapshot = new GatePublishedSnapshot(++publicationGeneration, flags, ranks, redirects, presets);
     }
 
     public static Integer slotIdForUnit(String unitId) {
@@ -397,6 +399,7 @@ public final class EomFastGate {
         if (unitId == null || unitId.isBlank()) return;
         String clean = unitId.trim().toLowerCase(Locale.ROOT);
         synchronized (REGISTRY_LOCK) {
+            if (primaryPublisher != null) return;
             GatePublishedSnapshot prev = publishedSnapshot;
             Map<String, Integer> nextRanks = new LinkedHashMap<>(prev.unitOrderRanks());
             if (rank < 0) {
@@ -408,7 +411,7 @@ public final class EomFastGate {
                     ++publicationGeneration,
                     prev.activeFlags(),
                     nextRanks.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(nextRanks),
-                    prev.injectionRedirects()
+                    prev.injectionRedirects(), prev.presets()
             );
         }
     }
@@ -423,6 +426,7 @@ public final class EomFastGate {
      */
     public static void syncInjectionRedirects(Map<String, String> redirects) {
         synchronized (REGISTRY_LOCK) {
+            if (primaryPublisher != null) return;
             GatePublishedSnapshot prev = publishedSnapshot;
             Map<String, String> nextRedirects = (redirects == null || redirects.isEmpty())
                     ? Collections.emptyMap()
@@ -431,7 +435,7 @@ public final class EomFastGate {
                     ++publicationGeneration,
                     prev.activeFlags(),
                     prev.unitOrderRanks(),
-                    nextRedirects
+                    nextRedirects, prev.presets()
             );
         }
     }
@@ -476,7 +480,7 @@ public final class EomFastGate {
         if (slotId <= 0) {
             return false;
         }
-        synchronized (FAULT_TRANSITION_LOCK) {
+        synchronized (LIFECYCLE_LOCK) {
             List<String> members;
             synchronized (REGISTRY_LOCK) {
                 List<String> bound = unitIdsBySlot.get(slotId);
@@ -488,12 +492,8 @@ public final class EomFastGate {
                     return true;
                 }
             }
-            if (isSlotFaultTripped(slotId)) {
-                for (EomEngineSpi engine : boundEngines) {
-                    for (String uid : members) {
-                        engine.resetUnitFault(uid);
-                    }
-                }
+            if (primaryPublisher != null) {
+                for (String uid : members) primaryPublisher.resetUnitFault(uid);
             }
             synchronized (REGISTRY_LOCK) {
                 AtomicInteger counter = faultCounters.get(slotId);
@@ -607,6 +607,12 @@ public final class EomFastGate {
     }
 
     public static void registerNodeDescriptor(EomManagedNodeDescriptor descriptor) {
+        synchronized (LIFECYCLE_LOCK) {
+            registerDescriptorLocked(descriptor);
+        }
+    }
+
+    private static void registerDescriptorLocked(EomManagedNodeDescriptor descriptor) {
         synchronized (REGISTRY_LOCK) {
             String normUid = descriptor.spec.unitId().toLowerCase(Locale.ROOT);
             if (!containsUnitId(allNodes, normUid)) {
@@ -621,117 +627,84 @@ public final class EomFastGate {
         }
         for (EomEngineSpi engine : boundEngines) {
             try {
-                engine.registerUnit(descriptor.spec);
-            } catch (Throwable ignored) {
+                if (engine instanceof DefaultEomEngine local) local.attachDescriptors(List.of(descriptor.spec));
+                else engine.registerUnit(descriptor.spec);
+            } catch (RuntimeException ex) {
+                emitDiagnostic("[EOM] Descriptor registration failed for " + descriptor.spec.unitId() + ": " + ex);
             }
         }
     }
 
     public static void bindEngine(EomEngineSpi engine) {
-        if (engine == null) {
-            return;
-        }
-        synchronized (REGISTRY_LOCK) {
-            if (!boundEngines.contains(engine)) {
-                boundEngines.add(engine);
-            }
-            primaryPublisher = engine;
-            publicationGeneration++;
-        }
-        installPresetRedirectResolver(engine);
-        List<EomManagedNodeDescriptor> current = new ArrayList<>(allNodes);
-        if (!current.isEmpty()) {
-            List<EomUnitSpec> specs = new ArrayList<>(current.size());
-            for (EomManagedNodeDescriptor desc : current) {
-                specs.add(desc.spec);
-            }
-            engine.registerUnitsBatch(specs);
-        } else {
-            syncExistingEngineSnapshot(engine);
-        }
-    }
-
-    public static void unbindEngine(EomEngineSpi engine) {
-        EomEngineSpi nextPrimary;
-        synchronized (REGISTRY_LOCK) {
-            boundEngines.remove(engine);
-            if (primaryPublisher == engine) {
-                int sz = boundEngines.size();
-                nextPrimary = sz > 0 ? boundEngines.get(sz - 1) : null;
-                primaryPublisher = nextPrimary;
-                publicationGeneration++;
-            } else {
-                nextPrimary = primaryPublisher;
-            }
-        }
-        if (nextPrimary != null) {
-            installPresetRedirectResolver(nextPrimary);
-            syncExistingEngineSnapshot(nextPrimary);
-        } else {
-            publishPresetRedirectResolver(null);
-            syncBatchInternal(null, true, Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap(), Collections.emptySet());
-        }
+        transfer(engine, false, null);
     }
 
     public static void setPrimaryEngine(EomEngineSpi engine) {
-        if (engine == null) {
-            return;
-        }
-        synchronized (REGISTRY_LOCK) {
-            boundEngines.clear();
-            boundEngines.add(engine);
-            primaryPublisher = engine;
-            publicationGeneration++;
-        }
-        installPresetRedirectResolver(engine);
-        List<EomManagedNodeDescriptor> current = new ArrayList<>(allNodes);
-        if (!current.isEmpty()) {
-            List<EomUnitSpec> specs = new ArrayList<>(current.size());
-            for (EomManagedNodeDescriptor desc : current) {
-                specs.add(desc.spec);
+        transfer(engine, true, null);
+    }
+
+    public static void unbindEngine(EomEngineSpi engine) {
+        if (engine != null) transfer(null, false, engine);
+    }
+
+    // Serialize lifecycle transitions and fault delivery. Never call into an engine under REGISTRY_LOCK.
+    private static void transfer(EomEngineSpi next, boolean exclusive, EomEngineSpi retiring) {
+        synchronized (LIFECYCLE_LOCK) {
+            if (retiring != null) {
+                if (retiring != primaryPublisher) {
+                    synchronized (REGISTRY_LOCK) {
+                        boundEngines.remove(retiring);
+                        standbyFaults.remove(retiring);
+                    }
+                    return;
+                }
+                int size = boundEngines.size();
+                next = size > 1 ? boundEngines.get(size - 2) : null;
+            } else if (next == null) return;
+
+            if (next == primaryPublisher && !exclusive) return;
+            if (next != null && !boundEngines.contains(next) && !allNodes.isEmpty()) {
+                // Registration is transactional. Failure must leave authority, bridge and slots untouched.
+                var specs = allNodes.stream().map(node -> node.spec).toList();
+                if (next instanceof DefaultEomEngine local) local.attachDescriptors(specs);
+                else next.registerUnitsBatch(specs);
             }
-            engine.registerUnitsBatch(specs);
-        } else {
-            syncExistingEngineSnapshot(engine);
-        }
-    }
-
-    private static void syncExistingEngineSnapshot(EomEngineSpi engine) {
-        Map<String, CompiledDispatchPlan> plans = engine.exportAllPlans();
-        Map<String, Boolean> active = new LinkedHashMap<>();
-        Map<String, Integer> ranks = new LinkedHashMap<>();
-        Map<String, String> redirects = new LinkedHashMap<>();
-        for (CompiledDispatchPlan plan : plans.values()) {
-            int rank = 0;
-            for (EomUnitSpec ordered : plan.orderedUnits()) {
-                active.put(ordered.unitId(), Boolean.TRUE);
-                ranks.put(ordered.unitId(), rank++);
+            EomPublication external = next != null && !(next instanceof DefaultEomEngine) ? EomPublication.fromPlans(next.exportAllPlans()) : null;
+            synchronized (REGISTRY_LOCK) {
+                EomPublication ready = next instanceof DefaultEomEngine local ? local.gatePublication() : external;
+                if (exclusive) boundEngines.clear();
+                if (retiring != null) boundEngines.remove(retiring);
+                if (next != null) {
+                    boundEngines.remove(next);
+                    boundEngines.add(next);
+                }
+                if (next != primaryPublisher) {
+                    if (!exclusive && primaryPublisher != null && retiring == null)
+                        standbyFaults.put(primaryPublisher, faultCounters);
+                    var restored = standbyFaults.remove(next);
+                    faultCounters = restored != null ? restored : new ConcurrentHashMap<>();
+                }
+                if (exclusive) standbyFaults.clear();
+                primaryPublisher = next;
+                installLocked(ready == null ? EomPublication.EMPTY : ready, Set.of());
             }
-            redirects.putAll(plan.injectionRedirects());
+            notifyPresetBridge();
         }
-        syncBatchForEngine(engine, active, ranks, redirects, Collections.emptySet());
     }
 
-    private static void installPresetRedirectResolver(EomEngineSpi engine) {
-        publishPresetRedirectResolver((domain, presetId) -> {
-            String resolved = engine.resolvePresetRedirect(domain, presetId);
-            return presetId.equals(resolved) ? null : resolved;
-        });
-    }
-
-    private static void publishPresetRedirectResolver(BiFunction<String, String, String> resolver) {
-        activePresetRedirectResolver = resolver;
-        Consumer<BiFunction<String, String, String>> bridge = presetRedirectBridge;
+    private static void notifyPresetBridge() {
+        var bridge = presetRedirectBridge;
         if (bridge != null) {
             try {
-                bridge.accept(resolver);
-            } catch (Throwable ignored) {
+                bridge.accept(primaryPublisher == null ? null : LIVE_PRESETS);
+            } catch (RuntimeException ex) {
+                emitDiagnostic("[EOM] Preset bridge update failed: " + ex);
             }
         }
     }
 
     public static int activeEngineCount() {
-        return boundEngines.size();
+        synchronized (REGISTRY_LOCK) { return boundEngines.size(); }
     }
 
     public static void ensureClasspathDescriptorsLoaded() {
@@ -932,6 +905,13 @@ public final class EomFastGate {
     }
 
     public static void resetForTestOnly() {
+        synchronized (LIFECYCLE_LOCK) {
+            clearRegistryForTest();
+            notifyPresetBridge();
+        }
+    }
+
+    private static void clearRegistryForTest() {
         synchronized (REGISTRY_LOCK) {
             NEXT_SLOT_COUNTER.set(1);
             primaryPublisher = null;
@@ -940,27 +920,28 @@ public final class EomFastGate {
                     0L,
                     createTrueFilledArray(INITIAL_CAPACITY),
                     Collections.emptyMap(),
-                    Collections.emptyMap()
+                    Collections.emptyMap(), null
             );
             faultThresholds.clear();
             faultCounters.clear();
+            standbyFaults.clear();
             manuallyBypassedSlots.clear();
             slotByKey.clear();
             unitIdsBySlot.clear();
             slotByUnitId.clear();
-            unitActiveByUnitId.clear();
+            admittedUnits = null;
+            standaloneActivation.clear();
             threadSharedState.remove();
             nodesByMixinBinaryName.clear();
             allNodes.clear();
             boundEngines.clear();
             scannedLoaders.clear();
-            publishPresetRedirectResolver(null);
         }
     }
 
     private static boolean areAllUnitsActive(List<String> unitIds) {
         for (String uid : unitIds) {
-            if (Boolean.FALSE.equals(unitActiveByUnitId.get(uid))) {
+            if (admittedUnits != null ? !admittedUnits.contains(uid) : Boolean.FALSE.equals(standaloneActivation.get(uid))) {
                 return false;
             }
         }
@@ -1012,7 +993,7 @@ public final class EomFastGate {
                 ++publicationGeneration,
                 next,
                 prev.unitOrderRanks(),
-                prev.injectionRedirects()
+                prev.injectionRedirects(), prev.presets()
         );
     }
 

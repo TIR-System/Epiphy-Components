@@ -544,4 +544,32 @@ class CoreInfrastructureRobustnessTest {
         val afterReset = coreProvider.metrics()["telemetryChannels"] as? Map<String, Any?>
         assertTrue(afterReset.isNullOrEmpty(), "Expected telemetryChannels empty after reset, got $afterReset")
     }
+
+    @Test
+    fun `concurrent channel admission respects capacity and reset preserves reuse`() {
+        val bridge = dev.epiphy.core.kernel.CoreKernelBridge
+        val view = bridge.resolveInternalFacet(dev.epiphy.api.bus.CorePrimitiveTarget.TELEMETRY_WRITE)
+            as dev.epiphy.api.bus.CoreTelemetryWriteView
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(16)
+        try {
+            repeat(40) {
+                bridge.resetTelemetrySamples()
+                repeat(63) { view.recordSampleNanos("existing$it", 10) }
+                val barrier = java.util.concurrent.CyclicBarrier(16)
+                (0 until 16).map { i ->
+                    pool.submit {
+                        barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        view.recordSampleNanos("new$i", 20)
+                    }
+                }.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+                view.recordSampleNanos("existing0", 30)
+                val snapshot = bridge.snapshotTelemetryChannels()
+                assertEquals(64, snapshot.size)
+                assertEquals(2L, snapshot.getValue("existing0").totalCalls)
+            }
+        } finally {
+            pool.shutdownNow()
+            bridge.resetTelemetrySamples()
+        }
+    }
 }

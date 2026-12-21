@@ -22,7 +22,7 @@ YYYY-MM-DD · <branch> · <base-commit> · <mod_version> · <工具宿主 / 模�
 | `2026-12-14` | [audit-2026-12-14.md](audit-2026-12-14.md) | `main` · `b72b43e` (+ worktree) · `Google Antigravity / Antigravity Agent` | 门禁去字面化、只追加多角色留档、`WORKTREE`/`STAGED` 隔离、`stdio` 锁步防并发篡改、全作用域与默认 `.git/hooks` 保护及归档索引可达性核验；`R01..R03`/`R06..R12`（含动画与物理时钟域隔离、EOM `bindCombinators` 线性/零查找绑定与突变判别）审查及修复 |
 | `2026-12-15` | [audit-2026-12-15.md](audit-2026-12-15.md) | `main` · `b72b43e` / `0462b1d` · `OpenAI Codex / GPT-6` · `Google Antigravity / Antigravity Agent` | `R13–R20` 草稿版本、时钟来源、分配测量与快照复用；通用内部 JVM 描述符门禁与注释/双语文档对齐 |
 | `2026-12-16` | [audit-2026-12-16.md](audit-2026-12-16.md) | `main` · `0a8f12f` / `c84495e` · `Google Antigravity / Antigravity Agent` · `Codex / GPT-6` | `EngineeringCharterGuardTest` 按功能域 5 拆分、4 组历史字面量门禁退役留档、Bus 仲裁边界与组件自洽门禁、`EOM-STAGEA-01` 支配图/残余源 SCC 破环重构与白盒 `arbitrationTrace()`、独立 Bus 致命异常与 `.class` ABI 基线 |
-| `2026-12-21` | [audit-2026-12-21.md](audit-2026-12-21.md) | `main` · `c84495e` · `Google Antigravity / Antigravity Agent` | 阶段收尾收敛：`/epiphy debug` 归回 `epiphy-core`、`BusMixinPanelContributor` 移除拓扑硬截断、统一语言包格式符规则、删除 `overviewTiltActive` / `telemetrySamplers` 等死代码、收敛跨模块 KubeJS 解包与 `ellipsize`、退役重复门禁并修复文档漂移 |
+| `2026-12-21` | [audit-2026-12-21.md](audit-2026-12-21.md) | `main` · `c84495e` · `Google Antigravity / Antigravity Agent` · `Codex / GPT-6` | 阶段收尾收敛：`/epiphy debug` 归回 `epiphy-core`、`BusMixinPanelContributor` 移除拓扑硬截断、统一语言包格式符规则、清理闲置 UI 状态、恢复遥测消费并验证容量与 EOM 交接、收敛跨模块 KubeJS 解包与 `ellipsize`、退役重复门禁并修复文档漂移 |
 
 ## 开放与部分闭环项（显式置顶）
 
@@ -45,6 +45,6 @@ YYYY-MM-DD · <branch> · <base-commit> · <mod_version> · <工具宿主 / 模�
 | `R12` · `R15` · `R17` · `R18` | `RESOLVED` | Surface2D / FX3D 动画时钟与物理 CPU 计时域分离（ASM 控制流跨时钟域检查）、同步屏障并发切源压测、稳态 20,000 次采样 `0 B/call` 与致命 JVM `Error` 放行（`:epiphy-surface2d:auditSurfaceWindowFallback`、`:epiphy-fx3d:auditWindowFallback` 通过）。 | [audit-2026-12-14.md](audit-2026-12-14.md) · [audit-2026-12-15.md](audit-2026-12-15.md) |
 | `R20` · `DOC-DRIFT-2026-12-15` | `RESOLVED` | 工作树校验单次快照与只追加多角色留档；通用内部 JVM 描述符门禁（`verifyInternalJvmTypeReferences`）、`EomWovenMarker`、`matchesScreenPattern` 收紧与双语文档对齐（commit `dcd373e`）。 | [audit-2026-12-15.md](audit-2026-12-15.md) · `dcd373e` |
 | `EOM-STAGEA-01` · `GATE-SPLIT-2026-12-16` | `RESOLVED` | `EomPlanCompiler` 阶段 A 分离支配方向与双向互斥，按剩余图的源 SCC 破环并输出 `arbitrationTrace()`（含 4,096 种四节点护盾图）；巨型门禁按 5 域拆分并退役 4 组历史字面量补偿检查；按[门禁证据范围](verification-first.md#审查门禁的证据范围)复核 Bus 仲裁、组件自洽、异常传播与公开 ABI 基线。 | [audit-2026-12-16.md](audit-2026-12-16.md) · [next-stage-evolution-roadmap.md](next-stage-evolution-roadmap.md) |
-| `PHASE-CLOSE-2026-12-21` | `RESOLVED` | `/epiphy debug` 迁回 `epiphy-core` 恢复 `core-lite` 自洽与 Bus 边界；`BusMixinPanelContributor` 去除 24/26/32 硬截断；统一语言包格式符门禁；清理 `overviewTiltActive` / `telemetrySamplers` 死代码并收敛 5 模块 KubeJS 解包与 4 处 `ellipsize`；退役 5 组过时/重复门禁并修正文档归属漂移。 | [audit-2026-12-21.md](audit-2026-12-21.md) |
+| `PHASE-CLOSE-2026-12-21` | `RESOLVED` | `/epiphy debug` 迁回 `epiphy-core` 恢复 `core-lite` 自洽与 Bus 边界；`BusMixinPanelContributor` 去除 24/26/32 硬截断；统一语言包格式符门禁；修复 EOM 交接、解禁重提和遥测容量竞争并收敛 5 模块 KubeJS 解包与 4 处 `ellipsize`；退役 5 组过时/重复门禁并修正文档归属漂移。 | [audit-2026-12-21.md](audit-2026-12-21.md) |
 
 </details>

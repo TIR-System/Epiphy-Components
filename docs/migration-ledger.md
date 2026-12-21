@@ -2,7 +2,7 @@
 
 > **制度依据**：[`.agent/rules/epiphy-engineering-charter.md`](../.agent/rules/epiphy-engineering-charter.md) §6.4。  
 > **许可证声明 (License)**：本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)。  
-> **强制门禁**：`tools/EpiphyCommitGate.java` 每次预提交与全树扫描时强制校验本台账的表格结构与字段完整性。  
+> **强制门禁**：`tools/EpiphyCommitGate.java` 每次预提交与全树扫描时强制校验本台账的表格结构与字段完整性。<br>
 > **状态取值**：`VERIFIED`（源码已接通并通过仓库内自动化契约/消费者单测；不代替实机整包压测或公开发版承诺）、`APPROVED_REMOVED`（经审查批准永久移除）、`IN_PROGRESS`（正在恢复/重构中）。
 
 | ID | 来源模块 | 变更类型 | 原形态 | 新形态/替代方案 | 原因 | 审查状态 |

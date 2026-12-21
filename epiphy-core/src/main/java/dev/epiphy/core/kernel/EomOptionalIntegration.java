@@ -40,6 +40,11 @@ public final class EomOptionalIntegration {
         }
     }
 
+    /** Optional extension kept out of the standalone API and free of EOM class references. */
+    public interface RecoverableBridge extends EomGovernanceBridge {
+        void allowFutureRegistrations(String owner);
+    }
+
     public static EomGovernanceBridge createBridgeIfPresent() {
         return createBridgeIfPresent(EomOptionalIntegration.class.getClassLoader());
     }
@@ -77,7 +82,12 @@ public final class EomOptionalIntegration {
 
         static EomGovernanceBridge createBridge() {
             final DefaultEomEngine engine = new DefaultEomEngine(false);
-            return new EomGovernanceBridge() {
+            return new RecoverableBridge() {
+                @Override
+                public void allowFutureRegistrations(String owner) {
+                    engine.allowFutureRegistrations(owner);
+                }
+
                 @Override
                 public Map<String, Object> registerUnitFromMap(String defaultOwner, String rawId, Map<?, ?> raw) {
                     CompiledDispatchPlan plan = engine.registerUnitFromMap(defaultOwner, rawId, raw);

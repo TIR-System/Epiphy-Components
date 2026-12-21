@@ -72,12 +72,26 @@ class GovernedControlBus(
     private val droppedSignals = AtomicLong(0L)
     private val suspendedCapabilities = ConcurrentHashMap.newKeySet<String>()
 
+    @Synchronized
     fun denyOwner(owner: String): Int {
         val norm = V7Capability.normalizeId(owner)
         if (norm.isEmpty()) return 0
         deniedOwners.add(norm)
         kernelHandle.writeWarnLog("OwnerDeny", "Owner '$norm' added to governed bus denylist; revoking active bindings and direct windows.")
         return revokeOwner(norm)
+    }
+
+    /** Restores eligibility for future requests only. Revoked work and windows stay revoked. */
+    @Synchronized
+    fun allowOwner(owner: String): Boolean {
+        val norm = V7Capability.normalizeId(owner)
+        if (norm !in deniedOwners) return false
+        val bridge = eomBridge
+        if (bridge != null) {
+            if (bridge !is EomOptionalIntegration.RecoverableBridge) return false
+            bridge.allowFutureRegistrations(norm)
+        }
+        return deniedOwners.remove(norm)
     }
 
     fun isOwnerDenied(owner: String): Boolean =
