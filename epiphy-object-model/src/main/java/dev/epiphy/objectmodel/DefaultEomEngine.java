@@ -368,36 +368,41 @@ public final class DefaultEomEngine implements EomEngineSpi {
         }
 
         Map<String, CompiledDispatchPlan> frozenPlans = Collections.unmodifiableMap(nextMap);
-        Map<String, Map<String, String>> mergedPresets = new LinkedHashMap<>();
-        Map<String, String> mergedInjections = new LinkedHashMap<>();
+        Map<String, Map<String, String>> rawPresetsByDomain = new LinkedHashMap<>();
+        Map<String, String> rawInjections = new LinkedHashMap<>();
         Map<String, CompiledObjectNode> mergedNodes = new LinkedHashMap<>();
+        // 基于各目标点已准入单元的原始声明执行全局冲突检测，避免局部提前展平导致相同原始声明误判冲突
         for (CompiledDispatchPlan plan : frozenPlans.values()) {
-            for (Map.Entry<String, Map<String, String>> e : plan.presetRedirects().entrySet()) {
-                String domain = e.getKey();
-                Map<String, String> domainMap = mergedPresets.computeIfAbsent(domain, k -> new LinkedHashMap<>());
-                for (Map.Entry<String, String> re : e.getValue().entrySet()) {
-                    String prev = domainMap.putIfAbsent(re.getKey(), re.getValue());
-                    if (prev != null && !prev.equals(re.getValue())) {
+            for (EomUnitSpec unit : plan.orderedUnits()) {
+                for (dev.epiphy.objectmodel.api.EomPresetRedirect r : unit.presetRedirects()) {
+                    String domain = r.normalizedDomain();
+                    Map<String, String> domainMap = rawPresetsByDomain.computeIfAbsent(domain, k -> new LinkedHashMap<>());
+                    String from = r.cleanFrom();
+                    String to = r.cleanTo();
+                    String prev = domainMap.putIfAbsent(from, to);
+                    if (prev != null && !prev.equals(to)) {
                         throw new IllegalStateException(
                                 "Conflicting cross-target EOM preset redirect in domain '" + domain
-                                        + "' for '" + re.getKey() + "': '" + prev + "' vs '" + re.getValue() + "'"
+                                        + "' for '" + from + "': '" + prev + "' vs '" + to + "'"
+                        );
+                    }
+                }
+                for (Map.Entry<String, String> ie : unit.injectionRedirects().entrySet()) {
+                    String from = ie.getKey().trim();
+                    String to = ie.getValue().trim();
+                    String prev = rawInjections.putIfAbsent(from, to);
+                    if (prev != null && !prev.equals(to)) {
+                        throw new IllegalStateException(
+                                "Conflicting cross-target EOM injection redirect for '" + from
+                                        + "': '" + prev + "' vs '" + to + "'"
                         );
                     }
                 }
             }
-            for (Map.Entry<String, String> ie : plan.injectionRedirects().entrySet()) {
-                String prev = mergedInjections.putIfAbsent(ie.getKey(), ie.getValue());
-                if (prev != null && !prev.equals(ie.getValue())) {
-                    throw new IllegalStateException(
-                            "Conflicting cross-target EOM injection redirect for '" + ie.getKey()
-                                    + "': '" + prev + "' vs '" + ie.getValue() + "'"
-                    );
-                }
-            }
             mergedNodes.putAll(plan.objectGraph().nodes());
         }
-        Map<String, Map<String, String>> frozenPresets = new LinkedHashMap<>(mergedPresets.size());
-        for (Map.Entry<String, Map<String, String>> e : mergedPresets.entrySet()) {
+        Map<String, Map<String, String>> frozenPresets = new LinkedHashMap<>(rawPresetsByDomain.size());
+        for (Map.Entry<String, Map<String, String>> e : rawPresetsByDomain.entrySet()) {
             String domain = e.getKey();
             Map<String, String> flattenedDomain = EomPlanCompiler.flattenRedirectMap(
                     e.getValue(),
@@ -407,7 +412,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
         }
         Map<String, String> flattenedInjections = Collections.unmodifiableMap(
                 EomPlanCompiler.flattenRedirectMap(
-                        mergedInjections,
+                        rawInjections,
                         "Cyclic cross-target EOM injection redirect: "
                 )
         );
@@ -447,9 +452,8 @@ public final class DefaultEomEngine implements EomEngineSpi {
             }
         }
 
-        // 先在 FastGate 单次原子发布全部槽位开关、故障复位与注入重定向，再单次 volatile 发布引擎视图，
-        // 保证并发读者只要观察到新引擎计划，对应 FastGate 槽位必然已完成同步。
-        EomFastGate.syncBatch(unitActive, unitRanks, nextView.globalInjectionRedirects(), resetFaultUnitIds);
+        // 仅当前主发布引擎才允许更新全局 FastGate 快照；失去发布权的旧引擎仅维护自身状态
+        EomFastGate.syncBatchForEngine(this, unitActive, unitRanks, nextView.globalInjectionRedirects(), resetFaultUnitIds);
         epochCounter.set(stage.nextEpoch());
         runtimeView = nextView;
     }

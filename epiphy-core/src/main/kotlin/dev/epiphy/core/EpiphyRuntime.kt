@@ -73,11 +73,46 @@ object EpiphyRuntime {
             override fun summary(): String {
                 val world = dataManager.activeWorldContext?.folderName ?: "<unbound>"
                 val stats = logEngine.statsSnapshot()
-                return "world=$world | logWritten=${stats["writtenLines"]} | logDropped=${stats["droppedEntries"]}"
+                val telemetryCount = dev.epiphy.core.kernel.CoreKernelBridge.snapshotTelemetryChannels().size
+                return "world=$world | logWritten=${stats["writtenLines"]} | logDropped=${stats["droppedEntries"]} | telemetryChannels=$telemetryCount"
             }
 
-            override fun metrics(): Map<String, Any?> =
-                debugHub.collectJvmMemoryMetrics() + logEngine.statsSnapshot()
+            override fun detailLines(): List<String> {
+                val channels = dev.epiphy.core.kernel.CoreKernelBridge.snapshotTelemetryChannels()
+                if (channels.isEmpty()) {
+                    return listOf("telemetryChannels: <empty>")
+                }
+                return channels.entries.map { (ch, s) ->
+                    "telemetry[$ch]: calls=${s.totalCalls}, p50=${"%.3f".format(Locale.ROOT, s.p50Ms)}ms, p95=${"%.3f".format(Locale.ROOT, s.p95Ms)}ms, max=${"%.3f".format(Locale.ROOT, s.maxMs)}ms, last=${"%.3f".format(Locale.ROOT, s.lastMs)}ms"
+                }
+            }
+
+            override fun metrics(): Map<String, Any?> {
+                val channels = dev.epiphy.core.kernel.CoreKernelBridge.snapshotTelemetryChannels().mapValues { (_, s) ->
+                    mapOf(
+                        "calls" to s.totalCalls,
+                        "windowSamples" to s.windowSamples,
+                        "p50Ms" to s.p50Ms,
+                        "p95Ms" to s.p95Ms,
+                        "maxMs" to s.maxMs,
+                        "lastMs" to s.lastMs
+                    )
+                }
+                return debugHub.collectJvmMemoryMetrics() + logEngine.statsSnapshot() + mapOf("telemetryChannels" to channels)
+            }
+
+            override fun actionDescriptions(): Map<String, String> = mapOf(
+                "reset" to "Clear direct-window telemetry channel samples",
+                "clear" to "Clear direct-window telemetry channel samples"
+            )
+
+            override fun invokeAction(actionName: String, args: List<String>): String? = when (actionName.lowercase(Locale.ROOT)) {
+                "reset", "clear" -> {
+                    val cleared = dev.epiphy.core.kernel.CoreKernelBridge.resetTelemetrySamples()
+                    "Cleared $cleared direct telemetry channel(s)."
+                }
+                else -> null
+            }
 
             override fun runHealthChecks(): List<HealthCheckItem> {
                 val logStats = logEngine.statsSnapshot()

@@ -511,4 +511,37 @@ class CoreInfrastructureRobustnessTest {
         val afterUnlock = restartedStore.load()
         assertTrue(afterUnlock is AtomicJsonStore.LoadOutcome.Missing)
     }
+
+    @Test
+    fun `direct telemetry write channel feeds core debug provider and supports reset`(@TempDir tempDir: Path) {
+        EpiphyRuntime.ensureInitialized(tempDir)
+        val coreProvider = EpiphyRuntime.debugHub.getProvider("core")
+        assertTrue(coreProvider != null, "Expected core debug provider registered")
+        coreProvider!!.invokeAction("reset")
+
+        val view = dev.epiphy.core.kernel.CoreKernelBridge.resolveInternalFacet(
+            dev.epiphy.api.bus.CorePrimitiveTarget.TELEMETRY_WRITE
+        ) as dev.epiphy.api.bus.CoreTelemetryWriteView
+        view.recordSampleNanos("fx3d.world", 1_500_000L)
+        view.recordSampleNanos("fx3d.world", 2_500_000L)
+        view.recordSampleNanos("surface2d.compositor", 800_000L)
+
+        @Suppress("UNCHECKED_CAST")
+        val channels = coreProvider.metrics()["telemetryChannels"] as? Map<String, Any?>
+        assertTrue(
+            channels != null && channels.containsKey("fx3d.world") && channels.containsKey("surface2d.compositor"),
+            "Core debug provider metrics must expose recorded telemetryChannels, got $channels"
+        )
+        val details = coreProvider.detailLines()
+        assertTrue(
+            details.any { it.contains("fx3d.world") && it.contains("calls=2") },
+            "Core debug provider detailLines must display fx3d.world stats, got $details"
+        )
+
+        val resetMsg = coreProvider.invokeAction("reset")
+        assertTrue(resetMsg != null && resetMsg.contains("2"), "Expected reset action to report cleared channels, got $resetMsg")
+        @Suppress("UNCHECKED_CAST")
+        val afterReset = coreProvider.metrics()["telemetryChannels"] as? Map<String, Any?>
+        assertTrue(afterReset.isNullOrEmpty(), "Expected telemetryChannels empty after reset, got $afterReset")
+    }
 }

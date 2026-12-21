@@ -94,10 +94,40 @@ object CoreKernelBridge {
         override fun elapsedMillis(): Double = (System.nanoTime() - T0_NANOS) / 1_000_000.0
     }
 
+    private const val MAX_TELEMETRY_CHANNELS: Int = 64
+    private val telemetrySamplers = ConcurrentHashMap<String, dev.epiphy.core.debug.RollingNanoSampler>()
+
     private val telemetryWriteView = object : CoreTelemetryWriteView {
         override fun recordSampleNanos(channelId: String, durationNanos: Long) {
-            // 保持 CoreTelemetryWriteView 接口契约，不维护只写不读的后台采样表
+            val clean = channelId.trim()
+            if (clean.isEmpty()) return
+            val existing = telemetrySamplers[clean]
+            if (existing != null) {
+                existing.recordNanos(durationNanos)
+                return
+            }
+            if (telemetrySamplers.size >= MAX_TELEMETRY_CHANNELS) return
+            val created = telemetrySamplers.computeIfAbsent(clean) { dev.epiphy.core.debug.RollingNanoSampler(128) }
+            created.recordNanos(durationNanos)
         }
+    }
+
+    internal fun snapshotTelemetryChannels(): Map<String, dev.epiphy.core.debug.RollingNanoSampler.PerfSnapshot> {
+        if (telemetrySamplers.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, dev.epiphy.core.debug.RollingNanoSampler.PerfSnapshot>()
+        for (key in telemetrySamplers.keys.sorted()) {
+            val snap = telemetrySamplers[key]?.snapshot() ?: continue
+            if (snap.totalCalls > 0L) {
+                out[key] = snap
+            }
+        }
+        return out
+    }
+
+    internal fun resetTelemetrySamples(): Int {
+        val count = telemetrySamplers.size
+        telemetrySamplers.clear()
+        return count
     }
 
     fun isDevModeJvmFlagEnabled(): Boolean {

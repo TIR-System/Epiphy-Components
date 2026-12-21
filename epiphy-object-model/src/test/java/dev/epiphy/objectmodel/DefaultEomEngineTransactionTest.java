@@ -232,4 +232,110 @@ class DefaultEomEngineTransactionTest {
         assertFalse(EomFastGate.isSlotFaultTripped(slot), "Re-registered unit must clear FastGate fault-tripped state");
         assertTrue(EomFastGate.isSlotActive(slot), "Re-registered unit must be active in FastGate");
     }
+
+    @Test
+    void primaryEngineHandoverEnforcesPublicationAuthorityAndCleansPredecessorState() {
+        DefaultEomEngine engineA = new DefaultEomEngine(true);
+        EomUnitSpec unit = new EomUnitSpec("mod:handover_unit", "mod", "tp.handover");
+        int slot = EomFastGate.allocateOrGetSlot(unit.unitId());
+
+        engineA.registerUnit(unit);
+        assertTrue(engineA.isUnitActive("tp.handover", "mod:handover_unit"));
+        assertTrue(EomFastGate.isSlotActive(slot));
+
+        // 切换至空引擎 B：必须清理前任引擎 A 在 FastGate 留下的活跃态
+        DefaultEomEngine engineB = new DefaultEomEngine(false);
+        EomFastGate.setPrimaryEngine(engineB);
+        assertFalse(engineB.isUnitActive("tp.handover", "mod:handover_unit"));
+        assertFalse(EomFastGate.isSlotActive(slot),
+                "Switching primary engine to empty engine B must deactivate predecessor A's FastGate slot");
+
+        // B 注册单元后，旧引擎 A 撤销该单元：A 已失去发布权，不得关闭 B 在 FastGate 的活跃态
+        engineB.registerUnit(unit);
+        assertTrue(engineB.isUnitActive("tp.handover", "mod:handover_unit"));
+        assertTrue(EomFastGate.isSlotActive(slot));
+
+        engineA.revokeUnit(unit.unitId());
+        assertFalse(engineA.isUnitActive("tp.handover", "mod:handover_unit"),
+                "Predecessor engine A should still update its own local state");
+        assertTrue(engineB.isUnitActive("tp.handover", "mod:handover_unit"),
+                "Current primary engine B must remain active");
+        assertTrue(EomFastGate.isSlotActive(slot),
+                "Revoking on deposed engine A must not mutate primary engine B's FastGate state");
+    }
+
+    @Test
+    void concurrentRedirectSnapshotPublicationNeverExposesEmptyWindow() throws Exception {
+        DefaultEomEngine engine = new DefaultEomEngine(true);
+        EomUnitSpec unit = EomUnitSpec.builder("mod:redir_live", "mod", "tp.redir")
+                .injectionRedirects(Map.of("inj.live", "inj.target"))
+                .build();
+        engine.registerUnit(unit);
+        assertEquals("inj.target", EomFastGate.resolveActiveInjectionRedirect("inj.live"));
+
+        AtomicBoolean done = new AtomicBoolean(false);
+        AtomicInteger emptyMisses = new AtomicInteger(0);
+        AtomicInteger rankMisses = new AtomicInteger(0);
+        CountDownLatch readerReady = new CountDownLatch(1);
+
+        Thread reader = new Thread(() -> {
+            readerReady.countDown();
+            while (!done.get()) {
+                if (!"inj.target".equals(EomFastGate.resolveActiveInjectionRedirect("inj.live"))) {
+                    emptyMisses.incrementAndGet();
+                }
+                if (EomFastGate.getUnitOrderRank("mod:redir_live") != 0) {
+                    rankMisses.incrementAndGet();
+                }
+            }
+        }, "eom-redirect-reader");
+        reader.start();
+        readerReady.await();
+
+        for (int i = 0; i < 2000; i++) {
+            engine.registerUnit(unit);
+        }
+        done.set(true);
+        reader.join(5000);
+
+        assertEquals(0, emptyMisses.get(),
+                "Concurrent reader observed empty/raw injection redirect during atomic snapshot republish");
+        assertEquals(0, rankMisses.get(),
+                "Concurrent reader observed missing unit order rank during atomic snapshot republish");
+    }
+
+    @Test
+    void identicalRawRedirectsAcrossTargetsDoNotConflictWhenOneTargetFlattensTransitively() {
+        DefaultEomEngine engine = new DefaultEomEngine(true);
+
+        EomUnitSpec targetA1 = EomUnitSpec.builder("mod:a1", "mod", "tp.a")
+                .presetRedirects(List.of(new EomPresetRedirect("audio", "a", "b")))
+                .injectionRedirects(Map.of("inj.a", "inj.b"))
+                .build();
+        EomUnitSpec targetA2 = EomUnitSpec.builder("mod:a2", "mod", "tp.a")
+                .presetRedirects(List.of(new EomPresetRedirect("audio", "b", "c")))
+                .injectionRedirects(Map.of("inj.b", "inj.c"))
+                .build();
+        EomUnitSpec targetB = EomUnitSpec.builder("mod:b1", "mod", "tp.b")
+                .presetRedirects(List.of(new EomPresetRedirect("audio", "a", "b")))
+                .injectionRedirects(Map.of("inj.a", "inj.b"))
+                .build();
+
+        engine.registerUnitsBatch(List.of(targetA1, targetA2, targetB));
+        assertEquals("c", engine.resolvePresetRedirect("audio", "a"));
+        assertEquals("c", engine.resolvePresetRedirect("audio", "b"));
+        assertEquals("inj.c", engine.resolveInjectionRedirect("inj.a"));
+        assertEquals("inj.c", EomFastGate.resolveActiveInjectionRedirect("inj.a"));
+
+        // Control：真正的原始声明冲突（a -> d）仍必须被拒绝
+        EomUnitSpec conflicting = EomUnitSpec.builder("mod:c_conflict", "mod", "tp.c")
+                .injectionRedirects(Map.of("inj.a", "inj.d"))
+                .build();
+        assertThrows(
+                IllegalStateException.class,
+                () -> engine.registerUnit(conflicting),
+                "True cross-target raw redirect conflict must still be rejected"
+        );
+        assertEquals("inj.c", engine.resolveInjectionRedirect("inj.a"));
+    }
 }
