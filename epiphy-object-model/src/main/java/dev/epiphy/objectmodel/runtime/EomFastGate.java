@@ -740,6 +740,9 @@ public final class EomFastGate {
             unitIdsBySlot.clear();
             slotByUnitId.clear();
             unitActiveByUnitId.clear();
+            unitOrderRankByUnitId.clear();
+            activeInjectionRedirects.clear();
+            threadSharedState.remove();
             nodesByMixinBinaryName.clear();
             allNodes.clear();
             boundEngines.clear();

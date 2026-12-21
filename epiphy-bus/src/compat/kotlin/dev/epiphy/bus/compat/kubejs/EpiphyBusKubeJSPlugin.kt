@@ -247,6 +247,7 @@ class KubeJsControlBusGateway(
     }
 
     internal fun invokeJsCallable(fn: Callable, args: Array<Any?>): Any? {
+        // KubeJS Rhino 分支的 Context.enter() 仅直接构造实例，无 ThreadLocal 绑定，亦无 exit() 方法
         val cx = Context.enter()
         val scope = (fn as? Scriptable)?.parentScope ?: cx.initStandardObjects()
         return fn.call(cx, scope, scope, args)

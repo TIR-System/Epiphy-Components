@@ -660,10 +660,6 @@ object WorldOpsScheduler {
         Triple(j.size(), j.isTruncated, j.dimensionKey)
     }
 
-    internal fun getUndoJournalForTest(jobId: Long): WorldOpsUndoJournal? = synchronized(lock) {
-        undoJournals[jobId]?.journal
-    }
-
     internal fun enqueueSyntheticJobForTest(
         owner: String,
         kind: String = "fluid_purge",

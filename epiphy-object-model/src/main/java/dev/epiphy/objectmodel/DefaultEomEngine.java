@@ -104,14 +104,14 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 unitsByTarget.computeIfAbsent(u.targetPoint(), k -> new LinkedHashMap<>()).put(uid, u);
                 affected.add(u.targetPoint());
             }
+            Map<String, CompiledDispatchPlan> allPlans = recompileAllLocked();
             Map<String, CompiledDispatchPlan> out = new LinkedHashMap<>();
-            for (String tp : new ArrayList<>(unitsByTarget.keySet())) {
-                CompiledDispatchPlan plan = recompileTargetLocked(tp);
-                if (affected.contains(tp)) {
+            for (String tp : affected) {
+                CompiledDispatchPlan plan = allPlans.get(tp);
+                if (plan != null) {
                     out.put(tp, plan);
                 }
             }
-            rebuildGlobalAggregatesLocked();
             return out;
         }
     }
@@ -139,17 +139,9 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 return false;
             }
             if (!reason.add(uid)) return false;
-            boolean affected = false;
-            for (Map<String, EomUnitSpec> bucket : unitsByTarget.values()) {
-                if (bucket.containsKey(uid)) {
-                    affected = true;
-                }
-            }
+            boolean affected = unitIdToTarget.containsKey(uid);
             if (affected) {
-                for (String tp : new ArrayList<>(unitsByTarget.keySet())) {
-                    recompileTargetLocked(tp);
-                }
-                rebuildGlobalAggregatesLocked();
+                recompileAllLocked();
             }
             return affected;
         }
@@ -167,18 +159,9 @@ public final class DefaultEomEngine implements EomEngineSpi {
             }
             boolean wasRevoked = faultedUnits.remove(uid);
             faultCounts.remove(uid);
-            boolean exists = false;
-            for (Map<String, EomUnitSpec> bucket : unitsByTarget.values()) {
-                if (bucket.containsKey(uid)) {
-                    exists = true;
-                    break;
-                }
-            }
+            boolean exists = unitIdToTarget.containsKey(uid);
             if (wasRevoked && exists) {
-                for (String tp : new ArrayList<>(unitsByTarget.keySet())) {
-                    recompileTargetLocked(tp);
-                }
-                rebuildGlobalAggregatesLocked();
+                recompileAllLocked();
             }
             return wasRevoked;
         }
@@ -206,10 +189,7 @@ public final class DefaultEomEngine implements EomEngineSpi {
                 }
             }
             if (recompiledCount > 0) {
-                for (String tp : new ArrayList<>(unitsByTarget.keySet())) {
-                    recompileTargetLocked(tp);
-                }
-                rebuildGlobalAggregatesLocked();
+                recompileAllLocked();
             }
             return recompiledCount;
         }
@@ -290,45 +270,44 @@ public final class DefaultEomEngine implements EomEngineSpi {
     }
 
     private CompiledDispatchPlan recompileAllAffectedLocked(String primaryTargetPoint) {
-        CompiledDispatchPlan primaryPlan = null;
-        for (String tp : new ArrayList<>(unitsByTarget.keySet())) {
-            CompiledDispatchPlan plan = recompileTargetLocked(tp);
-            if (tp.equals(primaryTargetPoint)) {
-                primaryPlan = plan;
-            }
-        }
-        rebuildGlobalAggregatesLocked();
-        return primaryPlan != null ? primaryPlan : compiledSnapshots.get(primaryTargetPoint);
+        Map<String, CompiledDispatchPlan> allPlans = recompileAllLocked();
+        return allPlans.get(primaryTargetPoint);
     }
 
-    private CompiledDispatchPlan recompileTargetLocked(String targetPoint) {
-        Map<String, EomUnitSpec> bucket = unitsByTarget.get(targetPoint);
-        List<EomUnitSpec> candidates = bucket != null ? new ArrayList<>(bucket.values()) : List.of();
-        CompiledDispatchPlan plan = EomPlanCompiler.compile(
-                targetPoint,
-                candidates,
-                epochCounter.incrementAndGet(),
-                revokedOwners,
-                revokedUnits,
-                tieBreakPolicy,
-                buildGlobalCatalogLocked(),
-                faultedUnits
-        );
-        for (EomUnitSpec cand : candidates) {
-            boolean admitted = plan.containsAdmittedUnit(cand.unitId());
-            EomFastGate.syncUnitActiveState(cand.unitId(), admitted);
-            if (!admitted) {
-                EomFastGate.syncUnitOrderRank(cand.unitId(), -1);
+    private Map<String, CompiledDispatchPlan> recompileAllLocked() {
+        Map<String, EomUnitSpec> globalCatalog = buildGlobalCatalogLocked();
+        Map<String, CompiledDispatchPlan> nextMap = new LinkedHashMap<>(unitsByTarget.size() * 2 + 1);
+        for (Map.Entry<String, Map<String, EomUnitSpec>> entry : unitsByTarget.entrySet()) {
+            String targetPoint = entry.getKey();
+            Map<String, EomUnitSpec> bucket = entry.getValue();
+            List<EomUnitSpec> candidates = bucket != null ? new ArrayList<>(bucket.values()) : List.of();
+            CompiledDispatchPlan plan = EomPlanCompiler.compile(
+                    targetPoint,
+                    candidates,
+                    epochCounter.incrementAndGet(),
+                    revokedOwners,
+                    revokedUnits,
+                    tieBreakPolicy,
+                    globalCatalog,
+                    faultedUnits
+            );
+            for (EomUnitSpec cand : candidates) {
+                boolean admitted = plan.containsAdmittedUnit(cand.unitId());
+                EomFastGate.syncUnitActiveState(cand.unitId(), admitted);
+                if (!admitted) {
+                    EomFastGate.syncUnitOrderRank(cand.unitId(), -1);
+                }
             }
+            int rank = 0;
+            for (EomUnitSpec ordered : plan.orderedUnits()) {
+                EomFastGate.syncUnitOrderRank(ordered.unitId(), rank++);
+            }
+            nextMap.put(targetPoint, plan);
         }
-        int rank = 0;
-        for (EomUnitSpec ordered : plan.orderedUnits()) {
-            EomFastGate.syncUnitOrderRank(ordered.unitId(), rank++);
-        }
-        Map<String, CompiledDispatchPlan> nextMap = new LinkedHashMap<>(compiledSnapshots);
-        nextMap.put(targetPoint, plan);
-        compiledSnapshots = Collections.unmodifiableMap(nextMap);
-        return plan;
+        Map<String, CompiledDispatchPlan> frozen = Collections.unmodifiableMap(nextMap);
+        compiledSnapshots = frozen;
+        rebuildGlobalAggregatesLocked();
+        return frozen;
     }
 
     private void rebuildGlobalAggregatesLocked() {

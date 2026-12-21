@@ -544,17 +544,6 @@ object AudioServerScheduler {
         }
     }
 
-    internal fun ensureCapacityFor(incomingPlayerTier: Boolean, incomingPriority: Int): Boolean {
-        val evicted = ArrayList<AudioHandle>(2)
-        val ok = synchronized(handleLock) {
-            planAndCommitCapacityLocked(incomingPlayerTier, incomingPriority, null, evicted)
-        }
-        for (h in evicted) {
-            notifyStopToListeners(h, fadeOutMs = 200)
-        }
-        return ok
-    }
-
     /**
      * 两阶段原子容量预判与提交：在确认玩家层与总句柄层均能腾出目标槽位之前绝不摘除同键旧句柄或其他在播句柄，
      * 防止跨池升级或低优先级替换被拒（返回 -1）时丢失原本正常播放的同键句柄。
@@ -855,10 +844,6 @@ object AudioServerScheduler {
     fun activeHandleCount(): Int = handles.size
 
     fun activeBlockBindingCount(): Int = blockBindings.size
-
-    fun snapshotHandleSummaries(): List<String> = handles.values.map { h ->
-        "#${h.id} ${h.request.soundId} (pri=${h.request.priority}, listeners=${h.activeListeners.size}, loop=${h.request.loop})"
-    }
 
     fun collectStats(): Map<String, Any> = linkedMapOf(
         "activeHandles" to handles.size,

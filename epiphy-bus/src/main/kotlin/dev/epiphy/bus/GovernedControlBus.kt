@@ -80,9 +80,6 @@ class GovernedControlBus(
         return revokeOwner(norm)
     }
 
-    fun allowOwner(owner: String): Boolean =
-        deniedOwners.remove(V7Capability.normalizeId(owner))
-
     fun isOwnerDenied(owner: String): Boolean =
         V7Capability.normalizeId(owner) in deniedOwners
 
@@ -188,21 +185,6 @@ class GovernedControlBus(
             "Revoked owner '$normOwner' (programs=$revokedProgs, eomTargets=$revokedEom, invalidatedWindows=$revokedWindows)"
         )
         return revokedProgs + revokedEom + revokedWindows
-    }
-
-    /**
-     * 按窗口键精确递增世代号（使指定功能特权窗口立即失效，即使调用方跨帧缓存了窗口对象）。
-     */
-    fun revokeDirectWindow(ownerModuleId: String, featureId: String): Int {
-        val prefix = "${V7Capability.normalizeId(ownerModuleId)}::${featureId.trim()}::"
-        var count = 0
-        windowEpochs.forEach { (k, slot) ->
-            if (k.startsWith(prefix)) {
-                slot.incrementAndGet()
-                count++
-            }
-        }
-        return count
     }
 
     override fun triggerV7Runtime(

@@ -238,7 +238,10 @@ object WorldOpsV7Executor : V7CapabilityExecutor {
         WorldOpsScheduler.cancelByOwner(programId)
     }
 
-    internal fun text(v: Any?): String? = v?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    internal fun text(v: Any?): String? = when (v) {
+        is V7TypedValue.Text -> v.value.trim().takeIf { it.isNotEmpty() }
+        else -> v?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     internal fun asDouble(v: Any?): Double? = when (v) {
         is Number -> v.toDouble().takeIf { it.isFinite() }
@@ -258,7 +261,14 @@ object WorldOpsV7Executor : V7CapabilityExecutor {
 
     internal fun asBool(v: Any?, default: Boolean): Boolean = when (v) {
         is Boolean -> v
+        is V7TypedValue.Flag -> v.value
         is Number -> v.toInt() != 0
+        is V7TypedValue.Scalar -> v.value.toInt() != 0
+        is V7TypedValue.Text -> when (v.value.trim().lowercase(Locale.ROOT)) {
+            "true", "1", "on", "yes" -> true
+            "false", "0", "off", "no" -> false
+            else -> default
+        }
         is String -> when (v.trim().lowercase(Locale.ROOT)) {
             "true", "1", "on", "yes" -> true
             "false", "0", "off", "no" -> false

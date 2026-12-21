@@ -3796,30 +3796,18 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         onToggle: () -> Unit
     ) {
         val hovered = enabled && mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h
-        val hv = motion.widgetHover("tg.hv.$controlId", hovered)
-        val prog = motion.toggleProgress(controlId, value)
-
-        val trackBg = PanelTheme.lerpArgb(PanelTheme.PAPER_MUTED_BLOCK, PanelTheme.ACCENT_ORANGE, prog)
-        val borderCol = if (hv > 0.1f) PanelTheme.INK_CONSOLE else PanelTheme.LINE_CARD_BORDER
-        PanelTheme.drawChamferedBox(
+        PanelIndustrialWidgets.drawAnimatedRectToggle(
             g = g,
+            motion = motion,
+            controlId = controlId,
             x = x,
             y = y,
             w = w,
             h = h,
-            chamferBottomRight = 3,
-            fillColor = trackBg,
-            outlineColor = borderCol
+            value = value,
+            enabled = enabled,
+            hovered = hovered
         )
-
-        val pad = 2
-        val thumbW = (w - pad * 2) / 2
-        val thumbH = h - pad * 2
-        val maxShift = (w - pad * 2) - thumbW
-        val thumbX = x + pad + (maxShift * prog).roundToInt()
-        val thumbCol = PanelTheme.lerpArgb(PanelTheme.PAPER_INPUT, PanelTheme.INK_CONSOLE, prog)
-        PanelTheme.drawChamferedBox(g, thumbX, y + pad, thumbW, thumbH, chamferBottomRight = 2, fillColor = thumbCol)
-
         registerHitRegion(
             HitRegion(x, y, w, h, widgetId = "tg.$controlId", tooltipKey = tooltipKey, enabled = enabled, onClick = onToggle)
         )
@@ -3837,15 +3825,7 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         selected: Boolean,
         hoverColor: Int,
         maxShiftPx: Float = 4f
-    ): Int {
-        if (selected) {
-            g.fill(barX, barY, barX + 3, barY + barMaxH, PanelTheme.ACCENT_ORANGE)
-        } else if (snapProgress > 0.02f && barMaxH > 2) {
-            val dropH = max(2, (barMaxH * snapProgress).roundToInt())
-            g.fill(barX, barY, barX + 3, barY + dropH, hoverColor)
-        }
-        return (snapProgress * maxShiftPx).roundToInt()
-    }
+    ): Int = PanelIndustrialWidgets.drawSnapDropBar(g, barX, barY, barMaxH, snapProgress, selected, hoverColor, maxShiftPx)
 
     private fun renderSegmentedSelector(
         g: GuiGraphics,
@@ -4263,38 +4243,18 @@ class EpiphyControlPanelScreen @JvmOverloads constructor(
         val elapsedMs = nowMs - hoveredTooltipStartMs
         if (elapsedMs < 320L) return
         val fadeAlpha = ((elapsedMs - 320L) / 130f).coerceIn(0.05f, 1f)
-
-        val rawLines = text.split('\n').filter { it.isNotBlank() }
-        if (rawLines.isEmpty()) return
-        val screenFont = this.font
-        val wrapped = ArrayList<net.minecraft.util.FormattedCharSequence>()
-        for (ln in rawLines) {
-            wrapped.addAll(screenFont.split(net.minecraft.network.chat.Component.literal(ln), 236))
-        }
-        if (wrapped.isEmpty()) return
-
-        val maxLineW = wrapped.maxOf { screenFont.width(it) }
-        val boxW = maxLineW + 14
-        val boxH = wrapped.size * 11 + 10
-        val tx = (mouseX + 10).coerceIn(6, max(6, this.width - boxW - 6))
         val topBarBottom = shellY() + PanelTheme.TOP_BAR_HEIGHT + PanelTheme.RIBBON_HEIGHT + 3
-        val rawTy = if (mouseY <= topBarBottom) max(topBarBottom, mouseY + 14) else (mouseY + 12)
-        val ty = rawTy.coerceIn(6, max(6, this.height - boxH - 6))
-
-        g.pose().withPose {
-            translate(0.0, 0.0, 300.0)
-            PanelTheme.drawChamferedBox(
-                g, tx, ty, boxW, boxH,
-                chamferBottomRight = 5,
-                fillColor = PanelTheme.withAlpha(PanelTheme.INK_CONSOLE, fadeAlpha)
-            )
-            g.fill(tx, ty, tx + 22, ty + 2, PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, fadeAlpha))
-            g.fill(tx + 24, ty, tx + 30, ty + 2, PanelTheme.withAlpha(PanelTheme.ACCENT_ORANGE, fadeAlpha))
-            val txtCol = PanelTheme.withAlpha(PanelTheme.TEXT_ON_DARK, fadeAlpha)
-            for ((idx, seq) in wrapped.withIndex()) {
-                g.drawString(screenFont, seq, tx + 7, ty + 6 + idx * 11, txtCol, false)
-            }
-        }
+        PanelIndustrialWidgets.drawIndustrialTooltip(
+            g = g,
+            font = this.font,
+            screenW = this.width,
+            screenH = this.height,
+            topBoundaryY = topBarBottom,
+            mouseX = mouseX,
+            mouseY = mouseY,
+            text = text,
+            fadeAlpha = fadeAlpha
+        )
     }
 
     private fun renderSubViewGuarded(

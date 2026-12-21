@@ -86,14 +86,7 @@ object EpiphyBridgeRegistry {
         accelerators[domain.trim()] = backend
     }
 
-    private fun requireJUnitTestStack() {
-        val inJUnit = StackWalker.getInstance().walk { frames ->
-            frames.anyMatch { it.className.startsWith("org.junit.") }
-        }
-        if (!inJUnit) {
-            throw SecurityException("Test-only bridge hook invoked outside JUnit test runner")
-        }
-    }
+    private fun requireJUnitTestStack() = dev.epiphy.core.util.requireJUnitTestStack("bridge")
 
     fun setClientDistOverrideForTest(probe: (() -> Boolean)?) {
         requireJUnitTestStack()

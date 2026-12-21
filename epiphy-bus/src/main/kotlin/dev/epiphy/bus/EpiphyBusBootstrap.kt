@@ -63,9 +63,6 @@ class EpiphyBusBootstrap : BusBootstrapHook {
             )
         )
 
-        // 仅在内部加速表登记原生权限阀；面向 KubeJS 的 `EpiphyControlBus` 必须由 EpiphyBusKubeJSPlugin 绑定受限网关 KubeJsControlBusGateway，严禁将裸 GovernedControlBus 暴露至全局脚本表
-        EpiphyBridgeRegistry.registerAccelerator("bus.valve", nativeValve)
-
         registerBusDebugProviders(governedBus, nativeValve)
         BusMixinPanelContributor.registerAll()
 

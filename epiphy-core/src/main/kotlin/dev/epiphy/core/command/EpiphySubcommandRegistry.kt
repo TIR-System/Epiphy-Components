@@ -122,12 +122,20 @@ object EpiphySubcommandRegistry {
         event.dispatcher.register(root)
     }
 
-    private fun isTrustedDirectAdmin(source: CommandSourceStack): Boolean {
+    internal fun isTrustedDirectAdmin(source: CommandSourceStack): Boolean {
+        val raw = source.source
+        if (raw is net.minecraft.world.level.BaseCommandBlock) {
+            return false
+        }
         val ent = source.entity
         if (ent == null) {
-            return source.hasPermission(2)
+            val isServerOrRcon = raw === source.server || raw is net.minecraft.server.rcon.RconConsoleSource
+            return isServerOrRcon && source.hasPermission(2)
         }
         val sp = ent as? ServerPlayer ?: return false
+        if (raw !== sp && raw !== source.server) {
+            return false
+        }
         val srv = source.server
         return sp.hasPermissions(2) || srv.playerList.isOp(sp.gameProfile)
     }

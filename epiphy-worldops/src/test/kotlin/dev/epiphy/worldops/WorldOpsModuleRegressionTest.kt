@@ -518,4 +518,12 @@ class WorldOpsModuleRegressionTest {
             dev.epiphy.core.kernel.CoreKernelBridge.resetForTestOnly()
         }
     }
+
+    @Test
+    fun `WorldOpsV7Executor unwraps V7TypedValue Flag and Text accurately`() {
+        assertEquals(true, dev.epiphy.worldops.v7.WorldOpsV7Executor.asBool(dev.epiphy.api.v7.V7TypedValue.Flag(true), false))
+        assertEquals(false, dev.epiphy.worldops.v7.WorldOpsV7Executor.asBool(dev.epiphy.api.v7.V7TypedValue.Flag(false), true))
+        assertEquals(true, dev.epiphy.worldops.v7.WorldOpsV7Executor.asBool(dev.epiphy.api.v7.V7TypedValue.Text("on"), false))
+        assertEquals("minecraft:stone", dev.epiphy.worldops.v7.WorldOpsV7Executor.text(dev.epiphy.api.v7.V7TypedValue.Text(" minecraft:stone ")))
+    }
 }

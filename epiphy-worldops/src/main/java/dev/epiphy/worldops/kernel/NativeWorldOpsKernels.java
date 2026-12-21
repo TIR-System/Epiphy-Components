@@ -482,103 +482,36 @@ public final class NativeWorldOpsKernels {
             WorldOpsUndoJournal undoJournal,
             BlockPos.MutableBlockPos scratchPos
     ) {
-        if (!surface.isChunkLoaded(chunkX, chunkZ)) {
+        SpatialStepResult step = replaceChunkColumnSlice(
+                surface,
+                chunkX,
+                chunkZ,
+                cx,
+                cy,
+                cz,
+                radius,
+                innerRadius,
+                halfHeight,
+                minWorldY,
+                maxWorldY,
+                shape,
+                matchSourceBlocks,
+                excludeSourceBlocks,
+                skipAirSource,
+                targetPalette,
+                seed,
+                protection,
+                leaseProtectedBlocks,
+                0,
+                Integer.MAX_VALUE,
+                Long.MAX_VALUE,
+                undoJournal,
+                scratchPos
+        );
+        if (step.deferredUnloaded() > 0) {
             return STATUS_UNLOADED;
         }
-        LevelChunkSection[] sections = surface.getNativeChunkSections(chunkX, chunkZ);
-        int minBuildY = surface.getMinBuildHeight();
-        int maxBuildY = surface.getMaxBuildHeight();
-        int sectionCount = sections != null ? sections.length : Math.max(0, (maxBuildY - minBuildY) >> 4);
-        if (sectionCount == 0) {
-            return STATUS_NO_MATCH;
-        }
-
-        int baseX = chunkX << 4;
-        int baseZ = chunkZ << 4;
-        boolean hasMatchFilter = matchSourceBlocks != null && !matchSourceBlocks.isEmpty();
-        boolean hasExcludeFilter = excludeSourceBlocks != null && !excludeSourceBlocks.isEmpty();
-        boolean hasLeaseBlocks = leaseProtectedBlocks != null && !leaseProtectedBlocks.isEmpty();
-        boolean modified = false;
-
-        for (int sIdx = 0; sIdx < sectionCount; sIdx++) {
-            LevelChunkSection section = sections != null ? sections[sIdx] : null;
-            int secBottomY = minBuildY + (sIdx << 4);
-            int secTopY = secBottomY + 15;
-            if (sections != null) {
-                if (section == null) {
-                    continue;
-                }
-                if (skipAirSource && section.hasOnlyAir()) {
-                    continue;
-                }
-            } else if (skipAirSource && surface.sectionIsOnlyAir(chunkX, chunkZ, secBottomY)) {
-                continue;
-            }
-            if (secTopY < minWorldY || secBottomY > maxWorldY) {
-                continue;
-            }
-            if (hasMatchFilter) {
-                if (section != null) {
-                    if (!section.maybeHas(st -> st != null && matchSourceBlocks.containsKey(st.getBlock()))) {
-                        continue;
-                    }
-                } else if (!surface.sectionMayContainMatch(chunkX, chunkZ, secBottomY, matchSourceBlocks)) {
-                    continue;
-                }
-            }
-
-            for (int ly = 0; ly < 16; ly++) {
-                int wy = secBottomY + ly;
-                if (wy < minWorldY || wy > maxWorldY) {
-                    continue;
-                }
-                double dy = wy - cy;
-                for (int lx = 0; lx < 16; lx++) {
-                    int wx = baseX + lx;
-                    double dx = wx - cx;
-                    for (int lz = 0; lz < 16; lz++) {
-                        int wz = baseZ + lz;
-                        double dz = wz - cz;
-                        if (!WorldOpsGeometry.isPointInsideVolume(shape, dx, dy, dz, radius, innerRadius, halfHeight, 0.0)) {
-                            continue;
-                        }
-                        BlockState cur = section != null
-                                ? section.getBlockState(lx, ly, lz)
-                                : surface.getBlockState(wx, wy, wz, scratchPos);
-                        if (cur == null) {
-                            continue;
-                        }
-                        if (skipAirSource && cur.isAir()) {
-                            continue;
-                        }
-                        Block curBlk = cur.getBlock();
-                        if (hasMatchFilter && !matchSourceBlocks.containsKey(curBlk)) {
-                            continue;
-                        }
-                        if (hasExcludeFilter && excludeSourceBlocks.containsKey(curBlk)) {
-                            continue;
-                        }
-                        if (hasLeaseBlocks && leaseProtectedBlocks.containsKey(curBlk)) {
-                            continue;
-                        }
-                        if (surface.isProtected(protection, wx, wy, wz, cur, scratchPos)) {
-                            continue;
-                        }
-                         BlockState next = targetPalette.pickDeterministic(wx, wy, wz, seed);
-                        if (next == cur) {
-                            continue;
-                        }
-                        if (surface.setBlock(wx, wy, wz, next, 2, scratchPos)) {
-                            if (undoJournal != null) {
-                                undoJournal.recordTransition(wx, wy, wz, cur, next);
-                            }
-                            modified = true;
-                        }
-                    }
-                }
-            }
-        }
-        return modified ? STATUS_MODIFIED : STATUS_NO_MATCH;
+        return step.modified() > 0 ? STATUS_MODIFIED : STATUS_NO_MATCH;
     }
 
     /**

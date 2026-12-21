@@ -8,7 +8,6 @@ import dev.epiphy.objectmodel.api.EomArbitrationRecord;
 import dev.epiphy.objectmodel.api.EomMissingDepPolicy;
 import dev.epiphy.objectmodel.api.EomPresetRedirect;
 import dev.epiphy.objectmodel.api.EomRejectionRecord;
-import dev.epiphy.objectmodel.api.EomRelationOp;
 import dev.epiphy.objectmodel.api.EomRelationPatch;
 import dev.epiphy.objectmodel.api.EomScope;
 import dev.epiphy.objectmodel.api.EomSovereigntyTier;
@@ -972,22 +971,10 @@ public final class EomPlanCompiler {
         Map<String, Map<String, String>> resolvedByDomain = new LinkedHashMap<>(rawByDomain.size());
         for (Map.Entry<String, Map<String, String>> e : rawByDomain.entrySet()) {
             String domain = e.getKey();
-            Map<String, String> rawMap = e.getValue();
-            Map<String, String> flattened = new LinkedHashMap<>(rawMap.size());
-            for (String fromKey : rawMap.keySet()) {
-                String cur = fromKey;
-                Set<String> visited = new LinkedHashSet<>();
-                while (rawMap.containsKey(cur)) {
-                    if (!visited.add(cur)) {
-                        throw new IllegalStateException(
-                                "Cyclic EOM preset redirect in domain '" + domain + "' on '" + targetPoint + "': " + visited
-                        );
-                    }
-                    cur = rawMap.get(cur);
-                }
-                flattened.put(fromKey, cur);
-            }
-            resolvedByDomain.put(domain, flattened);
+            resolvedByDomain.put(
+                    domain,
+                    flattenRedirectMap(e.getValue(), "Cyclic EOM preset redirect in domain '" + domain + "' on '" + targetPoint + "': ")
+            );
         }
         return resolvedByDomain;
     }
@@ -1002,15 +989,17 @@ public final class EomPlanCompiler {
                 rawMap.put(e.getKey().trim(), e.getValue().trim());
             }
         }
+        return flattenRedirectMap(rawMap, "Cyclic EOM injection redirect on '" + targetPoint + "': ");
+    }
+
+    private static Map<String, String> flattenRedirectMap(Map<String, String> rawMap, String cycleErrorPrefix) {
         Map<String, String> flattened = new LinkedHashMap<>(rawMap.size());
         for (String fromKey : rawMap.keySet()) {
             String cur = fromKey;
             Set<String> visited = new LinkedHashSet<>();
             while (rawMap.containsKey(cur)) {
                 if (!visited.add(cur)) {
-                    throw new IllegalStateException(
-                            "Cyclic EOM injection redirect on '" + targetPoint + "': " + visited
-                    );
+                    throw new IllegalStateException(cycleErrorPrefix + visited);
                 }
                 cur = rawMap.get(cur);
             }

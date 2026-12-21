@@ -272,14 +272,7 @@ object CoreKernelBridge {
         return ControlBusHolder.requireCurrent()
     }
 
-    private fun requireJUnitTestStack() {
-        val inJUnit = StackWalker.getInstance().walk { frames ->
-            frames.anyMatch { it.className.startsWith("org.junit.") }
-        }
-        if (!inJUnit) {
-            throw SecurityException("Test-only kernel hook invoked outside JUnit test runner")
-        }
-    }
+    private fun requireJUnitTestStack() = dev.epiphy.core.util.requireJUnitTestStack("kernel")
 
     fun setDevModeOverrideForTest(override: Boolean?) {
         requireJUnitTestStack()

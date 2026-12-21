@@ -68,14 +68,6 @@ class RawJsonFileStore @JvmOverloads constructor(
         return outcome is AtomicJsonStore.SaveOutcome.Written || outcome is AtomicJsonStore.SaveOutcome.SkippedUnchanged
     }
 
-    /** 解除损坏锁并返回已隔离的坏文件备份路径（若有）。 */
-    fun quarantineNow(): String? {
-        val p = backing.lastCorruptQuarantinePath?.toString()?.replace('\\', '/')
-        backing.unlockAfterManualRecovery()
-        pruneQuarantineBackups()
-        return p
-    }
-
     private fun pruneQuarantineBackups() {
         if (maxQuarantineBackups <= 0) return
         val parent = targetPath.toAbsolutePath().normalize().parent ?: return

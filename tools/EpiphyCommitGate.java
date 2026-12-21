@@ -1473,23 +1473,6 @@ public final class EpiphyCommitGate {
                 }
             } catch (IOException ignored) {
             }
-            return;
-        }
-        String rawTrigger = System.getenv("EPIPHY_GATE_MID_VERIFY_TRIGGER");
-        if (rawTrigger == null || rawTrigger.isBlank()) {
-            return;
-        }
-        try {
-            Path trigger = Paths.get(rawTrigger.trim()).toAbsolutePath().normalize();
-            if (trigger.getParent() != null) {
-                Files.createDirectories(trigger.getParent());
-            }
-            Files.writeString(trigger, "READY", StandardCharsets.UTF_8);
-            long deadline = System.nanoTime() + 800_000_000L;
-            while (Files.exists(trigger) && System.nanoTime() < deadline) {
-                Thread.sleep(5L);
-            }
-        } catch (Exception ignored) {
         }
     }
 
@@ -2308,44 +2291,21 @@ public final class EpiphyCommitGate {
     }
 
     /**
-     * 剥除单行 Markdown 中的反引号行内代码片段，避免规则文档中用反引号引用的关键字（如 `` `TODO` ``）被误判为未完成正文占位符。
-     */
-    /**
      * 用于链接扫描的行内代码掩码：移除反引号内的伪链接/伪语法字符，但对非空行内代码保留单个可见占位符，
      * 使 `` [`docs/guide.md`](docs/guide.md) `` 仍被识别为带有非空可见标签的导航链接。
      */
     static String maskInlineCodeForLinks(String line) {
-        StringBuilder out = new StringBuilder(line.length());
-        int i = 0;
-        int n = line.length();
-        while (i < n) {
-            char ch = line.charAt(i);
-            if (ch != '`') {
-                out.append(ch);
-                i++;
-                continue;
-            }
-            int tickCount = 0;
-            int start = i;
-            while (i < n && line.charAt(i) == '`') {
-                tickCount++;
-                i++;
-            }
-            String closing = "`".repeat(tickCount);
-            int closeIdx = line.indexOf(closing, i);
-            if (closeIdx < 0) {
-                out.append(line, start, i);
-            } else {
-                if (!line.substring(i, closeIdx).trim().isEmpty()) {
-                    out.append('_');
-                }
-                i = closeIdx + tickCount;
-            }
-        }
-        return out.toString();
+        return stripInlineCode(line, true);
     }
 
+    /**
+     * 剥除单行 Markdown 中的反引号行内代码片段，避免规则文档中用反引号引用的关键字（如 `` `TODO` ``）被误判为未完成正文占位符。
+     */
     static String stripInlineCode(String line) {
+        return stripInlineCode(line, false);
+    }
+
+    private static String stripInlineCode(String line, boolean keepVisiblePlaceholder) {
         StringBuilder out = new StringBuilder(line.length());
         int i = 0;
         int n = line.length();
@@ -2367,6 +2327,9 @@ public final class EpiphyCommitGate {
             if (closeIdx < 0) {
                 out.append(line, start, i);
             } else {
+                if (keepVisiblePlaceholder && !line.substring(i, closeIdx).trim().isEmpty()) {
+                    out.append('_');
+                }
                 i = closeIdx + tickCount;
             }
         }
@@ -2506,25 +2469,20 @@ public final class EpiphyCommitGate {
             pb.environment().put("GIT_INDEX_FILE", overrideIdx.toAbsolutePath().toString());
         }
         Process proc = pb.start();
-        byte[] outBytes = readAllBytes(proc.getInputStream());
-        byte[] errBytes = readAllBytes(proc.getErrorStream());
+        byte[] outBytes;
+        try (InputStream in = proc.getInputStream()) {
+            outBytes = in.readAllBytes();
+        }
+        byte[] errBytes;
+        try (InputStream err = proc.getErrorStream()) {
+            errBytes = err.readAllBytes();
+        }
         int code = proc.waitFor();
         return new GitResult(
             code,
             new String(outBytes, StandardCharsets.UTF_8),
             new String(errBytes, StandardCharsets.UTF_8)
         );
-    }
-
-    private static byte[] readAllBytes(InputStream in) throws IOException {
-        try (InputStream s = in; ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = s.read(buf)) >= 0) {
-                bos.write(buf, 0, n);
-            }
-            return bos.toByteArray();
-        }
     }
 
     private static String asString(Object o) {

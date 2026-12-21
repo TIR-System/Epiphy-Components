@@ -802,88 +802,13 @@ internal object WorldOpsPanelContributions {
         override fun importFromText(rawText: String): Map<String, Any>? =
             (parseImport(rawText) as? StudioImportOutcome.Accepted)?.values
 
-        private fun extractLeadingQuotedOrWord(input: String): Pair<String, String> {
-            val s = input.trimStart()
-            if (s.isEmpty()) return "" to ""
-            if (s.startsWith("\"")) {
-                var i = 1
-                val sb = StringBuilder()
-                while (i < s.length) {
-                    val c = s[i]
-                    if (c == '\\' && i + 1 < s.length) {
-                        sb.append(s[i + 1])
-                        i += 2
-                        continue
-                    }
-                    if (c == '"') {
-                        return sb.toString() to s.substring(i + 1).trimStart()
-                    }
-                    sb.append(c)
-                    i++
-                }
-                return sb.toString() to ""
-            }
-            val sp = s.indexOf(' ')
-            return if (sp < 0) s to "" else s.substring(0, sp) to s.substring(sp + 1).trimStart()
-        }
+        private fun extractLeadingQuotedOrWord(input: String): Pair<String, String> =
+            dev.epiphy.core.v7.V7KubeJsUnwrapper.extractLeadingQuotedOrWord(input)
 
-        private fun splitTopLevelJsArgs(argBody: String): List<String> {
-            if (argBody.isBlank()) return emptyList()
-            val out = ArrayList<String>()
-            val cur = StringBuilder()
-            var brace = 0
-            var paren = 0
-            var inQuote = false
-            var escaped = false
-            for (ch in argBody) {
-                if (escaped) {
-                    cur.append(ch)
-                    escaped = false
-                    continue
-                }
-                if (inQuote) {
-                    cur.append(ch)
-                    if (ch == '\\') escaped = true else if (ch == '"') inQuote = false
-                    continue
-                }
-                when (ch) {
-                    '"' -> {
-                        inQuote = true
-                        cur.append(ch)
-                    }
-                    '{' -> {
-                        brace++
-                        cur.append(ch)
-                    }
-                    '}' -> {
-                        brace--
-                        cur.append(ch)
-                    }
-                    '(' -> {
-                        paren++
-                        cur.append(ch)
-                    }
-                    ')' -> {
-                        paren--
-                        cur.append(ch)
-                    }
-                    ',' -> if (brace == 0 && paren == 0) {
-                        out.add(cur.toString().trim())
-                        cur.setLength(0)
-                    } else {
-                        cur.append(ch)
-                    }
-                    else -> cur.append(ch)
-                }
-            }
-            out.add(cur.toString().trim())
-            return out
-        }
+        private fun splitTopLevelJsArgs(argBody: String): List<String> =
+            dev.epiphy.core.v7.V7KubeJsUnwrapper.splitTopLevelJsArgs(argBody)
 
-        private fun parseJsLiteralObjectOrNull(raw: String): JsonObject? = runCatching {
-            val trimmed = raw.trim()
-            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
-            JsonParser.parseString(trimmed).asJsonObject
-        }.getOrNull()
+        private fun parseJsLiteralObjectOrNull(raw: String): JsonObject? =
+            dev.epiphy.core.v7.V7KubeJsUnwrapper.parseJsLiteralObjectOrNull(raw)
     }
 }

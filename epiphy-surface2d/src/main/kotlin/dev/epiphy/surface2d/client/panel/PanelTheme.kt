@@ -47,9 +47,6 @@ object PanelTheme {
     const val LINE_CARD_BORDER: Int = 0xFFC9C4B7.toInt()
     const val LINE_HAIRLINE: Int = 0xFFDDD9CE.toInt()
     const val LINE_HATCH: Int = 0xFFBEB9AC.toInt()
-    const val LINE_ASTROLABE_MAIN: Int = 0x306E7078
-    const val LINE_ASTROLABE_ACCENT: Int = 0x42D65A31
-    const val LINE_ASTROLABE_SKY: Int = 0x365D8AA8
     const val LINE_CONTOUR_TOPO: Int = 0x26666B73
     const val LINE_CONTOUR_INDEX: Int = 0x3A5C636E
     const val DIAL_GAUGE_TRACK: Int = 0x2E6E7078
@@ -69,10 +66,8 @@ object PanelTheme {
 
     // --- 主强调色（NASA 国际宇航橙）与克制雾钢浅蓝点缀 ---
     const val ACCENT_ORANGE: Int = 0xFFD65A31.toInt()
-    const val ACCENT_ORANGE_HOVER: Int = 0xFFE3683E.toInt()
     const val ACCENT_SKY: Int = 0xFF5D8AA8.toInt()
     const val ACCENT_SKY_BRIGHT: Int = 0xFF7CB2D6.toInt()
-    const val ACCENT_SKY_SOFT: Int = 0x285D8AA8
     const val ACCENT_SKY_GLOW: Int = 0x686F9FBE
     const val TOPO_CANVAS_FADE_SOLID: Int = 0xFFEAE7DE.toInt()
     const val TOPO_CANVAS_FADE_CLEAR: Int = 0x00EAE7DE
@@ -108,12 +103,7 @@ object PanelTheme {
     const val AUTH_MSA_BADGE: Int = 0xFF347857.toInt()
     const val AUTH_THIRD_PARTY_BADGE: Int = 0xFF2E5B88.toInt()
     const val AUTH_OFFLINE_BADGE: Int = 0xFFC99A49.toInt()
-    const val DIAL_CENTER_RING_SUBTLE: Int = 0x4A6E7078
     const val PAPER_CARD_TERMINAL: Int = 0xE6FAF9F5.toInt()
-    const val PAPER_CARD_TERMINAL_HOVER: Int = 0xF6FFFFFF.toInt()
-    const val OVERVIEW_POD_IDLE: Int = 0xD8FAF9F5.toInt()
-    const val OVERVIEW_POD_ACTIVE: Int = 0xF2FFFFFF.toInt()
-    const val PARALLAX_SHADOW: Int = 0x2216181D
     const val DROPDOWN_BG: Int = 0xFFFAF9F5.toInt()
     const val SCROLLBAR_TRACK: Int = 0x44BEB9AC
     const val SCROLLBAR_THUMB: Int = 0xFF686C75.toInt()

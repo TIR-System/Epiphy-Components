@@ -91,16 +91,8 @@ object EpiphyNetwork {
         s2cHandlers[normalizeSubChannel(subChannel)] = handler
     }
 
-    fun unregisterS2CHandler(subChannel: String) {
-        s2cHandlers.remove(subChannel.trim().lowercase(Locale.ROOT))
-    }
-
     fun registerC2SHandler(subChannel: String, handler: C2SFrameHandler) {
         c2sHandlers[normalizeSubChannel(subChannel)] = handler
-    }
-
-    fun unregisterC2SHandler(subChannel: String) {
-        c2sHandlers.remove(subChannel.trim().lowercase(Locale.ROOT))
     }
 
     fun clearPlayerRateWindow(uuidKey: String) {
@@ -240,14 +232,7 @@ object EpiphyNetwork {
         c2sLoopbackForTest = c2sHook
     }
 
-    private fun requireJUnitTestStack() {
-        val inJUnit = StackWalker.getInstance().walk { frames ->
-            frames.anyMatch { it.className.startsWith("org.junit.") }
-        }
-        if (!inJUnit) {
-            throw SecurityException("Test-only EpiphyNetwork hook invoked outside JUnit test runner")
-        }
-    }
+    private fun requireJUnitTestStack() = dev.epiphy.core.util.requireJUnitTestStack("EpiphyNetwork")
 
     private fun encodeS2C(pkt: MuxS2CPacket, buf: FriendlyByteBuf) {
         buf.writeUtf(pkt.subChannel, MAX_SUBCHANNEL_LEN)

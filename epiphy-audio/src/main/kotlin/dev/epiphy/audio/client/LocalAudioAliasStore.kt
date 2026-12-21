@@ -6,10 +6,10 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dev.epiphy.core.EpiphyRuntime
 import dev.epiphy.core.network.EpiphyAssetDistributionService
+import dev.epiphy.core.storage.RawJsonFileStore
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.Locale
 
 /**
@@ -17,7 +17,7 @@ import java.util.Locale
  *
  * 工作机制与已知边界：
  * - 允许玩家与创作者在 Studio 音频浏览器内为 `file:<relPath>` 或 `server:<relPath>` 定义简短可记忆别名（如 `boss_bgm` -> `file:ost/stage1.mp3`）；
- * - 持久化与路径防越界校验统一委托 `epiphy-core` 的 [EpiphyRuntime.dataManager] 与 [AtomicJsonStore]；
+ * - 持久化与路径防越界校验统一委托 `epiphy-core` 的 [EpiphyRuntime.dataManager] 与 [RawJsonFileStore]；
  * - 已知边界：别名解析仅在客户端本地试听或从 Studio 引用时展开，确保导出的 V7/指令文本携带确定性的原始音源引用或受控 `file:`/`server:` 路径。
  */
 object LocalAudioAliasStore {
@@ -68,10 +68,6 @@ object LocalAudioAliasStore {
 
     private fun persistLocked() {
         val file = storeFile()
-        val parentDir = file.parent
-        if (parentDir != null && !Files.isDirectory(parentDir)) {
-            Files.createDirectories(parentDir)
-        }
         val root = JsonObject()
         root.addProperty("version", 1)
         val aliasesObj = JsonObject()
@@ -79,18 +75,7 @@ object LocalAudioAliasStore {
             aliasesObj.addProperty(k, v)
         }
         root.add("aliases", aliasesObj)
-        val tmp = Files.createTempFile(parentDir ?: file.toAbsolutePath().parent, "audio-aliases.", ".tmp")
-        try {
-            Files.writeString(tmp, GSON.toJson(root), StandardCharsets.UTF_8)
-            try {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } catch (_: Exception) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } catch (t: Throwable) {
-            runCatching { Files.deleteIfExists(tmp) }
-            throw t
-        }
+        RawJsonFileStore(file, lockOnCorrupt = false).saveRawJsonText(GSON.toJson(root), force = true)
     }
 
     fun normalizeAliasId(raw: String?): String? {
