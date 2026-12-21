@@ -297,28 +297,36 @@ class LocalizationAndScriptGuardTest {
     @Test
     fun `minecraft lang bundles forbid printf format specifiers`() {
         val root = locateRepoRoot()
-        val violations = ArrayList<String>()
-        val printfFormatRegex = Regex("""%(?:\.\d+[fFeEgG]|[0-9]*d)""")
-        val langDirs = listOf(
-            "epiphy-core" to "epiphy",
-            "epiphy-bus" to "epiphy_bus",
-            "epiphy-surface2d" to "epiphy_surface2d",
-            "epiphy-fx3d" to "epiphy_fx3d",
-            "epiphy-audio" to "epiphy_audio",
-            "epiphy-worldops" to "epiphy_worldops"
-        )
-        for ((modDir, modNs) in langDirs) {
-            for (langName in listOf("en_us.json", "zh_cn.json")) {
-                val p = root.resolve("$modDir/src/main/resources/assets/$modNs/lang/$langName")
-                if (!Files.exists(p)) continue
-                val map = BusTextCatalog.parseFlatLangJson(Files.readString(p, StandardCharsets.UTF_8))
-                for ((k, v) in map) {
-                    if (printfFormatRegex.containsMatchIn(v)) {
-                        violations.add("$modDir/$langName key '$k' uses printf formatter forbidden in Minecraft lang strings: '$v'")
-                    }
-                }
-            }
+        val gateScript = root.resolve("tools/EpiphyCommitGate.java").toAbsolutePath().toString()
+        val javaExe = java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString()
+
+        fun runGate(vararg extraArgs: String): Pair<Int, String> {
+            val cmd = mutableListOf(javaExe, "-Dfile.encoding=UTF-8", gateScript)
+            cmd.addAll(extraArgs)
+            val proc = ProcessBuilder(cmd)
+                .directory(root.toFile())
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
+            val code = proc.waitFor()
+            return code to out
         }
-        assertEquals(emptyList<String>(), violations, "Forbidden printf formatters in lang files:\n  - " + violations.joinToString("\n  - "))
+
+        // 1. 直接复用 EpiphyCommitGate 单一真值解析器校验全仓语言包（不再维护第二套正则）
+        val (repoCode, repoOut) = runGate("check-lang", "--repo", root.toAbsolutePath().toString())
+        assertEquals(0, repoCode, "Shared EpiphyCommitGate check-lang failed:\n$repoOut")
+
+        // 2. 独立正反例探针，确保共享解析器对 Minecraft 合法与非法占位符具有持续判别力
+        for (valid in listOf("%s", "%1\$s", "%%", "50%% %2\$s %1\$s")) {
+            val (code, out) = runGate("check-lang", "--probe", valid)
+            assertEquals(0, code, "Expected valid Minecraft lang placeholder '$valid' to pass, got: $out")
+        }
+        for (invalid in listOf("%.2f", "%02d", "%1\$04d", "%b", "%x", "%0\$s", "%-4s", "50%")) {
+            val (code, out) = runGate("check-lang", "--probe", invalid)
+            assertTrue(
+                code != 0 && out.contains("unsupported by Minecraft lang strings"),
+                "Expected invalid printf specifier '$invalid' to be rejected, got code=$code out='$out'"
+            )
+        }
     }
 }

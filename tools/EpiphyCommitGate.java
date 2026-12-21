@@ -123,6 +123,46 @@ public final class EpiphyCommitGate {
         }
         String subcmd = args[0].trim().toLowerCase(Locale.ROOT);
         Map<String, String> opts = parseOptions(args, 1);
+        if ("check-lang".equals(subcmd)) {
+            String probe = opts.get("--probe");
+            if (probe != null) {
+                LangPlaceholderParseResult res = parseMinecraftLangPlaceholders(probe);
+                if (!res.invalidTokens().isEmpty()) {
+                    System.err.println("uses non-%s printf specifier unsupported by Minecraft lang strings: " + res.invalidTokens());
+                    return 1;
+                }
+                System.out.println("ok slots=" + res.argumentSlots());
+                return 0;
+            }
+            Path root = resolveRepoRoot(opts.get("--repo"));
+            if (root == null) {
+                System.err.println("[EpiphyCommitGate] Unable to resolve Git repository root.");
+                return 1;
+            }
+            try {
+                Map<String, String> langBlobs = new java.util.TreeMap<>();
+                try (var stream = Files.walk(root)) {
+                    for (Path p : stream.filter(Files::isRegularFile).toList()) {
+                        String rel = root.relativize(p).toString().replace('\\', '/');
+                        if (rel.startsWith(".git/") || rel.contains("/build/") || rel.startsWith("build/")) continue;
+                        if (isManagedLangCatalogPath(rel)) {
+                            langBlobs.put(rel, Files.readString(p, StandardCharsets.UTF_8));
+                        }
+                    }
+                }
+                List<String> issues = new ArrayList<>();
+                checkLanguages(langBlobs, issues);
+                issues.forEach(System.err::println);
+                if (!issues.isEmpty()) {
+                    return 1;
+                }
+                System.out.println("[EpiphyCommitGate] check-lang PASSED (" + langBlobs.size() + " catalogs)");
+                return 0;
+            } catch (Exception ex) {
+                System.err.println("[EpiphyCommitGate] check-lang failed: " + ex.getMessage());
+                return 1;
+            }
+        }
         Path repoRoot = resolveRepoRoot(opts.get("--repo"));
         if (repoRoot == null) {
             System.err.println("[EpiphyCommitGate] Unable to resolve Git repository root.");
@@ -757,19 +797,67 @@ public final class EpiphyCommitGate {
     // All paths and contents come from one immutable tree, including unchanged incoming links.
     private record Reference(String from, int line, String target, boolean navigation) {}
     private static final Pattern EXPLICIT_ID = Pattern.compile("(?i)<(?:a|h[1-6])\\b[^>]*?\\b(?:name|id)=[\"']([^\"']+)[\"']");
-    private static final Pattern ARG = Pattern.compile("%(?:(\\d+)\\$)?([sdif])");
-    private static final Pattern FORBIDDEN_MC_PRINTF = Pattern.compile("%(?:(?:\\d+\\$)?(?:\\.\\d+)?[fFeEgGdDi])");
+    private record LangPlaceholderParseResult(List<String> argumentSlots, List<String> invalidTokens) {}
 
-    private static List<String> arguments(String value) {
+    /**
+     * 统一解析 Minecraft {@code TranslatableContents} 实际支持的本地化占位符语法：
+     * 仅允许转义字面量 {@code %%}、顺序字符串占位符 {@code %s} 与 1-based 显式位置占位符 {@code %<1-9><0-9>*$s}；
+     * 其余任何未转义 {@code %} 序列（如 {@code %.2f}、{@code %02d}、{@code %1$04d}、{@code %b}、{@code %x}、{@code %0$s}、{@code %-4s} 或孤立 {@code %}）
+     * 均视为不支持的格式符。
+     */
+    private static LangPlaceholderParseResult parseMinecraftLangPlaceholders(String value) {
         List<String> args = new ArrayList<>();
-        Matcher matcher = ARG.matcher(value.replace("%%",""));
+        List<String> invalid = new ArrayList<>();
         int implicit = 1;
-        while (matcher.find()) {
-            String position = matcher.group(1);
-            args.add((position == null ? Integer.toString(implicit++) : position) + matcher.group(2));
+        int len = value.length();
+        int i = 0;
+        while (i < len) {
+            if (value.charAt(i) != '%') {
+                i++;
+                continue;
+            }
+            if (i + 1 >= len) {
+                invalid.add("%");
+                break;
+            }
+            char next = value.charAt(i + 1);
+            if (next == '%') {
+                i += 2;
+                continue;
+            }
+            if (next == 's') {
+                args.add((implicit++) + "s");
+                i += 2;
+                continue;
+            }
+            if (next >= '1' && next <= '9') {
+                int j = i + 1;
+                while (j < len && value.charAt(j) >= '0' && value.charAt(j) <= '9') {
+                    j++;
+                }
+                if (j + 1 < len && value.charAt(j) == '$' && value.charAt(j + 1) == 's') {
+                    args.add(value.substring(i + 1, j) + "s");
+                    i = j + 2;
+                    continue;
+                }
+            }
+            int end = i + 1;
+            while (end < len && !Character.isWhitespace(value.charAt(end))) {
+                char c = value.charAt(end);
+                end++;
+                if (Character.isLetter(c) || c == '%') {
+                    break;
+                }
+            }
+            invalid.add(value.substring(i, end));
+            i = end;
         }
         Collections.sort(args);
-        return args;
+        return new LangPlaceholderParseResult(args, invalid);
+    }
+
+    private static boolean isManagedLangCatalogPath(String rel) {
+        return rel.contains("/src/main/resources/assets/") && rel.matches(".*/lang/(en_us|zh_cn)\\.json");
     }
 
     private static void checkLanguages(Map<String,String> blobs, List<String> errors) {
@@ -786,12 +874,18 @@ public final class EpiphyCommitGate {
             Set<Object> keys = new LinkedHashSet<>(en.keySet());
             keys.addAll(zh.keySet());
             for (Object key : keys) {
-                if (!(en.get(key) instanceof String a) || !(zh.get(key) instanceof String b)
-                        || !arguments(a).equals(arguments(b))) {
+                if (!(en.get(key) instanceof String a) || !(zh.get(key) instanceof String b)) {
                     errors.add(prefix + key + " missing translation or incompatible placeholders");
-                } else if (FORBIDDEN_MC_PRINTF.matcher(a.replace("%%", "")).find()
-                        || FORBIDDEN_MC_PRINTF.matcher(b.replace("%%", "")).find()) {
-                    errors.add(prefix + key + " uses non-%s printf specifier unsupported by Minecraft lang strings");
+                    continue;
+                }
+                LangPlaceholderParseResult pa = parseMinecraftLangPlaceholders(a);
+                LangPlaceholderParseResult pb = parseMinecraftLangPlaceholders(b);
+                if (!pa.invalidTokens().isEmpty() || !pb.invalidTokens().isEmpty()) {
+                    List<String> bad = new ArrayList<>(pa.invalidTokens());
+                    bad.addAll(pb.invalidTokens());
+                    errors.add(prefix + key + " uses non-%s printf specifier unsupported by Minecraft lang strings: " + bad);
+                } else if (!pa.argumentSlots().equals(pb.argumentSlots())) {
+                    errors.add(prefix + key + " missing translation or incompatible placeholders");
                 }
             }
         }
@@ -879,8 +973,7 @@ public final class EpiphyCommitGate {
             paths.add(name);
             for (int i=name.indexOf('/');i>=0;i=name.indexOf('/',i+1)) paths.add(name.substring(0,i));
             if (isProductionCodeFile(name)) sources++;
-            if (name.toLowerCase(Locale.ROOT).endsWith(".md") ||
-                (name.contains("/src/main/resources/assets/") && name.matches(".*/lang/(en_us|zh_cn)\\.json")))
+            if (name.toLowerCase(Locale.ROOT).endsWith(".md") || isManagedLangCatalogPath(name))
                 ids.put(name,row.substring(row.lastIndexOf(' ',sep)+1,sep));
         }
         Map<String,String> blobs = new LinkedHashMap<>();

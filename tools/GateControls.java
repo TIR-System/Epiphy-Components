@@ -180,10 +180,16 @@ public class GateControls {
             write(catalog+"zh_cn.json","{\"msg\":\"%1$s\"}");
             git("add",catalog);
             record("Lost argument in translation","incompatible placeholders");
-            write(catalog+"en_us.json","{\"msg\":\"%1$s %2$d\"}");
-            write(catalog+"zh_cn.json","{\"msg\":\"%2$d %1$s\"}");
+            write(catalog+"en_us.json","{\"msg\":\"%1$s %2$s %% 50%%\"}");
+            write(catalog+"zh_cn.json","{\"msg\":\"%2$s %1$s %% 50%%\"}");
             git("add",catalog);
-            record("Non-%s printf specifier rejected in Minecraft lang","unsupported by Minecraft lang strings");
+            record("Valid %s, positional %1$s, and escaped %% pass","");
+            for (String badSpec : new String[]{"%.2f","%02d","%1$04d","%b","%x","%2$d","%0$s","%-4s","50%"}) {
+                write(catalog+"en_us.json","{\"msg\":\"val "+badSpec+"\"}");
+                write(catalog+"zh_cn.json","{\"msg\":\"值 "+badSpec+"\"}");
+                git("add",catalog);
+                record("Non-%s or invalid printf specifier '"+badSpec+"' rejected in Minecraft lang","unsupported by Minecraft lang strings");
+            }
             write(catalog+"en_us.json","{\"msg\":\"%1$s %2$s\"}");
             write(catalog+"zh_cn.json","{\"msg\":\"%2$s %1$s\"}");
             git("add",catalog);
