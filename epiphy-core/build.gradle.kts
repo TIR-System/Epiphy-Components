@@ -358,6 +358,12 @@ val verifyNoBundledKotlin by tasks.registering {
 tasks.test {
     useJUnitPlatform()
     dependsOn(tasks.named("classes"), compatSourceSet.classesTaskName)
+    // Read the actual Bus outputs without loading the optional module on Core's runtime classpath.
+    val busClasses = project(":epiphy-bus").layout.buildDirectory.dir("classes/kotlin/main")
+    val busJava = project(":epiphy-bus").layout.buildDirectory.dir("classes/java/main")
+    dependsOn(":epiphy-bus:classes")
+    inputs.files(busClasses, busJava).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("epiphy.fatalClassesDirs", files(mainSourceSet.output.classesDirs, busClasses, busJava).asPath)
     // EngineeringCharterGuardTest also reads files outside this module's test classpath.
     inputs.files(rootProject.fileTree(rootProject.projectDir) {
         include(".githooks/pre-commit", "tools/*.java", ".agents/skills/**/*.md")

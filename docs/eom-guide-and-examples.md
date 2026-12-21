@@ -17,7 +17,13 @@
 3. **仲裁权重（`arbitrationPriority` 高者胜）**；
 4. **决胜兜底**：默认按 `unitId` 字典序确定性决胜并记录 `[EOM][TIE-BREAK]`（或按 `FAIL_ON_TIE` 显式抛错）。
 
-**支配图核求值与白盒决策链**：阶段 A 将 `exclusiveSlot`、`conflictsWith`、`replacesUnits` 与 `isolatedSlots / sealedSlots` 四类互斥统一构造成有向支配图，经 Tarjan 强连通分量（SCC）分解与按主权全序的优先队列 Kahn 拓扑序求取唯一核（Kernel）——只有最终入围核中的节点才行使淘汰权与护盾生效权，消除注册顺序依赖、败者幽灵与幽灵护盾；若非平凡 SCC 内存在闭合支配环（如 Condorcet 三角环），则按严格全序（主权 > 仲裁权重 > 温和度 > `unitId`）确定性破环并记录 `[EOM][CYCLE-BREAK]`。调用方可通过 `CompiledDispatchPlan.arbitrationTrace()` 读取不可变的 `List<EomArbitrationRecord>` 白盒决策链（包含 `unitId`、`sovereignty`、`outcome`、`reasonCode`、`dominatedByUnitId`、`cycleBroken` 与 `detail`）。
+**阶段 A 如何处理冲突**。支配方向决定谁优先，互斥关系决定谁不能共存。即便只有 C 的护盾能阻止 A，选中 A 后也必须排除 C。不同所有者间的单向护盾、显式冲突、替换和独占槽都遵循这一规则。
+
+1. 优先接纳没有入边的节点，排除与它互斥的所有节点，移除这些节点的支配边。落选者的护盾随之失效。
+2. 若剩余节点都有入边，对**当前剩余图**做 Tarjan 强连通分量分解。仅从无外部入边的分量中按主权、仲裁权重、温和度和 `unitId` 选出破环者。移除节点后重新从第一步判断。
+3. 例如 A → B → C → A 中若 A 破环胜出，B 被 A 支配，C 与 A 互斥。C 的淘汰原因是 `LOST_SHIELD_CYCLE`。仅剩 A 和 C 参与时，C 的单向护盾优先，A 落选。
+
+每次破环都记录 `[EOM][CYCLE-BREAK]` 与当前分量大小。调用方可通过 `CompiledDispatchPlan.arbitrationTrace()` 读取不可变的 `List<EomArbitrationRecord>` 白盒决策链（包含 `unitId`、`sovereignty`、`outcome`、`reasonCode`、`dominatedByUnitId`、`cycleBroken` 与 `detail`）。
 
 | `EomIntrusiveness` | `rank` | 典型适用场景 | 同主权普通冲突胜负 | 常见配套提醒 |
 | :--- | :---: | :--- | :--- | :--- |

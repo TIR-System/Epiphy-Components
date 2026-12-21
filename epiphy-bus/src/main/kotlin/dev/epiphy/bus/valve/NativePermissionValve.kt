@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.bus.valve
 
+import dev.epiphy.core.util.runCatchingNonFatal
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
@@ -627,7 +628,7 @@ class NativePermissionValve internal constructor(
                 val playerScope = PermissionValveStore.normalizeScope(policy.scope.ifBlank { subKey })
                 val custom = policy.customCheck
                 if (custom != null) {
-                    return runCatching { custom(source, player, srv, subKey, playerScope) }
+                    return runCatchingNonFatal { custom(source, player, srv, subKey, playerScope) }
                         .getOrElse {
                             AccessDecision(
                                 allowed = false,
@@ -709,7 +710,7 @@ class NativePermissionValve internal constructor(
         source: CommandSourceStack?,
         subCommandName: String,
         policyOverride: PermissionPolicy? = null
-    ): Boolean = runCatching {
+    ): Boolean = runCatchingNonFatal {
         evaluateSourceAccess(source, subCommandName, policyOverride, consumeDispatch = false).allowed
     }.getOrDefault(false)
 
@@ -924,7 +925,7 @@ class NativePermissionValve internal constructor(
                     source.sendSuccess({ buildInteractiveHelpCommandRow(source, item) }, false)
                 }
             } else {
-                for (line in runCatching { target.helpLinesProvider() }.getOrDefault(emptyList())) {
+                for (line in runCatchingNonFatal { target.helpLinesProvider() }.getOrDefault(emptyList())) {
                     tellRaw(line)
                 }
             }
@@ -1140,7 +1141,7 @@ class NativePermissionValve internal constructor(
             if (subName == "debug" || subName in externalMounted) continue
             val meta = registeredSubcommands[subName] ?: continue
             val factory = meta.nodeFactory ?: continue
-            val built = runCatching { factory.build(dispatcher, buildContext, selection) }.getOrNull() ?: continue
+            val built = runCatchingNonFatal { factory.build(dispatcher, buildContext, selection) }.getOrNull() ?: continue
             val rootVisPolicy = meta.policy.copy(allowSubScopes = true)
             built.requires { src -> canSeeSubcommand(src, subName, rootVisPolicy) }
             root = root.then(built)

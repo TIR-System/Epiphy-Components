@@ -251,6 +251,8 @@ class AudioSubsystemAndBytecodeTest {
 
     @Test
     fun `AudioJsFacade supports registerPreset, playPreset, at coordinates, and AudioV7Executor handles bind and unbind`() {
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
         AudioServerScheduler.clearAllRuntimeState()
         try {
             assertTrue(

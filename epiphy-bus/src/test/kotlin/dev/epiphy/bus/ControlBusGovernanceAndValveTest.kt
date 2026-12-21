@@ -116,6 +116,36 @@ class ControlBusGovernanceAndValveTest {
         )
         assertEquals("epiphy", EpiphyModuleRegistry.findProviderModule("object_model")?.moduleId)
 
+        // A generic dispatch must preserve the caller's program, filter and context exactly once.
+        val core = requireNotNull(EpiphyModuleRegistry.get("epiphy"))
+        val runtime = EpiphyRuntime.v7Runtime
+        val coord = "bus.coord"
+        val received = mutableListOf<Pair<String?, Map<String, Any?>>>()
+        assertFalse(runtime.hasExecutor(coord))
+        EpiphyModuleRegistry.register(core.copy(capabilityContracts = core.capabilityContracts + (coord to setOf(1))))
+        runtime.registerExecutor(coord, object : dev.epiphy.api.v7.V7CapabilityExecutor {
+            override fun triggerRuntime(step: dev.epiphy.api.v7.V7ResolvedStep, runtimeContext: Map<String, Any?>) {
+                received.add(step.target to runtimeContext)
+            }
+        })
+        try {
+            val program = V7Program.create(owner = "probe", programId = "route_probe") {
+                step(on = "bus.coord@1", op = "publish", target = "probe:event")
+            }
+            val report = governedBus.submitV7Batch(listOf(program))
+            assertTrue(report.valid, report.errors.toString())
+            val payload = mapOf("value" to 7)
+            assertEquals(0, governedBus.triggerV7Runtime("other", payload, coord))
+            assertEquals(0, governedBus.triggerV7Runtime("route_probe", payload, "object_model"))
+            assertTrue(received.isEmpty())
+            assertEquals(1, governedBus.triggerV7Runtime("route_probe", payload, coord))
+            assertEquals(listOf("probe:event" to payload), received)
+        } finally {
+            governedBus.revokeV7Program("route_probe")
+            runtime.unregisterExecutor(coord)
+            EpiphyModuleRegistry.register(core)
+        }
+
         // 验证 EomOptionalIntegration 可选软联动：object_model@1 注册预设重定向可联动 PresetRegistry，denyOwner 自动撤销恢复
         val presetDom = PresetRegistry.domain<String>("bus_eom_bridge_test")
         presetDom.register("base_style", "DEFAULT_STYLE")

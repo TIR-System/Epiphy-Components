@@ -36,8 +36,6 @@ class PublicApiBytecodeContractTest {
     }
 
     object BytecodePublicApiSnapshot {
-        private val IGNORED_BOILERPLATE = setOf("equals", "hashCode", "toString", "compareTo", "main")
-
         fun extractFromClassBytes(classBytesList: List<ByteArray>): Map<String, String> {
             val out = LinkedHashMap<String, String>()
             for (bytes in classBytesList) {
@@ -83,12 +81,12 @@ class PublicApiBytecodeContractTest {
                 }
 
                 for (mn in cn.methods) {
-                    if ((mn.access and Opcodes.ACC_SYNTHETIC) != 0 || (mn.access and Opcodes.ACC_BRIDGE) != 0) continue
+                    if ((mn.access and Opcodes.ACC_SYNTHETIC) != 0 && (mn.access and Opcodes.ACC_BRIDGE) == 0 &&
+                        mn.name != "<init>" && !mn.name.endsWith("\$default")) continue
                     if (mn.name == "<clinit>") continue
                     val isPublic = (mn.access and Opcodes.ACC_PUBLIC) != 0
                     val isProtectedInheritable = (mn.access and Opcodes.ACC_PROTECTED) != 0 && (cn.access and Opcodes.ACC_FINAL) == 0
                     if (!isPublic && !isProtectedInheritable) continue
-                    if (mn.name in IGNORED_BOILERPLATE) continue
                     if (isEnum && (mn.name == "values" || mn.name == "valueOf")) continue
 
                     val vis = if (isPublic) "public" else "protected"
@@ -250,7 +248,22 @@ class PublicApiBytecodeContractTest {
             }
         }
         val snap1 = BytecodePublicApiSnapshot.extractFromClassBytes(apiBytes)
-        val snap2 = BytecodePublicApiSnapshot.extractFromClassBytes(apiBytes)
+        // Reviewed source lives outside build/. Never accept the current build automatically.
+        val candidate = Path.of("build", "public-api.abi")
+        val lines = snap1.toSortedMap().map { (key, value) -> "$key\t$value" }
+        Files.write(candidate, lines)
+        val baseline = Path.of("src/test/resources/public-api.abi")
+        assertTrue(Files.isRegularFile(baseline), "Missing reviewed ABI baseline. Candidate: $candidate")
+        val reviewed = Files.readAllLines(baseline)
+        val expected = reviewed.associate {
+            val (key, value) = it.split('\t', limit = 2)
+            key to value
+        }
+        assertEquals(reviewed.size, expected.size, "Duplicate baseline keys")
+        val changes = BytecodePublicApiSnapshot.diff(expected, snap1)
+        assertEquals(AbiDiff(emptySet(), emptySet(), emptySet()), changes,
+            "Review binary contract changes against $candidate before updating $baseline")
+        val snap2 = BytecodePublicApiSnapshot.extractFromClassBytes(apiBytes.asReversed())
         assertTrue(snap1.size >= 50, "Expected substantial compiled public /api/ ABI surface, got ${snap1.size}")
         assertEquals(snap1, snap2, "Compiled bytecode public ABI snapshot must be deterministic")
         assertTrue(

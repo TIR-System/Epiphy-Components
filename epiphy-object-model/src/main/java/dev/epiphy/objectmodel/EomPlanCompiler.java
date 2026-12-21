@@ -171,7 +171,7 @@ public final class EomPlanCompiler {
             provisionalNodes.add(new QualifiedNode(u, sovereignty));
         }
 
-        // 统一有向支配图 + Tarjan SCC 缩点 DAG + 环内确定性破环 + 唯一核（Kernel）求值
+        // 统一有向支配图 + 零入度消解 + 剩余源 SCC 确定性破环
         // 结果严格独立于注册顺序，且消除 Condorcet 环漂移、败者幽灵与幽灵护盾。
         provisionalNodes.sort(
                 Comparator.comparingInt((QualifiedNode q) -> q.sovereignty().weight()).reversed()
@@ -215,6 +215,7 @@ public final class EomPlanCompiler {
                     );
                     outEdges.get(i).put(j, edge);
                     conflictNeighbors.get(i).put(j, edge);
+                    conflictNeighbors.get(j).put(i, reverseShieldConflict(provisionalNodes.get(j), edge));
                     continue;
                 }
                 if (vBlocksU != null && uBlocksV == null && !sameExclusiveSlot && !explicitConflict) {
@@ -226,6 +227,7 @@ public final class EomPlanCompiler {
                     );
                     outEdges.get(j).put(i, edge);
                     conflictNeighbors.get(j).put(i, edge);
+                    conflictNeighbors.get(i).put(j, reverseShieldConflict(provisionalNodes.get(i), edge));
                     continue;
                 }
 
@@ -278,41 +280,11 @@ public final class EomPlanCompiler {
             }
         }
 
-        // Tarjan SCC 分解 + 缩点 DAG 确定性优先队列 Kahn 拓扑序（高主权源头 SCC 严格优先于低主权源头 SCC）
-        List<List<Integer>> sccs = computeTarjanSccs(n, outEdges);
-        int sccCount = sccs.size();
-        int[] nodeToScc = new int[n];
-        int[] sccMinNode = new int[sccCount];
-        for (int s = 0; s < sccCount; s++) {
-            int minNode = Integer.MAX_VALUE;
-            for (int nodeIdx : sccs.get(s)) {
-                nodeToScc[nodeIdx] = s;
-                if (nodeIdx < minNode) {
-                    minNode = nodeIdx;
-                }
-            }
-            sccMinNode[s] = minNode;
-        }
-        List<Set<Integer>> sccAdj = new ArrayList<>(sccCount);
-        int[] sccInDegree = new int[sccCount];
-        for (int s = 0; s < sccCount; s++) {
-            sccAdj.add(new LinkedHashSet<>());
-        }
-        for (int u = 0; u < n; u++) {
-            int su = nodeToScc[u];
-            for (int v : outEdges.get(u).keySet()) {
-                int sv = nodeToScc[v];
-                if (su != sv && sccAdj.get(su).add(sv)) {
-                    sccInDegree[sv]++;
-                }
-            }
-        }
-        PriorityQueue<Integer> sccReady = new PriorityQueue<>(Comparator.comparingInt(s -> sccMinNode[s]));
-        for (int s = 0; s < sccCount; s++) {
-            if (sccInDegree[s] == 0) {
-                sccReady.add(s);
-            }
-        }
+        // Drain sources first. Only a stalled residual graph needs SCC analysis.
+        int[] dominanceIn = new int[n];
+        for (var edges : outEdges) for (int v : edges.keySet()) dominanceIn[v]++;
+        PriorityQueue<Integer> sources = new PriorityQueue<>();
+        for (int i = 0; i < n; i++) if (dominanceIn[i] == 0) sources.add(i);
 
         int[] state = new int[n]; // 0 = undecided, 1 = admitted (in kernel), -1 = rejected
         int[] eliminatedBy = new int[n];
@@ -320,62 +292,31 @@ public final class EomPlanCompiler {
         DominanceEdge[] eliminationEdge = new DominanceEdge[n];
         boolean[] cycleBrokenFlags = new boolean[n];
 
-        while (!sccReady.isEmpty()) {
-            int sIdx = sccReady.poll();
-            List<Integer> scc = sccs.get(sIdx);
-            if (scc.size() == 1) {
-                int uIdx = scc.get(0);
-                if (state[uIdx] == 0) {
-                    admitAndEliminateNeighbors(uIdx, false, state, eliminatedBy, eliminationEdge, conflictNeighbors);
-                }
-            } else {
-                // 非平凡 SCC：可能存在 Condorcet 环或循环替换，按确定性严格全序破环
-                List<Integer> remaining = new ArrayList<>();
-                for (int member : scc) {
-                    if (state[member] == 0) {
-                        remaining.add(member);
-                    }
-                }
-                Collections.sort(remaining); // 节点下标本身已按严格全序排好
-
-                while (!remaining.isEmpty()) {
-                    List<Integer> zeroIn = new ArrayList<>();
-                    for (int cand : remaining) {
-                        boolean hasIn = false;
-                        for (int other : remaining) {
-                            if (other != cand && outEdges.get(other).containsKey(cand)) {
-                                hasIn = true;
-                                break;
-                            }
-                        }
-                        if (!hasIn) {
-                            zeroIn.add(cand);
-                        }
-                    }
-                    if (!zeroIn.isEmpty()) {
-                        for (int w : zeroIn) {
-                            if (state[w] == 0) {
-                                admitAndEliminateNeighbors(w, false, state, eliminatedBy, eliminationEdge, conflictNeighbors);
-                            }
-                        }
-                    } else {
-                        // 真实闭合环：取严格全序首位节点破环，与注册顺序完全无关
-                        int breaker = remaining.get(0);
-                        cycleBrokenFlags[breaker] = true;
-                        warnings.add(
-                                "[EOM][CYCLE-BREAK] Deterministic dominance-cycle break on '" + targetPoint
-                                        + "' admitted '" + provisionalNodes.get(breaker).spec().unitId()
-                                        + "' from SCC size=" + remaining.size()
-                        );
-                        admitAndEliminateNeighbors(breaker, true, state, eliminatedBy, eliminationEdge, conflictNeighbors);
-                    }
-                    remaining.removeIf(idx -> state[idx] != 0);
-                }
+        int remaining = n;
+        while (remaining > 0) {
+            if (sources.isEmpty()) {
+                // Deleting a winner and its neighbors can split a cycle. Never break a downstream SCC.
+                var source = sourceCycle(n, outEdges, state);
+                int breaker = Collections.min(source);
+                cycleBrokenFlags[breaker] = true;
+                warnings.add("[EOM][CYCLE-BREAK] Deterministic dominance-cycle break on '" + targetPoint
+                        + "' admitted '" + provisionalNodes.get(breaker).spec().unitId()
+                        + "' from SCC size=" + source.size());
+                sources.add(breaker);
             }
-            for (int nextScc : sccAdj.get(sIdx)) {
-                if (--sccInDegree[nextScc] == 0) {
-                    sccReady.add(nextScc);
-                }
+            int winner = sources.remove();
+            if (state[winner] != 0) continue;
+            state[winner] = 1;
+            remaining--;
+            releaseOutgoing(winner, outEdges, dominanceIn, state, sources);
+            for (var entry : conflictNeighbors.get(winner).entrySet()) {
+                int loser = entry.getKey();
+                if (state[loser] != 0) continue;
+                state[loser] = -1;
+                remaining--;
+                eliminatedBy[loser] = winner;
+                eliminationEdge[loser] = entry.getValue();
+                releaseOutgoing(loser, outEdges, dominanceIn, state, sources);
             }
         }
 
@@ -696,28 +637,22 @@ public final class EomPlanCompiler {
         return best;
     }
 
-    private static void admitAndEliminateNeighbors(
-            int winnerIdx,
-            boolean cycleBroken,
-            int[] state,
-            int[] eliminatedBy,
-            DominanceEdge[] eliminationEdge,
-            List<Map<Integer, DominanceEdge>> conflictNeighbors
-    ) {
-        state[winnerIdx] = 1;
-        for (Map.Entry<Integer, DominanceEdge> entry : conflictNeighbors.get(winnerIdx).entrySet()) {
-            int neighborIdx = entry.getKey();
-            if (state[neighborIdx] == 0) {
-                state[neighborIdx] = -1;
-                eliminatedBy[neighborIdx] = winnerIdx;
-                eliminationEdge[neighborIdx] = entry.getValue();
-            }
-        }
+    // A shield gives its owner precedence, but incompatibility survives either choice of cycle winner.
+    private static DominanceEdge reverseShieldConflict(QualifiedNode winner, DominanceEdge shield) {
+        return new DominanceEdge("STAGE_A_ARBITRATION", "LOST_SHIELD_CYCLE",
+                "Cycle winner '" + winner.spec().unitId() + "' conflicts with this shield: " + shield.detail());
     }
 
-    private static List<List<Integer>> computeTarjanSccs(int n, List<Map<Integer, DominanceEdge>> outEdges) {
+    private static void releaseOutgoing(int node, List<Map<Integer, DominanceEdge>> edges,
+                                        int[] inDegree, int[] state, PriorityQueue<Integer> ready) {
+        for (int v : edges.get(node).keySet())
+            if (state[v] == 0 && --inDegree[v] == 0) ready.add(v);
+    }
+
+    private static List<Integer> sourceCycle(int n, List<Map<Integer, DominanceEdge>> outEdges, int[] state) {
         int[] index = new int[n];
         Arrays.fill(index, -1);
+        for (int i = 0; i < n; i++) if (state[i] != 0) index[i] = -2;
         int[] lowlink = new int[n];
         boolean[] onStack = new boolean[n];
         Deque<Integer> stack = new ArrayDeque<>();
@@ -729,7 +664,17 @@ public final class EomPlanCompiler {
                 tarjanDfs(v, outEdges, index, lowlink, onStack, stack, sccs, nextIndex);
             }
         }
-        return sccs;
+        int[] component = new int[n];
+        boolean[] incoming = new boolean[sccs.size()];
+        for (int i = 0; i < sccs.size(); i++) for (int v : sccs.get(i)) component[v] = i;
+        for (int i = 0; i < n; i++) {
+            if (state[i] != 0) continue;
+            for (int v : outEdges.get(i).keySet())
+                if (state[v] == 0 && component[i] != component[v]) incoming[component[v]] = true;
+        }
+        for (int i = 0; i < n; i++)
+            if (state[i] == 0 && !incoming[component[i]]) return sccs.get(component[i]);
+        throw new IllegalStateException("Residual dominance graph has no source component");
     }
 
     private static void tarjanDfs(

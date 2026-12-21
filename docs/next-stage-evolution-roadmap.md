@@ -230,10 +230,7 @@ flowchart TB
 1. **保留 `replacesUnits` 越级语义，建立统一有向支配图 $G=(V,E)$**：
    - 保留 `replacesUnits` 在 `REWIRE` 场景下跳过温和度比较的必要越级能力；
    - 将 `exclusiveSlot`、`conflictsWith`、`replacesUnits` 与 `isolatedSlots / sealedSlots` 四类互斥关系在单张有向支配图 $G=(V,E)$ 中统一建模（边 $u \to v$ 表示 $u$ 严格支配 $v$），不再拆分为先后串行的多轮淘汰。
-2. **Tarjan SCC 缩点 + 环内确定性破环 + 唯一核（Kernel）求值**：
-   - 对 $G$ 运行 Tarjan 强连通分量（SCC）分解，将其压缩为严格无环的缩点 DAG；
-   - 若某非平凡 SCC（$|C| > 1$）内部存在真实环（如 Condorcet 三角环或对称护盾互杀），按严格全序（主权等级 > 仲裁权重 > 温和度 > `unitId` 字典序，或在 `FAIL_ON_CYCLE` 模式下显式报错）执行与注册顺序无关的确定性破环，并记录破环事件；
-   - 在无环支配图上按逆拓扑序计算 von Neumann–Morgenstern **唯一核（Kernel）**：只有最终入围核中的胜出节点才行使淘汰权与护盾生效权，已被更强节点淘汰的败者不产生“败者幽灵”或“幽灵护盾”，保证任意注册排列下输出同构。
+2. **按剩余图仲裁**。接纳零入度节点并双向排除冲突，只有停滞时才对剩余图执行 Tarjan 分解，从无外部入边的强连通分量中确定性破环。[阶段 A 的实际规则](eom-guide-and-examples.md)适用于单向护盾和复合环。胜者集合须满足两两兼容，每次淘汰须有入选者作为依据。
 3. **完整白盒决策链与修改链（`ArbitrationTrace` + `ModificationChain`）**：
    - `ArbitrationTrace` 逐条记录每个节点的入围/淘汰因果（支配边来源、胜出节点、`replacesUnits` 越级命中、SCC 破环点、兜底 `TIE-BREAK` 依据）；
    - `ModificationChain` 记录多继承展平与字节码织入后的完整溯源（槽位单态化映射 $\sigma$、覆写消歧来源、`SELF_CALL_RESOLUTION` 开放/封闭绑定结果与最终 `MIXIN / MANAGED_ASM` 落点）；
@@ -258,7 +255,7 @@ flowchart TB
 
 | 阶段 | 阶段名称 | 核心目标与交付物 | 退出门禁（Exit Criteria） | 自动化验收 | 实机核验 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **E0** | **阶段 A 支配图重构、管线冒烟与 `EomBehaviorIR` 确定性多继承核** | 在纯 Java 17 `:epiphy-object-model` 内将阶段 A 重构为统一有向支配图 + Tarjan SCC + 唯一核求值并产出 `ArbitrationTrace`；先行完成同进程/分步 `javac` + Mixin AP `refmap` 衔接、纯 ASM 空壳载体 `@Mixin` 回调及编译期 TSRG 双键映射最小证伪实验；实现 `ir.EomBehaviorIR`、Traits/DAG 显式组合与冲突诊断器、槽位环境单态化（$\sigma$）模型、`alias / rebind` 自调用解析器、菱形重复调用静态检查与跨 Jar 二进制 IR 编解码（零 MC/Kotlin 依赖）。 | 支配图全排列置换测试、Condorcet 三角环确定性破环、零败者幽灵与对称护盾测试全绿；构建冒烟在开发态与混淆 Jar 下均验证 `refmap` 与载体回调有效；纯 Java 17 JUnit 覆盖菱形 DAG 单次去重、槽位隔离单态化与歧义拦截、`alias` vs `rebind` 自调用分派、并列覆写报错及跨 Jar IR 往返快照。 | `PENDING` | `N/A (pure-JVM)` |
+| **E0** | **阶段 A 支配图重构、管线冒烟与 `EomBehaviorIR` 确定性多继承核** | 在纯 Java 17 `:epiphy-object-model` 内将阶段 A 重构为统一有向支配图 + 零入度消解与剩余源 SCC 破环并产出 `ArbitrationTrace`；先行完成同进程/分步 `javac` + Mixin AP `refmap` 衔接、纯 ASM 空壳载体 `@Mixin` 回调及编译期 TSRG 双键映射最小证伪实验；实现 `ir.EomBehaviorIR`、Traits/DAG 显式组合与冲突诊断器、槽位环境单态化（$\sigma$）模型、`alias / rebind` 自调用解析器、菱形重复调用静态检查与跨 Jar 二进制 IR 编解码（零 MC/Kotlin 依赖）。 | 支配图全排列置换测试、Condorcet 三角环确定性破环、零败者幽灵与对称护盾测试全绿；构建冒烟在开发态与混淆 Jar 下均验证 `refmap` 与载体回调有效；纯 Java 17 JUnit 覆盖菱形 DAG 单次去重、槽位隔离单态化与歧义拦截、`alias` vs `rebind` 自调用分派、并列覆写报错及跨 Jar IR 往返快照。 | `PENDING` | `N/A (pure-JVM)` |
 | **E1** | **Java 17 零方言行为前端、默认受管与 Mixin Lowering 后端** | 实现 `mixinPackage` 外的行为前端（`@EomBehavior`、完整多继承基类与 `@Parent` 强类型引用、官方 Mixin/MixinExtras 注解零方言直写、默认 EOM 节点接管与 `canonicalHostAnchor` 推导、可选 `@EomNode` 精细覆写）、`javax.lang.model` 宿主签名与 `@Override` 钩子继承校验器，以及 `ap.MixinLoweringEmitter`（向 `<mixinPackage>.generated` 生成标准受管桥接源码并保留行号溯源）。 | 编译期精准报错宿主签名失配、非法钩子改绑与父子双跑风险；同模块 `compileKotlin ➔ compileJava` 混编通过；生成源码无热路径额外装箱，自动产出 `refmap` 并接入 `EomFastGate`，运行期行为与手写受管 Mixin 等价。 | `PENDING` | `NOT_RUN` *(需混淆包加载冒烟)* |
 | **E2** | **受管 ASM 字节码后端、多继承展平与原版异常剥离** | 实现 `weave.AsmBehaviorWeaver`（严格按 `preApply` 结构扩展与 `postApply` 方法内变换分工）：落地 `@Parent` 零额外对象静态重写、槽位单态化指令重写、`alias / rebind` 自调用静态改写、跨 Jar 父类方法体搬运重映射、`@WeaveState` / `@WeaveContract`、`@ScopedAround` 局部块 `try-finally` 守卫、`@FrameSlot` 同帧局部变量槽、`@SkipRegion` 栈平衡校验局部跳过、`@AnchorPoint` 有序分发桩（打通 `before/after` 物理顺序与 `injectionRedirects`），以及 `@WrapMethod`/`@WrapOperation` 原版异常剥离熔断。 | 全部织入产物经 ASM `CheckClassAdapter` 栈帧与类型校验全绿；故障注入单测验证：包装体抛错触发单点/`faultGroup` 熔断、被包裹原方法抛错直通且 `faultCount == 0`、提前返回时 `@ScopedAround` 的 `finally` 必执行、菱形 DAG 钩子共同基类单次执行及 `rebind` 封闭自调用不越界。 | `PENDING` | `NOT_RUN` *(需真实客户端/服务端加载验证)* |
 | **E3** | **跨宿主协同、专属 GUI 行为检视界面与真实模块实战** | 支持单 `@EomBehavior` 跨多宿主协同管理；扩展纯 Java 17 `EomInspectionSnapshot` 输出继承 DAG、`ArbitrationTrace`、`ModificationChain`（含槽位单态化与自调用绑定）与双后端落点，经 `CoreEomPanelContributors` 在控制台落地专属 GUI 行为检视界面及三视图双向枢轴跳转（无槽位重复计数、无小窗工具栏截断）；完成 `epiphy-core` 留存钩子自举与 Stage G1 2D GUI 安全接管实战接入，验证与现有手写受管 Mixin 并行共存。 | 专属 GUI 行为检视界面满足工程宪章 §7 纯基座零越界与双语门禁；实战功能通过故障回退、局部短路与多 Mod 共存回归；全仓无新增反射与动态代理。 | `PENDING` | `NOT_RUN` *(E3 收官必选项)* |

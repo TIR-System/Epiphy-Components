@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 标准 `core-bus` 受控控制总线实现（整合三态权限阀、V7 六态审查、带原因审计日志与逐次 `epoch` 校验的特权直连窗口、`bus.signal` / `bus.coord` 及内部 Epiphy Object Model / EOM 编排中心）。
+ * 标准 `core-bus` 受控控制总线实现（整合三态权限阀、V7 六态审查、带原因审计日志与逐次 `epoch` 校验的特权直连窗口、`bus.signal` / `bus.coord` 及 EOM 治理桥）。
+ * 业务步骤由调用方或预设决定。总线负责准入、过滤和转发，不追加业务动作。
  *
  * 管辖边界与已知边界：
  * - 控制总线仅审批和治理针对 Epiphy 自身能力与接口的调用，绝不拦截、篡改或挂钩 KubeJS 原生 API、原版机制或其他 Mod 自带的方块、实体与命令功能；

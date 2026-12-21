@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.tree.*
 import org.objectweb.asm.Label
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
@@ -496,6 +497,9 @@ class BytecodeSafetyGuardTest {
             redViolations.isNotEmpty(),
             "Red self-check failed: unfiltered catch(Throwable) swallower was not detected"
         )
+        for (method in listOf("bad", "partial", "observed", "different", "conditional")) {
+            assertTrue(redViolations.any { ".$method(" in it }, "Missed fatal propagation defect in $method")
+        }
         val controlViolations = findUnfilteredFatalErrorSwallowers(SyntheticSafeSample::class.java.name.replace('.', '/') + ".class")
         assertTrue(
             controlViolations.isEmpty(),
@@ -506,28 +510,27 @@ class BytecodeSafetyGuardTest {
         val criticalPrefixes = listOf(
             "dev/epiphy/core/network/",
             "dev/epiphy/core/storage/",
-            "dev/epiphy/core/bus/",
+            "dev/epiphy/bus/",
             "dev/epiphy/core/v7/",
             "dev/epiphy/core/world/",
             "dev/epiphy/core/log/"
         )
         val violations = ArrayList<String>()
-        for (root in listOf(
-            Path.of("build/classes/kotlin/main"),
-            Path.of("build/classes/java/main")
-        )) {
+        val covered = mutableSetOf<String>()
+        for (root in System.getProperty("epiphy.fatalClassesDirs").split(File.pathSeparator).filter { it.isNotBlank() }.map { Path.of(it) }) {
             if (!Files.isDirectory(root)) continue
             Files.walk(root).use { stream ->
                 for (f in stream) {
                     if (!Files.isRegularFile(f) || !f.toString().endsWith(".class")) continue
                     val rel = root.relativize(f).toString().replace('\\', '/')
-                    if (criticalPrefixes.none { rel.startsWith(it) }) continue
+                    covered.add(criticalPrefixes.firstOrNull { rel.startsWith(it) } ?: continue)
                     val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
                     ClassReader(Files.readAllBytes(f)).accept(cn, 0)
                     violations.addAll(inspectClassNodeForFatalSwallowers(cn))
                 }
             }
         }
+        assertTrue(covered.containsAll(criticalPrefixes), "No bytecode scanned for ${criticalPrefixes - covered}")
         assertTrue(
             violations.isEmpty(),
             "Critical core runtime classes contain unfiltered catch(Throwable) handlers that swallow VirtualMachineError/LinkageError:\n" +
@@ -546,47 +549,75 @@ class BytecodeSafetyGuardTest {
     private fun inspectClassNodeForFatalSwallowers(cn: org.objectweb.asm.tree.ClassNode): List<String> {
         val violations = ArrayList<String>()
         for (mn in cn.methods) {
-            if ((mn.access and Opcodes.ACC_SYNTHETIC) != 0 && mn.name.contains("access$")) continue
-            val tcbList = mn.tryCatchBlocks ?: continue
-            for (tcb in tcbList) {
-                if (tcb.type != "java/lang/Throwable") continue
-                // Skip compiler-generated try-finally/synchronized monitor cleanup blocks (they always end with ATHROW)
-                var cur: org.objectweb.asm.tree.AbstractInsnNode? = tcb.handler
-                var rethrowsUnconditionally = false
-                var checksFatalError = false
-                var steps = 0
-                while (cur != null && steps < 90) {
-                    if (cur.opcode == Opcodes.ATHROW) {
-                        rethrowsUnconditionally = true
-                        break
+            for (handler in mn.tryCatchBlocks) {
+                val caught = handler.type ?: continue // compiler-generated finally
+                // Kotlin enum switch tables tolerate missing enum constants across binary versions.
+                if (caught == "java/lang/NoSuchFieldError" && mn.name == "<clinit>" &&
+                    cn.access and Opcodes.ACC_SYNTHETIC != 0 && cn.name.endsWith("\$WhenMappings")) continue
+                for (fatal in listOf(VirtualMachineError::class.java, LinkageError::class.java)) {
+                    val type = Class.forName(caught.replace('/', '.'), false, javaClass.classLoader)
+                    if (!type.isAssignableFrom(fatal) && !fatal.isAssignableFrom(type)) continue
+                    if (!propagates(handler.handler, if (fatal.isAssignableFrom(type)) type else fatal)) {
+                        violations.add("${cn.name}.${mn.name}${mn.desc} cannot prove propagation of ${fatal.simpleName}")
                     }
-                    if (cur is org.objectweb.asm.tree.TypeInsnNode && cur.opcode == Opcodes.INSTANCEOF &&
-                        (cur.desc == "java/lang/VirtualMachineError" || cur.desc == "java/lang/LinkageError" || cur.desc == "java/lang/Error")
-                    ) {
-                        checksFatalError = true
-                        break
-                    }
-                    if (cur is org.objectweb.asm.tree.MethodInsnNode && cur.name == "rethrowIfFatalJvmError") {
-                        checksFatalError = true
-                        break
-                    }
-                    if (cur.opcode in setOf(Opcodes.RETURN, Opcodes.ARETURN, Opcodes.IRETURN, Opcodes.LRETURN, Opcodes.FRETURN, Opcodes.DRETURN)) {
-                        break
-                    }
-                    cur = cur.next
-                    steps++
-                }
-                if (!rethrowsUnconditionally && !checksFatalError) {
-                    violations.add("${cn.name}.${mn.name}${mn.desc} swallows java/lang/Throwable without fatal JVM Error rethrow")
-                    break
                 }
             }
         }
         return violations
     }
 
+    // Prove the fatal prefix only. Once the fatal path throws, recovery code is unrestricted.
+    // Unknown operations or a cycle before the rethrow require an explicit early fatal check.
+    private fun propagates(start: LabelNode, fatal: Class<*>): Boolean {
+        var pc: AbstractInsnNode? = start
+        val seen = mutableSetOf<AbstractInsnNode>()
+        val aliases = mutableSetOf<Int>()
+        val original = Any()
+        val stack = mutableListOf(original)
+        while (pc != null && seen.add(pc)) {
+            val insn = pc
+            pc = insn.next
+            when (insn.opcode) {
+                -1, Opcodes.NOP -> Unit
+                Opcodes.ASTORE -> {
+                    if (stack.removeLastOrNull() !== original) return false
+                    aliases.add((insn as VarInsnNode).`var`)
+                }
+                Opcodes.ALOAD -> {
+                    if ((insn as VarInsnNode).`var` !in aliases) return false
+                    stack.add(original)
+                }
+                Opcodes.DUP -> stack.add(stack.lastOrNull() ?: return false)
+                Opcodes.INSTANCEOF -> {
+                    if (stack.removeLastOrNull() !== original) return false
+                    val tested = Class.forName((insn as TypeInsnNode).desc.replace('/', '.'), false, javaClass.classLoader)
+                    if (!tested.isAssignableFrom(fatal) && fatal.isAssignableFrom(tested)) return false
+                    stack.add(tested.isAssignableFrom(fatal))
+                }
+                Opcodes.IFEQ, Opcodes.IFNE -> {
+                    val flag = stack.removeLastOrNull() as? Boolean ?: return false
+                    if (flag == (insn.opcode == Opcodes.IFNE)) pc = (insn as JumpInsnNode).label
+                }
+                Opcodes.GOTO -> pc = (insn as JumpInsnNode).label
+                Opcodes.ATHROW -> return stack.lastOrNull() === original
+                else -> return false
+            }
+        }
+        return false
+    }
+
     @Suppress("unused")
     private class SyntheticSwallowingSample {
+        fun partial(): Int = try { 1 } catch (t: Throwable) {
+            if (t is VirtualMachineError) throw t
+            0
+        }
+        fun observed(): Boolean = try { false } catch (t: Throwable) { t is Error }
+        fun different(): Int = try { 1 } catch (t: Throwable) { throw IllegalStateException(t) }
+        fun conditional(flag: Boolean): Int = try { 1 } catch (t: Throwable) {
+            if (flag) throw t
+            0
+        }
         fun bad(): Int = try {
             42
         } catch (_: Throwable) {
@@ -596,6 +627,7 @@ class BytecodeSafetyGuardTest {
 
     @Suppress("unused")
     private class SyntheticSafeSample {
+        fun unconditional(): Int = try { 42 } catch (t: Throwable) { throw t }
         fun safeExceptionOnly(): Int = try {
             42
         } catch (_: Exception) {

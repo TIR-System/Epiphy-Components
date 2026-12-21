@@ -1,6 +1,7 @@
 // 许可证声明 (License): 本文件适用 RAL-1.6 (Reciprocal Attribution License 1.6 / 相互开源署名许可证 1.6)
 package dev.epiphy.bus.audit
 
+import dev.epiphy.core.util.runCatchingNonFatal
 import org.spongepowered.asm.mixin.MixinEnvironment
 import org.spongepowered.asm.mixin.Mixins
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig
@@ -150,7 +151,7 @@ object ForeignMixinAuditor {
         if (inner == null) return emptyList()
         val out = LinkedHashSet<String>()
         if (inner is IMixinConfig) {
-            runCatching {
+            runCatchingNonFatal {
                 inner.targets?.forEach { t ->
                     if (!t.isNullOrBlank()) out.add(t)
                 }
@@ -159,7 +160,7 @@ object ForeignMixinAuditor {
         }
 
         // 若运行环境包装了非 IMixinConfig 代理对象，优先沿公开类或公开父接口分派 getTargets()，不对包级私有实现类直接反射 invoke
-        runCatching {
+        runCatchingNonFatal {
             val candidateTypes = ArrayList<Class<*>>(4)
             var cur: Class<*>? = inner.javaClass
             while (cur != null) {
@@ -174,7 +175,7 @@ object ForeignMixinAuditor {
                 cur = cur.superclass
             }
             for (pubType in candidateTypes) {
-                val m = runCatching { pubType.getMethod("getTargets") }.getOrNull() ?: continue
+                val m = runCatchingNonFatal { pubType.getMethod("getTargets") }.getOrNull() ?: continue
                 val col = m.invoke(inner) as? Collection<*>
                 col?.forEach { item ->
                     val s = item?.toString()
@@ -240,7 +241,7 @@ object ForeignMixinAuditor {
             for (config in readMixinConfigs()) {
                 recordTargets(config.name, extractTargetsFromMixinConfig(config))
             }
-        } catch (ex: Throwable) {
+        } catch (ex: Exception) {
             val failed = MixinAuditReport(
                 probeReady = false,
                 ownBaselineTargetsCount = 0,

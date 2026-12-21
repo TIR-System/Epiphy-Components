@@ -8,6 +8,13 @@ import dev.epiphy.GuardTestSupport.extractBalancedBraces
 import dev.epiphy.GuardTestSupport.locateRepoRoot
 import dev.epiphy.api.i18n.BusTextCatalog
 import dev.epiphy.api.v7.V7Capability
+import dev.epiphy.api.v7.V7CapabilityCatalog
+import dev.epiphy.api.v7.V7CapabilityExecutor
+import dev.epiphy.api.v7.V7Program
+import dev.epiphy.api.v7.V7ProgramRuntime
+import dev.epiphy.api.v7.V7ResolvedStep
+import dev.epiphy.objectmodel.EomPlanCompiler
+import dev.epiphy.objectmodel.api.EomUnitSpec
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -621,26 +628,12 @@ class ModuleOwnershipAndBusGuardTest {
         val busMain = root.resolve("epiphy-bus/src/main")
         assertTrue(Files.isDirectory(busMain), "Missing epiphy-bus/src/main")
 
-        val featureDomainPackageRegex = Regex("""\bdev\.epiphy\.(?:surface2d|fx3d|audio|worldops)\b""")
-        val hardcodedCrossDomainWorkflowRegex = Regex("""(?:world\.ops|audio\.field|fx3d\.|surface2d\.).*(?:play|submit|trigger|dispatch|emit)""", RegexOption.IGNORE_CASE)
-
-        fun scanBusSource(relPath: String, content: String): List<String> {
-            val found = ArrayList<String>()
-            val codeOnly = content.lines().filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }.joinToString("\n")
-            if (featureDomainPackageRegex.containsMatchIn(codeOnly)) {
-                found.add("$relPath imports or references concrete feature-module package inside epiphy-bus")
-            }
-            if (hardcodedCrossDomainWorkflowRegex.containsMatchIn(codeOnly)) {
-                found.add("$relPath embeds concrete feature-domain workflow orchestration inside epiphy-bus")
-            }
-            return found
-        }
-
-        // Control: verify detector catches synthetic cross-domain workflow orchestration & passes neutral generic arbitration
-        val badSample = "package dev.epiphy.bus\nimport dev.epiphy.audio.AudioEngine\nfun onWorldOpsDone() { val id = \"world.ops\"; AudioEngine.play() }"
-        assertTrue(scanBusSource("synthetic/BadBus.kt", badSample).isNotEmpty(), "Control failed: detector must catch domain workflow inside bus")
-        val goodSample = "package dev.epiphy.bus\nfun route(capabilityId: String, sender: String): Boolean = checkQuota(capabilityId, sender)"
-        assertEquals(emptyList<String>(), scanBusSource("synthetic/GoodBus.kt", goodSample), "Control failed: generic bus arbitration must pass")
+        // Package ownership is independent of runtime forwarding, checked in BusDispatchContractTest.
+        val domains = discoverFeatureModules(root).map { it.removePrefix("epiphy-").replace("-", "") }
+        assertTrue(domains.isNotEmpty())
+        val featureImport = Regex("""(?m)^\s*import\s+dev\.epiphy\.(?:${domains.joinToString("|")})\b""")
+        for (domain in domains) assertTrue(featureImport.containsMatchIn("import dev.epiphy.${domain}.Example"))
+        assertFalse(featureImport.containsMatchIn("import dev.epiphy.api.bus.ControlBusSpi"))
 
         val violations = ArrayList<String>()
         Files.walk(busMain).use { stream ->
@@ -648,7 +641,7 @@ class ModuleOwnershipAndBusGuardTest {
                 val fn = f.fileName.toString()
                 if (!Files.isRegularFile(f) || (!fn.endsWith(".kt") && !fn.endsWith(".java"))) continue
                 val rel = root.relativize(f).toString().replace('\\', '/')
-                violations.addAll(scanBusSource(rel, Files.readString(f, StandardCharsets.UTF_8)))
+                if (featureImport.containsMatchIn(Files.readString(f))) violations.add(rel)
             }
         }
         assertEquals(
@@ -657,6 +650,70 @@ class ModuleOwnershipAndBusGuardTest {
             "Bus arbitration boundary guard failed (Bus arbitrates only; domain workflow belongs to callers/presets):\n  - " +
                 violations.joinToString("\n  - ")
         )
+    }
+
+    @Test
+    fun `V7 selection executes independent EOM and HUD work and survives withdrawal`() {
+        val model = "object_model"
+        val hud = "surface2d.hud"
+        val installed = mutableSetOf<String>()
+        val runtime = V7ProgramRuntime(object : V7CapabilityCatalog {
+            override fun supportedMajors(capabilityId: String) = if (capabilityId in installed) setOf(1) else emptySet()
+            override fun providerModuleId(capabilityId: String) = when (capabilityId) {
+                in installed -> if (capabilityId == model) "epiphy" else "epiphy_surface2d"
+                else -> null
+            }
+        })
+        val effects = mutableListOf<String>()
+        val point = "minecraft.audit.self_contained"
+        val executor = object : V7CapabilityExecutor {
+            override fun applyStatic(step: V7ResolvedStep) {
+                assertEquals(model, step.on.capabilityId)
+                val unit = EomUnitSpec.builder(requireNotNull(step.target), step.owner, point)
+                    .handler { _, proceed ->
+                        effects.add(step.op)
+                        proceed.get()
+                    }.build()
+                val plan = EomPlanCompiler.compile(point, listOf(unit))
+                plan.execute(arrayOfNulls<Any>(plan.stateLayout().slotCount())) { effects.add("baseline") }
+            }
+            override fun triggerRuntime(step: V7ResolvedStep, runtimeContext: Map<String, Any?>) {
+                assertEquals(hud, step.on.capabilityId)
+                effects.add("${step.op}:${step.target}")
+            }
+        }
+        fun exercise(selected: Set<String>) {
+            effects.clear()
+            val program = V7Program.create(owner = "probe", programId = "matrix") {
+                if (model in selected) step(on = model, op = "register", target = "probe:unit")
+                if (hud in selected) step(on = hud, op = "open", target = "hud")
+            }
+            val result = runtime.loadBatch(listOf(program))
+            if (!installed.containsAll(selected)) {
+                assertFalse(result.valid)
+                assertTrue(effects.isEmpty())
+                assertEquals(0, runtime.triggerRuntimeSteps("matrix"))
+                return
+            }
+            assertTrue(result.valid, result.errors.toString())
+            val expected = if (model in selected) mutableListOf("register", "baseline") else mutableListOf()
+            assertEquals(expected, effects)
+            assertEquals(if (hud in selected) 1 else 0, runtime.triggerRuntimeSteps("matrix"))
+            if (hud in selected) expected.add("open:hud")
+            assertEquals(expected, effects)
+            assertTrue(runtime.revokeProgram("matrix"))
+            assertEquals(0, runtime.triggerRuntimeSteps("matrix"))
+        }
+        val both = setOf(model, hud)
+        for (present in listOf(setOf(model), both, setOf(hud), both, setOf(model))) {
+            for (id in installed - present) assertTrue(runtime.unregisterExecutor(id))
+            for (id in present - installed) runtime.registerExecutor(id, executor)
+            installed.clear()
+            installed.addAll(present)
+            exercise(setOf(model))
+            exercise(setOf(hud))
+            exercise(both)
+        }
     }
 
     @Test

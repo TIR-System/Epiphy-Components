@@ -28,6 +28,7 @@ public final class StageAArbitrationAudit {
 
     public static void main(String[] args) {
         List<String> failures = new ArrayList<>();
+        runCheck("shield_graph", StageAArbitrationAudit::verifyShieldGraphs, failures);
         runCheck("condorcet_cycle_order_independence", StageAArbitrationAudit::verifyCondorcetCycleOrderIndependence, failures);
         runCheck("no_loser_ghost_across_slot_and_conflict", StageAArbitrationAudit::verifyNoLoserGhost, failures);
         runCheck("symmetric_isolated_shields_no_mutual_kill", StageAArbitrationAudit::verifySymmetricIsolatedShieldsNoMutualKill, failures);
@@ -38,7 +39,7 @@ public final class StageAArbitrationAudit {
             throw new AssertionError("StageAArbitrationAudit failed (" + failures.size() + "):\n  - "
                     + String.join("\n  - ", failures));
         }
-        System.out.println("StageAArbitrationAudit PASSED (5 checks)");
+        System.out.println("StageAArbitrationAudit PASSED (6 checks)");
     }
 
     private static void runCheck(String name, Runnable check, List<String> failures) {
@@ -215,6 +216,69 @@ public final class StageAArbitrationAudit {
         if (coPlan.orderedUnits().size() != 2) {
             throw new AssertionError("Control failed: compatible COMPOSABLE units must coexist, got " + coPlan.orderedUnits().size());
         }
+    }
+
+    // Each character names a guard whose slot this node touches. Priority follows index order.
+    private static List<EomUnitSpec> graph(int sealedMask, String... incoming) {
+        List<EomUnitSpec> nodes = new ArrayList<>();
+        for (int i = 0; i < incoming.length; i++) {
+            String owner = "mod_" + i;
+            Set<String> own = Set.of("slot." + i);
+            Set<String> touches = new LinkedHashSet<>(own);
+            for (char c : incoming[i].toCharArray()) touches.add("slot." + c);
+            boolean sealed = (sealedMask & (1 << i)) != 0;
+            nodes.add(EomUnitSpec.builder(owner + ":unit", owner, TARGET)
+                    .scope(sealed ? EomScope.COMPOSABLE : EomScope.ISOLATED)
+                    .isolatedSlots(sealed ? Set.of() : own).sealedSlots(sealed ? own : Set.of())
+                    .touchedSlots(touches).arbitrationPriority(100 - i).build());
+        }
+        return nodes;
+    }
+
+    private static void verifyShieldGraphs() {
+        for (int mask = 0; mask < 8; mask++) {
+            var ring = graph(mask, "2", "0", "1");
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    if (i == j) continue;
+                    var plan = compile(List.of(ring.get(i), ring.get(j), ring.get(3 - i - j)));
+                    verifyIndependent(plan);
+                    if (!plan.orderedUnits().equals(List.of(ring.get(0))))
+                        throw new AssertionError("Wrong cycle winner " + plan.arbitrationTrace());
+                }
+            }
+            var pair = compile(List.of(ring.get(0), ring.get(2)));
+            if (!pair.orderedUnits().equals(List.of(ring.get(2))))
+                throw new AssertionError("An acyclic shield must beat priority");
+        }
+        // Removing 0 and its neighbors 5,6 leaves 2 -> 3 -> 4 -> 2 and downstream 1.
+        var nested = compile(graph(42, "6", "2", "45", "2", "3", "0", "1"));
+        verifyIndependent(nested);
+        if (!nested.orderedUnits().stream().map(EomUnitSpec::owner).collect(Collectors.toSet())
+                .equals(Set.of("mod_0", "mod_2"))) throw new AssertionError("Downstream breaker " + nested.arbitrationTrace());
+        // All directed four-node shield graphs, including disconnected and symmetric cases.
+        for (int edges = 0; edges < 4096; edges++) {
+            String[] incoming = {"", "", "", ""};
+            int bit = 0;
+            for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++)
+                if (i != j && (edges & (1 << bit++)) != 0) incoming[i] += j;
+            verifyIndependent(compile(graph(5, incoming)));
+        }
+    }
+
+    private static void verifyIndependent(CompiledDispatchPlan plan) {
+        var winners = plan.orderedUnits();
+        Set<String> ids = winners.stream().map(EomUnitSpec::unitId).collect(Collectors.toSet());
+        if (ids.isEmpty()) throw new AssertionError("No winner");
+        for (var guard : winners) for (var target : winners) {
+            if (guard.owner().equals(target.owner())) continue;
+            for (var slot : target.touchedSlots())
+                if (guard.isolatedSlots().contains(slot) || guard.sealedSlots().contains(slot))
+                    throw new AssertionError("Surviving shield conflict " + slot + " " + ids);
+        }
+        for (var record : plan.arbitrationTrace())
+            if (!ids.contains(record.unitId()) && !ids.contains(record.dominatedByUnitId()))
+                throw new AssertionError("Missing surviving dominator " + record);
     }
 
     private static CompiledDispatchPlan compile(List<EomUnitSpec> specs) {

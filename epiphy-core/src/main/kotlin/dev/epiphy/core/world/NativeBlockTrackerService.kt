@@ -326,11 +326,6 @@ object NativeBlockTrackerService {
             if (blk === Blocks.AIR && blockId != "minecraft:air") null else blk
         } catch (_: Exception) {
             null
-        } catch (_: ExceptionInInitializerError) {
-            // 无头单测环境未执行 Minecraft Bootstrap 时 ForgeRegistries 静态初始化不可用
-            null
-        } catch (_: NoClassDefFoundError) {
-            null
         }
     }
 

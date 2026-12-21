@@ -582,6 +582,20 @@ class StudioAndOverviewTest {
             assertTrue(vm.syncLivePreview(tNow))
             assertEquals(1.45f, modulatedVol, 1e-3f)
             assertEquals(1, livePushCount)
+
+            // Withdraw only the optional media host. Edits and target preview must still complete.
+            val host = requireNotNull(ControlPanelRegistry.studioMediaHost())
+            ControlPanelRegistry.registerStudioMediaHost(null)
+            vm.setParamValue("test.audio", "volume", 0.75)
+            assertTrue(vm.syncLivePreview(tNow + 100L))
+            assertEquals(0.75, (vm.snapshotValues(fakeAudioTarget)["volume"] as Number).toDouble(), 1e-4)
+            assertEquals(2, livePushCount)
+            assertEquals(1.45f, modulatedVol, 1e-3f)
+            ControlPanelRegistry.registerStudioMediaHost(host)
+            vm.setParamValue("test.audio", "volume", 0.9)
+            assertTrue(vm.syncLivePreview(tNow + 200L))
+            assertEquals(0.9f, modulatedVol, 1e-3f)
+            assertEquals(2, livePushCount)
         } finally {
             ControlPanelRegistry.clearAllForTest()
         }

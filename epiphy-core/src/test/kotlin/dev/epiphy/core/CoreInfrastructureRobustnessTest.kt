@@ -398,6 +398,9 @@ class CoreInfrastructureRobustnessTest {
 
     @Test
     fun `NativeBlockTrackerService shares single tracked pool across multiple subscribers and round-trips SavedData NBT`() {
+        // Registry access needs the same bootstrap as the in-game path.
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
         val svc = dev.epiphy.core.world.NativeBlockTrackerService
         svc.resetAllForTest()
         try {
