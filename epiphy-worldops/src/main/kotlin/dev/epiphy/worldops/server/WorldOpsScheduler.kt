@@ -61,17 +61,6 @@ object WorldOpsScheduler {
         var expireTick: Long
     )
 
-    private enum class UndoJournalLifecycle {
-        AVAILABLE,
-        ROLLING_BACK
-    }
-
-    private class ManagedUndoJournal(
-        val journal: WorldOpsUndoJournal,
-        var state: UndoJournalLifecycle = UndoJournalLifecycle.AVAILABLE,
-        var activeRollbackJobId: Long = -1L
-    )
-
     private class SpatialJobLedger(
         var scanned: Int = 0,
         var modified: Int = 0,
@@ -239,7 +228,7 @@ object WorldOpsScheduler {
     private val nextJobId = AtomicLong(1L)
     private val activeJobs = ArrayList<ActiveJob>()
     private val columnLeases = ConcurrentHashMap<ColumnLeaseKey, ColumnLeaseEntry>()
-    private val undoJournals = LinkedHashMap<Long, ManagedUndoJournal>(16, 0.75f, false)
+    private val undoJournals = UndoJournalLeaseManager()
     private val scratchPos = BlockPos.MutableBlockPos()
 
     @Volatile private var serverRef: MinecraftServer? = null
@@ -567,16 +556,11 @@ object WorldOpsScheduler {
     ): Pair<Long, Int>? {
         if (!WorldOpsConfig.enabled) return null
         synchronized(lock) {
-            val managed = undoJournals[targetJournalJobId] ?: return null
-            if (managed.state != UndoJournalLifecycle.AVAILABLE) return null
-            val journal = managed.journal
-            val currentSize = journal.size()
-            if (currentSize <= 0) {
-                undoJournals.remove(targetJournalJobId)
-                return null
-            }
             if (activeJobs.size >= WorldOpsConfig.maxActiveJobs) return null
-            val jobId = nextJobId.getAndIncrement()
+            val lease = undoJournals.acquireForRollback(targetJournalJobId) { nextJobId.getAndIncrement() } ?: return null
+            val jobId = lease.rollbackJobId
+            val journal = lease.journal
+            val currentSize = lease.initialSize
             val job = UndoRollbackJob(
                 jobId = jobId,
                 owner = owner,
@@ -588,8 +572,6 @@ object WorldOpsScheduler {
                 conflictPolicy = conflictPolicy,
                 initialEntries = currentSize
             )
-            managed.state = UndoJournalLifecycle.ROLLING_BACK
-            managed.activeRollbackJobId = jobId
             activeJobs.add(job)
             return jobId to currentSize
         }
@@ -656,8 +638,7 @@ object WorldOpsScheduler {
     }
 
     fun getUndoJournalSummary(jobId: Long): Triple<Int, Boolean, String>? = synchronized(lock) {
-        val j = undoJournals[jobId]?.journal ?: return@synchronized null
-        Triple(j.size(), j.isTruncated, j.dimensionKey)
+        undoJournals.summary(jobId)
     }
 
     internal fun enqueueSyntheticJobForTest(
@@ -732,14 +713,14 @@ object WorldOpsScheduler {
 
     fun activeJobCount(): Int = synchronized(lock) { activeJobs.size }
 
-    fun undoJournalCount(): Int = synchronized(lock) { undoJournals.size }
+    fun undoJournalCount(): Int = synchronized(lock) { undoJournals.size() }
 
     fun collectStats(): Map<String, Any> = synchronized(lock) {
         linkedMapOf(
             "enabled" to WorldOpsConfig.enabled,
             "activeJobs" to activeJobs.size,
             "maxActiveJobs" to WorldOpsConfig.maxActiveJobs,
-            "undoJournals" to undoJournals.size,
+            "undoJournals" to undoJournals.size(),
             "activeLeases" to columnLeases.size,
             "lastTickMs" to lastTickMs,
             "maxTickMs" to maxTickMs,
@@ -795,32 +776,7 @@ object WorldOpsScheduler {
         val cap = WorldOpsConfig.maxUndoJournals
         if (cap <= 0 || journal.size() <= 0) return
         synchronized(lock) {
-            val existing = undoJournals[journal.jobId]
-            if (existing != null && existing.state == UndoJournalLifecycle.ROLLING_BACK) {
-                return
-            }
-            undoJournals[journal.jobId] = ManagedUndoJournal(journal, UndoJournalLifecycle.AVAILABLE, -1L)
-            evictExcessAvailableJournalsLocked(cap)
-        }
-    }
-
-    private fun evictExcessAvailableJournalsLocked(cap: Int) {
-        if (cap <= 0) {
-            val it = undoJournals.entries.iterator()
-            while (it.hasNext()) {
-                if (it.next().value.state == UndoJournalLifecycle.AVAILABLE) {
-                    it.remove()
-                }
-            }
-            return
-        }
-        var availableCount = undoJournals.values.count { it.state == UndoJournalLifecycle.AVAILABLE }
-        while (availableCount > cap) {
-            val evictKey = undoJournals.entries
-                .firstOrNull { it.value.state == UndoJournalLifecycle.AVAILABLE }
-                ?.key ?: break
-            undoJournals.remove(evictKey)
-            availableCount--
+            undoJournals.store(journal, cap)
         }
     }
 
@@ -1134,21 +1090,12 @@ object WorldOpsScheduler {
         }
         val extraSummary: TerminalSignalExtra = if (job is UndoRollbackJob) {
             val remainingPending = synchronized(lock) {
-                val rem = job.sourceJournal.compactPendingEntries()
-                val managed = undoJournals[job.targetJournalJobId]
-                if (rem <= 0) {
-                    if (managed != null && (managed.activeRollbackJobId == job.jobId || managed.journal === job.sourceJournal)) {
-                        undoJournals.remove(job.targetJournalJobId)
-                    }
-                } else if (managed != null && managed.activeRollbackJobId == job.jobId) {
-                    managed.state = UndoJournalLifecycle.AVAILABLE
-                    managed.activeRollbackJobId = -1L
-                    // 刷新刚刚中断或部分保留（如等待管理员确认 force 回滚）的热日志顺序，避免释放瞬间被当作最老空闲项立即驱逐
-                    undoJournals.remove(job.targetJournalJobId)
-                    undoJournals[job.targetJournalJobId] = managed
-                }
-                evictExcessAvailableJournalsLocked(WorldOpsConfig.maxUndoJournals)
-                rem
+                undoJournals.releaseAfterRollback(
+                    targetJournalJobId = job.targetJournalJobId,
+                    rollbackJobId = job.jobId,
+                    sourceJournal = job.sourceJournal,
+                    cap = WorldOpsConfig.maxUndoJournals
+                )
             }
             TerminalSignalExtra.RollbackSummary(
                 targetJournalJobId = job.targetJournalJobId,
