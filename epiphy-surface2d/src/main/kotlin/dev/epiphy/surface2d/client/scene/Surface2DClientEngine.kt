@@ -143,12 +143,16 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
     private val scratchOrientMat = Matrix4f()
     private val appliedSessionRemapKeys = HashSet<net.minecraft.resources.ResourceLocation>()
 
-    private var clockWindow: DirectCoreWindow<CoreFrameClockView>? = null
-    private var telemetryWindow: DirectCoreWindow<CoreTelemetryWriteView>? = null
-    private var moduleCredential: InternalModuleCredential? = null
-    private val baseNanoOrigin: Long = System.nanoTime()
-    private val localClockSourceIdentity = Any()
-    private val timeline = dev.epiphy.core.time.AnimationTimeline(localClockSourceIdentity, baseNanoOrigin)
+    private val directWindow = dev.epiphy.core.time.ManagedClientDirectWindow(
+        ownerModuleId = EpiphySurface2DMod.ID,
+        clockFeatureId = "surface2d.compositor_clock",
+        clockReason = "Read shared monotonic clock per render frame without lock contention",
+        telemetryFeatureId = "surface2d.compositor_telemetry",
+        telemetryReason = "Record per-frame 2D scene compositor CPU submission duration",
+        telemetryChannelId = "surface2d.compositor",
+        tripTarget = "surface2d.hud",
+        tripChannel = "Surface2DCompositor"
+    )
 
     val circuitBreaker = RenderFaultCircuitBreaker(
         "EpiphySurface2D",
@@ -250,73 +254,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
         }
     }
 
-    fun bindControlBusWindows() {
-        val bus = ControlBusHolder.currentOrNull() ?: return
-        if (bus.isQuarantined) return
-        try {
-            if (moduleCredential == null) {
-                moduleCredential = bus.issueModuleCredential(EpiphySurface2DMod.ID)
-            }
-            if (clockWindow == null || clockWindow?.isActive != true) {
-                clockWindow = bus.requestDirectWindow(
-                    WindowRequest(
-                        featureId = "surface2d.compositor_clock",
-                        ownerModuleId = EpiphySurface2DMod.ID,
-                        targetPrimitive = CorePrimitiveTarget.FRAME_CLOCK,
-                        reason = "Read shared monotonic clock per render frame without lock contention"
-                    ),
-                    CoreFrameClockView::class.java
-                )
-            }
-            if (telemetryWindow == null || telemetryWindow?.isActive != true) {
-                telemetryWindow = bus.requestDirectWindow(
-                    WindowRequest(
-                        featureId = "surface2d.compositor_telemetry",
-                        ownerModuleId = EpiphySurface2DMod.ID,
-                        targetPrimitive = CorePrimitiveTarget.TELEMETRY_WRITE,
-                        reason = "Record per-frame 2D scene compositor CPU submission duration"
-                    ),
-                    CoreTelemetryWriteView::class.java
-                )
-            }
-        } catch (t: Throwable) {
-            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-            // 总线尚未初始化或处于受限态时保持本地回退
-        }
-    }
+    fun bindControlBusWindows() = directWindow.bindWindows()
 
-    fun readMonotonicNowNano(): Long {
-        val bus = ControlBusHolder.currentOrNull()
-        val win = clockWindow
-        var source: Any = localClockSourceIdentity
-        val wallNow: Long
-        val rawSourceNano: Long
-        if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            var winRead = 0L
-            var winOk = false
-            try {
-                winRead = bus.withDirectCore(win) { it.nowNano() }
-                winOk = true
-            } catch (t: Throwable) {
-                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-                if (!win.isActive) clockWindow = null
-            }
-            wallNow = System.nanoTime()
-            if (winOk) {
-                source = win
-                rawSourceNano = winRead
-            } else {
-                rawSourceNano = wallNow
-            }
-        } else {
-            wallNow = System.nanoTime()
-            rawSourceNano = wallNow
-        }
+    fun readMonotonicNowNano(): Long = directWindow.readMonotonicNowNano()
 
-        return timeline.map(source, rawSourceNano, wallNow)
-    }
-
-    fun readMonotonicNowMs(): Double = (readMonotonicNowNano() - baseNanoOrigin) / 1_000_000.0
+    fun readMonotonicNowMs(): Double = directWindow.readMonotonicNowMs()
 
     internal fun isOverFrameCpuBudget(
         cpuPassStartNano: Long,
@@ -327,38 +269,11 @@ object Surface2DClientEngine : GuiInterceptionHooks.ContainerPassListener, GuiIn
 
     internal fun finishCompositorCpuPass(cpuPassStartNano: Long, cpuEndNano: Long = System.nanoTime()): Long {
         val elapsedNs = max(0L, cpuEndNano - cpuPassStartNano)
-        recordCompositorNanos(elapsedNs)
+        directWindow.recordSampleNanos(elapsedNs)
         return elapsedNs
     }
 
-    private fun recordCompositorNanos(durationNs: Long) {
-        val bus = ControlBusHolder.currentOrNull()
-        val win = telemetryWindow
-        if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            try {
-                bus.withDirectCore(win) { it.recordSampleNanos("surface2d.compositor", durationNs) }
-            } catch (t: Throwable) {
-                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-                if (!win.isActive) telemetryWindow = null
-                // 遥测窗口撤销时不中断渲染主流程
-            }
-        }
-    }
-
-    private fun onCompositorTripped() {
-        val bus = ControlBusHolder.currentOrNull() ?: return
-        val cred = moduleCredential ?: return
-        try {
-            bus.emitModuleSignal(
-                credential = cred,
-                op = "trip",
-                target = "surface2d.hud",
-                params = mapOf("channel" to "Surface2DCompositor", "suspend" to false)
-            )
-        } catch (t: Throwable) {
-            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-        }
-    }
+    private fun onCompositorTripped() = directWindow.emitTripSignal()
 
     fun enqueueEnvelope(env: Surface2DFrameEnvelope) {
         synchronized(pendingQueue) {

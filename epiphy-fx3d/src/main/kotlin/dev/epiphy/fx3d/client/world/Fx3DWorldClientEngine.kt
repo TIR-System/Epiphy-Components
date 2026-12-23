@@ -111,12 +111,16 @@ object Fx3DWorldClientEngine {
     private val entityPosScratch = DoubleArray(3)
     private val frameDrawBuckets = LinkedHashMap<RenderType, ArrayList<QueuedShapeDraw>>(8)
 
-    private var clockWindow: DirectCoreWindow<CoreFrameClockView>? = null
-    private var telemetryWindow: DirectCoreWindow<CoreTelemetryWriteView>? = null
-    private var moduleCredential: InternalModuleCredential? = null
-    private val baseNanoOrigin: Long = System.nanoTime()
-    private val localClockSourceIdentity = Any()
-    private val timeline = dev.epiphy.core.time.AnimationTimeline(localClockSourceIdentity, baseNanoOrigin)
+    private val directWindow = dev.epiphy.core.time.ManagedClientDirectWindow(
+        ownerModuleId = EpiphyFx3DMod.ID,
+        clockFeatureId = "fx3d.world_clock",
+        clockReason = "Read shared monotonic clock for world 3D animation envelopes",
+        telemetryFeatureId = "fx3d.world_telemetry",
+        telemetryReason = "Record per-frame world 3D batch submission CPU duration",
+        telemetryChannelId = "fx3d.world",
+        tripTarget = "fx3d.world",
+        tripChannel = "Fx3DWorldCompositor"
+    )
 
     val framesRendered = AtomicLong(0L)
     val shapesSubmitted = AtomicLong(0L)
@@ -145,87 +149,13 @@ object Fx3DWorldClientEngine {
         forgeBus.addListener(::onClientLoggingOut)
     }
 
-    fun bindControlBusWindows() {
-        val bus = ControlBusHolder.currentOrNull() ?: return
-        if (bus.isQuarantined) return
-        try {
-            if (moduleCredential == null) {
-                moduleCredential = bus.issueModuleCredential(EpiphyFx3DMod.ID)
-            }
-            if (clockWindow == null || clockWindow?.isActive != true) {
-                clockWindow = bus.requestDirectWindow(
-                    WindowRequest(
-                        featureId = "fx3d.world_clock",
-                        ownerModuleId = EpiphyFx3DMod.ID,
-                        targetPrimitive = CorePrimitiveTarget.FRAME_CLOCK,
-                        reason = "Read shared monotonic clock for world 3D animation envelopes"
-                    ),
-                    CoreFrameClockView::class.java
-                )
-            }
-            if (telemetryWindow == null || telemetryWindow?.isActive != true) {
-                telemetryWindow = bus.requestDirectWindow(
-                    WindowRequest(
-                        featureId = "fx3d.world_telemetry",
-                        ownerModuleId = EpiphyFx3DMod.ID,
-                        targetPrimitive = CorePrimitiveTarget.TELEMETRY_WRITE,
-                        reason = "Record per-frame world 3D batch submission CPU duration"
-                    ),
-                    CoreTelemetryWriteView::class.java
-                )
-            }
-        } catch (t: Throwable) {
-            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-        }
-    }
+    fun bindControlBusWindows() = directWindow.bindWindows()
 
-    fun readMonotonicNowNano(): Long {
-        val bus = ControlBusHolder.currentOrNull()
-        val win = clockWindow
-        var source: Any = localClockSourceIdentity
-        val wallNow: Long
-        val rawSourceNano: Long
-        if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            var winRead = 0L
-            var winOk = false
-            try {
-                winRead = bus.withDirectCore(win) { it.nowNano() }
-                winOk = true
-            } catch (t: Throwable) {
-                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-                if (!win.isActive) clockWindow = null
-            }
-            wallNow = System.nanoTime()
-            if (winOk) {
-                source = win
-                rawSourceNano = winRead
-            } else {
-                rawSourceNano = wallNow
-            }
-        } else {
-            wallNow = System.nanoTime()
-            rawSourceNano = wallNow
-        }
+    fun readMonotonicNowNano(): Long = directWindow.readMonotonicNowNano()
 
-        return timeline.map(source, rawSourceNano, wallNow)
-    }
+    fun readMonotonicNowMs(): Double = directWindow.readMonotonicNowMs()
 
-    fun readMonotonicNowMs(): Double = (readMonotonicNowNano() - baseNanoOrigin) / 1_000_000.0
-
-    private fun onWorldCompositorTripped() {
-        val bus = ControlBusHolder.currentOrNull() ?: return
-        val cred = moduleCredential ?: return
-        try {
-            bus.emitModuleSignal(
-                credential = cred,
-                op = "trip",
-                target = "fx3d.world",
-                params = mapOf("channel" to "Fx3DWorldCompositor", "suspend" to false)
-            )
-        } catch (t: Throwable) {
-            RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-        }
-    }
+    private fun onWorldCompositorTripped() = directWindow.emitTripSignal()
 
     fun enqueueEnvelope(env: Fx3DWorldEnvelope) {
         synchronized(pendingQueue) {
@@ -669,16 +599,7 @@ object Fx3DWorldClientEngine {
         lastRenderUs = dtUs
         if (dtUs > maxRenderUs) maxRenderUs = dtUs
 
-        val bus = ControlBusHolder.currentOrNull()
-        val win = telemetryWindow
-        if (bus != null && win != null && !bus.isQuarantined && win.isActive) {
-            try {
-                bus.withDirectCore(win) { it.recordSampleNanos("fx3d.world", dtNs) }
-            } catch (t: Throwable) {
-                RenderFaultCircuitBreaker.rethrowIfFatalJvmError(t)
-                if (!win.isActive) telemetryWindow = null
-            }
-        }
+        directWindow.recordSampleNanos(dtNs)
         return dtNs
     }
 }

@@ -135,6 +135,10 @@ object Fx3DWindowFallbackAudit {
                 Fx3DWorldClientEngine.bindControlBusWindows()
             }
             driver.credentialThrow = null
+            // A failed credential request no longer prevents either independent window grant.
+            // Force the request under test even if both earlier grants are still active.
+            driver.clockEpoch.incrementAndGet()
+
 
             driver.windowRequestThrow = SimulatedLinkageFault("fatal linkage error during requestDirectWindow")
             expectFatalPropagated("Fx3DWorldClientEngine.bindControlBusWindows(LinkageError)", SimulatedLinkageFault::class.java, failures) {

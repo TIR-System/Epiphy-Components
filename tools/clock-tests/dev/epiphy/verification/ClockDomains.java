@@ -47,6 +47,8 @@ public final class ClockDomains implements Opcodes {
                     if (insn instanceof MethodInsnNode m) {
                         if (m.owner.equals("java/lang/System") && m.name.equals("nanoTime")) tag = WALL;
                         if (m.owner.equals("dev/epiphy/core/time/AnimationTimeline") && m.name.equals("map")) tag = LOGICAL;
+                        if (m.owner.equals("dev/epiphy/core/time/ManagedClientDirectWindow")
+                                && (m.name.equals("readMonotonicNowNano") || m.name.equals("readMonotonicNowMs"))) tag = LOGICAL;
                         if (m.owner.equals(owner.name)) tag = summaries.getOrDefault(m.name + m.desc, 0);
                     } else if (insn instanceof FieldInsnNode field && field.owner.equals(owner.name)
                             && (field.desc.equals("J") || field.desc.equals("D"))) {

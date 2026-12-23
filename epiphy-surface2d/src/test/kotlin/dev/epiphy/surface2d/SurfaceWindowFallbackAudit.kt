@@ -128,6 +128,15 @@ object SurfaceWindowFallbackAudit {
                 Surface2DClientEngine.bindControlBusWindows()
             }
             driver.credentialThrow = null
+            // A failed credential request no longer prevents either independent window grant.
+            // Force the request under test even if both earlier grants are still active.
+            driver.clockEpoch.incrementAndGet()
+            driver.windowRequestThrow = SimulatedLinkageFault("fatal failure on clock renewal")
+            expectFatalPropagated("Surface2DClientEngine.bindControlBusWindows(LinkageError)", SimulatedLinkageFault::class.java, failures) {
+                Surface2DClientEngine.bindControlBusWindows()
+            }
+            driver.windowRequestThrow = null
+
 
             Surface2DClientEngine.bindControlBusWindows()
             driver.controlledNano = 500_000_000L
