@@ -297,36 +297,59 @@ class LocalizationAndScriptGuardTest {
     @Test
     fun `minecraft lang bundles forbid printf format specifiers`() {
         val root = locateRepoRoot()
-        val gateScript = root.resolve("tools/EpiphyCommitGate.java").toAbsolutePath().toString()
-        val javaExe = java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString()
-
-        fun runGate(vararg extraArgs: String): Pair<Int, String> {
-            val cmd = mutableListOf(javaExe, "-Dfile.encoding=UTF-8", gateScript)
-            cmd.addAll(extraArgs)
-            val proc = ProcessBuilder(cmd)
-                .directory(root.toFile())
-                .redirectErrorStream(true)
-                .start()
-            val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
-            val code = proc.waitFor()
-            return code to out
-        }
-
-        // 1. 直接复用 EpiphyCommitGate 单一真值解析器校验全仓语言包（不再维护第二套正则）
-        val (repoCode, repoOut) = runGate("check-lang", "--repo", root.toAbsolutePath().toString())
-        assertEquals(0, repoCode, "Shared EpiphyCommitGate check-lang failed:\n$repoOut")
-
-        // 2. 独立正反例探针，确保共享解析器对 Minecraft 合法与非法占位符具有持续判别力（含 32 位索引边界）
-        for (valid in listOf("%s", "%1\$s", "%%", "50%% %2\$s %1\$s", "%2147483647\$s")) {
-            val (code, out) = runGate("check-lang", "--probe", valid)
-            assertEquals(0, code, "Expected valid Minecraft lang placeholder '$valid' to pass, got: $out")
-        }
-        for (invalid in listOf("%.2f", "%02d", "%1\$04d", "%b", "%x", "%0\$s", "%-4s", "50%", "%2147483648\$s")) {
-            val (code, out) = runGate("check-lang", "--probe", invalid)
-            assertTrue(
-                code != 0 && out.contains("unsupported by Minecraft lang strings"),
-                "Expected invalid printf specifier '$invalid' to be rejected, got code=$code out='$out'"
+        val gateSource = root.resolve("tools/EpiphyCommitGate.java").toAbsolutePath()
+        val compiledDir = Files.createTempDirectory("epiphy-lang-gate-")
+        try {
+            val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+                ?: error("JDK ToolProvider JavaCompiler is required to compile EpiphyCommitGate")
+            val compileExit = compiler.run(
+                null, null, null,
+                "-encoding", "UTF-8",
+                "-d", compiledDir.toString(),
+                gateSource.toString()
             )
+            assertEquals(0, compileExit, "Failed to compile tools/EpiphyCommitGate.java")
+
+            java.net.URLClassLoader(arrayOf(compiledDir.toUri().toURL()), this::class.java.classLoader).use { cl ->
+                val gateClass = cl.loadClass("EpiphyCommitGate")
+                val executeCli = gateClass.getMethod("executeCli", Array<String>::class.java)
+
+                fun runGate(vararg extraArgs: String): Pair<Int, String> {
+                    val outBuf = java.io.ByteArrayOutputStream()
+                    val ps = java.io.PrintStream(outBuf, true, StandardCharsets.UTF_8)
+                    val prevOut = System.out
+                    val prevErr = System.err
+                    val code = try {
+                        System.setOut(ps)
+                        System.setErr(ps)
+                        executeCli.invoke(null, extraArgs as Any) as Int
+                    } finally {
+                        System.setOut(prevOut)
+                        System.setErr(prevErr)
+                        ps.flush()
+                    }
+                    return code to outBuf.toString(StandardCharsets.UTF_8).trim()
+                }
+
+                // 1. 直接复用 EpiphyCommitGate 单一真值解析器校验全仓语言包（预编译一次复用字节码，不再重复冷启动）
+                val (repoCode, repoOut) = runGate("check-lang", "--repo", root.toAbsolutePath().toString())
+                assertEquals(0, repoCode, "Shared EpiphyCommitGate check-lang failed:\n$repoOut")
+
+                // 2. 独立正反例探针，确保共享解析器对 Minecraft 合法与非法占位符具有持续判别力（含 32 位索引边界）
+                for (valid in listOf("%s", "%1\$s", "%%", "50%% %2\$s %1\$s", "%2147483647\$s")) {
+                    val (code, out) = runGate("check-lang", "--probe", valid)
+                    assertEquals(0, code, "Expected valid Minecraft lang placeholder '$valid' to pass, got: $out")
+                }
+                for (invalid in listOf("%.2f", "%02d", "%1\$04d", "%b", "%x", "%0\$s", "%-4s", "50%", "%2147483648\$s")) {
+                    val (code, out) = runGate("check-lang", "--probe", invalid)
+                    assertTrue(
+                        code != 0 && out.contains("unsupported by Minecraft lang strings"),
+                        "Expected invalid printf specifier '$invalid' to be rejected, got code=$code out='$out'"
+                    )
+                }
+            }
+        } finally {
+            compiledDir.toFile().deleteRecursively()
         }
     }
 }

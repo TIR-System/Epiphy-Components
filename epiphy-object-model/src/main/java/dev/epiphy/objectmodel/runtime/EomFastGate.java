@@ -68,14 +68,15 @@ public final class EomFastGate {
             boolean[] activeFlags,
             Map<String, Integer> unitOrderRanks,
             Map<String, String> injectionRedirects,
-            BiFunction<String, String, String> presets
+            BiFunction<String, String, String> presets,
+            EomEngineSpi publisher
     ) {}
 
     private static volatile GatePublishedSnapshot publishedSnapshot = new GatePublishedSnapshot(
             0L,
             createTrueFilledArray(INITIAL_CAPACITY),
             Collections.emptyMap(),
-            Collections.emptyMap(), null
+            Collections.emptyMap(), null, null
     );
     private static volatile EomEngineSpi primaryPublisher;
     private static long publicationGeneration = 0L;
@@ -103,7 +104,7 @@ public final class EomFastGate {
     private static final ThreadLocal<Map<String, Object>> threadSharedState = ThreadLocal.withInitial(LinkedHashMap::new);
     private static final ConcurrentHashMap<String, CopyOnWriteArrayList<EomManagedNodeDescriptor>> nodesByMixinBinaryName = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<EomManagedNodeDescriptor> allNodes = new CopyOnWriteArrayList<>();
-    private static final CopyOnWriteArrayList<EomEngineSpi> boundEngines = new CopyOnWriteArrayList<>();
+    private static volatile List<EomEngineSpi> boundEngines = List.of();
     private static final Set<Integer> scannedLoaders = ConcurrentHashMap.newKeySet();
     private static final ThreadLocal<Set<Integer>> activeFaultSlotsInThread = ThreadLocal.withInitial(HashSet::new);
 
@@ -380,7 +381,7 @@ public final class EomFastGate {
             flags[slot] = areAllUnitsActive(entry.getValue()) && !manuallyBypassedSlots.contains(slot)
                     && !isSlotFaultTripped(slot);
         }
-        publishedSnapshot = new GatePublishedSnapshot(++publicationGeneration, flags, ranks, redirects, presets);
+        publishedSnapshot = new GatePublishedSnapshot(++publicationGeneration, flags, ranks, redirects, presets, primaryPublisher);
     }
 
     public static Integer slotIdForUnit(String unitId) {
@@ -411,7 +412,7 @@ public final class EomFastGate {
                     ++publicationGeneration,
                     prev.activeFlags(),
                     nextRanks.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(nextRanks),
-                    prev.injectionRedirects(), prev.presets()
+                    prev.injectionRedirects(), prev.presets(), prev.publisher()
             );
         }
     }
@@ -435,7 +436,7 @@ public final class EomFastGate {
                     ++publicationGeneration,
                     prev.activeFlags(),
                     prev.unitOrderRanks(),
-                    nextRedirects, prev.presets()
+                    nextRedirects, prev.presets(), prev.publisher()
             );
         }
     }
@@ -515,8 +516,8 @@ public final class EomFastGate {
     }
 
     public static EomEngineSpi primaryOrLatestEngine() {
-        int sz = boundEngines.size();
-        return sz > 0 ? boundEngines.get(sz - 1) : null;
+        // The registry can already contain the successor while its gates are being prepared.
+        return publishedSnapshot.publisher();
     }
 
     /**
@@ -653,13 +654,16 @@ public final class EomFastGate {
             if (retiring != null) {
                 if (retiring != primaryPublisher) {
                     synchronized (REGISTRY_LOCK) {
-                        boundEngines.remove(retiring);
+                        List<EomEngineSpi> nextEngines = new ArrayList<>(boundEngines);
+                        nextEngines.remove(retiring);
+                        boundEngines = List.copyOf(nextEngines);
                         standbyFaults.remove(retiring);
                     }
                     return;
                 }
-                int size = boundEngines.size();
-                next = size > 1 ? boundEngines.get(size - 2) : null;
+                List<EomEngineSpi> snap = boundEngines;
+                int size = snap.size();
+                next = size > 1 ? snap.get(size - 2) : null;
             } else if (next == null) return;
 
             if (next == primaryPublisher && !exclusive) return;
@@ -672,12 +676,13 @@ public final class EomFastGate {
             EomPublication external = next != null && !(next instanceof DefaultEomEngine) ? EomPublication.fromPlans(next.exportAllPlans()) : null;
             synchronized (REGISTRY_LOCK) {
                 EomPublication ready = next instanceof DefaultEomEngine local ? local.gatePublication() : external;
-                if (exclusive) boundEngines.clear();
-                if (retiring != null) boundEngines.remove(retiring);
+                List<EomEngineSpi> nextEngines = exclusive ? new ArrayList<>() : new ArrayList<>(boundEngines);
+                if (retiring != null) nextEngines.remove(retiring);
                 if (next != null) {
-                    boundEngines.remove(next);
-                    boundEngines.add(next);
+                    nextEngines.remove(next);
+                    nextEngines.add(next);
                 }
+                boundEngines = List.copyOf(nextEngines);
                 if (next != primaryPublisher) {
                     if (!exclusive && primaryPublisher != null && retiring == null)
                         standbyFaults.put(primaryPublisher, faultCounters);
@@ -920,7 +925,7 @@ public final class EomFastGate {
                     0L,
                     createTrueFilledArray(INITIAL_CAPACITY),
                     Collections.emptyMap(),
-                    Collections.emptyMap(), null
+                    Collections.emptyMap(), null, null
             );
             faultThresholds.clear();
             faultCounters.clear();
@@ -934,7 +939,7 @@ public final class EomFastGate {
             threadSharedState.remove();
             nodesByMixinBinaryName.clear();
             allNodes.clear();
-            boundEngines.clear();
+            boundEngines = List.of();
             scannedLoaders.clear();
         }
     }
@@ -993,7 +998,7 @@ public final class EomFastGate {
                 ++publicationGeneration,
                 next,
                 prev.unitOrderRanks(),
-                prev.injectionRedirects(), prev.presets()
+                prev.injectionRedirects(), prev.presets(), prev.publisher()
         );
     }
 

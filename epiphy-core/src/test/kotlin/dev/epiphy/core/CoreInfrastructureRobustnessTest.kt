@@ -262,6 +262,22 @@ class CoreInfrastructureRobustnessTest {
     }
 
     @Test
+    fun `rate limit survives unrelated capacity eviction`(@TempDir tempDir: Path) {
+        val capacity = EpiphyLogEngine.MAX_RATE_BUCKETS
+        EpiphyLogEngine(tempDir, queueCapacity = capacity * 2).use { log ->
+            repeat(capacity - 1) { log.warn("probe", "key$it", "fill", rateLimitMs = 120_000L) }
+            log.warn("probe", "recent", "first-marker", rateLimitMs = 120_000L)
+            log.warn("probe", "overflow", "overflow-marker", rateLimitMs = 120_000L)
+            log.warn("probe", "recent", "duplicate-marker", rateLimitMs = 120_000L)
+            log.warn("probe", "control", "control-marker", rateLimitMs = 120_000L)
+            assertTrue(log.flushSync())
+        }
+        val lines = Files.list(tempDir).use { files -> files.toList().joinToString { Files.readString(it) } }
+        for (marker in listOf("first-marker", "overflow-marker", "control-marker")) assertTrue(marker in lines)
+        assertFalse("duplicate-marker" in lines)
+    }
+
+    @Test
     fun `EpiphyLogEngine respects fileLoggingEnabled switch and retains monotonic droppedEntries count`(
         @TempDir tempDir: Path
     ) {
@@ -532,6 +548,11 @@ class CoreInfrastructureRobustnessTest {
             channels != null && channels.containsKey("fx3d.world") && channels.containsKey("surface2d.compositor"),
             "Core debug provider metrics must expose recorded telemetryChannels, got $channels"
         )
+        val world = channels!!.getValue("fx3d.world") as Map<*, *>
+        val surface = channels.getValue("surface2d.compositor") as Map<*, *>
+        assertEquals(2L, world["calls"])
+        assertEquals(2.5, (world["lastMs"] as Number).toDouble(), 0.00001)
+        assertEquals(0.8, (surface["lastMs"] as Number).toDouble(), 0.00001)
         val details = coreProvider.detailLines()
         assertTrue(
             details.any { it.contains("fx3d.world") && it.contains("calls=2") },
@@ -543,6 +564,13 @@ class CoreInfrastructureRobustnessTest {
         @Suppress("UNCHECKED_CAST")
         val afterReset = coreProvider.metrics()["telemetryChannels"] as? Map<String, Any?>
         assertTrue(afterReset.isNullOrEmpty(), "Expected telemetryChannels empty after reset, got $afterReset")
+        view.recordSampleNanos("fx3d.world", 4_125_000L)
+        val reopened = coreProvider.metrics()["telemetryChannels"] as Map<*, *>
+        assertEquals(setOf("fx3d.world"), reopened.keys)
+        val single = reopened["fx3d.world"] as Map<*, *>
+        assertEquals(1L, single["calls"])
+        assertEquals(4.125, (single["lastMs"] as Number).toDouble(), 0.00001)
+        coreProvider.invokeAction("reset")
     }
 
     @Test

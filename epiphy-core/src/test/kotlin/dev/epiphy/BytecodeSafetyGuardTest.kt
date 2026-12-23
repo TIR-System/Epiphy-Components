@@ -557,6 +557,207 @@ class BytecodeSafetyGuardTest {
         return false
     }
 
+    @Test
+    fun `shared concurrent collections forbid clear-then-repopulate empty windows`() {
+        // 1. Red + Control self-check on synthetic bytecode
+        val redViolations = findConcurrentClearRepopulateViolations(
+            SyntheticClearRepopulateBad::class.java.name.replace('.', '/') + ".class"
+        )
+        assertTrue(
+            redViolations.any { ".repopulateMap(" in it } && redViolations.any { ".repopulateList(" in it },
+            "Red self-check failed: clear-then-repopulate on shared concurrent field was not detected: $redViolations"
+        )
+        for (method in listOf("throughInterface", "localAlias", "computed", "viaHelper")) {
+            assertTrue(redViolations.any { ".$method(" in it }, "Missed $method: $redViolations")
+        }
+        val controlViolations = findConcurrentClearRepopulateViolations(
+            SyntheticImmutableSwapGood::class.java.name.replace('.', '/') + ".class"
+        )
+        assertTrue(
+            controlViolations.isEmpty(),
+            "Control self-check failed: immutable snapshot swap / local collection was falsely flagged: $controlViolations"
+        )
+
+        // 2. Scan production bytecode across core/bus/object-model
+        val root = GuardTestSupport.locateRepoRoot()
+        val prodClassDirs = listOf(
+            root.resolve("epiphy-object-model/build/classes/java/main"),
+            root.resolve("epiphy-core/build/classes/kotlin/main"),
+            root.resolve("epiphy-core/build/classes/java/main"),
+            root.resolve("epiphy-bus/build/classes/kotlin/main")
+        )
+        val violations = ArrayList<String>()
+        for (dir in prodClassDirs) {
+            assertTrue(Files.isDirectory(dir), "Missing production output: $dir")
+            var scanned = 0
+            Files.walk(dir).use { stream ->
+                for (f in stream) {
+                    if (!Files.isRegularFile(f) || !f.toString().endsWith(".class")) continue
+                    scanned++
+                    val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+                    ClassReader(Files.readAllBytes(f)).accept(cn, 0)
+                    violations.addAll(inspectClassForConcurrentClearRepopulate(cn))
+                }
+            }
+            assertTrue(scanned > 0, "Empty production output: $dir")
+        }
+        assertTrue(
+            violations.isEmpty(),
+            "Shared concurrent collection clear()-then-repopulate empty window detected:\n" + violations.joinToString("\n")
+        )
+    }
+
+    @Test
+    fun `CoreKernelBridge write facets never degrade to hollow no-op stubs`() {
+        // 1. Red + Control self-check
+        assertTrue(
+            isMethodHollowNoOp(SyntheticHollowWriteFacet::class.java.name.replace('.', '/') + ".class", "recordSampleNanos"),
+            "Red self-check failed: hollow no-op write facet method was not detected"
+        )
+        assertFalse(
+            isMethodHollowNoOp(SyntheticActiveWriteFacet::class.java.name.replace('.', '/') + ".class", "recordSampleNanos"),
+            "Control self-check failed: active write facet method was falsely flagged as hollow"
+        )
+
+        assertTrue(isMethodHollowNoOp(
+            SyntheticDiscardedWrite::class.java.name.replace('.', '/') + ".class", "recordSampleNanos"
+        ), "Discarded arithmetic cannot count as a write")
+
+        // 2. Verify real CoreKernelBridge CoreTelemetryWriteView implementation class in production bytecode
+        val root = GuardTestSupport.locateRepoRoot()
+        val kernelDir = root.resolve("epiphy-core/build/classes/kotlin/main/dev/epiphy/core/kernel")
+        assertTrue(Files.isDirectory(kernelDir), "Missing compiled epiphy-core kernel classes dir: $kernelDir")
+        var checkedImpls = 0
+        val hollowViolations = ArrayList<String>()
+        Files.list(kernelDir).use { stream ->
+            for (f in stream) {
+                if (!Files.isRegularFile(f) || !f.fileName.toString().startsWith("CoreKernelBridge$") || !f.toString().endsWith(".class")) {
+                    continue
+                }
+                val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+                ClassReader(Files.readAllBytes(f)).accept(cn, 0)
+                if ("dev/epiphy/api/bus/CoreTelemetryWriteView" in cn.interfaces) {
+                    checkedImpls++
+                    val method = cn.methods.firstOrNull { it.name == "recordSampleNanos" && it.desc == "(Ljava/lang/String;J)V" }
+                    if (method == null || isMethodNodeHollowNoOp(method)) {
+                        hollowViolations.add("${cn.name}.recordSampleNanos is missing or degraded to a hollow no-op stub")
+                    }
+                }
+            }
+        }
+        assertTrue(checkedImpls >= 1, "Expected at least 1 CoreTelemetryWriteView implementation inside CoreKernelBridge")
+        assertTrue(hollowViolations.isEmpty(), "Hollow CoreKernelBridge write facet detected:\n" + hollowViolations.joinToString("\n"))
+    }
+
+    private fun findConcurrentClearRepopulateViolations(classResPath: String): List<String> {
+        val bytes = BytecodeSafetyGuardTest::class.java.classLoader.getResourceAsStream(classResPath)?.use { it.readBytes() }
+            ?: error("Missing test class resource: $classResPath")
+        val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+        ClassReader(bytes).accept(cn, 0)
+        return inspectClassForConcurrentClearRepopulate(cn)
+    }
+
+    private fun inspectClassForConcurrentClearRepopulate(cn: org.objectweb.asm.tree.ClassNode): List<String> {
+        return ConcurrentMutationGuard.inspect(cn)
+    }
+
+    private fun isMethodHollowNoOp(classResPath: String, methodName: String): Boolean {
+        val bytes = BytecodeSafetyGuardTest::class.java.classLoader.getResourceAsStream(classResPath)?.use { it.readBytes() }
+            ?: error("Missing test class resource: $classResPath")
+        val cn = org.objectweb.asm.tree.ClassNode(Opcodes.ASM9)
+        ClassReader(bytes).accept(cn, 0)
+        val mn = cn.methods.firstOrNull { it.name == methodName } ?: error("Missing method $methodName in $classResPath")
+        return isMethodNodeHollowNoOp(mn)
+    }
+
+    private fun isMethodNodeHollowNoOp(mn: org.objectweb.asm.tree.MethodNode): Boolean {
+        // Cheap negative filter only. Consumer tests establish channel, units and reset behaviour.
+        return mn.instructions.none { insn ->
+            when (insn.opcode) {
+                Opcodes.PUTSTATIC, Opcodes.PUTFIELD, in Opcodes.IASTORE..Opcodes.SASTORE -> true
+                else -> insn is org.objectweb.asm.tree.MethodInsnNode && insn.owner != "kotlin/jvm/internal/Intrinsics" &&
+                    insn.owner != "java/lang/Math" && insn.owner != "java/lang/StrictMath" &&
+                    !(insn.owner == "java/lang/String" && insn.name == "length") &&
+                    !insn.owner.startsWith("org/slf4j/") && insn.owner != "java/io/PrintStream"
+            }
+        }
+    }
+
+    private class SyntheticDiscardedWrite {
+        fun recordSampleNanos(channelId: String, durationNanos: Long) {
+            Math.abs(durationNanos + channelId.length)
+        }
+    }
+
+    @Suppress("unused")
+    private class SyntheticClearRepopulateBad {
+        private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val list = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        private val asMap: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
+        fun throughInterface(src: Map<String, String>) { asMap.clear(); asMap.putAll(src) }
+        fun localAlias(src: Map<String, String>) { val ref = map; ref.clear(); ref.putAll(src) }
+        fun computed(src: Map<String, String>) { map.clear(); map.putAll(src.toMap()) }
+        private fun refill(src: Map<String, String>) { map.putAll(src) }
+        fun viaHelper(src: Map<String, String>) { map.clear(); refill(src) }
+
+        fun repopulateMap(src: Map<String, String>) {
+            map.clear()
+            map.putAll(src)
+        }
+
+        fun repopulateList(items: List<String>) {
+            list.clear()
+            list.addAll(items)
+        }
+    }
+
+    @Suppress("unused")
+    private class SyntheticImmutableSwapGood {
+        private val shared = java.util.concurrent.ConcurrentHashMap<String, String>()
+        fun exclusive(clear: Boolean, src: Map<String, String>) {
+            if (clear) shared.clear() else shared.putAll(src)
+        }
+        fun otherReceiver(local: MutableMap<String, String>, src: Map<String, String>) {
+            shared.clear()
+            local.putAll(src)
+        }
+        fun anotherInstance(other: SyntheticImmutableSwapGood, src: Map<String, String>) {
+            shared.clear()
+            other.shared.putAll(src)
+        }
+
+        @Volatile
+        private var snapshot: Map<String, String> = emptyMap()
+
+        fun replaceSnapshot(src: Map<String, String>) {
+            val copy = LinkedHashMap<String, String>(src)
+            snapshot = java.util.Collections.unmodifiableMap(copy)
+        }
+
+        fun localClearAndFill(src: Map<String, String>): Map<String, String> {
+            val local = LinkedHashMap<String, String>()
+            local.clear()
+            local.putAll(src)
+            return local
+        }
+    }
+
+    @Suppress("unused")
+    private class SyntheticHollowWriteFacet : dev.epiphy.api.bus.CoreTelemetryWriteView {
+        override fun recordSampleNanos(channelId: String, durationNanos: Long) {
+            // hollow no-op
+        }
+    }
+
+    @Suppress("unused")
+    private class SyntheticActiveWriteFacet : dev.epiphy.api.bus.CoreTelemetryWriteView {
+        private var last: Long = 0L
+        override fun recordSampleNanos(channelId: String, durationNanos: Long) {
+            last = durationNanos
+        }
+    }
+
     @Suppress("unused")
     private class SyntheticSwallowingSample {
         fun partial(): Int = try { 1 } catch (t: Throwable) {

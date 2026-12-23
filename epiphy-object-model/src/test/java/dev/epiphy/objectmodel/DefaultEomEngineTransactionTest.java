@@ -515,4 +515,36 @@ class DefaultEomEngineTransactionTest {
         EomFastGate.setPrimaryEngine(external);
         assertEquals(new Observation(true, true, 0, "inj.c", "c", 0, false), observe(source, slot));
     }
+
+    @Test
+    void singleTransferNeverExposesNewPublisherWithOldGate() throws Exception {
+        var a = new DefaultEomEngine(false);
+        var b = new DefaultEomEngine(false);
+        a.registerUnit(link("a", "a", "b"));
+        int slot = EomFastGate.allocateOrGetSlot("mod:a");
+        for (int i = 0; i < 1500; i++) EomFastGate.allocateOrGetSlot("mod:p" + i);
+        EomFastGate.setPrimaryEngine(a);
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            for (int i = 0; i < 12; i++) {
+                EomFastGate.setPrimaryEngine(a);
+                var ready = new CountDownLatch(1);
+                var reader = pool.submit(() -> {
+                    assertEquals(a, EomFastGate.primaryOrLatestEngine());
+                    assertTrue(EomFastGate.isSlotActive(slot));
+                    ready.countDown();
+                    while (EomFastGate.primaryOrLatestEngine() != b) {
+                        if (Thread.interrupted()) throw new AssertionError("Reader interrupted");
+                        Thread.onSpinWait();
+                    }
+                    assertFalse(EomFastGate.isSlotActive(slot), "Previous slot still open after observing B");
+                    assertEquals(-1, EomFastGate.getUnitOrderRank("mod:a"));
+                    assertEquals("inj.a", EomFastGate.resolveActiveInjectionRedirect("inj.a"));
+                });
+                assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                EomFastGate.setPrimaryEngine(b);
+                reader.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally { pool.shutdownNow(); }
+    }
 }

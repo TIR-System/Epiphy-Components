@@ -74,6 +74,19 @@ class EpiphyLogEngine(
 
     private val moduleDebugFlags = ConcurrentHashMap<String, Boolean>()
     private val rateBuckets = ConcurrentHashMap<String, RateBucket>()
+    private val admissionOrder = ArrayDeque<String>(MAX_RATE_BUCKETS)
+
+    // Only new keys serialize. A full table evicts one oldest admission in O(1).
+    private fun bucketFor(key: String): RateBucket {
+        rateBuckets[key]?.let { return it }
+        return synchronized(admissionOrder) {
+            rateBuckets[key] ?: RateBucket().also { bucket ->
+                if (admissionOrder.size == MAX_RATE_BUCKETS) rateBuckets.remove(admissionOrder.removeFirst())
+                admissionOrder.addLast(key)
+                rateBuckets[key] = bucket
+            }
+        }
+    }
     private val onceKeys = ConcurrentHashMap.newKeySet<String>()
     private val pendingDroppedNotices = AtomicLong(0L)
     private val totalDroppedEntries = AtomicLong(0L)
@@ -203,28 +216,17 @@ class EpiphyLogEngine(
 
         if (rateLimitMs > 0L) {
             val bucketKey = "${level.name}|${module.trim()}|${tag.trim()}"
-            if (rateBuckets.size >= MAX_RATE_BUCKETS && !rateBuckets.containsKey(bucketKey)) {
-                val cutoff = now - 60_000L
-                rateBuckets.entries.removeIf { it.value.lastEmittedAtMs < cutoff }
-                if (rateBuckets.size >= MAX_RATE_BUCKETS) {
-                    rateBuckets.clear()
-                }
-            }
-            var shouldEmit = false
-            var suppressedBefore = 0L
-            rateBuckets.compute(bucketKey) { _, existing ->
-                val b = existing ?: RateBucket()
-                if ((now - b.lastEmittedAtMs) >= rateLimitMs) {
-                    suppressedBefore = b.suppressedCount
-                    b.lastEmittedAtMs = now
-                    b.suppressedCount = 0L
-                    shouldEmit = true
-                } else {
+            val b = bucketFor(bucketKey)
+            val suppressedBefore = synchronized(b) {
+                if (now - b.lastEmittedAtMs < rateLimitMs) {
                     b.suppressedCount++
+                    return
                 }
-                b
+                val count = b.suppressedCount
+                b.lastEmittedAtMs = now
+                b.suppressedCount = 0L
+                count
             }
-            if (!shouldEmit) return
             if (suppressedBefore > 0L) {
                 finalMessage = "$message (suppressed $suppressedBefore repeats)"
             }

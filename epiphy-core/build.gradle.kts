@@ -191,6 +191,7 @@ dependencies {
     // 4. 字节码隔离、无头回归与 Rhino 双路径对等性单元测试
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.ow2.asm:asm:9.7")
+    testImplementation("org.ow2.asm:asm-analysis:9.6")
     testImplementation("dev.latvian.mods:rhino-forge:2001.2.2-build.17")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
