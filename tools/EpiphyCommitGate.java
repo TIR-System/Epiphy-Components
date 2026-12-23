@@ -181,6 +181,19 @@ public final class EpiphyCommitGate {
                         issues.add("Repository state changed while initializing scan snapshot; re-run scan on a stationary workspace.");
                     } else {
                         checkTree(repoRoot, targetTree, true, issues);
+                        if (opts.containsKey("--base")) {
+                            String base = opts.get("--base");
+                            if (!base.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})") || base.matches("0+")) {
+                                issues.add("scan --base requires a nonzero full commit ID.");
+                            } else if (!base.equals(runGit(repoRoot,"rev-parse","--verify",base+"^{commit}").stdout.trim())) {
+                                issues.add("Invalid base commit");
+                            } else {
+                                StagedSnapshot delta = collectDelta(repoRoot, base, targetTree);
+                                verifyDocumentationCompleteness(repoRoot, delta, issues);
+                                verifyCodeAndTestIntegrity(repoRoot, delta, issues);
+                                if (touchesPriorTests(repoRoot, delta)) reviewPublicContract(repoRoot,delta,issues);
+                            }
+                        }
                         maybeSignalMidVerifyHook();
                         if (!stateBefore.equals(captureLiveRepoState(repoRoot))) {
                             issues.add("Repository state (worktree files, Git index, or HEAD) changed during scan; re-run scan on a stationary workspace.");
@@ -242,7 +255,7 @@ public final class EpiphyCommitGate {
     }
 
     private static void printUsage() {
-        System.out.println("Usage: scan [--worktree], verify [--worktree], record [--worktree], install-hooks [--force]");
+        System.out.println("Usage: scan [--worktree] [--base <commit>], verify [--worktree], record [--worktree], install-hooks [--force]");
         System.out.println("  Actor identity format: --ai \"<Harness/Platform> / <Model-or-Agent-ID>\" --role \"<task-role>\"");
         System.out.println("  Modified tests: --test-contract preserved --reason ... OR --test-contract changed --previous ... --reason ... --replacement ... --evidence ...");
         System.out.println("  java \"-Dfile.encoding=UTF-8\" tools/EpiphyCommitGate.java verify [--worktree] [--repo <dir>]");
@@ -577,7 +590,7 @@ public final class EpiphyCommitGate {
             if (isPublicApiContractFile(relPath)) {
                 diffPublicApiContract(repoRoot, snap, relPath, apiAddedSymbols, apiRemovedSymbols);
             }
-            String diff = runGit(repoRoot, "-c", "core.quotepath=false", "diff", "--cached", "-U0", "--", relPath).stdout;
+            String diff = diffForPath(repoRoot,snap,relPath);
             for (String rawLine : diff.split("\r?\n")) {
                 if (rawLine.startsWith("+++") || rawLine.startsWith("---") || rawLine.startsWith("@@")) {
                     continue;
@@ -653,7 +666,7 @@ public final class EpiphyCommitGate {
                         continue;
                     }
                     updatedFormalDocs.put(f, docText);
-                    substantiveDocLines += countChangedNonBlankLines(repoRoot, f);
+                    substantiveDocLines += countChangedNonBlankLines(repoRoot, snap, f);
                 }
             }
             if (updatedFormalDocs.isEmpty() || substantiveDocLines < 1) {
@@ -1210,7 +1223,7 @@ public final class EpiphyCommitGate {
             if (!prod && !test) {
                 continue;
             }
-            String diff = runGit(repoRoot, "-c", "core.quotepath=false", "diff", "--cached", "-U0", "--", relPath).stdout;
+            String diff = diffForPath(repoRoot,snap,relPath);
             for (String rawLine : diff.split("\r?\n")) {
                 if (!rawLine.startsWith("+") || rawLine.startsWith("+++")) {
                     continue;
@@ -2369,8 +2382,8 @@ public final class EpiphyCommitGate {
         return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*") || trimmed.startsWith("*/");
     }
 
-    private static int countChangedNonBlankLines(Path repoRoot, String relPath) throws IOException, InterruptedException {
-        String diff = runGit(repoRoot, "-c", "core.quotepath=false", "diff", "--cached", "-U0", "--", relPath).stdout;
+    private static int countChangedNonBlankLines(Path repoRoot, StagedSnapshot snap, String relPath) throws IOException, InterruptedException {
+        String diff = diffForPath(repoRoot,snap,relPath);
         int count = 0;
         for (String ln : diff.split("\r?\n")) {
             if (ln.startsWith("+++") || ln.startsWith("---") || ln.startsWith("@@")) {
@@ -2476,7 +2489,47 @@ public final class EpiphyCommitGate {
         GitResult headRes = runGitAllowFailure(repoRoot, "rev-parse", "--verify", "HEAD");
         String head = headRes.exitCode == 0 ? headRes.stdout.trim() : EMPTY_HEAD;
         String tree = runGit(repoRoot, "write-tree").stdout.trim();
-        String nameStatus = runGit(repoRoot, "diff", "--cached", "--no-renames", "--name-status", "-z").stdout;
+        return collectDelta(repoRoot,head,tree);
+    }
+
+    private static String diffForPath(Path root, StagedSnapshot snap, String path) throws IOException, InterruptedException {
+        return EMPTY_HEAD.equals(snap.head)
+            ? runGit(root,"diff","--cached","-U0","--",path).stdout
+            : runGit(root,"diff","--no-renames","-U0",snap.head,snap.tree,"--",path).stdout;
+    }
+
+    // Require one newly added, complete block. Never combine fragments across reports or hunks.
+    private static void reviewPublicContract(Path root, StagedSnapshot snap, List<String> errors)
+            throws IOException, InterruptedException {
+        int count = 0;
+        for (String path : snap.activeStagedFiles) {
+            if (!path.startsWith("docs/") || !path.endsWith(".md")) continue;
+            Map<String,String> block = null;
+            for (String line : diffForPath(root,snap,path).split("\\R")) {
+                if (!line.startsWith("+")) { block = null; continue; }
+                String body = line.substring(1).trim();
+                if (body.equals("```epiphy-contract")) {
+                    block = new java.util.HashMap<>();
+                } else if (block != null && body.equals("```")) {
+                    reviewContract(block,errors);
+                    count++;
+                    block = null;
+                } else if (block != null) {
+                    int sep = body.indexOf(':');
+                    if (sep < 1 || !CONTRACT_FIELDS.contains(body.substring(0,sep))
+                        || block.put(body.substring(0,sep),body.substring(sep+1).trim()) != null)
+                        errors.add(path + ": invalid test-contract field");
+                }
+            }
+        }
+        if (count == 0) errors.add("Existing tests changed: add an epiphy-contract block with test-contract and rationale under docs/.");
+    }
+
+    private static StagedSnapshot collectDelta(Path repoRoot, String head, String tree) throws IOException, InterruptedException {
+        String nameStatus = EMPTY_HEAD.equals(head)
+            ? runGit(repoRoot,"diff","--cached","--no-renames","--name-status","-z").stdout
+            : runGit(repoRoot,"diff","--no-renames","--name-status","-z",head,tree).stdout;
+
 
         Set<String> allTouched = new TreeSet<>();
         Set<String> active = new TreeSet<>();

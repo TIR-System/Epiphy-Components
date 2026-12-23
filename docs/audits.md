@@ -23,6 +23,7 @@ YYYY-MM-DD · <branch> · <base-commit> · <mod_version> · <工具宿主 / 模�
 | `2026-12-15` | [audit-2026-12-15.md](audit-2026-12-15.md) | `main` · `b72b43e` / `0462b1d` · `OpenAI Codex / GPT-6` · `Google Antigravity / Antigravity Agent` | `R13–R20` 草稿版本、时钟来源、分配测量与快照复用；通用内部 JVM 描述符门禁与注释/双语文档对齐 |
 | `2026-12-16` | [audit-2026-12-16.md](audit-2026-12-16.md) | `main` · `0a8f12f` / `c84495e` · `Google Antigravity / Antigravity Agent` · `Codex / GPT-6` | `EngineeringCharterGuardTest` 按功能域 5 拆分、4 组历史字面量门禁退役留档、Bus 仲裁边界与组件自洽门禁、`EOM-STAGEA-01` 支配图/残余源 SCC 破环重构与白盒 `arbitrationTrace()`、独立 Bus 致命异常与 `.class` ABI 基线 |
 | `2026-12-21` | [audit-2026-12-21.md](audit-2026-12-21.md) | `main` · `c84495e` · `Google Antigravity / Antigravity Agent` · `Codex / GPT-6` | 阶段收尾收敛：`/epiphy debug` 归回 `epiphy-core`、`BusMixinPanelContributor` 移除拓扑硬截断、统一语言包格式符规则、清理闲置 UI 状态、恢复遥测消费并验证容量与 EOM 交接、收敛跨模块 KubeJS 解包与 `ellipsize`、退役重复门禁并修复文档漂移 |
+| `2026-12-23` | [audit-2026-12-23.md](audit-2026-12-23.md) | `main` · `807b0a8` · `Google Antigravity / Antigravity Agent` | 宪章补盲（防空壳写接口、并发不可变发布、单文件体量、远端 CI）、ASM 并发空窗与空壳写接口守卫（捕获并修复 `EomFastGate.boundEngines` 空窗）、`GateControls`/语言守卫预编译提速、`.github/workflows/ci.yml` 与 5 处高体量单体无损拆解（`ManagedClientDirectWindow`、`NativePermissionValve`、`WorldOpsScheduler`、`StudioPreviewCanvas`、`EpiphyControlPanelScreen`） |
 
 ## 开放与部分闭环项（显式置顶）
 

@@ -6,6 +6,7 @@ import javax.tools.ToolProvider;
 public class GateControls {
     static Path root;
     static int failures;
+    static java.lang.reflect.Method gateExecuteCli;
     static void runMidVerifyMutationProbe(String label, String mutatedContent, String... gateArgs) throws Exception {
         System.out.println(label);
         var pb = new ProcessBuilder(gateArgs).directory(root.toFile()).redirectErrorStream(true);
@@ -93,14 +94,32 @@ public class GateControls {
     }
     static void record(String scenario, String expected, String... extra) throws Exception {
         System.out.println(scenario);
-        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),
-            "-Dfile.encoding=UTF-8","-cp",".git","EpiphyCommitGate","record",
+        var command = new ArrayList<>(List.of("record", "--repo", root.toString(),
             "--ai","GateControls / IsolatedFixture","--role","Gate control verification",
             "--changes","Exercise an isolated staged snapshot","--removed","See test diff",
             "--unfinished","No product changes","--doc-impact","Fixture for reference integrity",
             "--verification","Isolated controls against the real Git index"));
         command.addAll(List.of(extra));
-        run(expected.isEmpty(),expected,command.toArray(String[]::new));
+        var outBuf = new java.io.ByteArrayOutputStream();
+        var ps = new java.io.PrintStream(outBuf, true, java.nio.charset.StandardCharsets.UTF_8);
+        var prevOut = System.out;
+        var prevErr = System.err;
+        int code;
+        try {
+            System.setOut(ps);
+            System.setErr(ps);
+            code = (Integer) gateExecuteCli.invoke(null, (Object) command.toArray(String[]::new));
+        } finally {
+            System.setOut(prevOut);
+            System.setErr(prevErr);
+            ps.flush();
+        }
+        String log = outBuf.toString(java.nio.charset.StandardCharsets.UTF_8);
+        boolean success = expected.isEmpty();
+        if (code != (success ? 0 : 1) || !log.contains(expected)) {
+            failures++;
+            System.err.println("FAILED " + expected + " exit=" + code + " " + log);
+        }
     }
     public static void main(String[] args) throws Exception {
         root=Files.createTempDirectory("epiphy-controls");
@@ -113,6 +132,8 @@ public class GateControls {
             int compiled=ToolProvider.getSystemJavaCompiler().run(null,null,null,"-encoding","UTF-8",
                 "-d",root.resolve(".git").toString(),"tools/EpiphyCommitGate.java");
             if(compiled!=0) throw new IllegalStateException("Gate did not compile");
+            try (var gateLoader = new java.net.URLClassLoader(new java.net.URL[]{root.resolve(".git").toUri().toURL()}, GateControls.class.getClassLoader())) {
+            gateExecuteCli = gateLoader.loadClass("EpiphyCommitGate").getMethod("executeCli", String[].class);
             String test="demo/src/test/java/DemoTest.java";
             String original="class DemoTest { void check(int n){ if(n != 2) throw new AssertionError(); } }\n";
             write(test,original);
@@ -126,6 +147,22 @@ public class GateControls {
             write("docs/audits.md",auditIdx);
             git("add",".");
             git("commit","-qm","baseline");
+            // Exercise the actual clean-checkout path. No private audit files exist here.
+            String base = run(true,"","git","rev-parse","HEAD").trim();
+            String[] scan = {Path.of(System.getProperty("java.home"),"bin","java").toString(),
+                "-Dfile.encoding=UTF-8","-cp",".git","EpiphyCommitGate","scan","--base",base};
+            write(test,original.replace("int n","int count").replace("n !","count !"));
+            git("commit","-qam","rename");
+            run(false,"test-contract",scan);
+            write("docs/test-contract.md","# Contract\n\n```epiphy-contract\ntest-contract: preserved\nreason: Parameter rename leaves the equality check unchanged\n```\n");
+            git("add","docs/test-contract.md");
+            git("commit","-qm","explain");
+            run(true,"",scan);
+            write(test,original.replace("if(n != 2)", "assertTrue(true); if(n != 2)"));
+            git("commit","-qam","invalid assertion");
+            run(false,"tautological",scan);
+            git("reset","--hard",base);
+
             write("AGENTS.md","# Start\n\n[Loop](docs/back.md)\n\n![image](docs/guide.md)\n");
             write("docs/back.md","# Back\n\n[Start](../AGENTS.md)\n");
             git("add","AGENTS.md","docs/back.md");
@@ -687,6 +724,7 @@ public class GateControls {
                 "demo/src/main/java/dev/epiphy/demo/DemoWeaver.java");
             record("Valid internal JVM descriptor and ASM class name accepted", "");
             git("reset", "--hard", "HEAD");
+            }
 
             if(failures>0) throw new AssertionError(failures+" gate controls failed");
         } finally {

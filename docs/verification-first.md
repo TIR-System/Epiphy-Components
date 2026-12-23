@@ -95,3 +95,15 @@ java -Dfile.encoding=UTF-8 tools/EpiphyCommitGate.java scan
 涉及多个入口或跨生命周期的状态变更时，先写下业务终态、应保留的历史以及可观察结果。用一条直达路径和一条经过交接、撤回或重试的路径到达同一终态。分别对照独立预期，再比较消费者看到的结果。失败后再执行一次合法操作，确认旧状态仍可用。另选一条终态确实不同的路径，防止把应保留的历史抹平。
 
 例如 `DefaultEomEngineTransactionTest` 比较先注册后接管、先接管后注册、解绑回退和并发交错。检查槽位、顺序秩、两种重定向以及故障计数。通过只导出计划的第三方 SPI 验证默认引擎以外的入口。重选同一发布者保留故障，新发布者不继承旧故障。执行 `:epiphy-object-model:check`、`:epiphy-core:test`、`:epiphy-bus:test` 覆盖引擎、遥测容量与解禁后重新提交。纯文案变动无须构造状态机测试。
+
+- **并发空窗与空壳写接口字节码守卫**。`BytecodeSafetyGuardTest` 在扫描生产 `.class` 前先用合成正反例验证判别力：检查同一可达路径对同一共享字段级并发容器（`ConcurrentHashMap` / `CopyOnWriteArrayList` / `CopyOnWriteArraySet`）执行 `clear()` 后再填充的空窗写法，同时放行独立局部容器、互斥分支或不可变快照替换。局部变量引用共享字段时仍需追踪；拦截 `CoreKernelBridge` 写入门面退化为无副作用空方法体，并由 `CoreInfrastructureRobustnessTest` 补齐写入到诊断消费者的端到端断言。
+
+## 在远端复核提交范围
+
+普通 `scan` 检查整棵暂存树。CI 对推送前的提交或 PR 目标提交执行 `scan --base <完整提交号>`，比较该基线和检出结果，并复用文档、代码、测试完整性校验。本地预演用 `scan --worktree --base <完整提交号>`。基线无法解析或全零时停止，首次建分支需单独确定可信比较点。
+
+修改或删除原有测试时，在 `docs/` 下随变更追加完整的 Markdown 围栏代码块，语言标记为 `epiphy-contract`。块中每行一个字段，使用英文冒号分隔。等价修改写 `test-contract: preserved` 和 `reason`。变更契约使用 `test-contract: changed`，另写 `previous`、`reason`、`replacement`、`evidence`。见[实际记录](audit-2026-12-23.md)。远端只接受本次差异中新增加的完整块，不读取本地私有留档。审查者仍需确认说明覆盖所有变动。
+
+## 组合行为的证据边界
+
+并发集合检查先筛选候选类，再用 ASM 追踪当前实例及静态字段、构造赋值、局部别名、控制流和同类助手摘要。可达路径是保守近似，无法证明任意谓词、反射、跨类调用或运行期锁保护。用并发发布和消费者测试覆盖关键路径。写接口筛查只拦截明显空壳，遥测必须从诊断端读回正确通道和数值，并验证复位后能重新写入。
